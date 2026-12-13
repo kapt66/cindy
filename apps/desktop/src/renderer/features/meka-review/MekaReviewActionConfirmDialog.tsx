@@ -7,14 +7,15 @@ import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
-import { Input, Textarea } from '@/components/ui/input';
+import { Textarea } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
 
 import { canConfirmMekaMergePreview, canDetachMekaMergePreview, MEKA_REVIEW_CONFIRM_REASON_DEFAULT_LENGTH,
-  MEKA_REVIEW_MERGE_DESCRIPTION_MAX_LENGTH, MEKA_REVIEW_MERGE_FIX_STATUS_MAX_LENGTH, MEKA_REVIEW_MERGE_JOB_MAX_LENGTH,
-  MEKA_REVIEW_MERGE_JOBS_MAX_COUNT, selectedMekaMergeRuns, type MekaPickedPerson, type MekaReviewActionConfirmRequest,
+  MEKA_REVIEW_MERGE_DESCRIPTION_MAX_LENGTH, selectedMekaMergeRuns, type MekaPickedPerson, type MekaReviewActionConfirmRequest,
   type MekaReviewActionConfirmResult, type MekaReviewDesktopSubmitBridge, type MekaReviewMergeOptionsEditor,
-  type MekaReviewMergePreview as Preview, type MekaReviewMergeOptions } from '../../../shared/meka-review-submit';
+  type MekaReviewFileDiffResponse, type MekaReviewMergePreview as Preview, type MekaReviewMergeOptions,
+  type MekaReviewMergePreviewRun } from '../../../shared/meka-review-submit';
+import { MekaReviewMergeFilesDialog } from './MekaReviewMergeFilesDialog';
 import { MekaReviewMergePreview } from './MekaReviewMergePreview';
 import { MekaProjectPersonPickerDialog } from './MekaReviewReviewerPickerDialog';
 import { PICKER_FOOTER, PICKER_TITLE } from './types';
@@ -30,8 +31,6 @@ interface MergeDraft {
   provider: 'p4' | 'gitlab';
   description: string;
   cleanupPendingChangelist: boolean;
-  jobs: string;
-  fixStatus: string;
   squash: boolean;
   removeSourceBranch: boolean;
 }
@@ -40,27 +39,15 @@ function initialMergeDraft(editor: MekaReviewMergeOptionsEditor): MergeDraft {
   return {
     provider: editor.provider, description: editor.defaultDescription ?? '',
     cleanupPendingChangelist: editor.defaultCleanupPendingChangelist ?? true,
-    jobs: editor.defaultJobs?.join(', ') ?? '', fixStatus: editor.defaultFixStatus ?? '',
     squash: editor.defaultSquash ?? false, removeSourceBranch: editor.defaultRemoveSourceBranch ?? true,
   };
-}
-
-function draftJobs(draft: MergeDraft) {
-  return draft.provider === 'p4' ? draft.jobs.split(/[\s,，]+/u).filter(Boolean) : [];
-}
-
-function jobsInvalid(draft: MergeDraft) {
-  const jobs = draftJobs(draft);
-  return jobs.length > MEKA_REVIEW_MERGE_JOBS_MAX_COUNT || jobs.some(job => job.length > MEKA_REVIEW_MERGE_JOB_MAX_LENGTH);
 }
 
 function mergeOptionsFor(draft: MergeDraft): MekaReviewMergeOptions {
   if (draft.provider === 'gitlab') return { gitlab: {
     commitMessage: draft.description, squash: draft.squash, removeSourceBranch: draft.removeSourceBranch,
   } };
-  const fixStatus = draft.fixStatus.trim();
-  return { p4: { cleanupPendingChangelist: draft.cleanupPendingChangelist, commitDescription: draft.description,
-    jobs: draftJobs(draft), ...(fixStatus && { fixStatus }) } };
+  return { p4: { cleanupPendingChangelist: draft.cleanupPendingChangelist, commitDescription: draft.description } };
 }
 
 function useMergePreview(requestId: string, enabled: boolean, fetch: MekaReviewDesktopSubmitBridge['fetchMergePreview']) {
@@ -96,17 +83,17 @@ function useMergePreview(requestId: string, enabled: boolean, fetch: MekaReviewD
   };
 }
 
-function MergeOptionsFields({ draft, onChange, invalidJobs }: {
+function MergeOptionsFields({ draft, onChange, flat = false }: {
   draft: MergeDraft;
   onChange: (draft: MergeDraft) => void;
-  invalidJobs: boolean;
+  flat?: boolean;
 }) {
   const { t } = useTranslation();
   const id = useId();
   const p4 = draft.provider === 'p4';
   const checkboxClass = 'flex cursor-pointer items-start gap-2 text-13 text-[var(--text-primary)]';
-  return <fieldset className="min-w-0 space-y-3 rounded-xl border border-[var(--border-default)] bg-[var(--surface)] px-3 pb-3">
-    <legend className="px-1 text-13 font-medium">{t('mekaReviewSubmit.mergeOptionsHeading')}</legend>
+  return <fieldset className={cn('min-w-0 space-y-3', !flat && 'rounded-xl border border-[var(--border-default)] bg-[var(--surface)] px-3 pb-3')}>
+    <legend className={cn('text-13 font-medium', flat ? 'mb-1.5' : 'px-1')}>{t('mekaReviewSubmit.mergeOptionsHeading')}</legend>
     {p4 && <label className={checkboxClass}>
       <Checkbox checked={draft.cleanupPendingChangelist} onChange={event => onChange({ ...draft, cleanupPendingChangelist: event.target.checked })} />
       {t('mekaReviewSubmit.mergeCleanupPending')}
@@ -122,27 +109,7 @@ function MergeOptionsFields({ draft, onChange, invalidJobs }: {
         {draft.description.length} / {MEKA_REVIEW_MERGE_DESCRIPTION_MAX_LENGTH}
       </p>
     </div>
-    {p4 ? <details className="group">
-      <summary className={cn('inline-flex cursor-pointer list-none items-center gap-1 text-13 font-medium',
-        invalidJobs && 'text-[var(--text-danger)]')}>
-        <ChevronRight size={14} className="shrink-0 group-open:rotate-90" aria-hidden />
-        {t('mekaReviewSubmit.mergeMoreOptions')}
-      </summary>
-      <div className="mt-2 space-y-3">
-        <label className="block space-y-1.5 text-13">
-          <span>{t('mekaReviewSubmit.mergeJobs')}</span>
-          <Input value={draft.jobs} onChange={jobs => onChange({ ...draft, jobs })} error={invalidJobs}
-            aria-invalid={invalidJobs || undefined} aria-describedby={id + '-jobs-hint'} />
-        </label>
-        <p id={id + '-jobs-hint'} className={cn('text-12', invalidJobs ? 'text-[var(--text-danger)]' : 'text-[var(--text-secondary)]')}>
-          {t('mekaReviewSubmit.mergeJobsHint', { count: MEKA_REVIEW_MERGE_JOBS_MAX_COUNT, length: MEKA_REVIEW_MERGE_JOB_MAX_LENGTH })}
-        </p>
-        <label className="block space-y-1.5 text-13">
-          <span>{t('mekaReviewSubmit.mergeFixStatus')}</span>
-          <Input value={draft.fixStatus} onChange={fixStatus => onChange({ ...draft, fixStatus })} maxLength={MEKA_REVIEW_MERGE_FIX_STATUS_MAX_LENGTH} />
-        </label>
-      </div>
-    </details> : <>
+    {!p4 && <>
       <label className={checkboxClass}>
         <Checkbox checked={draft.removeSourceBranch} onChange={event => onChange({ ...draft, removeSourceBranch: event.target.checked })} />
         {t('mekaReviewSubmit.mergeRemoveSourceBranch')}
@@ -157,7 +124,7 @@ function MergeOptionsFields({ draft, onChange, invalidJobs }: {
 
 export function MekaReviewActionConfirmDialog({ request, bridge, onFinish }: {
   request: MekaReviewActionConfirmRequest;
-  bridge: Pick<MekaReviewDesktopSubmitBridge, 'listReviewers' | 'cancel' | 'fetchMergePreview'>;
+  bridge: Pick<MekaReviewDesktopSubmitBridge, 'listReviewers' | 'cancel' | 'fetchMergePreview' | 'fetchFileDiff'>;
   onFinish: (result: MekaReviewActionConfirmResult) => void;
 }) {
   const { t } = useTranslation();
@@ -165,6 +132,9 @@ export function MekaReviewActionConfirmDialog({ request, bridge, onFinish }: {
   const pickerButton = useRef<HTMLButtonElement>(null);
   const cancelButton = useRef<HTMLButtonElement>(null);
   const [picking, setPicking] = useState(false);
+  const [filesRun, setFilesRun] = useState<MekaReviewMergePreviewRun>();
+  const filesOpener = useRef<HTMLButtonElement>(null);
+  const [diffCache] = useState(() => new Map<string, Promise<MekaReviewFileDiffResponse>>());
   const { assigneePicker: picker, reason, mergePreviewTarget, mergeOptionsEditor: editor, tone = 'primary' } = request;
   const detachConfirm = mergePreviewTarget ? undefined : request.detachConfirm;
   const [assignee, setAssignee] = useState<MekaPickedPerson | null>(() => picker?.currentEmail
@@ -185,12 +155,15 @@ export function MekaReviewActionConfirmDialog({ request, bridge, onFinish }: {
   const assigneeLabel = picker?.label ?? t('mekaReviewSubmit.actionAssignee');
   const maxLength = reason?.maxLength ?? MEKA_REVIEW_CONFIRM_REASON_DEFAULT_LENGTH;
   const { Icon, badge } = toneStyles[tone];
+  const jiraKey = request.jiraKey?.trim();
+  const reviewTitle = request.reviewTitle.trim();
+  const hasJiraPrefix = jiraKey && reviewTitle.toUpperCase().startsWith(jiraKey.toUpperCase()) &&
+    !/^\d/u.test(reviewTitle.slice(jiraKey.length));
   const trimmed = note.trim();
-  const invalidJobs = !!merge && jobsInvalid(merge);
   const previewReady = preview && scope && mergePreviewTarget && !loading && !failed && (!detachSingle || detach) &&
-    canConfirmMekaMergePreview(preview, mergePreviewTarget, scope) && selected.every(run => !jobsInvalid(drafts[run.runId]));
-  const canConfirm = !picking && (!picker?.required || assignee !== null) && (!reason?.required || !!trimmed)
-    && (!detachConfirm?.required || detach) && !invalidJobs && (!mergePreviewTarget || !!previewReady);
+    canConfirmMekaMergePreview(preview, mergePreviewTarget, scope);
+  const canConfirm = !picking && !filesRun && (!picker?.required || assignee !== null) && (!reason?.required || !!trimmed)
+    && (!detachConfirm?.required || detach) && (!mergePreviewTarget || !!previewReady);
   const confirm = () => {
     const result = { cancelled: false as const, ...(trimmed && { reason: trimmed }), ...(picker && { assignee }) };
     if (mergePreviewTarget && scope && previewReady) {
@@ -237,8 +210,8 @@ export function MekaReviewActionConfirmDialog({ request, bridge, onFinish }: {
               </Dialog.Close>
             </div>
             <Badge tone="outline" className="max-w-full justify-start gap-2 px-2.5 py-1">
-              {request.jiraKey && <span className="shrink-0">{request.jiraKey}</span>}
-              <span className="truncate" title={request.reviewTitle}>{request.reviewTitle}</span>
+              {jiraKey && !hasJiraPrefix && <span className="shrink-0">{jiraKey}</span>}
+              <span className="truncate" title={reviewTitle}>{reviewTitle}</span>
             </Badge>
           </header>
           <div className="min-h-0 space-y-4 overflow-y-auto px-5 py-4">
@@ -292,11 +265,13 @@ export function MekaReviewActionConfirmDialog({ request, bridge, onFinish }: {
                 placeholder={reason.placeholder ?? t('mekaReviewSubmit.actionReasonPlaceholder')} aria-describedby={reasonId + '-count'} />
               <p id={reasonId + '-count'} className="text-right text-12 tabular-nums text-[var(--text-secondary)]">{note.length} / {maxLength}</p>
             </div>}
-            {merge && <MergeOptionsFields draft={merge} onChange={setMerge} invalidJobs={invalidJobs} />}
+            {merge && <MergeOptionsFields draft={merge} onChange={setMerge} />}
             {mergePreviewTarget && <MekaReviewMergePreview preview={preview} loading={loading} failed={failed}
-              stale={stale} single={!!detachSingle} detachConfirmed={detach} onRefresh={() => { setDetach(false); mergePreview.refresh(); }}
+              stale={stale} single={!!detachSingle} detachConfirmed={detach}
+              onRefresh={() => { setDetach(false); diffCache.clear(); mergePreview.refresh(); }}
+              onFiles={(run, opener) => { filesOpener.current = opener; setFilesRun(run); }}
               onSingle={value => { setSingle(value); setDetach(false); }} onDetachConfirmed={setDetach}
-              renderOptions={run => <MergeOptionsFields draft={drafts[run.runId]} invalidJobs={jobsInvalid(drafts[run.runId])}
+              renderOptions={run => <MergeOptionsFields flat draft={drafts[run.runId]}
                 onChange={draft => mergePreview.change(run.runId, draft)} />} />}
           </div>
           <footer className={PICKER_FOOTER}>
@@ -312,6 +287,9 @@ export function MekaReviewActionConfirmDialog({ request, bridge, onFinish }: {
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>
+    {filesRun && <MekaReviewMergeFilesDialog run={filesRun} requestId={request.requestId} fetchFileDiff={bridge.fetchFileDiff}
+      cache={diffCache} onClose={() => setFilesRun(undefined)}
+      onCloseAutoFocus={event => { event.preventDefault(); filesOpener.current?.focus(); }} />}
     {picking && picker && <MekaProjectPersonPickerDialog bridge={bridge} sessionId={request.sessionId} mode="single"
       purpose={picker.discipline === 'all' ? 'local_check_assignee' : 'reviewers'}
       title={picker.pickerTitle ?? t('mekaReviewSubmit.personPickerTitle', '选择成员')} confirmLabel={picker.pickerConfirmLabel}

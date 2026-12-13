@@ -64,15 +64,22 @@ it('binds preview loads to the waiting window and rejects confirmation against a
   expect(old.signal.aborted).toBe(true);
   const preview = {
     action: 'force_merge', requestedRunId: 'one', scopeDefault: 'group', isJointGroup: true,
-    runs: [{ runId: 'one', revision: 2, provider: 'p4', canForceMerge: true, alreadyLanded: false, preflightBlockers: [] }],
+    runs: [{ runId: 'one', revision: 2, provider: 'p4', canForceMerge: true, alreadyLanded: false, preflightBlockers: [],
+      files: [{ path: 'map.txt', action: 'edit', protectedPath: false }] }],
   } as MekaReviewMergePreview;
   expect(old.accept(preview)).toBe(false);
   expect(latest.accept(preview)).toBe(true);
+  expect(bridge.fileDiffTarget(42, requestId, 'one', 'map.txt')).toBeNull();
+  expect(bridge.fileDiffTarget(41, requestId, 'other', 'map.txt')).toBeNull();
+  expect(bridge.fileDiffTarget(41, requestId, 'one', 'other.txt')).toBeNull();
+  expect(bridge.fileDiffTarget(41, requestId, 'one', 'map.txt')).toMatchObject({ input: { runId: 'one', path: 'map.txt' },
+    signal: latest.signal });
   expect(bridge.respond(41, { requestId, cancelled: false, reason: 'Reviewed', assignee: person, scope: 'group',
     expectedRevisions: { one: 3 }, perRunMergeOptions: { one: { p4: {} } },
   })).toBe(true);
   await expect(result).resolves.toStrictEqual({ cancelled: true });
   expect(latest.signal.aborted).toBe(true);
+  expect(bridge.fileDiffTarget(41, requestId, 'one', 'map.txt')).toBeNull();
 });
 
 it('cancels when the submitted options do not match the hosted provider', async () => {

@@ -644,6 +644,7 @@ export type MekaReviewDesktopSubmitBridge = MekaReviewSubmitBridge & Required<Pi
   onReviewActionConfirmDismissed?: (callback: (payload: Pick<MekaReviewActionConfirmRequest, 'requestId'>) => void) => () => void;
   respondReviewActionConfirm?: (response: MekaReviewActionConfirmResponse) => Promise<{ handled: boolean }>;
   fetchMergePreview?: (request: { requestId: string }) => Promise<MekaReviewMergePreview>;
+  fetchFileDiff?: (request: { requestId: string; runId: string; path: string }) => Promise<MekaReviewFileDiffResponse>;
 };
 
 export function resolveMekaReviewRepoKind(

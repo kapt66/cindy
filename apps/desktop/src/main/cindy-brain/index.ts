@@ -3465,6 +3465,10 @@ export function beginMekaReviewMergePreview(senderId: number, requestId: string)
   return mekaReviewActionConfirm.beginPreview(senderId, requestId);
 }
 
+export function getMekaReviewFileDiffTarget(senderId: number, input: { requestId: string; runId: string; path: string }) {
+  return mekaReviewActionConfirm.fileDiffTarget(senderId, input.requestId, input.runId, input.path);
+}
+
 function canManageLocalCheckAutomation(instance: string) {
   const ghost = findGhostForInstanceId(instance);
   return !!ghost?.enabled && installedGhostStoragePart(ghost) === instance &&

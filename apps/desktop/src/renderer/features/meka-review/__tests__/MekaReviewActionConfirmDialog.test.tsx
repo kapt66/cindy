@@ -1,5 +1,5 @@
 /** @vitest-environment jsdom */
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, expect, it, vi } from 'vitest';
 
@@ -22,8 +22,10 @@ const request: MekaReviewActionConfirmRequest = {
 };
 const ada = { id: 'member-1', email: 'ada@example.test', name: 'Ada', disciplines: ['program'] };
 
-function setup(overrides: Partial<MekaReviewActionConfirmRequest> = {}, fetchMergePreview?: MekaReviewDesktopSubmitBridge['fetchMergePreview']) {
-  const bridge = { listReviewers: vi.fn(async () => ({ items: [ada] })), cancel: vi.fn(async () => ({ cancelled: true })), fetchMergePreview };
+function setup(overrides: Partial<MekaReviewActionConfirmRequest> = {}, fetchMergePreview?: MekaReviewDesktopSubmitBridge['fetchMergePreview'],
+  fetchFileDiff?: MekaReviewDesktopSubmitBridge['fetchFileDiff']) {
+  const bridge = { listReviewers: vi.fn(async () => ({ items: [ada] })), cancel: vi.fn(async () => ({ cancelled: true })),
+    fetchMergePreview, fetchFileDiff };
   const onFinish = vi.fn();
   render(<MekaReviewActionConfirmDialog request={{ ...request, ...overrides }} bridge={bridge} onFinish={onFinish} />);
   return { bridge, onFinish };
@@ -31,6 +33,7 @@ function setup(overrides: Partial<MekaReviewActionConfirmRequest> = {}, fetchMer
 
 afterEach(() => {
   cleanup();
+  localStorage.clear();
   vi.unstubAllGlobals();
   __testing.reset();
 });
@@ -78,7 +81,7 @@ it.each([['program', undefined], ['all', 'local_check_assignee']] as const)('reu
   expect(onFinish).toHaveBeenCalledExactlyOnceWith({ cancelled: false, assignee: { name: ada.name, email: ada.email } });
 });
 
-it('shows P4 defaults, keeps more options collapsed, and returns every edited P4 option', async () => {
+it('shows only the cleanup and description P4 controls and leaves job metadata to the server', async () => {
   const { onFinish } = setup({ mergeOptionsEditor: {
     provider: 'p4', defaultDescription: '原说明', defaultJobs: ['JOB-1'], defaultFixStatus: 'open',
   } });
@@ -87,25 +90,16 @@ it('shows P4 defaults, keeps more options collapsed, and returns every edited P4
   const cleanup = screen.getByRole<HTMLInputElement>('checkbox', { name: 'mekaReviewSubmit.mergeCleanupPending' });
   expect(description.value).toBe('原说明');
   expect(cleanup.checked).toBe(true);
-  const more = screen.getByText('mekaReviewSubmit.mergeMoreOptions');
-  expect(more.closest('details')?.open).toBe(false);
-  await user.click(more);
-  const jobs = screen.getByRole<HTMLInputElement>('textbox', { name: 'mekaReviewSubmit.mergeJobs' });
-  const status = screen.getByRole<HTMLInputElement>('textbox', { name: 'mekaReviewSubmit.mergeFixStatus' });
-  expect(jobs.value).toBe('JOB-1');
-  expect(status.value).toBe('open');
+  expect(screen.getAllByRole('textbox')).toEqual([description]);
+  expect(screen.queryByText('mekaReviewSubmit.mergeMoreOptions')).toBeNull();
   await user.clear(description);
   await user.type(description, '新说明');
   expect(screen.getByText('3 / 16384')).toBeDefined();
   await user.click(cleanup);
-  fireEvent.change(jobs, { target: { value: 'x'.repeat(129) } });
   const confirm = screen.getByRole<HTMLButtonElement>('button', { name: request.confirmLabel });
-  expect(confirm.disabled).toBe(true);
-  fireEvent.change(jobs, { target: { value: 'JOB-2，JOB-3' } });
-  await user.clear(status);
   await user.click(confirm);
   expect(onFinish).toHaveBeenCalledExactlyOnceWith({ cancelled: false, mergeOptions: {
-    p4: { cleanupPendingChangelist: false, commitDescription: '新说明', jobs: ['JOB-2', 'JOB-3'] },
+    p4: { cleanupPendingChangelist: false, commitDescription: '新说明' },
   } });
 });
 
@@ -147,26 +141,56 @@ const preview: MekaReviewMergePreview = {
   runs: [p4, git, { ...p4, runId: 'run-done', repoDisplayName: '已提交资源', alreadyLanded: true }],
 };
 const target = { mergePreviewTarget: { runId: p4.runId, expectedRevision: p4.revision } };
-const p4Options = { p4: { cleanupPendingChangelist: true, commitDescription: '地图说明', jobs: [] } };
+const p4Options = { p4: { cleanupPendingChangelist: true, commitDescription: '地图说明' } };
 
-it('shows the group, expands additional files and returns only the outstanding repositories', async () => {
+it('shows the group without inline files and returns only the outstanding repositories', async () => {
   const fetch = vi.fn(async () => preview);
   const { onFinish } = setup(target, fetch);
   const user = userEvent.setup();
   const confirm = screen.getByRole<HTMLButtonElement>('button', { name: request.confirmLabel });
   expect(confirm.disabled).toBe(true);
-  const repository = within((await screen.findByText('地图资源')).closest('details')!);
+  await screen.findByText('地图资源');
   expect(fetch).toHaveBeenCalledExactlyOnceWith({ requestId: request.requestId });
   expect(screen.getByText('mekaReviewSubmit.mergeLandedSkipped')).toBeDefined();
-  expect(screen.queryByText('map-8.txt')).toBeNull();
-  await user.click(repository.getByRole('button', { name: 'mekaReviewSubmit.mergeExpandFiles' }));
-  expect(screen.getByText('map-8.txt')).toBeDefined();
+  expect(screen.queryByText('map-0.txt')).toBeNull();
   await user.click(screen.getByText('引擎'));
   expect(screen.queryByRole('button', { name: 'mekaReviewSubmit.mergeOpenGitLab' })).toBeNull();
   await user.click(confirm);
   expect(onFinish).toHaveBeenCalledExactlyOnceWith({ cancelled: false, scope: 'group', confirmDetachGroup: false,
     expectedRevisions: { 'run-p4': 2, 'run-git': 3 }, perRunMergeOptions: { 'run-p4': p4Options,
       'run-git': { gitlab: { commitMessage: '引擎说明', removeSourceBranch: false, squash: false } } } });
+});
+
+it('keeps the merge draft while browsing and retrying a cached file diff', async () => {
+  const fetchDiff = vi.fn<NonNullable<MekaReviewDesktopSubmitBridge['fetchFileDiff']>>()
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValue({ diff: '@@ -1 +1 @@\n-old map\n+new map', truncated: true, binary: false });
+  const { onFinish } = setup({ ...target, reviewTitle: '  APP-42 引擎变更  ' }, async () => preview, fetchDiff);
+  const user = userEvent.setup();
+  const p4Card = within((await screen.findByText('地图资源')).closest('li')!);
+  expect(screen.queryByText('APP-42', { exact: true })).toBeNull();
+  expect(screen.getByText('APP-42 引擎变更')).toBeDefined();
+  const draft = p4Card.getByRole<HTMLTextAreaElement>('textbox', { name: 'mekaReviewSubmit.mergeCommitDescription' });
+  await user.clear(draft);
+  await user.type(draft, '新说明');
+  const opener = p4Card.getByRole('button', { name: 'mekaReviewSubmit.mergeViewFiles' });
+  await user.click(opener);
+  const files = within(screen.getByRole('dialog', { name: 'mekaReviewSubmit.mergeFilesTitle' }));
+  await user.click(files.getByRole('button', { name: /map-8\.txt/ }));
+  await files.findByText('mekaReviewSubmit.mergeDiffFailed');
+  await user.click(files.getByRole('button', { name: '重试' }));
+  await files.findByText('+new map');
+  expect(files.getByText('-old map').className).toContain('--diff-del-bg');
+  expect(files.getByText('mekaReviewSubmit.mergeDiffTruncated')).toBeDefined();
+  expect(fetchDiff).toHaveBeenLastCalledWith({ requestId: request.requestId, runId: p4.runId, path: 'map-8.txt' });
+  await user.keyboard('{Escape}');
+  expect(onFinish).not.toHaveBeenCalled();
+  expect(draft.value).toBe('新说明');
+  await user.click(opener);
+  const reopened = within(screen.getByRole('dialog', { name: 'mekaReviewSubmit.mergeFilesTitle' }));
+  await user.click(reopened.getByRole('button', { name: /map-8\.txt/ }));
+  await reopened.findByText('+new map');
+  expect(fetchDiff).toHaveBeenCalledTimes(2);
 });
 
 it('requires acknowledgement to remove one member and returns only that member', async () => {

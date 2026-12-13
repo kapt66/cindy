@@ -6,6 +6,7 @@ import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
 
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
+import { classifyDiffLines } from '@/components/markdown/diffLineClassification';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -39,6 +40,7 @@ interface RepoFilesProps extends MekaReviewPickerProps {
 
 const ACTION_LABELS: Record<MekaReviewChangedFile['action'], string> = { add: 'A', edit: 'M', delete: 'D' };
 const VIEW_PREFERENCE = 'mekaReviewSubmit.fileView';
+export const REVIEW_FILES_PANEL = 'modal-panel fixed inset-0 z-modal-nested m-auto flex h-[min(640px,calc(100vh-64px))] w-[min(760px,calc(100vw-48px))] flex-col overflow-hidden focus:outline-none';
 const FILE_LIST_ROW = 'grid min-h-8 grid-cols-[16px_minmax(0,1fr)_auto] items-center gap-2 rounded-md px-3 py-1.5 hover:bg-[var(--surface-hover-soft)]';
 const SELECTION_COUNT = 'justify-self-end whitespace-nowrap text-right text-12 tabular-nums text-[var(--text-secondary)]';
 const TREE_INDENT = 16;
@@ -93,6 +95,29 @@ function readFileView(): FileView {
   }
 }
 
+export function useReviewFileView() {
+  const [view, setView] = useState<FileView>(readFileView);
+  return [view, (next: FileView) => {
+    setView(next);
+    try { localStorage.setItem(VIEW_PREFERENCE, next); } catch {}
+  }] as const;
+}
+
+export function ReviewFileDiffContent({ diff }: { diff: MekaReviewFileDiffResponse }) {
+  const { t } = useTranslation();
+  const lines = useMemo(() => diff.binary || !diff.diff ? [] : diff.diff.split('\n', 2001), [diff.binary, diff.diff]);
+  return <>
+    {diff.binary ? <p>{t('mekaReviewSubmit.binaryFile', '二进制')}</p> : lines.length ?
+      <pre className="max-h-48 overflow-auto whitespace-pre font-mono text-[var(--text-primary)]">
+        {Array.from(classifyDiffLines(lines.slice(0, 2000)), ({ text, type }, index) => <span key={index}
+          className={cn('block min-h-[1.5em] min-w-full w-max px-1', type === 'add' && 'bg-[var(--diff-add-bg)] text-[var(--diff-add-fg)]',
+            type === 'del' && 'bg-[var(--diff-del-bg)] text-[var(--diff-del-fg)]')}>{text}{'\n'}</span>)}
+      </pre> :
+      <p>{t('mekaReviewSubmit.noChangedFiles', '暂无文件变更')}</p>}
+    {(diff.truncated || lines.length > 2000) && <p className="mt-1 text-[var(--warning-fg)]">{t('mekaReviewSubmit.mergeDiffTruncated')}</p>}
+  </>;
+}
+
 function ReconcileElapsedTime({ startedAt }: { startedAt?: number }) {
   const [sampledAt, setSampledAt] = useState(0);
   useEffect(() => {
@@ -111,7 +136,7 @@ export function MekaReviewRepoFilesDialog({
   const { t } = useTranslation();
   const fileCheckboxId = useId();
   const [query, setQuery] = useState('');
-  const [view, setView] = useState<FileView>(readFileView);
+  const [view, setView] = useReviewFileView();
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
   const [expandedReviews, setExpandedReviews] = useState<ReadonlySet<string>>(() => new Set());
   const [selection, setSelection] = useState<ReadonlyMap<string, string | null>>(() => captureFileSelection(repo, new Set(selectedPaths)));
@@ -273,9 +298,7 @@ export function MekaReviewRepoFilesDialog({
                 <span role="alert" className="break-words text-[var(--text-danger)]">{formatMekaReviewError(t, 'fileDiff', task)}</span>
                 <Button variant="secondary" size="sm" compact disabled={reconciling} onClick={readDiff}>{t('mekaReviewSubmit.retry', '重试')}</Button>
               </div>
-            ) : diff?.binary ? t('mekaReviewSubmit.binaryFile', '二进制') : diff && (
-              <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-all font-mono text-[var(--text-primary)]">{diff.diff}</pre>
-            )}
+            ) : diff && <ReviewFileDiffContent diff={diff} />}
           </div>
         )}
       </li>
@@ -290,7 +313,7 @@ export function MekaReviewRepoFilesDialog({
       <Dialog.Portal>
         <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal-nested" />
         <Dialog.Content
-          className="modal-panel fixed inset-0 z-modal-nested m-auto flex h-[min(640px,calc(100vh-64px))] w-[min(760px,calc(100vw-48px))] flex-col overflow-hidden focus:outline-none"
+          className={REVIEW_FILES_PANEL}
           style={WINDOW_NO_DRAG_STYLE}
           onCloseAutoFocus={onCloseAutoFocus}
         >
@@ -318,13 +341,7 @@ export function MekaReviewRepoFilesDialog({
                     { value: 'flat', label: t('mekaReviewSubmit.fileViewFlat', '平铺') },
                     { value: 'tree', label: t('mekaReviewSubmit.fileViewTree', '树状') },
                   ]}
-                  onValueChange={(next) => {
-                    setView(next);
-                    try {
-                      localStorage.setItem(VIEW_PREFERENCE, next);
-                    } catch {
-                    }
-                  }}
+                  onValueChange={setView}
                 />
                 <Button tone="quiet" size="sm" compact disabled={!bulkSelectPaths.length} onClick={() => changeSelection(bulkSelectPaths, () => true)}>
                   {t('mekaReviewSubmit.selectAll', '全选')}

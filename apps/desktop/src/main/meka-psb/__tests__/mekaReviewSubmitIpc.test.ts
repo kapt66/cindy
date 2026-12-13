@@ -41,6 +41,7 @@ vi.mock('../../appSessionState.js', () => ({ getActiveAppSession: () => ({ dataO
   isAppSessionBoundaryPending: () => false, ownerScopedUserDataPath: () => '/owner', activeOwnerScopeKey: () => 'owner:1' }));
 vi.mock('../../cindy-brain/index.js', () => ({
   beginMekaReviewMergePreview: vi.fn(() => null),
+  getMekaReviewFileDiffTarget: vi.fn(() => null),
   createMekaReviewWorkspaceHost: (current: () => boolean) => ({ current, cli: async () => undefined, readOrigin: mocks.readOrigin }),
   getGhostManager: () => ({ list: mocks.ghosts, readApprovedInstallReceipt: mocks.receipt }),
   isGhostAvailableForActiveSession: mocks.available, getGhostNodeRuntimeBroker: () => ({ getDiagnosticsSnapshot: () => null }),
@@ -98,6 +99,14 @@ it('only reads a merge preview for an outstanding request in the trusted window'
   await expect(invoke('fetch-merge-preview', { requestId, runId: 'another-run' }))
     .rejects.toMatchObject({ code: 'MEKA_REVIEW_INVALID_INPUT' });
   await expect(invoke('fetch-merge-preview', { requestId })).rejects.toMatchObject({ code: 'MEKA_REVIEW_UNAVAILABLE' });
+  expect(mocks.assertTrusted).toHaveBeenCalledWith(event);
+});
+
+it('requires a current preview file and rejects renderer origin overrides for diffs', async () => {
+  const input = { requestId: '37c963f8-450b-4264-8e4a-82493f0de2fc', runId: 'review-1', path: 'map.txt' };
+  await expect(invoke('fetch-file-diff', { ...input, psbOrigin: 'https://other.invalid' }))
+    .rejects.toMatchObject({ code: 'MEKA_REVIEW_INVALID_INPUT' });
+  await expect(invoke('fetch-file-diff', input)).rejects.toMatchObject({ code: 'MEKA_REVIEW_UNAVAILABLE' });
   expect(mocks.assertTrusted).toHaveBeenCalledWith(event);
 });
 

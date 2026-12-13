@@ -17,6 +17,7 @@ import { getAuthState } from '../authManager.js';
 import { getActiveAppSession, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../appSessionState.js';
 import {
   beginMekaReviewMergePreview, createMekaReviewWorkspaceHost, getConnectionTokenProvider, getGhostManager, getGhostNodeRuntimeBroker, getGhostRuntimeStates,
+  getMekaReviewFileDiffTarget,
   isGhostAvailableForActiveSession, notifyMekaWorkspaceManagedAutomationChanged, notifyMekaWorkspaceReviewSubmitted, requestMekaWorkspaceDiagnosticsSnapshot,
   listMekaGitlabCredentialHosts, resolveMekaGitlabToken, runLocalCheckAutomation, setLocalCheckAutomationRuntime, setMekaReviewDiagnosticsCollector,
 } from '../cindy-brain/index.js';
@@ -55,7 +56,7 @@ import {
   invalidateMekaPsbModelToken, mekaBearerHttpFailure, mekaCancelResponse, mekaObject, mekaReadJson, mekaToken,
   readMekaPsbModelScope, readMekaPsbModelToken, requestMekaBearerJson, type MekaPsbModelAccessDeps,
 } from './mekaPsbModelAccess.js';
-import { fetchMekaReviewMergePreview } from './mekaPsbMergePreview.js';
+import { fetchMekaReviewFileDiff, fetchMekaReviewMergePreview, mergeFilePathSchema, mergeRunIdSchema } from './mekaPsbMergePreview.js';
 import { createMekaReviewSubmitService, readPsbReviewResponse, runMekaReviewRequest, type MekaReviewSubmitServiceDeps } from './mekaReviewSubmitService.js';
 import { createMcprReviewProvider } from './mcprReviewProvider.js';
 import { createMekaReviewDiagnosticsService } from './mekaReviewDiagnosticsService.js';
@@ -1066,6 +1067,14 @@ export function registerMekaReviewSubmitIpc(): void {
     const preview = await fetchMekaReviewMergePreview(reviewPsbAccess(), pending.input, pending.signal);
     if (!pending.accept(preview)) throwReviewError('MEKA_REVIEW_UNAVAILABLE');
     return preview;
+  });
+  ipcMain.handle('meka-review-submit:fetch-file-diff', async (event, raw: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    const input = z.strictObject({ requestId: z.uuid(), runId: mergeRunIdSchema, path: mergeFilePathSchema }).safeParse(raw);
+    if (!input.success) throwReviewError('MEKA_REVIEW_INVALID_INPUT');
+    const target = getMekaReviewFileDiffTarget(event.sender.id, input.data);
+    if (!target) throwReviewError('MEKA_REVIEW_UNAVAILABLE');
+    return fetchMekaReviewFileDiff(reviewPsbAccess(), target.input, target.signal);
   });
   ipcMain.handle('meka-review-submit:owner-approval-respond', async (event, raw: unknown) => {
     assertTrustedAppRendererEvent(event);

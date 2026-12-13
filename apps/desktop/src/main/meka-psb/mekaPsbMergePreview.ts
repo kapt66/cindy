@@ -3,12 +3,13 @@ import { z } from 'zod';
 import { createIpcError, isIpcError } from '../../shared/ipc-errors.js';
 import { MEKA_REVIEW_MERGE_ACTIONS, MEKA_REVIEW_MERGE_DESCRIPTION_MAX_LENGTH, MEKA_REVIEW_MERGE_FIX_STATUS_MAX_LENGTH,
   MEKA_REVIEW_MERGE_JOB_MAX_LENGTH, MEKA_REVIEW_MERGE_JOBS_MAX_COUNT, MEKA_REVIEW_MERGE_RUN_MAX_COUNT,
-  type MekaReviewMergeAction, type MekaReviewMergePreview, type MekaReviewMergePreviewTarget } from '../../shared/meka-review-submit.js';
+  type MekaReviewFileDiffResponse, type MekaReviewMergeAction, type MekaReviewMergePreview, type MekaReviewMergePreviewTarget } from '../../shared/meka-review-submit.js';
 import { invalidateMekaPsbModelToken, mekaBearerHttpFailure, mekaCancelResponse, mekaReadJson, mekaToken,
   readMekaPsbModelScope, readMekaPsbModelToken, requestMekaBearerJson, type MekaPsbModelAccessDeps } from './mekaPsbModelAccess.js';
 
 export const mergeRunIdSchema = z.string().regex(/^[A-Za-z0-9_:-]{1,128}$/u).refine(id =>
   id !== '__proto__' && id !== 'constructor' && id !== 'prototype');
+export const mergeFilePathSchema = z.string().min(1).max(4096).regex(/^[^\p{Cc}]+$/u);
 
 const label = z.string().max(1024);
 const detail = z.string().max(4096);
@@ -42,24 +43,25 @@ const mergePreviewSchema = z.object({
   })).min(1).max(MEKA_REVIEW_MERGE_RUN_MAX_COUNT),
 });
 
-export async function fetchMekaReviewMergePreview(deps: MekaPsbModelAccessDeps,
-  input: Pick<MekaReviewMergePreviewTarget, 'runId' | 'psbOrigin'> & { action: MekaReviewMergeAction },
-  cancelSignal: AbortSignal): Promise<MekaReviewMergePreview> {
+type RunTarget = Pick<MekaReviewMergePreviewTarget, 'runId' | 'psbOrigin'>;
+const unavailable = () => createIpcError('MEKA_REVIEW_UNAVAILABLE', 'Could not read the review from PSB');
+
+async function readRunReviewData(deps: MekaPsbModelAccessDeps, input: RunTarget,
+  endpoint: 'merge-preview' | 'file-diff', query: Record<string, string>, budget: number, cancelSignal: AbortSignal): Promise<unknown> {
   const scope = readMekaPsbModelScope(deps);
-  const authRequired = () => createIpcError('MEKA_REVIEW_AUTH_REQUIRED', 'Sign in to view the merge preview');
+  const authRequired = () => createIpcError('MEKA_REVIEW_AUTH_REQUIRED', 'Sign in to view the review');
   if (!('key' in scope)) throw authRequired();
   if (input.psbOrigin !== undefined && input.psbOrigin !== scope.origin) {
     throw createIpcError('MEKA_REVIEW_INVALID_INPUT', 'Review account or server changed');
   }
   const runId = mergeRunIdSchema.parse(input.runId);
-  const url = new URL('/api/auto-review/runs/' + encodeURIComponent(runId) + '/merge-preview', scope.origin);
-  url.searchParams.set('action', input.action);
+  const url = new URL('/api/auto-review/runs/' + encodeURIComponent(runId) + '/' + endpoint, scope.origin);
+  url.search = new URLSearchParams(query).toString();
   const signal = AbortSignal.any([cancelSignal, AbortSignal.timeout(12_000)]);
   const isCurrent = () => {
     const latest = readMekaPsbModelScope(deps);
     return !signal.aborted && 'key' in latest && latest.key === scope.key;
   };
-  const unavailable = () => createIpcError('MEKA_REVIEW_UNAVAILABLE', 'Could not load the merge preview');
   try {
     for (let attempt = 0; attempt < 2; attempt += 1) {
       if (!isCurrent()) throw unavailable();
@@ -78,18 +80,40 @@ export async function fetchMekaReviewMergePreview(deps: MekaPsbModelAccessDeps,
         if (failure === 'forbidden' || failure === 'unauthorized') throw authRequired();
         throw unavailable();
       }
-      const parsed = z.object({ data: mergePreviewSchema }).safeParse(await mekaReadJson(response, 512_000));
-      if (!isCurrent() || !parsed.success) throw unavailable();
-      const preview = parsed.data.data;
-      const ids = new Set(preview.runs.map(run => run.runId));
-      if (preview.requestedRunId !== runId || preview.action !== input.action || !ids.has(runId) ||
-          ids.size !== preview.runs.length || preview.summary.totalCount !== ids.size ||
-          (preview.isJointGroup ? preview.scopeDefault !== 'group' : preview.scopeDefault !== 'single' || ids.size !== 1) ||
-          preview.runs.some(run => run.mergeOptionDefaults.provider !== run.provider)) throw unavailable();
-      return preview;
+      const payload = await mekaReadJson(response, budget);
+      if (!isCurrent()) throw unavailable();
+      return payload;
     }
   } catch (error) {
     if (isIpcError(error)) throw error;
   }
   throw unavailable();
+}
+
+export async function fetchMekaReviewMergePreview(deps: MekaPsbModelAccessDeps,
+  input: RunTarget & { action: MekaReviewMergeAction }, signal: AbortSignal): Promise<MekaReviewMergePreview> {
+  const raw = await readRunReviewData(deps, input, 'merge-preview', { action: input.action }, 512_000, signal);
+  const parsed = z.object({ data: mergePreviewSchema }).safeParse(raw);
+  if (!parsed.success) throw unavailable();
+  const preview = parsed.data.data;
+  const ids = new Set(preview.runs.map(run => run.runId));
+  if (preview.requestedRunId !== input.runId || preview.action !== input.action || !ids.has(input.runId) ||
+      ids.size !== preview.runs.length || preview.summary.totalCount !== ids.size ||
+      (preview.isJointGroup ? preview.scopeDefault !== 'group' : preview.scopeDefault !== 'single' || ids.size !== 1) ||
+      preview.runs.some(run => run.mergeOptionDefaults.provider !== run.provider)) throw unavailable();
+  return preview;
+}
+
+const diffResponseSchema = z.object({ data: z.object({
+  path: mergeFilePathSchema, diff: z.string(), truncated: z.boolean(), binary: z.boolean(),
+}) });
+
+export async function fetchMekaReviewFileDiff(deps: MekaPsbModelAccessDeps,
+  input: RunTarget & { path: string }, signal: AbortSignal): Promise<MekaReviewFileDiffResponse> {
+  const path = mergeFilePathSchema.parse(input.path);
+  const raw = await readRunReviewData(deps, input, 'file-diff', { path }, 256 * 1024, signal);
+  const parsed = diffResponseSchema.safeParse(raw);
+  if (!parsed.success || parsed.data.data.path !== path) throw unavailable();
+  const { diff, truncated, binary } = parsed.data.data;
+  return { diff, truncated, binary };
 }

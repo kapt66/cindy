@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest';
 
 import type { AuthState } from '../../authManager.js';
-import { fetchMekaReviewMergePreview } from '../mekaPsbMergePreview.js';
+import { fetchMekaReviewFileDiff, fetchMekaReviewMergePreview } from '../mekaPsbMergePreview.js';
 
 const origin = 'https://psb.example.invalid';
 const input = { runId: 'review:one', action: 'force_merge' } as const;
@@ -27,10 +27,10 @@ function fixture() {
   const fetch = vi.fn<typeof globalThis.fetch>(async () => Response.json({ data: preview }));
   const tokens = { getToken: vi.fn(async () => 'fixture-token'), invalidate: vi.fn() };
   const controller = new AbortController();
+  const deps = { getAuthState: () => auth, getPsbOrigin: () => origin, isOwnerTransitioning: () => false, tokens, fetch };
   return { fetch, tokens, auth, controller,
-    read: (psbOrigin?: string) => fetchMekaReviewMergePreview({
-      getAuthState: () => auth, getPsbOrigin: () => origin, isOwnerTransitioning: () => false, tokens, fetch,
-    }, { ...input, psbOrigin }, controller.signal) };
+    read: (psbOrigin?: string) => fetchMekaReviewMergePreview(deps, { ...input, psbOrigin }, controller.signal),
+    diff: (path: string, psbOrigin?: string) => fetchMekaReviewFileDiff(deps, { runId: input.runId, path, psbOrigin }, controller.signal) };
 }
 
 it('uses only the scoped PSB and invalidates the rejected token once before retrying', async () => {
@@ -75,4 +75,28 @@ it('discards preview data if the owner or dialog changes while reading', async (
     return Response.json({ data: preview });
   });
   await expect(read()).rejects.toMatchObject({ code: 'MEKA_REVIEW_UNAVAILABLE' });
+});
+
+it('requests the exact file and retries once with a refreshed credential', async () => {
+  const { diff, fetch, tokens } = fixture();
+  const path = 'assets/地图 & floor #1.png';
+  const result = { binary: true, diff: '', truncated: false };
+  tokens.getToken.mockResolvedValueOnce('fixture-expired');
+  fetch.mockResolvedValueOnce(new Response(null, { status: 401 })).mockResolvedValueOnce(Response.json({ data: { path, ...result } }));
+  await expect(diff(path)).resolves.toEqual(result);
+  const [url] = fetch.mock.calls[0];
+  expect(new URL(String(url)).searchParams.get('path')).toBe(path);
+  expect(new URL(String(url)).pathname).toBe('/api/auto-review/runs/review%3Aone/file-diff');
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(tokens.invalidate).toHaveBeenCalledOnce();
+});
+
+it('rejects a foreign origin, out-of-budget diff and response for another file', async () => {
+  const { diff, fetch } = fixture();
+  await expect(diff('map.txt', 'https://other.invalid')).rejects.toMatchObject({ code: 'MEKA_REVIEW_INVALID_INPUT' });
+  expect(fetch).not.toHaveBeenCalled();
+  fetch.mockResolvedValueOnce(new Response(' '.repeat(256 * 1024 + 1)));
+  await expect(diff('map.txt')).rejects.toMatchObject({ code: 'MEKA_REVIEW_UNAVAILABLE' });
+  fetch.mockResolvedValueOnce(Response.json({ data: { path: 'other.txt', diff: '+changed', binary: false, truncated: false } }));
+  await expect(diff('map.txt')).rejects.toMatchObject({ code: 'MEKA_REVIEW_UNAVAILABLE' });
 });

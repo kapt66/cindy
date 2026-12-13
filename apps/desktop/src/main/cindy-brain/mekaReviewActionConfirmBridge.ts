@@ -145,6 +145,13 @@ export class MekaReviewActionConfirmBridge {
     };
   }
 
+  fileDiffTarget(senderId: number, requestId: string, runId: string, path: string) {
+    const entry = this.pending.get(senderId);
+    if (!entry || entry.requestId !== requestId || !entry.previewRequest || entry.previewRequest.signal.aborted ||
+        !entry.preview?.runs.some(run => run.runId === runId && run.files.some(file => file.path === path))) return null;
+    return { input: { runId, path, psbOrigin: entry.input.mergePreviewTarget?.psbOrigin }, signal: entry.previewRequest.signal };
+  }
+
   respond(senderId: number, raw: unknown): boolean {
     const reply = responseSchema.safeParse(raw);
     const entry = this.pending.get(senderId);
