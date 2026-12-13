@@ -56,6 +56,62 @@ function p4Command(argv: readonly string[] = []) {
   return argv.slice(list >= 0 ? list + 2 : argv.includes('-Mj') ? 5 : argv.includes('-ztag') ? 4 : 3);
 }
 
+it.runIf(process.platform === 'win32')('reuses case aliases and waits for closing Windows directory pins before reopening', async () => {
+  const guarded = path.join(root, 'Journal');
+  await mkdir(guarded);
+  const first = p4Child(undefined, 99_991);
+  const second = p4Child(undefined, 99_992);
+  const spawnGuard = vi.mocked(spawn).mockClear().mockReturnValueOnce(first).mockReturnValueOnce(second);
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const closing = Promise.withResolvers<void>();
+  first.stdin!.once('finish', closing.resolve);
+  try {
+    const active = withPrivateReviewDirectory(guarded, [], false, async () => { entered.resolve(); await release.promise; });
+    (first.stdout as PassThrough).write('READY\n');
+    await entered.promise;
+    await withPrivateReviewDirectory(path.join(root, 'journal'), [], false, async () => {});
+    expect(spawnGuard).toHaveBeenCalledTimes(1);
+    release.resolve();
+    await closing.promise;
+    const reopened = withPrivateReviewDirectory(guarded, [], false, async () => 'reopened');
+    expect(spawnGuard).toHaveBeenCalledTimes(1);
+    first.emit('close', 0, null);
+    (second.stdout as PassThrough).write('READY\n');
+    second.stdin!.once('finish', () => second.emit('close', 0, null));
+    await active;
+    await expect(reopened).resolves.toBe('reopened');
+    expect(spawnGuard).toHaveBeenCalledTimes(2);
+  } finally { spawnGuard.mockReset(); }
+});
+
+it.runIf(process.platform === 'win32')('terminates a Windows directory guard when graceful shutdown stalls', async () => {
+  const guarded = path.join(root, 'Journal');
+  await mkdir(guarded);
+  const child = p4Child(undefined, 99_990);
+  const spawnGuard = vi.mocked(spawn).mockReturnValueOnce(child);
+  const taskkill = vi.mocked(execFile).mockClear().mockImplementationOnce((...args) => {
+    expect(args[1]).toEqual(['/PID', '99990', '/T', '/F']);
+    child.emit('close', 1, null);
+    const callback = args.at(-1) as (error: null) => void;
+    callback(null);
+    return child;
+  });
+  const closing = Promise.withResolvers<void>();
+  child.stdin!.once('finish', closing.resolve);
+  vi.useFakeTimers();
+  try {
+    const result = withPrivateReviewDirectory(guarded, [], false, async () => 'done');
+    (child.stdout as PassThrough).write('READY\n');
+    await closing.promise;
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(taskkill).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(result).resolves.toBe('done');
+    expect(taskkill).toHaveBeenCalledOnce();
+  } finally { spawnGuard.mockReset(); taskkill.mockReset(); vi.useRealTimers(); }
+});
+
 it('preserves raw GB18030 stdout until it reaches the P4 parser', async () => {
   const bytes = Buffer.concat([Buffer.from('... clientFile //depot/'), Buffer.from([0xd6, 0xd0, 0xce, 0xc4]), Buffer.from('.txt\n')]);
   vi.mocked(spawn).mockReturnValueOnce(p4Child(bytes));
@@ -72,7 +128,7 @@ async function fixture(names = ['a.txt'], workspace = directory, reviewId = 'rev
   const who: P4Record = { serverAddress: 'p4.example:1666', serverID: 'p4-1', clientName: 'dev', userName: 'user' };
   let next = 30;
   for (const name of names) {
-    const depotFile = '//depot/' + name, clientFile = path.join(directory, name);
+    const depotFile = '//depot/' + spec(name), clientFile = path.join(directory, name);
     await writeFile(clientFile, 'review');
     base.set(depotFile, 'review');
     states.set(depotFile, { depotFile, clientFile, haveRev: '1', action: 'edit', type: 'text', change: '7' });
@@ -194,7 +250,7 @@ async function prepareRevert(f: Awaited<ReturnType<typeof fixture>>, ensureSwarm
 
 async function setRevertActions(f: Awaited<ReturnType<typeof fixture>>, actions: Record<string, string>) {
   for (const [name, action] of Object.entries(actions)) {
-    const depot = '//depot/' + name;
+    const depot = '//depot/' + spec(name);
     const row = f.states.get(depot)!;
     row.action = action;
     if (action.endsWith('add')) delete row.haveRev;
@@ -205,9 +261,9 @@ async function setRevertActions(f: Awaited<ReturnType<typeof fixture>>, actions:
 }
 
 describe('restore review shelf', () => {
-  async function setup() {
-    const f = await fixture();
-    await setRevertActions(f, { 'a.txt': 'edit' });
+  async function setup(names = ['a.txt']) {
+    const f = await fixture(names);
+    await setRevertActions(f, Object.fromEntries(names.map(name => [name, 'edit'])));
     const input = await prepareRevert(f);
     await expect(f.runner.revertAfterShelve(input)).resolves.toMatchObject({ status: 'reverted' });
     f.calls.length = 0;
@@ -215,12 +271,13 @@ describe('restore review shelf', () => {
       if (args[0] !== 'unshelve') return f.exec(args, context);
       f.calls.push(args);
       if (args.includes('-n')) return [];
-      const entry = f.shelves.get(input.changelist)![0];
-      f.states.set(entry.depotFile, { ...entry });
-      await writeFile(entry.clientFile, f.base.get(entry.depotFile + '@=' + input.changelist) ?? f.base.get(entry.depotFile)!);
+      for (const entry of f.shelves.get(input.changelist)!) {
+        f.states.set(entry.depotFile, { ...entry });
+        await writeFile(entry.clientFile, f.base.get(entry.depotFile + '@=' + input.changelist) ?? f.base.get(entry.depotFile)!);
+      }
       return [];
     });
-    return { ...f, input, exec, restore: (authorizedPaths = ['a.txt']) => createP4AtomicRunner({ review: f.review, execP4: exec, authorizedRoot: directory })
+    return { ...f, input, exec, restore: (authorizedPaths = names) => createP4AtomicRunner({ review: f.review, execP4: exec, authorizedRoot: directory })
       .unshelveReviewChangelist({ ...input, authorizedPaths }) };
   }
 
@@ -237,6 +294,67 @@ describe('restore review shelf', () => {
     expect(await readFile(path.join(directory, 'a.txt'), 'utf8')).toBe('review');
     expect((await f.readJournal()).postShelveRevert).toBeUndefined();
   });
+
+  it.each(['all', 'none', 'partial'] as const)('reconciles a lost restore acknowledgement with %s files opened', async opened => {
+    const names = ['a.txt', 'b.txt'];
+    const f = await setup(names);
+    const original = f.exec.getMockImplementation()!;
+    f.exec.mockImplementation(async (args, ctx) => {
+      if (args[0] !== 'unshelve' || args.includes('-n')) return original(args, ctx);
+      if (opened === 'all') await original(args, ctx);
+      if (opened === 'partial') {
+        const [entry] = f.shelves.get(f.input.changelist)!;
+        f.states.set(entry.depotFile, { ...entry });
+      }
+      throw new P4CliDiagnostic('Lost acknowledgement', undefined, 'P4_TIMEOUT');
+    });
+    await expect(f.restore()).rejects.toMatchObject({ code: 'P4_TIMEOUT' });
+    expect((await f.readJournal()).pending?.step).toBe('unshelve review changelist');
+    f.exec.mockClear().mockImplementation(original);
+    const result = await f.restore();
+    const writes = f.exec.mock.calls.filter(([args]) => args[0] === 'unshelve' && !args.includes('-n'));
+    expect(writes).toHaveLength(opened === 'none' ? 1 : 0);
+    const receipt = await f.readJournal();
+    if (opened === 'partial') {
+      expect(result).toEqual({ ok: false, errorCode: 'MEKA_REVIEW_P4_UNSHELVE_CONFLICT', conflictPaths: ['b.txt'] });
+      expect(receipt.pending).toBeDefined();
+      expect(receipt.postShelveRevert).toBeDefined();
+    } else {
+      expect(result).toMatchObject({ ok: true, restoredFiles: names });
+      expect(receipt.pending).toBeUndefined();
+      expect(receipt.postShelveRevert).toBeUndefined();
+    }
+  });
+
+  it.each(['P4_UNRESOLVED_CONFLICT', 'P4_FILE_LOCKED'] as const)('maps %s in preview and execution to a file conflict', async code => {
+    for (const preview of [true, false]) {
+      const f = await setup();
+      const original = f.exec.getMockImplementation()!;
+      f.exec.mockImplementation(async (args, ctx) => {
+        if (args[0] === 'unshelve' && args.includes('-n') === preview) throw new P4CliDiagnostic('Restore blocked', undefined, code);
+        return original(args, ctx);
+      });
+      await expect(f.restore()).resolves.toEqual({ ok: false, errorCode: 'MEKA_REVIEW_P4_UNSHELVE_CONFLICT', conflictPaths: ['a.txt'] });
+      expect((await f.readJournal()).postShelveRevert).toBeDefined();
+      if (preview) expect(f.exec.mock.calls.every(([args]) => args[0] !== 'unshelve' || args.includes('-n'))).toBe(true);
+      await rm(f.review.journalDirectory, { recursive: true });
+    }
+  });
+
+  it.each([['branch', 'add', true], ['integrate', 'edit', true], ['move/add', 'add', false], ['move/delete', 'delete', false]])(
+    'verifies shelf action %s against opened action %s', async (shelved, opened, compatible) => {
+      const f = await setup();
+      const [entry] = f.shelves.get(f.input.changelist)!;
+      entry.action = shelved;
+      const original = f.exec.getMockImplementation()!;
+      f.exec.mockImplementation(async (args, ctx) => {
+        const result = await original(args, ctx);
+        if (args[0] === 'unshelve' && !args.includes('-n')) f.states.get(entry.depotFile)!.action = opened;
+        return result;
+      });
+      await expect(f.restore()).resolves.toMatchObject(compatible ? { ok: true } : { ok: false, conflictPaths: ['a.txt'] });
+      expect(Boolean((await f.readJournal()).postShelveRevert)).toBe(!compatible);
+    });
 
   it.each(['opened', 'dirty', 'preview', 'preview-exit', 'changed-after-preview', 'remapped-after-preview'] as const)('stops before writing on %s', async mode => {
     const f = await setup();
@@ -278,6 +396,21 @@ describe('restore review shelf', () => {
     else await expect(f.restore()).resolves.toMatchObject({ ok: false, errorCode: mode === 'owner' ? 'MEKA_REVIEW_P4_CL_NOT_OWNED' : 'MEKA_REVIEW_P4_SHELF_NOT_FOUND' });
     expect(f.exec.mock.calls.some(([args]) => args[0] === 'unshelve')).toBe(false);
   });
+
+  it('checks reserved characters literally and returns only the matching dirty path', async () => {
+    const name = 'caps@#%.txt';
+    const f = await setup([name, 'b.txt']);
+    const disk = path.join(directory, name);
+    const original = f.exec.getMockImplementation()!;
+    f.exec.mockImplementation(async (args, ctx) => {
+      if (args[0] !== 'reconcile') return original(args, ctx);
+      expect(args).toContain('-f');
+      expect(args).toContain(disk);
+      return [{ localFile: process.platform === 'win32' ? disk.toUpperCase().replaceAll('\\', '/') : disk, action: 'edit' }];
+    });
+    await expect(f.restore()).resolves.toEqual({ ok: false, errorCode: 'MEKA_REVIEW_P4_UNSHELVE_CONFLICT', conflictPaths: [name] });
+    expect(f.exec.mock.calls.some(([args]) => args[0] === 'unshelve')).toBe(false);
+  });
 });
 
 describe('post-shelf local revert', () => {
@@ -314,6 +447,24 @@ describe('post-shelf local revert', () => {
     await expect(f.runner.revertAfterShelve(input)).resolves.toEqual({ status: 'reverted', revertedCount: names.length });
     expect(f.calls.filter(args => args[0] === 'revert').map(args => args.length - 4)).toEqual([16, 4]);
   }, 20_000);
+
+  it('rejects a wildcard depot spec even when recorded on both the shelf and the opened file', async () => {
+    const f = await fixture();
+    await setRevertActions(f, { 'a.txt': 'edit' });
+    const input = await prepareRevert(f);
+    const invalidDepot = '//depot/...';
+    f.shelves.get(input.changelist)![0].depotFile = invalidDepot;
+    f.states.set(invalidDepot, { ...f.states.get('//depot/a.txt')!, depotFile: invalidDepot });
+    f.states.delete('//depot/a.txt');
+    f.base.set(invalidDepot + '#1', 'base a.txt');
+    const journal = (await readdir(f.review.journalDirectory)).find(name => name.endsWith('.json'))!;
+    const receipt = await f.readJournal();
+    receipt.shelf.files[0].depotFile = invalidDepot;
+    await writeFile(path.join(f.review.journalDirectory, journal), JSON.stringify(receipt));
+    await expect(f.runner.revertAfterShelve(input)).resolves.toMatchObject({ status: 'failed', revertedCount: 0 });
+    expect(f.calls.some(([command]) => command === 'revert')).toBe(false);
+    expect(f.calls.some(([command, ...args]) => command === 'print' && args.at(-1) === invalidDepot + '#1')).toBe(false);
+  });
 
   it('restores the original edit and delete, removes adds, preserves the shelf and invalidates the index', async () => {
     const f = await fixture(['edit.txt', 'add.txt', 'delete.txt', 'from.txt', 'to.txt']);

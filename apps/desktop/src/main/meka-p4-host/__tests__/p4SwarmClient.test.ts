@@ -93,7 +93,7 @@ describe('Swarm review write preflight', () => {
       deps.run.mockImplementationOnce(() => new Promise(resolve => setTimeout(() => resolve([proxyInfo]), 13_000)));
       const preflight = assertSwarmReviewOpen('56', deps);
       const checked = responseDelay > 12_000
-        ? expect(preflight).rejects.toMatchObject({ code: 'P4_COMMAND_FAILED', message: expect.stringContaining('timed out') })
+        ? expect(preflight).rejects.toMatchObject({ code: 'P4_TIMEOUT', message: expect.stringContaining('timed out') })
         : expect(preflight).resolves.toBeUndefined();
       await vi.advanceTimersByTimeAsync(12_999);
       expect(timeout).not.toHaveBeenCalled();

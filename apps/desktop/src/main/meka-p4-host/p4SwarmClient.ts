@@ -197,7 +197,7 @@ export async function assertSwarmReviewOpen(reviewId: string, ctx: SwarmReadCont
     signal.throwIfAborted();
   } catch (error) {
     ctx.signal?.throwIfAborted();
-    if (timeout.aborted) throw new P4CliDiagnostic('Swarm review state request timed out. Retry before updating');
+    if (timeout.aborted) throw new P4CliDiagnostic('Swarm review state request timed out. Retry before updating', undefined, 'P4_TIMEOUT');
     if (error instanceof P4CliDiagnostic) throw error;
     throw new P4CliDiagnostic('Unable to verify that the existing Swarm review is open. Retry before updating');
   }

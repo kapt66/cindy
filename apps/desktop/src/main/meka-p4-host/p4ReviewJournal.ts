@@ -6,7 +6,8 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { once } from 'node:events';
 import { readProcessStartTimes } from '../processIdentity.js';
-import { containsPath, readBounded, sameObject } from './p4WorkspaceFiles.js';
+import { containsPath, pathKey, readBounded, sameObject } from './p4WorkspaceFiles.js';
+import { killProcessTree } from './p4ProcessControl.js';
 import type { FileDigests } from './p4Guards.js';
 import type { OpenedFile } from './p4AtomicRunner.js';
 
@@ -336,11 +337,23 @@ async function pinWindowsDirectory(directory: string, create: boolean) {
   child.stdin.on('error', () => undefined);
   const output = createInterface({ input: child.stdout });
   let ready = false;
+  const waitForExit = async (timeout: number) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([exited.then(() => true), new Promise<false>(resolve => {
+        timer = setTimeout(() => resolve(false), timeout);
+      })]);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
   const close = async () => {
     output.close();
     child.stdin.end();
     if (!ready) child.kill();
-    await exited;
+    if (await waitForExit(5_000)) return;
+    await killProcessTree(child);
+    if (!await waitForExit(3_000)) throw new Error('P4 directory guard did not exit');
   };
   try {
     const answer = await Promise.race([
@@ -356,13 +369,21 @@ async function pinWindowsDirectory(directory: string, create: boolean) {
   }
 }
 
-const windowsDirectoryPins = new Map<string, { users: number; create: boolean; pin: ReturnType<typeof pinWindowsDirectory> }>();
+const windowsDirectoryPins = new Map<string, { directory: string; users: number; create: boolean;
+  pin: ReturnType<typeof pinWindowsDirectory>; closing?: Promise<void> }>();
 
 async function withWindowsDirectory<T>(directory: string, create: boolean, work: (dir: PrivateDirectory) => Promise<T>): Promise<T> {
-  const lease = windowsDirectoryPins.get(directory) ?? { users: 0, create, pin: pinWindowsDirectory(directory, create) };
-  windowsDirectoryPins.set(directory, lease);
+  const key = pathKey(directory);
+  const existing = windowsDirectoryPins.get(key);
+  if (existing?.closing) {
+    await existing.closing;
+    return withWindowsDirectory(directory, create, work);
+  }
+  if (existing && existing.directory !== directory) throw new Error('Conflicting P4 review directory casing');
+  const lease = existing ?? { directory, users: 0, create, pin: pinWindowsDirectory(directory, create) };
+  windowsDirectoryPins.set(key, lease);
   lease.users++;
-  const forget = () => { if (windowsDirectoryPins.get(directory) === lease) windowsDirectoryPins.delete(directory); };
+  const forget = () => { if (windowsDirectoryPins.get(key) === lease) windowsDirectoryPins.delete(key); };
   let pin: Awaited<ReturnType<typeof pinWindowsDirectory>> | undefined;
   try {
     pin = await lease.pin.catch(error => {
@@ -373,8 +394,9 @@ async function withWindowsDirectory<T>(directory: string, create: boolean, work:
     return pin ? await work(pin.dir) : await withWindowsDirectory(directory, create, work);
   } finally {
     if (--lease.users === 0) {
-      forget();
-      await pin?.close();
+      lease.closing = pin?.close().finally(forget);
+      if (lease.closing) await lease.closing;
+      else forget();
     }
   }
 }
@@ -501,8 +523,8 @@ export async function withPrivateReviewDirectory<T>(
   if (insideWritableRoot(directory, roots)) throw new Error('P4 review data inside writable workspace');
   const canonical = await normalizeWritableRoot(directory);
   if (insideWritableRoot(canonical.directory, roots)) throw new Error('P4 review data inside writable workspace');
-  if (canonical.directory !== directory) throw new Error('Untrusted P4 review directory');
-  if (process.platform === 'win32') return withWindowsDirectory(directory, create, work);
+  if (pathKey(canonical.directory) !== pathKey(directory)) throw new Error('Untrusted P4 review directory');
+  if (process.platform === 'win32') return withWindowsDirectory(canonical.directory, create, work);
   if (process.platform === 'linux') return withLinuxDirectory(directory, create, work);
   if (process.platform === 'darwin') return withDarwinDirectory(directory, create, work);
   throw new Error('P4 review directory anchoring is unavailable on this platform');

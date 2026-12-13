@@ -670,6 +670,15 @@ function unshelveConflict(conflictPaths?: string[]): MekaReviewUnshelveResult {
   return { ok: false, errorCode: 'MEKA_REVIEW_P4_UNSHELVE_CONFLICT', ...(conflictPaths?.length && { conflictPaths: [...new Set(conflictPaths)] }) };
 }
 
+const unshelveStep = 'unshelve review changelist';
+const isUnshelveConflict = (error: unknown) => error instanceof P4CliDiagnostic &&
+  ['P4_COMMAND_FAILED', 'P4_UNRESOLVED_CONFLICT', 'P4_FILE_LOCKED'].includes(error.code);
+
+function sameUnshelvedAction(actual: string, expected: string) {
+  if (actual.startsWith('move/') || expected.startsWith('move/')) return actual === expected;
+  return normalizeP4ReviewFileAction(actual) === normalizeP4ReviewFileAction(expected);
+}
+
 function unshelvePreviewConflicts(rows: P4Record[], depotPaths: Map<string, string>, names: string[]) {
   const conflicts = rows.filter(row => Number(row.severity) >= 2 ||
     /must resolve|can(?:not|'t) clobber|already opened|no such file|would overwrite|can't unshelve/iu.test(row.data ?? row.fmt0 ?? ''));
@@ -760,7 +769,7 @@ function shelfCheckFiles(run: Run, receipt: ReviewReceipt, shelf: ReviewShelf, l
           return workspaceCheckFiles(scratch).withFile('content', check);
         });
       } catch (error) {
-        failure = error;
+        failure ??= error;
         throw error;
       }
     },
@@ -772,7 +781,7 @@ export interface ReviewOperation {
   verifyWrite(): Promise<void>;
   writableRoots: WritableRoots;
   write(step: string, args: string[], options?: {
-    apply?(output: P4Record[]): void; stdin?: string; argLines?: readonly string[]; atomic?(): Promise<void>; onRejected?(): void; beforeLaunch?(): Promise<void>;
+    apply?(output: P4Record[]): void | Promise<void>; stdin?: string; argLines?: readonly string[]; atomic?(): Promise<void>; onRejected?(): void; beforeLaunch?(): Promise<void>;
   }): Promise<void>;
   reconcile(step: string, verify: () => Promise<boolean>): Promise<void>;
 }
@@ -1057,7 +1066,7 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
               }
               throw error;
             }
-            apply?.(output);
+            await apply?.(output);
             receipt.last = { ...intent, outcome: 'acknowledged' };
             delete receipt.pending;
             await save();
@@ -1079,7 +1088,7 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
 
   return {
     unshelveReviewChangelist(input: UnshelveReviewChangelistRequest): Promise<MekaReviewUnshelveResult> {
-      return review(input, async ({ workspace, run, receipt, save, write, signal }) => {
+      return review(input, async ({ workspace, run, receipt, write, reconcile, signal }) => {
         const cl = positive(input.changelist);
         const who = receipt.identity as WorkspaceIdentity;
         const clNotOwned = { ok: false, errorCode: 'MEKA_REVIEW_P4_CL_NOT_OWNED' } as const;
@@ -1104,7 +1113,8 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
         const listing = parseShelfListing(shelf);
         if (!listing.size) return shelfNotFound;
         const allowed = new Set(uniquePaths(input.authorizedPaths).map(pathKey));
-        if (listing.size > allowed.size || receipt.pending || receipt.postShelveRevert?.inFlight?.length) return unshelveConflict();
+        if (listing.size > allowed.size || (receipt.pending && receipt.pending.step !== unshelveStep) ||
+            receipt.postShelveRevert?.inFlight?.length) return unshelveConflict();
         const depots = [...listing.keys()];
         depots.forEach(assertDepotSpec);
         const readLocations = async () => Map.groupBy(await run(['where'], { argLines: depots }), row => row.depotFile);
@@ -1120,7 +1130,34 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
         });
         const names = uniquePaths(files.map(file => file.name));
         const depotPaths = new Map(files.map(file => [file.depotFile, file.name]));
+        const args = ['unshelve', '-s', String(cl), '-c', String(cl), '-Af'];
+        const missingFrom = (openedFiles: Awaited<ReturnType<typeof opened>>) => {
+          const byPath = new Map(openedFiles.map(file => [pathKey(file.path), file]));
+          return files.filter(file => {
+            const actual = byPath.get(pathKey(file.name));
+            return actual?.depotFile !== file.depotFile || actual.changelist !== cl ||
+              !sameUnshelvedAction(actual.action, file.action) || actual.conflict;
+          }).map(file => file.name);
+        };
+        const restored = { ok: true, changelist: cl, restoredFiles: names, shelvedCount: listing.size } as const;
         const active = await opened(workspace, run, names);
+        if (receipt.pending) {
+          const [command, from, source, to, target, fileOnly, ...pendingDepots] = receipt.pending.args;
+          if (command !== 'unshelve' || from !== '-s' || to !== '-c' || source !== String(cl) || target !== String(cl) ||
+              fileOnly !== '-Af' || pendingDepots.length !== depots.length || [...pendingDepots].sort().join('\n') !== [...depots].sort().join('\n')) {
+            return unshelveConflict(names);
+          }
+          const missing = missingFrom(active);
+          if (!missing.length) {
+            await reconcile(unshelveStep, async () => {
+              delete receipt.postShelveRevert;
+              return true;
+            });
+            return restored;
+          }
+          if (active.length) return unshelveConflict(missing);
+          await reconcile(unshelveStep, async () => true);
+        }
         if (active.length) return unshelveConflict(active.map(file => file.path));
         const locks = await run(['fstat', '-T', 'depotFile,otherLock,otherLock0,otherOpen,type,headType'], { argLines: depots });
         const locked = locks.flatMap(row => depotPaths.has(row.depotFile) && changeStatus(row, row.type ?? row.headType ?? '').lockedBy
@@ -1129,25 +1166,30 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
         const before = await workspaceDigests(workspace, names);
         const collisions = files.filter(file => file.action.endsWith('add') && before[file.name] !== null).map(file => file.name);
         if (collisions.length) return unshelveConflict(collisions);
-        const dirty = await run(['reconcile', '-n', '-I', '-l', '-e', '-a', '-d'], { argLines: files.map(file => spec(file.disk)) });
+        const force = names.some(name => /[@#%]/u.test(name));
+        const dirty = await run(['reconcile', '-n', '-I', '-l', '-e', '-a', '-d', ...(force ? ['-f'] : [])],
+          { argLines: files.map(file => force ? file.disk : spec(file.disk)) });
         if (dirty.some(row => row.action || Number(row.severity) >= 2)) {
+          const diskPaths = new Map(files.map(file => [pathKey(file.disk), file.name]));
           return unshelveConflict(dirty.filter(row => row.action || Number(row.severity) >= 2).flatMap(row =>
-            depotPaths.get(row.depotFile) ?? files.find(file => [row.clientFile, row.localFile, row.path].includes(file.disk))?.name ?? names));
+            depotPaths.get(row.depotFile) ?? [row.clientFile, row.localFile, row.path].flatMap(disk => {
+              const name = disk && diskPaths.get(pathKey(path.resolve(workspace.root, disk)));
+              return name ? [name] : [];
+            }).at(0) ?? names));
         }
-        const args = ['unshelve', '-s', String(cl), '-c', String(cl), '-Af'];
         try {
           const dryRun = await run(['unshelve', '-n', ...args.slice(1)], { argLines: depots });
           const blocked = unshelvePreviewConflicts(dryRun, depotPaths, names);
           if (blocked.length) return unshelveConflict(blocked);
         } catch (error) {
           signal.throwIfAborted();
-          if (error instanceof P4CliDiagnostic && error.code === 'P4_COMMAND_FAILED') return unshelveConflict(names);
+          if (isUnshelveConflict(error)) return unshelveConflict(names);
           throw error;
         }
         let conflicts: string[] = [];
         let ownershipChanged = false;
         try {
-          await write('unshelve review changelist', args, { argLines: depots, async beforeLaunch() {
+          await write(unshelveStep, args, { argLines: depots, async beforeLaunch() {
             if (receipt.changelist === undefined && !await ownsChange()) {
               ownershipChanged = true;
               throw new Error('P4 changelist ownership changed before restore');
@@ -1170,25 +1212,19 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
             const after = await workspaceDigests(workspace, names);
             conflicts = [...new Set([...finalOpened.map(file => file.path), ...names.filter(name => before[name] !== after[name])])];
             if (conflicts.length) throw new Error('P4 workspace changed before restore');
+          }, async apply() {
+            conflicts = missingFrom(await opened(workspace, run, names, cl));
+            if (conflicts.length) throw new Error('P4 did not restore all review files');
+            delete receipt.postShelveRevert;
           } });
         } catch (error) {
           signal.throwIfAborted();
           if (ownershipChanged) return clNotOwned;
           if (conflicts.length) return unshelveConflict(conflicts);
-          if (error instanceof P4CliDiagnostic && error.code === 'P4_COMMAND_FAILED') return unshelveConflict(names);
+          if (isUnshelveConflict(error)) return unshelveConflict(names);
           throw error;
         }
-        const restored = new Map((await opened(workspace, run, names, cl)).map(file => [pathKey(file.path), file]));
-        const missing = files.filter(file => {
-          const actual = restored.get(pathKey(file.name));
-          return actual?.depotFile !== file.depotFile || actual.action !== file.action || actual.conflict;
-        }).map(file => file.name);
-        if (missing.length) return unshelveConflict(missing);
-        if (receipt.postShelveRevert) {
-          delete receipt.postShelveRevert;
-          await save();
-        }
-        return { ok: true, changelist: cl, restoredFiles: names, shelvedCount: listing.size };
+        return restored;
       });
     },
     invalidateSubmittedReview(input: WorkspaceRequest, journalDirectory: string, target: { changelist: number } | { reviewId: string }) {
@@ -1647,7 +1683,7 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
             const checked = eligible.flat();
             if (!checked.length) continue;
             const files = checked.map(({ file }) => file);
-            if (!files.every(file => file.depotFile.startsWith('//'))) throw new Error('Invalid P4 depot path for revert');
+            files.forEach(file => assertDepotSpec(file.depotFile));
             const proofs = await mapWithConcurrency(checked, 8, async ({ file, proof }): Promise<PostShelveRevertFile> => ({ ...proof,
               baselineDigest: proof.have ? await depotDigest(run, file.depotFile + '#' + proof.have) : null,
             }));

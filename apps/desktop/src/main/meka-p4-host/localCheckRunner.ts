@@ -29,7 +29,8 @@ export interface LocalCheckResult extends LocalCheckReport { checkRevision: stri
 export type ProjectCheckers = ReadonlyMap<string, (input: Readonly<LocalCheckInput>) => Promise<LocalIssue[]>>;
 export interface LocalCheckFiles {
   assertCurrent(): void | Promise<void>;
-  withFile(file: string, check: (size: bigint, read: (consume: (bytes: Buffer) => void) => Promise<void>) => Promise<void>): Promise<boolean>;
+  withFile(file: string, check: (size: bigint | undefined, read: (consume: (bytes: Buffer) => void) => Promise<void>,
+    addedLines?: readonly { line: number; content: string }[]) => Promise<void>): Promise<boolean>;
 }
 export function workspaceCheckFiles(workspace: WorkspaceFiles): LocalCheckFiles {
   return {
@@ -80,6 +81,7 @@ export async function runLocalCheck(input: LocalCheckInput, checkers: ProjectChe
   const files = [];
   for (const entry of input.files) {
     checkCurrent();
+    await source.assertCurrent();
     const name = entry.path;
     try {
       const file = relativeFile(name);
@@ -96,26 +98,50 @@ export async function runLocalCheck(input: LocalCheckInput, checkers: ProjectChe
       if (protectedFile(file, policy.protectedPaths)) { issue(file, 'protected-path', 'Review policy or configuration changed'); policyTampered = true; }
       if (policy.allowedPathPrefixes && !pathListed(file, policy.allowedPathPrefixes)) issue(file, 'path', 'File outside allowed project paths');
       if (policy.asciiPaths && /[^\x20-\x7e]/.test(file)) issue(file, 'ascii-path', 'Path contains non-ASCII characters');
-      const present = await source.withFile(file, async (size, read) => {
-        if (size > BigInt(policy.maxFileBytes ?? defaultMaxBytes)) {
+      const present = await source.withFile(file, async (size, read, addedLines) => {
+        if (size !== undefined && size > BigInt(policy.maxFileBytes ?? defaultMaxBytes)) {
           issue(file, 'size', 'File exceeds project size limit');
         } else if (!entry.isBinary && !binaryFile(file, entry.filetype)) {
-          const decoder = new TextDecoder('utf-8', { fatal: true });
+          if (addedLines) {
+            const marker = addedLines.find(row => conflictMarker.test(row.content));
+            if (marker) issue(file, 'conflict-marker', 'Unresolved merge conflict marker', true, marker.line);
+            return;
+          }
+          const utf16 = /^utf16(?:\+|$)/iu.test(entry.filetype);
+          if (utf16 && policy.encoding === 'utf-8') {
+            issue(file, 'encoding', 'Invalid UTF-8 text');
+            return;
+          }
           try {
             const chunks: string[] = [];
-            await read(bytes => { checkCurrent(); chunks.push(decoder.decode(bytes, { stream: true })); });
-            chunks.push(decoder.decode());
+            let decoder = utf16 ? undefined : new TextDecoder('utf-8', { fatal: true });
+            let prefix = Buffer.alloc(0);
+            await read(bytes => {
+              checkCurrent();
+              if (!decoder) {
+                bytes = prefix.length ? Buffer.concat([prefix, bytes]) : bytes;
+                if (bytes.length < 2) { prefix = Buffer.from(bytes); return; }
+                decoder = new TextDecoder(bytes.readUInt16BE(0) === 0xfeff ? 'utf-16be' : 'utf-16le', { fatal: true });
+                prefix = Buffer.alloc(0);
+              }
+              chunks.push(decoder.decode(bytes, { stream: true }));
+            });
+            chunks.push(decoder?.decode() ?? new TextDecoder('utf-16le', { fatal: true }).decode(prefix));
             const text = chunks.join('');
             const marker = text.split(/\r?\n/u).findIndex(line => conflictMarker.test(line));
             if (marker >= 0) issue(file, 'conflict-marker', 'Unresolved merge conflict marker', true, marker + 1);
           } catch (e) {
             if ((e as NodeJS.ErrnoException).code !== 'ERR_ENCODING_INVALID_ENCODED_DATA') throw e;
-            issue(file, 'encoding', 'Invalid UTF-8 text');
+            issue(file, 'encoding', utf16 ? 'Invalid UTF-16 text' : 'Invalid UTF-8 text');
           }
         }
       });
       if (!present !== entry.action.endsWith('delete')) issue(file, 'workspace-file', 'File presence does not match its action');
-    } catch { issue(name, 'workspace-file', 'Workspace file could not be checked'); }
+    } catch {
+      checkCurrent();
+      await source.assertCurrent();
+      issue(name, 'workspace-file', 'Workspace file could not be checked');
+    }
   }
   if (selection) for (const file of selection) {
     if (!seen.has(file)) issue(file, 'selection', 'Authorized file is missing from the change inventory');

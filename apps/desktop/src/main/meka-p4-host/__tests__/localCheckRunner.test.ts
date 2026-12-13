@@ -39,6 +39,24 @@ describe('declarative local checks', () => {
     const result = await runLocalCheck({ directory, files: [file('table.xlsx')], policy: { ...policy, encoding: 'utf-8', checkerIds: ['sheet', 'sheet'] } }, new Map([['sheet', lint]]));
     expect(result.passed).toBe(true); expect(lint).toHaveBeenCalledTimes(1); expect(result.issues[0].line).toBe(1);
   });
+  it.each(['little', 'big'] as const)('checks P4 UTF-16 %s-endian text and honors a UTF-8-only policy', async endian => {
+    const bytes = Buffer.from('\ufeffreadable\n<<<<<<< HEAD\n', 'utf16le');
+    if (endian === 'big') bytes.swap16();
+    const input = { directory, files: [{ ...file('text.rc'), filetype: 'utf16+w' }], policy };
+    await writeFile(path.join(directory, 'text.rc'), bytes);
+    expect((await runLocalCheck(input)).issues).toMatchObject([{ rule: 'conflict-marker', line: 2 }]);
+    expect((await runLocalCheck({ ...input, policy: { ...policy, encoding: 'utf-8' } })).issues)
+      .toMatchObject([{ rule: 'encoding' }]);
+  });
+  it('propagates the first fatal source failure and skips remaining files', async () => {
+    const failure = new Error('Shelf evidence changed');
+    let invalid = false;
+    const withFile = vi.fn(async () => { invalid = true; throw failure; });
+    const source = { withFile, assertCurrent() { if (invalid) throw failure; } };
+    await expect(runLocalCheck({ directory, files: [file('a.txt'), file('b.txt')], policy }, new Map(), () => true,
+      undefined, undefined, source)).rejects.toBe(failure);
+    expect(withFile).toHaveBeenCalledExactlyOnceWith('a.txt', expect.any(Function));
+  });
   it.each([{ checkerIds: ['arbitrary-command'] }, { shell: 'echo test' }])('rejects unapproved policy %o without invoking any checker', async extra => {
     const lint = vi.fn();
     expect(await runLocalCheck({ directory, files: [], policy: { ...policy, ...extra } as LocalPolicy }, new Map([['sheet', lint]]))).toMatchObject({ passed: false, policyTampered: true });
