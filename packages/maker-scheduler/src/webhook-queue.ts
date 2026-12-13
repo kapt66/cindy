@@ -142,7 +142,8 @@ export class ScheduleWebhookQueue {
   }
 
   pendingEventCount(id: string): number {
-    return this.state.endpoints[id]?.pending.length ?? 0;
+    const endpoint = this.state.endpoints[id];
+    return (endpoint?.pending.length ?? 0) + (endpoint?.preparing?.events.length ?? this.retries.get(id)?.events.length ?? 0);
   }
 
   touch(id: string): void {

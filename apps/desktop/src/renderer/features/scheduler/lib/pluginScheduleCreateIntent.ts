@@ -45,7 +45,7 @@ export function readPluginScheduleCreateIntent(
     (value.routineEventTrigger !== undefined && (!value.routineEventTrigger ||
       typeof value.routineEventTrigger.pluginId !== 'string' || !value.routineEventTrigger.pluginId.trim() ||
       typeof value.routineEventTrigger.eventName !== 'string' ||
-      !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/u.test(value.routineEventTrigger.eventName) || value.intervalMs !== undefined)) ||
+      !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}$/u.test(value.routineEventTrigger.eventName) || value.intervalMs !== undefined)) ||
     (value.intervalMs !== undefined &&
       (typeof value.intervalMs !== 'number' ||
         !Number.isFinite(value.intervalMs) ||

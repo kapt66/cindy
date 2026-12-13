@@ -209,6 +209,33 @@ describe('ScheduleWebhookQueue', () => {
     expect(h.fire.mock.calls[1]![1].events.map((e) => e.deliveryId)).toEqual(['a', 'b']);
   });
 
+  it('counts pending, preparing, and deferred events until acknowledged', async () => {
+    const h = setup();
+    const handedOff = Promise.withResolvers<void>();
+    const defer = Promise.withResolvers<{ deferred: true }>();
+    h.fire.mockImplementationOnce(async (_id, _batch, onRunCreated) => {
+      await handedOff.promise;
+      await onRunCreated();
+      return defer.promise;
+    });
+    await h.queue.start();
+    await h.queue.accept('s1', event('a'));
+    expect(h.queue.pendingEventCount('s1')).toBe(1);
+    await vi.advanceTimersByTimeAsync(LIMITS.debounceMs);
+    expect(h.queue.pendingEventCount('s1')).toBe(1);
+    await h.queue.accept('s1', event('b'));
+    expect(h.queue.pendingEventCount('s1')).toBe(2);
+    handedOff.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.queue.pendingEventCount('s1')).toBe(1);
+    defer.resolve({ deferred: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.queue.pendingEventCount('s1')).toBe(2);
+    await vi.advanceTimersByTimeAsync(LIMITS.retryMs);
+    expect(h.queue.pendingEventCount('s1')).toBe(0);
+    h.queue.stop();
+  });
+
   it('does not start a second run while a scheduled run is in flight', async () => {
     const h = setup();
     h.isBusy.mockReturnValueOnce(true);

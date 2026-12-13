@@ -29,7 +29,9 @@ export function onPluginScheduleDelivery(listener: (delivery: PluginScheduleDeli
 }
 
 export function notifyPluginScheduleDelivery(delivery: PluginScheduleDelivery): void {
-  for (const listener of deliveryListeners) listener(delivery);
+  for (const listener of [...deliveryListeners]) {
+    try { listener(delivery); } catch {}
+  }
 }
 
 const reports = new Map<string, { state: PluginEventListenState; reportedAt: number }>();

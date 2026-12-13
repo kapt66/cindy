@@ -260,7 +260,7 @@ export class ScheduleWebhookHost {
       this.port = this.queue.port;
       this.releasePluginEvents = setPluginEventSink((plugin, event) => this.acceptPluginEvent(plugin, event));
       this.scheduler.on('changed', this.onChanged);
-      await this.refresh();
+      await this.syncNow();
       if (!this.stopped && this.remote && !this.options.local) {
         this.githubHealthTimer = setInterval(() => this.reconcileGithubPrHealth(true), 30_000);
         this.githubHealthTimer.unref?.();

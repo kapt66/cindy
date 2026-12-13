@@ -44,7 +44,7 @@ vi.mock('../../../plugin-oauth/identityStore.js', () => ({ oauthSecureStorageAva
 
 import { admitTaskAction, hasTaskActionAuthorization } from '../../../maker-ipc/taskActionAuthorization.js';
 import { ScheduleWebhookHost } from '../index';
-import { onPluginScheduleDelivery, publishPluginEvent, subscribedEventPluginIds } from '../pluginEvents.js';
+import { notifyPluginScheduleDelivery, onPluginScheduleDelivery, publishPluginEvent, subscribedEventPluginIds } from '../pluginEvents.js';
 
 class FakeScheduler extends EventEmitter {
   schedules: Schedule[] = [];
@@ -116,6 +116,52 @@ describe('ScheduleWebhookHost', () => {
     await host.start();
     return remoteTransport.deps!.onBatch;
   }
+
+  it('serializes the initial subscription refresh with changes and explicit syncs', async () => {
+    const initial = Promise.withResolvers<Schedule[]>();
+    const listing = Promise.withResolvers<void>();
+    const list = vi.spyOn(scheduler, 'list').mockImplementationOnce(() => {
+      listing.resolve();
+      return initial.promise;
+    });
+    const start = host.start();
+    await listing.promise;
+    const pluginSchedule = { ...withTrigger, webhookTrigger: { ...withTrigger.webhookTrigger!, source: {
+      preset: 'plugin' as const, sources: [{ plugin: 'meka-workspace', events: ['local_check.pending'] }],
+    } } };
+    scheduler.change([pluginSchedule]);
+    const sync = host.syncNow();
+    await Promise.resolve();
+    expect(list).toHaveBeenCalledTimes(1);
+    initial.resolve([]);
+    await Promise.all([start, sync]);
+    expect(subscribedEventPluginIds()).toEqual(new Set(['meka-workspace']));
+  });
+
+  it('notifies the original delivery listeners despite changes and exceptions', () => {
+    const calls: string[] = [];
+    const late = () => { calls.push('late'); };
+    let releaseLate = () => {};
+    const releaseFirst = onPluginScheduleDelivery(() => {
+      calls.push('first');
+      releaseSecond();
+      releaseLate = onPluginScheduleDelivery(late);
+      throw new Error('observer failed');
+    });
+    const releaseSecond = onPluginScheduleDelivery(() => { calls.push('second'); });
+    const delivery = { state: 'queued' as const, scheduler: scheduler as unknown as Scheduler, schedule: withTrigger,
+      plugin: 'meka-workspace', event: { id: 'e1', type: 'local_check.pending', occurredAt: 1, data: {} } };
+    try {
+      notifyPluginScheduleDelivery(delivery);
+      expect(calls).toEqual(['first', 'second']);
+      notifyPluginScheduleDelivery(delivery);
+      expect(calls).toEqual(['first', 'second', 'first', 'late']);
+    } finally {
+      releaseFirst();
+      releaseSecond();
+      releaseLate();
+    }
+  });
 
   it('preserves durable App events after equivalent scope reorder and discards a real change', async () => {
     const source = { preset: 'github-app' as const, repositories: ['example/project', 'other/project'] };

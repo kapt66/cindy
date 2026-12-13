@@ -20,6 +20,15 @@ const intent: PluginScheduleCreateIntent = {
 };
 
 describe('readPluginScheduleCreateIntent', () => {
+  it('accepts at most 100 characters in a plugin event name', () => {
+    const eventName = 'a'.repeat(100);
+    const draft = { ...intent, intervalMs: undefined, routineEventTrigger: { pluginId: 'ghost-instance', eventName } };
+    expect(readPluginScheduleCreateIntent(pluginScheduleNavigationState(draft))?.routineEventTrigger).toEqual(draft.routineEventTrigger);
+    expect(readPluginScheduleCreateIntent(pluginScheduleNavigationState({
+      ...draft, routineEventTrigger: { ...draft.routineEventTrigger, eventName: eventName + 'a' },
+    }))).toBeNull();
+  });
+
   it('prefills the native plugin event source and leaves the model for the user to choose', () => {
     const draft = { ...intent, intervalMs: undefined, routineEventTrigger: { pluginId: 'ghost-instance', eventName: 'local_check.pending' } };
     const restored = readPluginScheduleCreateIntent(pluginScheduleNavigationState(draft));
