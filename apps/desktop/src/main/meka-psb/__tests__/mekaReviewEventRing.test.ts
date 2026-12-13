@@ -66,6 +66,14 @@ describe('Meka review event ring', () => {
     expect(JSON.stringify(event)).not.toContain('sk-fixture');
   });
 
+  it.each([
+    'glpat-A1b2C3d4E5f6G7h8',
+    'glpat-AbCd12_efGh34-Ij_-',
+  ])('redacts a standalone GitLab token while preserving the surrounding message', token => {
+    expect(redactMekaReviewDiagnosticText('GitLab rejected ' + token + ', retry later')).toBe(
+      'GitLab rejected <redacted:gitlab-token>, retry later');
+  });
+
   it('preserves HTTP origins and known routes while masking URL secrets and filesystem paths', () => {
     const clean = (value: string) => redactMekaReviewDiagnosticText(value, 'C:\\Users\\person');
     const origin = 'https://mekabot-test.meka.pawdy.fun';

@@ -352,6 +352,7 @@ function projectEvents(value: unknown, sessionId: string | null | undefined, gue
 function projectAutomation(snapshot: MekaManagedAutomationHealth, guest: boolean, homeDir?: string): MekaManagedAutomationHealth {
   const { model, eventSource, recentRuns } = snapshot;
   if (!guest) return { ...snapshot, name: safeText(snapshot.name, homeDir) ?? '',
+    reconcileWarning: safeText(snapshot.reconcileWarning, homeDir),
     model: model && { ...model, warning: safeText(model.warning, homeDir) },
     recentRuns: recentRuns.slice(0, 3).map(run => ({ ...run, errorMsg: safeText(run.errorMsg, homeDir) })) };
   return {
@@ -426,6 +427,7 @@ export function inferBottlenecks(input: Sections | Pick<MekaReviewDiagnosticsRep
       RECENT_RUN_FAILURES: ['自动本地初检连续失败', '最近几次检查连续失败。', history],
     } as const;
     for (const issue of automation.issues) {
+      if (!Object.hasOwn(issues, issue)) continue;
       const [title, evidence, action] = issues[issue];
       automationFindings.push([issue, title, evidence, action]);
     }

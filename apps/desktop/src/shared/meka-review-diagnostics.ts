@@ -175,6 +175,19 @@ export function formatMekaReviewDiagnosticsForChat(report: MekaReviewDiagnostics
   const limit = 12_000;
   if (markdown.length <= limit) return markdown;
   const suffix = '\n\n（诊断内容已截断）';
-  const end = limit - suffix.length;
-  return markdown.slice(0, (markdown.codePointAt(end - 1) ?? 0) > 0xffff ? end - 1 : end) + suffix;
+  const closingFence = '\n~~~~';
+  const fences = [...markdown.matchAll(/^~~~~(json)?$/gmu)];
+  const clip = (end: number) => {
+    let openFence = false;
+    for (const fence of fences) {
+      if (fence.index >= end) break;
+      if (fence.index + fence[0].length > end) return { end: fence.index, openFence };
+      openFence = fence[1] === 'json';
+    }
+    return { end, openFence };
+  };
+  const initial = clip(limit - suffix.length);
+  const { end, openFence } = initial.openFence ? clip(limit - suffix.length - closingFence.length) : initial;
+  const prefix = markdown.slice(0, (markdown.codePointAt(end - 1) ?? 0) > 0xffff ? end - 1 : end);
+  return prefix + (openFence ? closingFence : '') + suffix;
 }

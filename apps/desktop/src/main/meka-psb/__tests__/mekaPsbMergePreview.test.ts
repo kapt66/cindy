@@ -153,6 +153,21 @@ it('reads an escaped patch larger on the wire than the previous JSON budget', as
   await expect(diff(path)).resolves.toEqual({ diff: text, binary: false, truncated: true });
 });
 
+it('rejects malformed review IDs and paths as structured input errors before requesting credentials', async () => {
+  const { deps, fetch, tokens, controller, diff } = fixture();
+  const target = { runId: 'invalid/run', expectedRevision: 2 };
+  const signal = controller.signal;
+  await expect(fetchMekaReviewMergePreview(deps, { ...target, action: input.action }, signal))
+    .rejects.toMatchObject({ code: 'MEKA_REVIEW_INVALID_INPUT' });
+  await expect(fetchMekaReviewFileDiff(deps, { ...target, path: 'game.ts' }, signal))
+    .rejects.toMatchObject({ code: 'MEKA_REVIEW_INVALID_INPUT' });
+  await expect(diff('bad\npath')).rejects.toMatchObject({ code: 'MEKA_REVIEW_INVALID_INPUT' });
+  await expect(submitMekaReviewAction(deps, target, input.action, { cancelled: false, reason: 'Verified' },
+    signal, Date.now() + 10_000)).resolves.toEqual({ ok: false, reason: 'invalid' });
+  expect(tokens.getToken).not.toHaveBeenCalled();
+  expect(fetch).not.toHaveBeenCalled();
+});
+
 it('submits the confirmed operation with the workspace audience and retries only the rejected credential', async () => {
   const { deps, fetch, tokens, controller } = fixture();
   const run = { id: input.runId, revision: 3, pipelineStage: 'auto_submitting' };

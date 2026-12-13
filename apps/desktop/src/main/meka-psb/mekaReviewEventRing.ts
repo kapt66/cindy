@@ -34,6 +34,7 @@ export function redactMekaReviewDiagnosticText(value: string, home = homedir(), 
       /^https?$/iu.test(scheme) ? redactHttpUrl(url) : '<redacted:url>')
     .replace(/\b(?:authorization|set-cookie|cookie|p4passwd|p4tickets|p4loginsso|lease[ _-]?token)[\\"'\s]*[:=][^\r\n]*/giu, '<redacted:credential>')
     .replace(/\b(?:Bearer|Basic)\s+[^\s"',;]+/giu, '<redacted:authorization>')
+    .replace(/\bglpat-[A-Za-z0-9_-]{16,}/gu, '<redacted:gitlab-token>')
     .replace(/\beyJ[A-Za-z0-9_=-]+(?:\.[A-Za-z0-9_=-]+){0,2}/gu, '<redacted:jwt>')
     .replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/giu, email => maskEmail(email))
     .replace(/(?:(?<![A-Za-z0-9_.:/-])[A-Z]:(?!\/{2})[\\/]|\\{2}|(?<![\w.:/])\/(?!\*))[^\r\n"'<>|,;}\])]+/giu, '<path>');

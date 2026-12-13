@@ -59,7 +59,9 @@ async function readRunReviewData(deps: MekaPsbModelAccessDeps, input: RunTarget,
   if (input.psbOrigin !== undefined && input.psbOrigin !== scope.origin) {
     throw createIpcError('MEKA_REVIEW_INVALID_INPUT', 'Review account or server changed');
   }
-  const runId = mergeRunIdSchema.parse(input.runId);
+  const parsedRunId = mergeRunIdSchema.safeParse(input.runId);
+  if (!parsedRunId.success) throw createIpcError('MEKA_REVIEW_INVALID_INPUT', 'Invalid review run ID');
+  const runId = parsedRunId.data;
   const url = new URL('/api/auto-review/runs/' + encodeURIComponent(runId) + '/' + endpoint, scope.origin);
   url.search = new URLSearchParams(query).toString();
   const signal = AbortSignal.any([cancelSignal, AbortSignal.timeout(12_000)]);
@@ -108,7 +110,9 @@ const diffResponseSchema = z.object({ data: z.object({
 
 export async function fetchMekaReviewFileDiff(deps: MekaPsbModelAccessDeps,
   input: RunTarget & { path: string }, signal: AbortSignal): Promise<MekaReviewFileDiffResponse> {
-  const path = mergeFilePathSchema.parse(input.path);
+  const parsedPath = mergeFilePathSchema.safeParse(input.path);
+  if (!parsedPath.success) throw createIpcError('MEKA_REVIEW_INVALID_INPUT', 'Invalid review file path');
+  const path = parsedPath.data;
   const raw = await readRunReviewData(deps, input, 'file-diff', { path }, 800 * 1024, signal);
   const parsed = diffResponseSchema.safeParse(raw);
   if (!parsed.success || parsed.data.data.path !== path) throw unavailable();
@@ -127,13 +131,15 @@ export async function submitMekaReviewAction(deps: MekaPsbModelAccessDeps,
   const scope = readMekaPsbModelScope(deps);
   if (!('key' in scope) || (target.psbOrigin !== undefined && target.psbOrigin !== scope.origin)) return { ok: false, reason: 'forbidden' };
   if (deadlineAt <= Date.now() || cancelSignal.aborted) return { ok: false, reason: 'timeout' };
+  const parsedRunId = mergeRunIdSchema.safeParse(target.runId);
+  if (!parsedRunId.success) return { ok: false, reason: 'invalid' };
   const signal = AbortSignal.any([cancelSignal, AbortSignal.timeout(Math.max(1, Math.min(20_000, deadlineAt - Date.now())))]);
   const { reason, assignee, scope: mergeScope, confirmDetachGroup, mergeOptions, expectedRevisions, perRunMergeOptions, closeUpstreamReview } = confirmation;
   const body = JSON.stringify({ action, expectedRevision: target.expectedRevision, reason, assignee: assignee ?? undefined,
     scope: mergeScope, confirmDetachGroup, mergeOptions, expectedRevisions, perRunMergeOptions,
     ...(action === 'cancel' && closeUpstreamReview !== undefined && { closeUpstreamReview }) });
   if (Buffer.byteLength(body) > MEKA_REVIEW_ACTION_BODY_MAX_BYTES) return { ok: false, reason: 'too_large' };
-  const url = new URL('/api/auto-review/runs/' + encodeURIComponent(mergeRunIdSchema.parse(target.runId)) + '/actions', scope.origin);
+  const url = new URL('/api/auto-review/runs/' + encodeURIComponent(parsedRunId.data) + '/actions', scope.origin);
   try {
     const traceId = createMekaTraceId();
     const response = await observeMekaPsbRequest('psb-review-action', traceId,

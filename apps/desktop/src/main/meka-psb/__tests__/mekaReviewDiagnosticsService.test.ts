@@ -43,7 +43,9 @@ describe('Meka review diagnostics', () => {
   it('projects managed automation, connectivity and the three plugin versions for shared reports', async () => {
     const managedAutomation = vi.fn((): MekaManagedAutomationHealth => ({
       status: 'unhealthy', scheduleId: 'schedule-1', name: 'Automatic local check', presetVersion: 1, expectedPresetVersion: 1,
-      issues: ['TRIGGER_MISMATCH', 'RECENT_RUN_FAILURES'], model: null, eventSource: { plugin: 'private-install', state: 'listening', subscribed: false },
+      issues: ['TRIGGER_MISMATCH', 'RECENT_RUN_FAILURES', 'FUTURE_ISSUE', 'constructor'] as MekaManagedAutomationHealth['issues'],
+      model: null, eventSource: { plugin: 'private-install', state: 'listening', subscribed: false },
+      reconcileWarning: 'Review setup failed in C:\\Users\\hidden-user\\work; glpat-AbCd12_efGh34-Ij',
       consecutiveFailures: 2, pendingEvents: 3, recentRuns: [
         { id: 'private-schedule-run', sessionId: 'private-session', status: 'failed', firedAt: 1, errorMsg: 'P4PASSWD=private-token' },
       ],
@@ -60,6 +62,7 @@ describe('Meka review diagnostics', () => {
     };
     const report = await collectMekaReviewDiagnostics({}, deps);
     expect(report.sections.managedAutomation?.data?.recentRuns[0]?.errorMsg).toBe('<redacted:credential>');
+    expect(report.sections.managedAutomation?.data?.reconcileWarning).toBe('Review setup failed in <path>; <redacted:gitlab-token>');
     expect(report.sections.mcprAndGit?.data).toEqual({ mcpr: 'unavailable', gitlab: 'auth_required' });
     expect(report.bottlenecks.map(({ code, recoveryAction }) => [code, recoveryAction?.kind])).toEqual([
       ['PSB_AUTH_REQUIRED', 'relogin'], ['TRIGGER_MISMATCH', 'ensure_managed_automation'], ['RECENT_RUN_FAILURES', 'open_automation_runs'],
@@ -69,6 +72,7 @@ describe('Meka review diagnostics', () => {
     const guest = await collectMekaReviewDiagnostics({}, deps, { scope: 'shared_guest' });
     expect(guest.sections.managedAutomation?.data).toMatchObject({ status: 'unhealthy', scheduleId: null,
       pendingEvents: 3, eventSource: { subscribed: false }, recentRuns: [{ status: 'failed', errorMsg: '<redacted:credential>' }] });
+    expect(guest.sections.managedAutomation?.data).not.toHaveProperty('reconcileWarning');
     expect(guest.sections.mcprAndGit?.data).toEqual({ mcpr: 'unavailable', gitlab: 'auth_required' });
     expect(guest.sections.p4Cli.data).toMatchObject({ version: 'Rev. P4/NTX64/2026.1/12345', error: expect.stringContaining('<redacted:p4-env>') });
     expect(guest.sections.pluginRuntime.data?.plugins).toEqual([
@@ -402,6 +406,23 @@ describe('Meka review diagnostics', () => {
     expect(summary.length).toBeLessThanOrEqual(12_000);
     expect(summary).toContain('priority fixture');
     expect(summary).toContain('诊断内容已截断');
+    expect(summary).toMatch(/\n~~~~\n\n（诊断内容已截断）$/u);
+    expect(summary.match(/^~~~~$/gmu)?.length).toBe(summary.match(/^~~~~json$/gmu)?.length);
     expect(summary).not.toMatch(/private-|aiScopeAnalysis|[\uD800-\uDFFF]/u);
+  });
+
+  it('drops a fence opening at the cutoff when the matching close will not fit', async () => {
+    const report = await collectMekaReviewDiagnostics({}, {});
+    report.bottlenecks = [{ severity: 'warning', code: 'fixture', title: 'Fixture', evidence: '', suggestion: '' }];
+    report.sections.hostLogs.data = { lines: ['sample'], truncated: false };
+    const opening = formatMekaReviewDiagnosticsForChat(report).indexOf('~~~~json');
+    expect(opening).toBeGreaterThan(0);
+    const suffix = '\n\n（诊断内容已截断）';
+    report.bottlenecks[0].evidence = 'x'.repeat(12_000 - suffix.length - '~~~~json'.length - opening);
+
+    const markdown = formatMekaReviewDiagnosticsForChat(report);
+    expect(markdown.length).toBeLessThanOrEqual(12_000);
+    expect(markdown).toMatch(/（诊断内容已截断）$/u);
+    expect(markdown).not.toContain('~~~~');
   });
 });

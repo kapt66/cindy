@@ -313,7 +313,7 @@ const openReviewSchema = z.object({
   mergeRequestIid: z.number().int().positive().optional(), mergeRequestUrl: z.string().max(2048).optional(),
   sourceBranch: z.string().max(120).regex(/^[^\s\\\p{Cc}]+$/u).optional(),
   targetBranch: z.string().max(120).regex(/^[^\s\\\p{Cc}]+$/u).optional(),
-  commitSha: z.string().regex(/^[0-9a-fA-F]{40}$/u).optional(),
+  commitSha: z.string().regex(/^[0-9a-fA-F]{40}$/u).transform(value => value.toLowerCase()).optional(),
 });
 const openReviewList = z.object({ openReviews: z.unknown() });
 function readOpenReviews(raw: unknown): MekaReviewOpenTarget[] | undefined {

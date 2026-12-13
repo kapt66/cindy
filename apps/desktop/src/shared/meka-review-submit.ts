@@ -45,6 +45,7 @@ export interface MekaReviewReviewerOption {
 
 export interface MekaPersonPickerOptions {
   mode?: 'single' | 'multiple';
+  discipline?: 'program' | 'all';
   title?: string;
   searchPlaceholder?: string;
   confirmLabel?: string;

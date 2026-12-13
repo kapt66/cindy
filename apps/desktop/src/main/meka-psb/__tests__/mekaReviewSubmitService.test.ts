@@ -1,7 +1,7 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { createIpcError } from '../../../shared/ipc-errors.js';
 import { createMekaReviewOwnerApprovalError, formatMekaReviewTitle, type MekaReviewCandidateRepo,
-  type MekaReviewExternalP4Review, type MekaReviewLocalRevertReceipt } from '../../../shared/meka-review-submit.js';
+  type MekaPersonPickerOptions, type MekaReviewExternalP4Review, type MekaReviewLocalRevertReceipt } from '../../../shared/meka-review-submit.js';
 import type { MekaReviewOwnerApprovalGate } from '../mekaReviewOwnerApproval.js';
 import { createMcprReviewProvider } from '../mcprReviewProvider.js';
 import { listMekaReviewEvents } from '../mekaReviewEventRing.js';
@@ -10,6 +10,11 @@ import { createMekaReviewSubmitService, runMekaReviewRequest, type MekaReviewSub
 import type { RemoteProjectReviewCandidate, RemoteProjectReviewProvider } from '../remoteProjectReviewProvider.js';
 
 const logWarn = vi.hoisted(() => vi.fn());
+
+it('lets existing person picker callers omit discipline and new callers choose program or all', () => {
+  expectTypeOf<MekaPersonPickerOptions['discipline']>().toEqualTypeOf<'program' | 'all' | undefined>();
+  expectTypeOf<{ title: string }>().toExtend<MekaPersonPickerOptions>();
+});
 
 vi.mock('../../logger.js', async importOriginal => {
   const actual = await importOriginal<typeof import('../../logger.js')>();
@@ -357,7 +362,7 @@ it.each([false, true])('uses the authoritative P4 target and keeps the shelf whe
   }
 });
 
-it('appends a Git update and registers a P4 creation in the same batch', async () => {
+it.each([false, true])('appends a Git update and registers a P4 creation in the same batch (upper-case SHA: %s)', async uppercase => {
   const { deps, service, provider } = mcprFixture();
   const baseScan = provider.scanProjectRepos.getMockImplementation()!;
   provider.scanProjectRepos.mockImplementation(async id => {
@@ -368,7 +373,9 @@ it('appends a Git update and registers a P4 creation in the same batch', async (
   provider.publishReview.mockResolvedValue([{ remoteProjectId: 'mcpr-id', repoKey, mergeRequestIid, mergeRequestUrl, sourceBranch, targetBranch, commitSha: 'b'.repeat(40) }]);
   const answer = deps.request.getMockImplementation()!;
   deps.request.mockImplementation(async (route, ctx, body) => {
-    if (route === openReviewsRequest) return { openReviews: [gitOpenTarget] };
+    if (route === openReviewsRequest) return { openReviews: [
+      { ...gitOpenTarget, commitSha: uppercase ? gitOpenTarget.commitSha.toUpperCase() : gitOpenTarget.commitSha },
+    ] };
     if (route === '/api/auto-review/runs/batch') return { batchId: 'batch-1', runs: [
       { attached: false, run: { id: 'run-1', repoKey: localCandidate.repoKey, targetKey: localCandidate.targetKey, pipelineStage: 'collecting' } },
       { attached: false, run: { id: gitOpenTarget.runId, repoKey, targetKey: 'mcpr:17', pipelineStage: 'remote_reviewing', updated: true } },
