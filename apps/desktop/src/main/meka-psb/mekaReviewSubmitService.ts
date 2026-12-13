@@ -58,21 +58,21 @@ type CandidateScan = Omit<MekaP4CandidateChanges, 'results'> & { results: Candid
 type CandidateRequest = Parameters<MekaReviewSubmitBridge['listCandidates']>[0];
 type CandidateStage = 'collect_workspaces' | 'p4_scan' | 'psb_resolve' | 'mcpr_scan';
 type StageResult = { message: string; errorCode?: string };
-const stageLabels = { collect_workspaces: '工作区发现', p4_scan: '本地 P4 扫描', psb_resolve: 'PSB 仓库查询', mcpr_scan: 'MCPR 仓库扫描' };
+const stageLabels = { collect_workspaces: '工作区发现', p4_scan: '本地 P4 扫描', psb_resolve: 'PSB 仓库查询', mcpr_scan: '远程项目仓库扫描' };
 
 const p4ScanMessages = {
-  P4_CLI_NOT_FOUND: '未找到可用的 P4 命令行工具，请安装 Perforce CLI 或检查 Cindy 的 P4 工具配置后重试。',
+  P4_CLI_NOT_FOUND: '未找到可用的 P4 工具，请确认已安装 P4，或联系技术支持检查配置。',
   P4_AUTH_REQUIRED: '请先登录 P4，再重试扫描。',
-  P4_CLIENT_UNCONFIGURED: '当前目录未配置有效的 P4 客户端，请检查 P4CLIENT 或在 P4V 中选择正确的工作区后重试。',
-  P4_CLIENT_AMBIGUOUS: '当前目录匹配到多个 P4 客户端，请在该目录添加 .p4config 并设置 P4CLIENT 后重试。',
-  P4_NOT_IN_CLIENT_VIEW: '当前目录不在 P4 客户端映射范围内，请切换到已映射的工作区目录或修正客户端视图后重试。',
-  P4_CONNECT_FAILED: '无法连接 P4 服务器，请检查网络、P4PORT 和服务器证书信任配置后重试。',
+  P4_CLIENT_UNCONFIGURED: '当前目录未关联 P4 工作区，请在 P4V 中确认工作区后重试。',
+  P4_CLIENT_AMBIGUOUS: '当前目录匹配到多个 P4 工作区，请在 P4V 中确认要使用的工作区后重试。',
+  P4_NOT_IN_CLIENT_VIEW: '当前目录不在 P4 工作区范围内，请切换到正确的工作区目录后重试。',
+  P4_CONNECT_FAILED: '无法连接 P4 服务器，请检查网络、服务器地址及登录状态后重试。',
   P4_TIMEOUT: '本地 P4 扫描超时，请重试。',
   P4_BUFFER_OVERFLOW: 'P4 扫描结果超过处理上限，请缩小工作区扫描范围后重试。',
   P4_FILE_LOCKED: 'P4 文件已被锁定，请在 P4V 中确认锁定状态，释放锁后重试。',
-  P4_UNRESOLVED_CONFLICT: 'P4 文件存在未解决的冲突，请在 P4V 中完成 Resolve 后重试。',
-  P4_CHARSET_ERROR: 'P4 客户端字符集与服务器不兼容，请检查 P4CHARSET 后重试。',
-  P4_TRIGGER_REJECTED: 'P4 服务端触发器拒绝了操作，请检查项目的 P4 校验要求或联系管理员。',
+  P4_UNRESOLVED_CONFLICT: 'P4 文件存在冲突，请在 P4V 中解决冲突后重试。',
+  P4_CHARSET_ERROR: 'P4 无法读取文件的文字编码，请检查工作区设置或联系技术支持。',
+  P4_TRIGGER_REJECTED: 'P4 拒绝了操作，请检查项目要求或联系管理员。',
   P4_READONLY_OR_PERMISSION: 'P4 访问权限不足或工作区为只读，请确认账号权限和工作区设置后重试。',
   P4_WORKSPACE_PATH_INVALID: '无法验证 P4 工作区目录，请重新选择有效的工作区目录后重试。',
   P4_WORKSPACE_DRIFT: 'P4 工作区文件已变动，请核对改动后重试。',
@@ -485,7 +485,7 @@ function psbRegistrationFailure(error: unknown): SubmitBatchFailure {
       .replace(/\b[A-Za-z0-9_-]{32,}\b/gu, '<redacted:credential>'), undefined, 256)
     : /^HTTP(?:\/\d(?:\.\d)?)? [45]\d{2}\b/u.exec(message)?.[0];
   return { errorCode: code ?? 'MEKA_REVIEW_INTERNAL', message: detail
-    ? 'PSB 提审登记失败：' + detail + '（已创建的评审产物已保留）'
+    ? 'PSB 提审登记失败：' + detail + '（已创建的评审单已保留）'
     : 'PSB 提审登记失败，请先核对看板是否已建单。' };
 }
 
@@ -495,7 +495,7 @@ function localP4ErrorDetail(error: unknown): string | undefined {
     .replace(/\b[A-Za-z0-9_-]{32,}\b/gu, '<redacted:credential>'), undefined, 256) || undefined : undefined;
 }
 
-type LocalP4PublicationFailure = Omit<SubmitBatchFailure, 'errorCode'> & { errorCode: string };
+type LocalP4PublicationFailure = Omit<SubmitBatchFailure, 'errorCode'> & { errorCode: string; diagnosticDetail?: string };
 
 function localP4PublicationFailure(error: unknown, reportedFailure?: FailedLocalP4Publication): LocalP4PublicationFailure {
   const row = error && typeof error === 'object' ? error as { code?: unknown; message?: unknown } : undefined;
@@ -509,7 +509,7 @@ function localP4PublicationFailure(error: unknown, reportedFailure?: FailedLocal
   const rawDetail = reportedFailure?.error ?? (rawCode === code || error instanceof P4CliDiagnostic ? row?.message : undefined);
   const detail = typeof rawDetail === 'string' && localP4ErrorDetail(rawDetail.replace(/^\[[A-Z_]+\]\s*/u, ''));
   return { errorCode: code, timedOut: timedOut ? true : undefined,
-    message: [summary + ' [' + code + ']', guidance, detail && detail !== guidance ? detail : undefined].filter(Boolean).join(' ') };
+    message: [summary, guidance].filter(Boolean).join(' '), diagnosticDetail: detail && detail !== guidance ? detail : undefined };
 }
 
 function localRevertFailure(error: unknown) {
@@ -954,7 +954,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
             includeAccountRemoteWorkspaces: false, includeAccountRemoteProjects: combined,
             refreshRemoteVcs: Boolean(params.refreshRemoteVcs), filterWorkspaceId, filterRemoteProjectId,
           }), sessionId);
-          if (result.projectKey !== projectKey || (jiraKey && result.jiraKey !== jiraKey)) throw new Error('Invalid PSB review candidates');
+          if (result.projectKey !== projectKey || (jiraKey && result.jiraKey !== jiraKey)) throw new Error('PSB 返回的仓库列表异常，请刷新后重试。');
           const candidates = result.candidates.filter(row => {
             if (row.sourceKind === 'account_remote_project') {
               const remoteProjectId = projectIdOfCandidate(row);
@@ -988,7 +988,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
         }
       });
       return results.flat();
-    }, rows => ({ message: 'MCPR 仓库 ' + rows.length + ' 个。' }));
+    }, rows => ({ message: '远程项目仓库 ' + rows.length + ' 个。' }));
     const [, remoteResult, mcprResult] = await Promise.allSettled([scan, psb, mcprScan]);
     ctx.beforeDispatch();
     if ((submitting || filter || requestedProject) && remoteResult.status === 'rejected') throw remoteResult.reason;
@@ -1507,9 +1507,11 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
             if (publishErrors.has(identity)) return;
             publishErrors.set(identity, failure.message);
             localPublicationFailure ??= failure;
+            const { diagnosticDetail, errorCode, timedOut } = failure;
+            const message = [failure.message, diagnosticDetail].filter(Boolean).join(' ');
             recordMekaReviewEvent({ ts: new Date().toISOString(), source: 'ipc', action: 'publish-local-p4',
-              sessionId: params.originSessionId, ok: false, ...failure });
-            log.warn('review submit failed to publish local P4 review', { errorCode: failure.errorCode, message: failure.message });
+              sessionId: params.originSessionId, ok: false, errorCode, timedOut, message });
+            log.warn('review submit failed to publish local P4 review', { errorCode, message });
           };
           const localSelections = selections.filter(({ candidate }) => candidate.targetType === 'local_p4');
           const mcprProjects = new Map<string, typeof selections>();
@@ -1628,7 +1630,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
             const cl = externalP4Review?.changelist ?? failedChangelists.get(identity);
             const receipt: MekaReviewSubmitBatchRunReceipt = { runId: '', repoKey: authoritativeKey, targetKey: visibleTarget(payload),
               attached: false, pipelineStage: publishStatus === 'failed' ? 'publish_failed' : 'published', publishStatus,
-              ...(publishStatus === 'failed' ? { publishError: visibleText(publishErrors.get(identity)) ?? '提审产物未创建。' } : {}),
+              ...(publishStatus === 'failed' ? { publishError: visibleText(publishErrors.get(identity)) ?? '未能创建评审单。' } : {}),
               targetType, repoKind: resolveMekaReviewRepoKind(targetType, rootCheckout), displayName: visibleText(displayName),
               submitSummary: visibleText(itemSummary), submitTitle: visibleText(titleFor(itemSummary)) ?? jiraKey, fileCount: selectedPaths.length,
               ...(cl !== undefined ? { changelistId: String(cl) } : {}), ...(externalP4Review ? { reviewId: visibleText(externalP4Review.reviewId),
@@ -1645,7 +1647,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
           const failed = (psbError: string): MekaReviewSubmitBatchResponse => ({ ...base, batchId: '', psbStatus: 'failed', psbError,
             runs: rows.map(({ receipt }) => receipt.publishStatus === 'failed' ? receipt : { ...receipt, psbStatus: 'failed', psbError }),
           });
-          if (!items.length) return failed('没有可登记的提审产物。');
+          if (!items.length) return failed('没有可登记的评审单。');
           const registrationStarted = performance.now();
           const reportRegistrationFailure = (failure: SubmitBatchFailure) => {
             const durationMs = Math.round(performance.now() - registrationStarted);
@@ -1674,7 +1676,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
           const matched = new Map<(typeof rows)[number], MekaReviewSubmitBatchRunReceipt>();
           const runSessions = new Map<string, string>();
           const unverified = () => reportRegistrationFailure({
-            errorCode: 'MEKA_REVIEW_INTERNAL', message: 'PSB 返回的提审回执无法核验，请先核对看板。',
+            errorCode: 'MEKA_REVIEW_INTERNAL', message: '无法确认 PSB 是否已登记提审，请先查看看板。',
           });
           let receipt;
           try {
@@ -1827,7 +1829,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
       const failedRun = result.runs.find(run => run.publishStatus === 'failed');
       if (!registrationFailure && result.psbStatus !== 'failed' && !failedRun) return result;
       const failure = registrationFailure ?? localPublicationFailure ?? { errorCode: 'MEKA_REVIEW_UNAVAILABLE',
-        message: redactMekaReviewDiagnosticText(failedRun?.publishError ?? result.psbError ?? '提审产物未创建。', undefined, 320) };
+        message: redactMekaReviewDiagnosticText(failedRun?.publishError ?? result.psbError ?? '未能创建评审单。', undefined, 320) };
       recordMekaReviewEvent({ ts: new Date().toISOString(), source: 'ipc', action: 'submit-batch',
         sessionId: params.originSessionId, ok: false, durationMs: Math.round(performance.now() - started), ...failure });
       return { ...result, ok: false, errorCode: failure.errorCode, timedOut: failure.timedOut === true };

@@ -42,7 +42,8 @@ import { MekaReviewRepoFilesDialog } from './MekaReviewRepoFilesDialog';
 import { MekaPersonPickerDialog, MekaReviewReviewerPickerDialog, reviewerEmail } from './MekaReviewReviewerPickerDialog';
 import { MekaReviewSubmitReceiptView, type MekaReviewSubmitReceipt } from './MekaReviewSubmitReceiptView';
 import { isTaskFailure, REPO_SCAN_DELAYS_MS, useMekaReviewAsyncTasks, useMekaReviewTaskStates, type TaskSlot } from './asyncTasks';
-import { formatMekaReviewApprovalFailure, formatMekaReviewError, formatMekaReviewScanDetail, MekaReviewAnalysisError } from './errorFormatting';
+import { formatMekaReviewApprovalFailure, formatMekaReviewError, formatMekaReviewScanDetail,
+  MekaReviewAnalysisError, MekaReviewRemoteRootMissingError } from './errorFormatting';
 import { readP4RevertPreference, writeP4RevertPreference } from './p4RevertPreference';
 import { readReviewSubmitSessionDraft, saveReviewSubmitSessionDraft, type ReviewSubmitSessionDraft } from './reviewSubmitSessionDraft';
 import { captureFileSelection, isFileBlocked, isShelvedChangelistBlocked, numberedChangelist, resolveFileSelection, retainFileSelection, selectedReopenChangelists, shelvedChangelists } from './selectionPolicy';
@@ -106,8 +107,8 @@ function formatAnalysisFeedback(t: TFunction, feedback: AnalysisFeedback): strin
     drafts > 0 && t('mekaReviewSubmit.aiResultDrafts', '已生成 {{drafts}} 个仓库的提交文案。', { drafts }),
     skippedNumberedCount > 0 && t('mekaReviewSubmit.aiResultNumbered', '{{skipped}} 个推荐文件位于编号 CL，请在「选择文件」中手动勾选。', { skipped: skippedNumberedCount }),
     skippedBlockedCount > 0 && t('mekaReviewSubmit.aiResultBlocked', '{{skipped}} 个推荐文件处于锁定或冲突状态，无法自动勾选。', { skipped: skippedBlockedCount }),
-    skippedP4BlockedCount > 0 && t('mekaReviewSubmit.aiResultP4Blocked', '{{skipped}} 个推荐的 P4 文件已锁定或待 Resolve。', { skipped: skippedP4BlockedCount }),
-    skippedShelvedCount > 0 && t('mekaReviewSubmit.aiResultShelved', '{{skipped}} 个推荐文件位于已有 Shelve 的 CL，无法勾选。', { skipped: skippedShelvedCount }),
+    skippedP4BlockedCount > 0 && t('mekaReviewSubmit.aiResultP4Blocked', '{{skipped}} 个推荐的 P4 文件已被他人锁定或存在待解决冲突。', { skipped: skippedP4BlockedCount }),
+    skippedShelvedCount > 0 && t('mekaReviewSubmit.aiResultShelved', '{{skipped}} 个推荐文件位于已有搁置文件的 CL，无法勾选。', { skipped: skippedShelvedCount }),
     formatSkippedSubmitted(t, skippedSubmittedCount),
   ].filter(Boolean).join(' ');
 }
@@ -363,8 +364,8 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
   const repoFieldId = useId();
   const autoMergeLabel = t('mekaReviewSubmit.autoMerge', '自动合并');
   const p4RevertLabel = isLocalSession
-    ? t('mekaReviewSubmit.p4RevertOption', 'P4 提审后还原本地文件（仅保留 Shelve）')
-    : t('mekaReviewSubmit.p4RevertRemoteOption', 'P4 提审后还原远程设备上的文件（仅保留 Shelve）');
+    ? t('mekaReviewSubmit.p4RevertOption', 'P4 提审后还原本地文件（仅保留搁置文件）')
+    : t('mekaReviewSubmit.p4RevertRemoteOption', 'P4 提审后还原远程设备上的文件（仅保留搁置文件）');
 
   const toastTaskFailure = useCallback((slot: TaskSlot) => {
     const failure = tasks.getSnapshot()[slot];
@@ -579,7 +580,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
         extraRemoteProjectIds: extraProjectIds, filterRemoteProjectId: projectId, ...(deviceId && { deviceId }),
       }));
       const projectRepos = result.candidates.filter((repo) => isManualProjectRepo(repo, projectId));
-      if (!projectRepos.some(({ repoKind }) => repoKind === 'git_root')) throw new Error('Remote project root missing');
+      if (!projectRepos.some(({ repoKind }) => repoKind === 'git_root')) throw new MekaReviewRemoteRootMissingError();
       return { ...result, candidates: projectRepos };
     }, (result) => {
       manualRepoKeys.current.set(projectId, new Set(result.candidates.map(repoIdentity)));
@@ -826,7 +827,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
       })), (result) => {
       setReceipt({ response: result, fallback });
       if (result.runs.some(({ localRevert }) => localRevert?.status === 'partial' || localRevert?.status === 'failed')) {
-        toast.warning(t('mekaReviewSubmit.p4RevertWarning', 'P4 文件未全部还原，请查看仓库回执。'));
+        toast.warning(t('mekaReviewSubmit.p4RevertWarning', 'P4 文件未全部还原，请查看各仓库提交结果。'));
       }
       onSubmitted?.(result);
     }).then(() => toastTaskFailure(submitSlot));
@@ -942,14 +943,14 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
             {!localP4 && repo.sourceKind === 'account_remote_project' && (
               <Badge tone="outline">{t('mekaReviewSubmit.sourceRemoteProject', '远程项目')}</Badge>
             )}
-            {repo.detachedHead && <Badge tone="outline" title={repo.headSha ?? undefined}>{t('mekaReviewSubmit.detachedHead', '分离 HEAD')}</Badge>}
+            {repo.detachedHead && <Badge tone="outline" title={repo.headSha ?? undefined}>{t('mekaReviewSubmit.detachedHead', '未关联分支')}</Badge>}
             {repo.truncated && <Badge tone="outline" className="text-[var(--warning-fg)]">{t('mekaReviewSubmit.truncatedScan', '扫描结果已截断')}</Badge>}
-            {repo.openReviews === undefined && repo.existingActiveRun && <Badge tone="outline" title={t('mekaReviewSubmit.existingRunHint', '此仓库已有进行中的提审，本次提交会附着到已有记录')}>
+            {repo.openReviews === undefined && repo.existingActiveRun && <Badge tone="outline" title={t('mekaReviewSubmit.existingRunHint', '此仓库已有进行中的提审，本次提交会更新已有记录')}>
               {t('mekaReviewSubmit.activeRunBadge', '进行中')}
             </Badge>}
             {changelists > 0 && <Badge tone="outline" className="tabular-nums">{t('mekaReviewSubmit.numberedClCount', '已编号 CL · {{count}}', { count: changelists })}</Badge>}
             {conflicts > 0 && <Badge tone="outline" className={cn('tabular-nums', repo.repoKind === 'p4' ? 'text-[var(--warning-fg)]' : 'text-[var(--text-danger)]')}>
-              {repo.repoKind === 'p4' ? t('mekaReviewSubmit.resolveCount', '待 Resolve · {{count}}', { count: conflicts })
+              {repo.repoKind === 'p4' ? t('mekaReviewSubmit.resolveCount', '待解决冲突 · {{count}}', { count: conflicts })
                 : t('mekaReviewSubmit.conflictCount', '冲突 · {{count}}', { count: conflicts })}
             </Badge>}
           </div>
@@ -1307,7 +1308,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
             content={approvalAction.type === 'submit' && includesLocalP4 && (
               <p className="text-13 text-[var(--text-secondary)]">
                 {revertP4AfterShelve
-                  ? t('mekaReviewSubmit.p4RevertApprovalOn', '将在房主设备上还原已 Shelve 的 P4 文件。')
+                  ? t('mekaReviewSubmit.p4RevertApprovalOn', '将在房主设备上还原已搁置的 P4 文件。')
                   : t('mekaReviewSubmit.p4RevertApprovalOff', '将保留房主设备上的 P4 本地修改。')}
               </p>
             )}

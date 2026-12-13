@@ -87,23 +87,27 @@ describe('MekaReviewDiagnosticsDialog', () => {
     const user = userEvent.setup();
     render(<MekaReviewDiagnosticsDialog nested sessionId="task-1" deviceId="device-1" onClose={vi.fn()} />);
     expect(screen.getByRole('status').textContent).toBe('正在收集诊断信息…');
-    const summary = (await screen.findByRole('heading', { name: '最可能卡点摘要' })).closest('section')!;
+    const summary = (await screen.findByRole('heading', { name: '可能受阻的原因' })).closest('section')!;
     expect(within(summary).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
-      '严重远程设备离线证据无法获取状态建议重新连接设备',
-      '提示等待程序评审证据风险较低建议查看评审队列',
+      '严重远程设备离线检查结果无法获取状态建议重新连接设备',
+      '提示等待程序评审检查结果风险较低建议查看评审队列',
     ]);
-    const section = screen.getByText('P4 CLI').closest('details')!;
+    const section = screen.getByText('P4 命令行工具').closest('details')!;
     expect(section.open).toBe(false);
     expect(within(section).getByText('超时')).toBeTruthy();
     expect(within(section).getByText('180 毫秒').classList.contains('tabular-nums')).toBe(true);
-    await user.click(screen.getByText('P4 CLI'));
+    await user.click(screen.getByText('P4 命令行工具'));
     expect(section.open).toBe(true);
     expect(within(section).getByText('P4 响应超时')).toBeTruthy();
     expect(screen.getByText('共享访客本地状态')).toBeTruthy();
     expect(screen.getByText('部分检查超时，已保留收集到的信息。')).toBeTruthy();
-    const hostLogs = screen.getByText('宿主日志').closest('details')!;
+    const hostLogs = screen.getByText('Cindy 运行日志').closest('details')!;
     expect(within(hostLogs).getByText('3 毫秒')).toBeTruthy();
-    await user.click(screen.getByText('宿主日志'));
+    await user.click(screen.getByText('Cindy 运行日志'));
+    const technical = within(hostLogs).getByText('查看技术详情');
+    expect(technical.closest('details')?.open).toBe(false);
+    await user.click(technical);
+    expect(technical.closest('details')?.open).toBe(true);
     expect(within(hostLogs).getByText('[info] Repository scan started')).toBeTruthy();
     expect(bridge.diagnose).toHaveBeenCalledExactlyOnceWith({ sessionId: 'task-1', deviceId: 'device-1', requestId: expect.any(String), includeLogs: true });
   });
@@ -120,19 +124,19 @@ describe('MekaReviewDiagnosticsDialog', () => {
     local.markdown = renderMekaReviewDiagnosticsMarkdown(local);
     bridge.diagnose.mockResolvedValueOnce(local);
     render(<MekaReviewDiagnosticsDialog nested={false} sessionId={null} onClose={vi.fn()} />);
-    await screen.findByText('未发现明显阻塞卡点');
+    await screen.findByText('未发现明显问题');
     await user.click(screen.getByText('AI 分析详情'));
     expect(within(screen.getByText('AI 分析详情').closest('details')!).getByText(/Model prompt for login review/u)).toBeTruthy();
     expect(screen.queryByText('共享访客本地状态')).toBeNull();
     const dialog = screen.getByRole('dialog');
     const dialogText = dialog.textContent;
-    await user.click(screen.getByRole('button', { name: '复制 Markdown' }));
-    expect(await navigator.clipboard.readText()).toBe(local.markdown);
-    expect(toast.success).toHaveBeenNthCalledWith(1, '已复制 Markdown 诊断报告');
+    await user.click(screen.getByRole('button', { name: '复制诊断摘要' }));
+    expect(await navigator.clipboard.readText()).toBe('提审诊断\n\n未发现明显问题');
+    expect(toast.success).toHaveBeenNthCalledWith(1, '已复制诊断摘要');
     expect(dialog.textContent).toBe(dialogText);
-    await user.click(screen.getByRole('button', { name: '复制 JSON' }));
+    await user.click(screen.getByRole('button', { name: '复制完整数据' }));
     expect(JSON.parse(await navigator.clipboard.readText())).toEqual(JSON.parse(JSON.stringify(local)));
-    expect(toast.success).toHaveBeenNthCalledWith(2, '已复制 JSON 诊断报告');
+    expect(toast.success).toHaveBeenNthCalledWith(2, '已复制完整诊断数据');
     expect(dialog.textContent).toBe(dialogText);
     await user.click(screen.getByRole('button', { name: '保存文件' }));
     expect(bridge.saveDiagnostics).toHaveBeenCalledExactlyOnceWith({ format: 'markdown', content: local.markdown });
@@ -142,12 +146,12 @@ describe('MekaReviewDiagnosticsDialog', () => {
     expect(toast.error).not.toHaveBeenCalled();
   });
 
-  it.each(['Markdown', 'JSON'])('shows an error toast when copying %s fails', async (format) => {
+  it.each(['复制诊断摘要', '复制完整数据'])('shows an error toast when %s fails', async (label) => {
     setup();
     const user = userEvent.setup();
     vi.spyOn(navigator.clipboard, 'writeText').mockRejectedValueOnce(new Error('Clipboard unavailable'));
     render(<MekaReviewDiagnosticsDialog nested={false} sessionId={null} onClose={vi.fn()} />);
-    const copy = await screen.findByRole('button', { name: '复制 ' + format });
+    const copy = await screen.findByRole('button', { name: label });
     const dialog = screen.getByRole('dialog');
     const dialogText = dialog.textContent;
     await user.click(copy);
@@ -206,7 +210,7 @@ describe('MekaReviewDiagnosticsDialog', () => {
     expect(bridge.diagnose.mock.calls[1][0]?.requestId).not.toBe(first);
     await act(async () => respond({ ...report, bottlenecks: [] }));
     expect(screen.getByText('远程设备离线')).toBeTruthy();
-    expect(screen.queryByText('未发现明显阻塞卡点')).toBeNull();
+    expect(screen.queryByText('未发现明显问题')).toBeNull();
   });
 
   it('cancels manually without a second cancel on unmount', async () => {

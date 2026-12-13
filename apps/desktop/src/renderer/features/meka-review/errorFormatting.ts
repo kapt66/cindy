@@ -10,25 +10,31 @@ export class MekaReviewAnalysisError extends Error {
   }
 }
 
+export class MekaReviewRemoteRootMissingError extends Error {}
+
 export function formatMekaReviewDetail(message: string): string {
-  return message.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 600);
+  const detail = message.replace(/\[[A-Z][A-Z_0-9]*\]/gu, '').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim();
+  const copy = detail.replace(/\b(?:Cindy|PSB|Meka|Jira|Perforce|P4V?|CL|Git|MR|Swarm(?: Review)?|GitLab|GitHub|AI)\b/gu, '');
+  return /\p{Script=Han}/u.test(copy) &&
+    !/租约|幂等|快照|回执|宿主|待 Resolve|分离 HEAD|\b(?:MCPR|JSON|IPC|OIDC|CLI|SHA-256|Reconcile|Shelve|P4CLIENT|P4PORT)\b|\.p4config|\b(?:[a-z]+[A-Z][a-zA-Z0-9]*|[A-Z][a-z]+[A-Z][a-zA-Z0-9]*|[a-z]+_[a-z0-9_]+|[A-Z]{2,}_[A-Z0-9_]+)\b/u.test(copy)
+    ? detail.slice(0, 600) : '';
 }
 
 function formatScanStage(t: TFunction, detail: string): string | undefined {
-  const stage = /^\[(collect_workspaces|p4_scan|psb_resolve)\]\s*/.exec(detail);
+  const stage = /^\[(collect_workspaces|p4_scan|psb_resolve|mcpr_scan)\]\s*/.exec(detail);
   if (!stage) return undefined;
   const label = stage[1] === 'collect_workspaces'
     ? t('mekaReviewSubmit.scanStageCollectWorkspaces', '收集工作区')
     : stage[1] === 'p4_scan'
       ? t('mekaReviewSubmit.scanStageP4', '扫描本地 P4')
-      : t('mekaReviewSubmit.scanStagePsb', '查询 PSB 仓库');
-  const reason = detail.slice(stage[0].length);
+      : stage[1] === 'mcpr_scan' ? t('mekaReviewSubmit.scanStageRemoteProject', '扫描远程项目仓库')
+        : t('mekaReviewSubmit.scanStagePsb', '查询 PSB 仓库');
+  const reason = formatMekaReviewDetail(detail.slice(stage[0].length));
   return reason ? label + ' · ' + reason : label;
 }
 
 export function formatMekaReviewScanDetail(t: TFunction, message: string): string {
-  const detail = formatMekaReviewDetail(message);
-  return formatScanStage(t, detail) ?? detail;
+  return formatScanStage(t, message) ?? (formatMekaReviewDetail(message) || t('mekaReviewSubmit.scanFailed', '扫描失败'));
 }
 
 function timeoutText(t: TFunction, slot: TaskSlot): string {
@@ -69,6 +75,9 @@ export function formatMekaReviewError(t: TFunction, task: TaskSlot | 'repos', fa
   const slot = task === 'repos' ? failure.phase === 'remote_vcs_poll' ? 'reposRemote' : 'reposLocal' : task;
   if (failure.status === 'timeout') return timeoutText(t, slot);
   const { error } = failure;
+  if (error instanceof MekaReviewRemoteRootMissingError) {
+    return t('mekaReviewSubmit.remoteRootMissing', '未找到远程项目的主仓库，请刷新后重试');
+  }
   switch (reviewApprovalErrorCode(error)) {
     case 'MEKA_REVIEW_APPROVAL_REQUIRED': return t('mekaReviewSubmit.approvalRequired', '此操作需要房主确认，请重新发起请求');
     case 'MEKA_REVIEW_APPROVAL_DENIED':
@@ -89,8 +98,7 @@ export function formatMekaReviewError(t: TFunction, task: TaskSlot | 'repos', fa
       ipcError?.code === 'DEVICE_LINK_DEVICE_UNRESPONSIVE')) {
     return t('mekaReviewSubmit.approvalUnavailable', '房主当前不可用，请稍后重试');
   }
-  const message = ipcError && ipcError.code !== 'INTERNAL'
-    ? formatMekaReviewDetail(ipcError.message.replace(/^\[[A-Z_0-9]+\]\s*/, '')) : '';
+  const message = ipcError && ipcError.code !== 'INTERNAL' ? ipcError.message.replace(/^\[[A-Z_0-9]+\]\s*/, '') : '';
   const stageDetail = message ? formatScanStage(t, message) : undefined;
   if (ipcError?.code === 'MEKA_REVIEW_TIMEOUT' && stageDetail) return stageDetail;
   if (ipcError?.code === 'DEVICE_LINK_TIMEOUT' || ipcError?.code === 'MEKA_REVIEW_TIMEOUT') {
@@ -100,5 +108,5 @@ export function formatMekaReviewError(t: TFunction, task: TaskSlot | 'repos', fa
     const key = mapIpcErrorToI18nKey(normalized);
     return t(key, t('ipcError.INTERNAL'));
   }
-  return stageDetail ?? (message || t('ipcError.INTERNAL'));
+  return stageDetail ?? (formatMekaReviewDetail(message) || t('ipcError.INTERNAL'));
 }

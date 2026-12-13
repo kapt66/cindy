@@ -24,7 +24,7 @@ describe('Meka review error formatting', () => {
 
   it('keeps the actionable analysis detail and normalizes control characters', () => {
     expect(formatMekaReviewError(t, 'aiAnalyze', { status: 'error', error: new MekaReviewAnalysisError('UNAVAILABLE', '请连接模型供应商') })).toBe('请连接模型供应商');
-    expect(formatMekaReviewDetail(' a' + String.fromCharCode(10, 9) + 'b ')).toBe('a b');
-    expect(formatMekaReviewDetail('a'.repeat(700))).toHaveLength(600);
+    expect(formatMekaReviewDetail(' 请检查' + String.fromCharCode(10, 9) + '工作区 ')).toBe('请检查 工作区');
+    expect(formatMekaReviewDetail('文'.repeat(700))).toHaveLength(600);
   });
 });

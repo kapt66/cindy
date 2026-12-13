@@ -82,7 +82,7 @@ function stageLabel(t: TFunction, stage: string): string {
 
 function localRevertLabel(t: TFunction, result: MekaReviewLocalRevertReceipt): string {
   switch (result.status) {
-    case 'reverted': return t('mekaReviewSubmit.p4RevertDone', '已还原本地文件（仅保留 Shelve）');
+    case 'reverted': return t('mekaReviewSubmit.p4RevertDone', '已还原本地文件（仅保留搁置文件）');
     case 'partial': return t('mekaReviewSubmit.p4RevertPartial', '已还原 {{reverted}} 个文件，跳过 {{skipped}} 个', {
       reverted: result.revertedCount, skipped: result.skippedFiles?.length ?? 0,
     });
@@ -116,8 +116,8 @@ function RunReceipt({ run, fallback, batchTitle, batchPsbFailed, batchErrorDetai
   const preparingP4 = run.pipelineStage === 'collecting' || run.pipelineStage === 'organizing_cl';
   const p4Hint = isP4 && !publishFailed && !psbFailed && !run.changelistId && !run.reviewId
     ? run.attached
-      ? t('mekaReviewSubmit.receiptP4Attached', '已附着到已有提审单，可在平台单或 Meka 工作区看板查看 CL 与评审进度。')
-      : preparingP4 && t('mekaReviewSubmit.receiptP4Queued', '已入队。本地 P4 正在自动创建 CL 与 Swarm 评审，可在平台或 Meka 工作区看板查看进度。')
+      ? t('mekaReviewSubmit.receiptP4Attached', '已关联到已有提审单，可在 PSB 或 Meka 工作区看板查看 CL 与评审进度。')
+      : preparingP4 && t('mekaReviewSubmit.receiptP4Queued', '已排队。Cindy 正在创建 CL 与 Swarm Review，可在 PSB 或 Meka 工作区看板查看进度。')
     : undefined;
 
   return <li className={CARD}>
@@ -133,7 +133,7 @@ function RunReceipt({ run, fallback, batchTitle, batchPsbFailed, batchErrorDetai
         <Badge tone="outline" className="text-[var(--warning-fg)]">{t('mekaReviewSubmit.receiptPsbRunFailed', 'PSB 建单未完成')}</Badge>
       ) : !run.updated && <Badge tone="outline">{stageLabel(t, run.pipelineStage)}</Badge>}
       {run.updated && <Badge tone="outline" className="ml-auto">{t('mekaReviewSubmit.receiptUpdated', '已更新评审')}</Badge>}
-      {run.attached && !run.updated && <Badge tone="plan">{t('mekaReviewSubmit.receiptAttached', '已附着')}</Badge>}
+      {run.attached && !run.updated && <Badge tone="plan">{t('mekaReviewSubmit.receiptAttached', '已关联原单')}</Badge>}
     </div>
     {errorDetail && (publishFailed || errorDetail !== batchErrorDetail) && <p className={ERROR_DETAIL}>{errorDetail}</p>}
     {title && title !== batchTitle && <p className="break-words text-13 text-[var(--text-primary)]">{title}</p>}
@@ -183,7 +183,7 @@ export function MekaReviewSubmitReceiptView({ receipt: { response, fallback }, o
   const hasFailure = psbFailed || failedPublishes > 0;
   const title = psbFailed
     ? hasPublished
-      ? t('mekaReviewSubmit.receiptPublishedPsbFailed', '已创建评审产物，但 PSB 建单失败')
+      ? t('mekaReviewSubmit.receiptPublishedPsbFailed', '已创建评审单，但 PSB 登记失败')
       : t('mekaReviewSubmit.receiptPsbFailed', 'PSB 建单失败')
     : failedPublishes > 0
       ? failedPublishes === response.runs.length
@@ -206,7 +206,7 @@ export function MekaReviewSubmitReceiptView({ receipt: { response, fallback }, o
         {showJira && <p className="break-words text-13 text-[var(--text-secondary)]">{jira}</p>}
         {(batchId || !!reviewers?.length) && <dl className={METADATA}>
           {batchId && <div className="flex min-w-0 flex-wrap gap-x-2">
-            <dt>{t('mekaReviewSubmit.receiptBatchId', '批次 ID')}</dt>
+            <dt>{t('mekaReviewSubmit.receiptBatchId', '批次编号')}</dt>
             <dd className="min-w-0 break-all font-mono">{batchId}</dd>
           </div>}
           {!!reviewers?.length && <div className="flex min-w-0 flex-wrap gap-x-2">
@@ -217,7 +217,7 @@ export function MekaReviewSubmitReceiptView({ receipt: { response, fallback }, o
         <ReceiptLink url={batchUrl} label={t('mekaReviewSubmit.receiptOpenBatch', '查看批次进度')} />
       </section>
       {response.runs.length > 0 && <section className="space-y-2">
-        <h3 className="text-13 font-medium text-[var(--text-primary)]">{t('mekaReviewSubmit.receiptRepos', '仓库回执')}</h3>
+        <h3 className="text-13 font-medium text-[var(--text-primary)]">{t('mekaReviewSubmit.receiptRepos', '各仓库提交结果')}</h3>
         <ul className="space-y-2">
           {response.runs.map((run, index) => <RunReceipt key={run.runId || JSON.stringify([run.repoKey, run.targetKey])}
             run={run} batchTitle={response.submitTitle} batchPsbFailed={batchPsbFailed} batchErrorDetail={batchErrorDetail}
@@ -229,7 +229,7 @@ export function MekaReviewSubmitReceiptView({ receipt: { response, fallback }, o
     </div>
     <footer className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--border-default)] px-4 py-3 sm:px-5">
       <p role="status" className="text-12 tabular-nums text-[var(--text-secondary)]">
-        {hasFailure ? t('mekaReviewSubmit.receiptResultCount', '仓库回执 · {{count}}', { count: repoCount })
+        {hasFailure ? t('mekaReviewSubmit.receiptResultCount', '提交结果 · {{count}} 个仓库', { count: repoCount })
           : t('mekaReviewSubmit.receiptRepoCount', '已提交 {{count}} 个仓库', { count: repoCount })}
       </p>
       <Button ref={closeButton} variant="cta" compact onClick={onClose}>{t('mekaReviewSubmit.receiptClose', '关闭')}</Button>

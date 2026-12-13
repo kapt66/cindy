@@ -240,7 +240,7 @@ describe('Meka review pickers', () => {
     const cl = screen.getByRole('button', { name: '已提审 · CL #456' });
     expect(defaultGroup.nextElementSibling).toBe(numbered);
     expect(numbered.nextElementSibling).toBe(swarm.closest('section'));
-    expect(within(numbered).getByText('已 Shelve')).toBeTruthy();
+    expect(within(numbered).getByText('已搁置')).toBeTruthy();
     expect(swarm.getAttribute('aria-expanded')).toBe('false');
     expect(cl.getAttribute('aria-expanded')).toBe('false');
     expect(screen.queryByRole('checkbox', { name: 'src/submitted.ts' })).toBeNull();
@@ -276,13 +276,13 @@ describe('Meka review pickers', () => {
     const confirm = vi.fn();
     render(<MekaReviewRepoFilesDialog {...props} sessionId="session-1" repo={repo} selectedPaths={['default.ts']} onConfirm={confirm} />);
     const group = screen.getByText('已编号 CL #12345').closest('section')!;
-    expect(within(group).getByText('已 Shelve')).toBeTruthy();
-    expect(screen.getByText('待 Resolve')).toBeTruthy();
+    expect(within(group).getByText('已搁置')).toBeTruthy();
+    expect(screen.getByText('待解决冲突')).toBeTruthy();
     expect(screen.queryByText('存在冲突')).toBeNull();
     expect(screen.getByText('已被他人锁定').title).toBe('锁持有人：beth');
     const cl = within(group).getByRole('checkbox', { name: /已编号 CL/ });
     expect(cl).toHaveProperty('disabled', true);
-    expect(document.getElementById(cl.getAttribute('aria-describedby')!)?.textContent).toBe('该 CL 已有 Shelve，请先在 P4V 中移除 Shelve，再刷新仓库。');
+    expect(document.getElementById(cl.getAttribute('aria-describedby')!)?.textContent).toBe('该 CL 已有搁置文件，请先在 P4V 中移除搁置后再刷新仓库。');
     fireEvent.click(screen.getByRole('button', { name: '反选' }));
     fireEvent.click(screen.getByRole('button', { name: '全选' }));
     for (const path of ['numbered.ts', 'conflict.ts', 'locked.ts']) {
@@ -309,11 +309,11 @@ describe('Meka review pickers', () => {
     expect(file()).toHaveProperty('disabled', true);
     expect(directory()).toHaveProperty('disabled', true);
     expect(screen.getByRole('button', { name: '全选' })).toHaveProperty('disabled', true);
-    expect(screen.getByText('已 Shelve')).toBeTruthy();
+    expect(screen.getByText('已搁置')).toBeTruthy();
     view.rerender(dialog({ ...candidate, changedFiles: [pending] }));
     expect(file()).toHaveProperty('disabled', false);
     expect(directory()).toHaveProperty('disabled', false);
-    expect(screen.queryByText('已 Shelve')).toBeNull();
+    expect(screen.queryByText('已搁置')).toBeNull();
     fireEvent.click(directory());
     fireEvent.click(screen.getByRole('button', { name: '确认选择（1 / 1）' }));
     expect(confirm).toHaveBeenCalledExactlyOnceWith(['src/pending.ts']);
@@ -324,7 +324,7 @@ describe('Meka review pickers', () => {
     const candidate: MekaReviewCandidateRepo = { ...repo, targetType: 'psb_remote_git', repoKind: 'git_root', changedFiles: [repo.changedFiles[2]] };
     render(<MekaReviewRepoFilesDialog {...props} sessionId="session-1" repo={candidate} selectedPaths={[]} onConfirm={vi.fn()} />);
     expect(screen.getByText('存在冲突')).toBeTruthy();
-    expect(screen.queryByText('待 Resolve')).toBeNull();
+    expect(screen.queryByText('待解决冲突')).toBeNull();
     expect(screen.getByRole('checkbox', { name: 'conflict.ts' })).toHaveProperty('disabled', true);
   });
 
@@ -431,9 +431,9 @@ describe('Meka review pickers', () => {
     expect(modal.classList.contains('w-[min(760px,calc(100vw-48px))]')).toBe(true);
     expect(modal.classList.contains('h-[min(640px,calc(100vh-64px))]')).toBe(true);
     expect(modal.querySelector('.flex-1.overflow-y-auto')).toBeTruthy();
-    const reconcile = screen.getByRole('button', { name: '扫描未检出文件 (Reconcile)' });
+    const reconcile = screen.getByRole('button', { name: '扫描本地未登记改动' });
     fireEvent.click(reconcile);
-    expect(screen.getByRole('button', { name: '正在扫描未检出文件…' })).toBe(reconcile);
+    expect(screen.getByRole('button', { name: '正在扫描本地未登记改动…' })).toBe(reconcile);
     expect(tasks.hasAnyLoading()).toBe(true);
     expect(bridge.scanRepo).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       deviceId: 'guest-device', sessionId: 'session-1', targetKey: repo.targetKey, mode: 'reconcile', requestId: expect.any(String),
@@ -447,7 +447,7 @@ describe('Meka review pickers', () => {
     expect(onConfirm).toHaveBeenCalledExactlyOnceWith(['default.ts']);
     unmount();
     render(<MekaReviewRepoFilesDialog {...props} sessionId="session-1" repo={{ ...repo, targetType: 'psb_remote_git', repoKind: 'git_root' }} selectedPaths={[]} onConfirm={vi.fn()} />);
-    expect(screen.queryByRole('button', { name: '扫描未检出文件 (Reconcile)' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '扫描本地未登记改动' })).toBeNull();
   });
 
   it('shows the elapsed seconds in the reconcile button from 10 seconds and clears them on cancel', async () => {
@@ -455,7 +455,7 @@ describe('Meka review pickers', () => {
     const { bridge, props } = setup();
     bridge.scanRepo.mockImplementation(() => new Promise(() => undefined));
     render(<MekaReviewRepoFilesDialog {...props} sessionId="session-1" repo={repo} selectedPaths={[]} onConfirm={vi.fn()} />);
-    const reconcile = screen.getByRole('button', { name: '扫描未检出文件 (Reconcile)' });
+    const reconcile = screen.getByRole('button', { name: '扫描本地未登记改动' });
     fireEvent.click(reconcile);
     const cancel = screen.getByRole<HTMLButtonElement>('button', { name: '取消扫描' });
     await act(() => vi.advanceTimersByTimeAsync(9_999));
@@ -463,7 +463,7 @@ describe('Meka review pickers', () => {
     await act(() => vi.advanceTimersByTimeAsync(1));
     const elapsed = within(reconcile).getByText('(10s)');
     expect(elapsed.classList.contains('tabular-nums')).toBe(true);
-    expect(screen.getByRole('button', { name: /正在扫描未检出文件/ })).toBe(reconcile);
+    expect(screen.getByRole('button', { name: /正在扫描本地未登记改动/ })).toBe(reconcile);
     await act(() => vi.advanceTimersByTimeAsync(1_000));
     expect(within(reconcile).getByText('(11s)')).toBe(elapsed);
     expect(cancel.disabled).toBe(false);
@@ -481,12 +481,12 @@ describe('Meka review pickers', () => {
     const onRepoUpdated = vi.fn();
     const { unmount } = render(<MekaReviewRepoFilesDialog {...props} sessionId="session-1" repo={{ ...repo, changedFiles: [] }} deviceId="guest-device"
       selectedPaths={[]} onConfirm={vi.fn()} onRepoUpdated={onRepoUpdated} />);
-    const clickReconcile = () => fireEvent.click(screen.getByRole('button', { name: '扫描未检出文件 (Reconcile)' }));
+    const clickReconcile = () => fireEvent.click(screen.getByRole('button', { name: '扫描本地未登记改动' }));
     clickReconcile();
     await act(() => vi.advanceTimersByTimeAsync(89_999));
     expect(bridge.cancel).not.toHaveBeenCalled();
     await act(() => vi.advanceTimersByTimeAsync(1));
-    expect(screen.getByRole('alert').textContent).toBe('未检出文件扫描超时');
+    expect(screen.getByRole('alert').textContent).toBe('本地未登记改动扫描超时');
     expect(screen.queryByText('(89s)')).toBeNull();
     clickReconcile();
     await act(async () => { fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' }); });

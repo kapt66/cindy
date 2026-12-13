@@ -322,7 +322,7 @@ export function createReviewService(sharedCurrent?: () => boolean, assertCanSubm
       ctx.beforeDispatch();
     }
     const url = new URL(route, scope.origin);
-    if (url.origin !== scope.origin) throw new Error('Invalid PSB review route');
+    if (url.origin !== scope.origin) throw new Error('PSB 接口地址异常，请刷新后重试。');
     const signal = ctx.signal;
     const response = body === undefined
       ? await requestMekaBearerJson(psb.fetch, url, 'GET', credential, signal)
@@ -644,7 +644,7 @@ export async function collectMekaReviewDiagnostics(input: MekaReviewDiagnosticsR
           const [version, client] = await Promise.all([
             new Promise<string>((resolve, reject) => {
               execFile(executable, ['-V'], { cwd: path.dirname(executable), env: profile.env, signal, windowsHide: true, maxBuffer: 8192 },
-                (error, output) => error ? reject(new Error('P4 version probe failed')) : resolve(output.match(/Rev\. [^\r\n]+/u)?.[0] ?? 'unknown'));
+                (error, output) => error ? reject(new Error('无法检测本机 P4 版本。')) : resolve(output.match(/Rev\. [^\r\n]+/u)?.[0] ?? 'unknown'));
             }),
             workspace ? createP4AtomicRunner({ cli: profile, authorizedRoot: workspace, isCurrent: current, signal })
               .resolveWorkspaceClient({ directory: workspace }) : undefined,
@@ -689,7 +689,7 @@ export async function collectMekaReviewDiagnostics(input: MekaReviewDiagnosticsR
           const url = new URL(route, endpoint.origin);
           const response = await requestMekaBearerJson(psb.fetch, url, 'GET', credential, signal);
           try {
-            if (mekaBearerHttpFailure(response, url)) throw new Error('PSB review diagnostics HTTP ' + response.status);
+            if (mekaBearerHttpFailure(response, url)) throw new Error('读取 PSB 诊断信息失败（状态码 ' + response.status + '）。');
             return mekaObject(mekaObject(await mekaReadJson(response, 512 * 1024))?.data);
           } finally { mekaCancelResponse(response); }
         }

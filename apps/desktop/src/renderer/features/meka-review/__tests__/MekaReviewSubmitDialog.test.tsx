@@ -51,8 +51,8 @@ vi.mock('react-i18next', () => ({
   }),
 }));
 
-const P4_REVERT_OPTION = 'P4 提审后还原本地文件（仅保留 Shelve）';
-const REMOTE_P4_REVERT_OPTION = 'P4 提审后还原远程设备上的文件（仅保留 Shelve）';
+const P4_REVERT_OPTION = 'P4 提审后还原本地文件（仅保留搁置文件）';
+const REMOTE_P4_REVERT_OPTION = 'P4 提审后还原远程设备上的文件（仅保留搁置文件）';
 
 const jira = { key: 'SAGA2-101', summary: '登录态偶发失效', status: '处理中', assignee: '林岚' };
 const otherJira = { key: 'SAGA2-102', summary: '检查退出流程', status: '待办', assignee: '陈晨' };
@@ -479,7 +479,7 @@ describe('MekaReviewSubmitDialog', () => {
   });
 
   it.each([
-    { status: 'reverted', detail: '已还原本地文件（仅保留 Shelve）', warning: false },
+    { status: 'reverted', detail: '已还原本地文件（仅保留搁置文件）', warning: false },
     { status: 'partial', detail: '已还原 1 个文件，跳过 2 个', warning: true },
     { status: 'failed', detail: '还原失败，剩余本地文件已保留', warning: true },
     { status: 'skipped', detail: '未还原本地文件', warning: false },
@@ -500,7 +500,7 @@ describe('MekaReviewSubmitDialog', () => {
     const card = within((await screen.findByRole('heading', { name: local.displayName })).closest('li')!);
     expect(card.getByText(detail)).toBeTruthy();
     expect(card.getByText('Swarm #42')).toBeTruthy();
-    if (warning) expectToast('warning', 'P4 文件未全部还原，请查看仓库回执。');
+    if (warning) expectToast('warning', 'P4 文件未全部还原，请查看各仓库提交结果。');
     else expect(toast.warning).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
   });
@@ -983,16 +983,16 @@ describe('MekaReviewSubmitDialog', () => {
     expect(screen.getByRole('status').textContent).toBe('已提交 6 个仓库');
     const p4 = within(screen.getByRole('heading', { name: 'GameDepot' }).closest('li')!);
     for (const label of ['P4', '已入队', '1 个文件', '修复登录', 'p4:game']) expect(p4.getByText(label)).toBeTruthy();
-    expect(p4.getByText(/本地 P4 正在自动创建 CL 与 Swarm 评审/)).toBeTruthy();
+    expect(p4.getByText(/Cindy 正在创建 CL 与 Swarm Review/)).toBeTruthy();
     expect(p4.queryByRole('button', { name: '查看提审进度' })).toBeNull();
     const attachedP4 = within(screen.getByRole('heading', { name: 'ToolsDepot' }).closest('li')!);
-    expect(attachedP4.getByText('已附着到已有提审单，可在平台单或 Meka 工作区看板查看 CL 与评审进度。')).toBeTruthy();
-    expect(attachedP4.queryByText(/本地 P4 正在自动创建/)).toBeNull();
+    expect(attachedP4.getByText('已关联到已有提审单，可在 PSB 或 Meka 工作区看板查看 CL 与评审进度。')).toBeTruthy();
+    expect(attachedP4.queryByText(/Cindy 正在创建 CL/)).toBeNull();
     const completedP4 = within(screen.getByRole('heading', { name: 'MapsDepot' }).closest('li')!);
     expect(completedP4.getByText('已完成')).toBeTruthy();
-    expect(completedP4.queryByText(/本地 P4 正在自动创建/)).toBeNull();
+    expect(completedP4.queryByText(/Cindy 正在创建 CL/)).toBeNull();
     const git = within(screen.getByRole('heading', { name: 'App' }).closest('li')!);
-    for (const label of ['Git', '云端评审', '已附着', '3 个文件', '检查登录', '移除旧逻辑', 'git.example.com/app',
+    for (const label of ['Git', '云端评审', '已关联原单', '3 个文件', '检查登录', '移除旧逻辑', 'git.example.com/app',
       'feature/login → develop', '!52', 'abc12345']) expect(git.getByText(label)).toBeTruthy();
     expect(screen.getByText('CL #6612134')).toBeTruthy();
     expect(screen.getByText('Swarm #123')).toBeTruthy();
@@ -1015,8 +1015,8 @@ describe('MekaReviewSubmitDialog', () => {
 
   it.each([
     { mode: 'complete', title: '提审已提交' },
-    { mode: 'batch failure', title: '已创建评审产物，但 PSB 建单失败' },
-    { mode: 'run failure', title: '已创建评审产物，但 PSB 建单失败' },
+    { mode: 'batch failure', title: '已创建评审单，但 PSB 登记失败' },
+    { mode: 'run failure', title: '已创建评审单，但 PSB 登记失败' },
     { mode: 'publish failure', title: '部分仓库发布失败' },
   ])('keeps the mixed submission receipt open after $mode', async ({ mode, title }) => {
     const batchUrl = 'https://platform.example.com/batch-1';
@@ -1070,7 +1070,7 @@ describe('MekaReviewSubmitDialog', () => {
     expect(diagnostics.disabled).toBe(false);
     expect(p4.getByText('CL #6612134')).toBeTruthy();
     expect(p4.getByText('Swarm #123')).toBeTruthy();
-    expect(p4.queryByText(/本地 P4 正在自动创建/)).toBeNull();
+    expect(p4.queryByText(/Cindy 正在创建 CL/)).toBeNull();
     await user.click(p4.getByRole('button', { name: '查看 Swarm 评审' }));
     expect(openExternal).toHaveBeenLastCalledWith(swarmUrl);
     if (gitPublishFailed) {
@@ -1084,7 +1084,7 @@ describe('MekaReviewSubmitDialog', () => {
       expect(openExternal).toHaveBeenLastCalledWith(mrUrl);
     }
     if (batchFailed) {
-      expect(summary.queryByText('批次 ID')).toBeNull();
+      expect(summary.queryByText('批次编号')).toBeNull();
       expect(summary.queryByRole('button', { name: '查看批次进度' })).toBeNull();
       expect(p4.getByText('PSB 建单未完成')).toBeTruthy();
       expect(p4.queryByRole('button', { name: '查看提审进度' })).toBeNull();
@@ -1371,7 +1371,7 @@ describe('MekaReviewSubmitDialog', () => {
     await user.click(await screen.findByRole('button', { name: '无修改的仓库（2）' }));
     expect(within(repoRow('GameDepot')).queryByRole('textbox', { name: '提交概览' })).toBeNull();
     await user.click(within(repoRow('GameDepot')).getByRole('button', { name: '选择文件' }));
-    await user.click(screen.getByRole('button', { name: /Reconcile/ }));
+    await user.click(screen.getByRole('button', { name: /扫描本地未登记改动/ }));
     expect(bridge.scanRepo).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ targetKey: local.targetKey, mode: 'reconcile' }));
     expect(await screen.findByRole('checkbox', { name: 'auth/login.ts' })).toHaveProperty('checked', false);
     await user.keyboard('{Escape}');
@@ -1427,7 +1427,7 @@ describe('MekaReviewSubmitDialog', () => {
     await selectReviewer(user);
     const row = within(repoRow('GameDepot'));
     expect(row.getByText('已选 0 / 共 4 个文件')).toBeTruthy();
-    expect(row.getByText('待 Resolve · 1')).toBeTruthy();
+    expect(row.getByText('待解决冲突 · 1')).toBeTruthy();
     expect(row.queryByText('冲突 · 1')).toBeNull();
     await user.click(row.getByRole('button', { name: '选择文件' }));
     expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'numbered.ts' }).checked).toBe(false);
@@ -1442,7 +1442,7 @@ describe('MekaReviewSubmitDialog', () => {
     await waitFor(() => expectToast('error', '所选文件已变化，请重新扫描。'));
     expect(onClose).not.toHaveBeenCalled();
     expect(row.getByText('已选 2 / 共 4 个文件')).toBeTruthy();
-    expect(row.getByText('待 Resolve · 1')).toBeTruthy();
+    expect(row.getByText('待解决冲突 · 1')).toBeTruthy();
     expect(row.getByRole('textbox', { name: '提交概览' })).toHaveProperty('value', '保留本次修改');
     expect(row.getByRole('textbox', { name: '详细说明' })).toHaveProperty('value', '用于重试的说明');
     expect(screen.getByRole('button', { name: '重试提审' })).toBeTruthy();
@@ -1485,7 +1485,7 @@ describe('MekaReviewSubmitDialog', () => {
     await screen.findByText(root.displayName);
     const row = within(repoRow(root.displayName));
     expect(row.getByText('冲突 · 1')).toBeTruthy();
-    expect(row.queryByText('待 Resolve · 1')).toBeNull();
+    expect(row.queryByText('待解决冲突 · 1')).toBeNull();
   });
 
   it('reports AI recommendations in a shelved CL without suggesting manual selection', async () => {
@@ -1501,7 +1501,7 @@ describe('MekaReviewSubmitDialog', () => {
     await screen.findByText('GameDepot');
     await selectJira(user);
     await user.click(screen.getByRole('button', { name: 'AI 自动分析关联文件' }));
-    expectToast('warning', 'AI 分析完成：未自动勾选文件。 1 个推荐文件位于已有 Shelve 的 CL，无法勾选。');
+    expectToast('warning', 'AI 分析完成：未自动勾选文件。 1 个推荐文件位于已有搁置文件的 CL，无法勾选。');
     expect(within(repoRow('GameDepot')).getByText('已选 0 / 共 3 个文件')).toBeTruthy();
   });
 
@@ -1532,7 +1532,7 @@ describe('MekaReviewSubmitDialog', () => {
     const parts = [headline];
     if (withDraft) parts.push('已生成 1 个仓库的提交文案。');
     if (numbered) parts.push(numbered + ' 个推荐文件位于编号 CL，请在「选择文件」中手动勾选。');
-    if (blocked) parts.push(blocked + ' 个推荐的 P4 文件已锁定或待 Resolve。');
+    if (blocked) parts.push(blocked + ' 个推荐的 P4 文件已被他人锁定或存在待解决冲突。');
     expectToast('warning', parts.join(' '));
     expect(toast.success).not.toHaveBeenCalled();
     expect(toast.error).not.toHaveBeenCalled();
@@ -2035,12 +2035,12 @@ describe('MekaReviewSubmitDialog', () => {
 
   it('displays the failed P4 scan, retries it, and counts files once the scan succeeds', async () => {
     bridge.listCandidates.mockResolvedValueOnce({ ...candidates, candidates: [
-      { ...local, changedFiles: [], hasChanges: false, scanError: '[p4_scan] P4 CLI unavailable' },
+      { ...local, changedFiles: [], hasChanges: false, scanError: '[p4_scan] P4 命令行工具 unavailable' },
     ], warnings: ['Unable to scan a local P4 workspace', '[collect_workspaces] 未能获取所有工作区。'] });
     const { user } = renderDialog();
     await screen.findByText('GameDepot');
     const failed = within(repoRow('GameDepot'));
-    expect(failed.getByRole('alert').textContent).toContain('扫描失败 · 扫描本地 P4 · P4 CLI unavailable');
+    expect(failed.getByRole('alert').textContent).toContain('扫描失败 · 扫描本地 P4');
     expect(failed.queryByText('0 个修改')).toBeNull();
     expect(screen.queryByText('Unable to scan a local P4 workspace')).toBeNull();
     expect(screen.getByText('收集工作区 · 未能获取所有工作区。')).toBeTruthy();
@@ -2197,7 +2197,7 @@ describe('MekaReviewSubmitDialog', () => {
     expect(toast.error).not.toHaveBeenCalled();
     await user.click(revert);
     await user.click(submit);
-    expect(screen.getByText('将在房主设备上还原已 Shelve 的 P4 文件。')).toBeTruthy();
+    expect(screen.getByText('将在房主设备上还原已搁置的 P4 文件。')).toBeTruthy();
     await user.click(screen.getByRole('button', { name: '发送请求' }));
     expect(bridge.submitBatch).toHaveBeenCalledTimes(2);
     expect(bridge.submitBatch).toHaveBeenLastCalledWith(expect.objectContaining({ revertP4AfterShelve: true }));

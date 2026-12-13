@@ -202,7 +202,7 @@ export function MekaReviewRepoFilesDialog({
 
   const searchLabel = t('mekaReviewSubmit.filesSearchPlaceholder', '筛选文件路径…');
   const bulkSelectPaths = groups.flatMap(({ files, review, shelved }) => shelved || (hasPendingFiles && review) ? [] : selectablePaths(files));
-  const shelvedClHint = t('mekaReviewSubmit.shelvedClBlocked', '该 CL 已有 Shelve，请先在 P4V 中移除 Shelve，再刷新仓库。');
+  const shelvedClHint = t('mekaReviewSubmit.shelvedClBlocked', '该 CL 已有搁置文件，请先在 P4V 中移除搁置后再刷新仓库。');
   const openReview = async (url: string) => {
     const failed = () => toast.error(t('mekaReviewSubmit.openExternalFailed', '无法打开外部链接'));
     try {
@@ -211,10 +211,10 @@ export function MekaReviewRepoFilesDialog({
       failed();
     }
   };
-  const reconcileLabel = t('mekaReviewSubmit.reconcileFiles', '扫描未检出文件 (Reconcile)');
-  const reconcileLoading = t('mekaReviewSubmit.reconcilingFiles', '正在扫描未检出文件…');
+  const reconcileLabel = t('mekaReviewSubmit.reconcileFiles', '扫描本地未登记改动');
+  const reconcileLoading = t('mekaReviewSubmit.reconcilingFiles', '正在扫描本地未登记改动…');
   const reconcileError = isTaskFailure(reconcileTask)
-    ? reconcileTask.status === 'timeout' ? t('mekaReviewSubmit.reconcileTimeout', '未检出文件扫描超时') : formatMekaReviewError(t, reconcileSlot, reconcileTask)
+    ? reconcileTask.status === 'timeout' ? t('mekaReviewSubmit.reconcileTimeout', '本地未登记改动扫描超时') : formatMekaReviewError(t, reconcileSlot, reconcileTask)
     : reconcileTask?.status === 'success' && currentRepo.scanError ? formatMekaReviewScanDetail(t, currentRepo.scanError) : null;
 
   const renderFile = (file: MekaReviewChangedFile, name: string, depth?: number, blockedHintId?: string) => {
@@ -241,7 +241,7 @@ export function MekaReviewRepoFilesDialog({
             <span className="truncate font-mono text-12 text-[var(--text-primary)]" title={file.path}>{name}</span>
             {file.unopened && <Badge tone="outline" size="xs">{t('mekaReviewSubmit.unopenedFile', '未检出')}</Badge>}
             {file.conflict && <Badge tone="outline" size="xs" className={isP4 ? 'text-[var(--warning-fg)]' : 'text-[var(--text-danger)]'}>
-              {isP4 ? t('mekaReviewSubmit.fileNeedsResolve', '待 Resolve') : t('mekaReviewSubmit.fileConflict', '存在冲突')}
+              {isP4 ? t('mekaReviewSubmit.fileNeedsResolve', '待解决冲突') : t('mekaReviewSubmit.fileConflict', '存在冲突')}
             </Badge>}
             {file.lockedBy && <Badge tone="outline" size="xs" className="text-[var(--warning-fg)]" title={t('mekaReviewSubmit.fileLockedBy', '锁持有人：{{name}}', { name: file.lockedBy })}>
               {t('mekaReviewSubmit.fileLocked', '已被他人锁定')}
@@ -388,7 +388,7 @@ export function MekaReviewRepoFilesDialog({
                   <span className="flex min-h-6 min-w-0 items-center gap-2 text-12 font-medium text-[var(--text-primary)]">
                     <span className="truncate" title={groupLabel}>{groupLabel}</span>
                     {group.shelved && <>
-                      <Badge size="xs" className="shrink-0">{t('mekaReviewSubmit.shelved', '已 Shelve')}</Badge>
+                      <Badge size="xs" className="shrink-0">{t('mekaReviewSubmit.shelved', '已搁置')}</Badge>
                       <span id={blockedHintId} className="truncate text-12 font-normal text-[var(--warning-fg)]" title={shelvedClHint}>{shelvedClHint}</span>
                     </>}
                   </span>

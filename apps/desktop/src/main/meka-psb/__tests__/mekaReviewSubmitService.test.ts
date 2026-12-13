@@ -617,7 +617,7 @@ describe('MCPR review', () => {
 });
 
 describe('Meka review submission', () => {
-  it.each([['P4_CHARSET_ERROR', 'P4CHARSET'], ['P4_CROSS_CL_CONFLICT', '分属不同的 P4 变更单']] as const)(
+  it.each([['P4_CHARSET_ERROR', 'P4 无法读取文件的文字编码'], ['P4_CROSS_CL_CONFLICT', '分属不同的 P4 变更单']] as const)(
     'reports %s from local publication in the receipt, recent events and host logs', async (code, guidance) => {
       const { service, deps } = fixture();
       const detail = 'Native publication was blocked';
@@ -627,7 +627,7 @@ describe('Meka review submission', () => {
 
       const result = await service.submitBatch({ originSessionId, jiraKey, reviewers, items: [item] });
       expect(result).toMatchObject({ ok: false, errorCode: code, runs: [{ publishStatus: 'failed', publishError: expect.stringContaining(guidance) }] });
-      expect(result.runs[0].publishError).toContain(detail);
+      expect(result.runs[0].publishError).not.toContain(detail);
       expect(deps.request.mock.calls.some(([route]) => route.endsWith('/runs/batch'))).toBe(false);
       const event = listMekaReviewEvents({ sessionId: originSessionId }).find(row => row.action === 'publish-local-p4');
       expect(event).toMatchObject({ errorCode: code, ok: false, message: expect.stringContaining(detail) });
@@ -730,7 +730,7 @@ describe('Meka review submission', () => {
     });
     const response = await service.submitBatch({ originSessionId, jiraKey, reviewers, items: [item] });
     expect(response).toMatchObject({ batchId: '', ok: false, errorCode, psbStatus: 'failed',
-      psbError: 'PSB 提审登记失败：' + detail + '（已创建的评审产物已保留）',
+      psbError: 'PSB 提审登记失败：' + detail + '（已创建的评审单已保留）',
       runs: [{ runId: '', publishStatus: 'created', psbStatus: 'failed', psbError: expect.stringContaining(detail),
         changelistId: String(localPublication.changelist), reviewUrl: localPublication.reviewUrl }],
     });
@@ -1333,10 +1333,10 @@ describe('Meka review submission', () => {
   });
 
   it.each([
-    ['P4_CLI_NOT_FOUND', '未找到可用的 P4 命令行工具，请安装 Perforce CLI 或检查 Cindy 的 P4 工具配置后重试。', false, true],
-    ['P4_CLIENT_UNCONFIGURED', '当前目录未配置有效的 P4 客户端，请检查 P4CLIENT 或在 P4V 中选择正确的工作区后重试。', false, false],
-    ['P4_CLIENT_AMBIGUOUS', '当前目录匹配到多个 P4 客户端，请在该目录添加 .p4config 并设置 P4CLIENT 后重试。', false, false],
-    ['P4_NOT_IN_CLIENT_VIEW', '当前目录不在 P4 客户端映射范围内，请切换到已映射的工作区目录或修正客户端视图后重试。', true, true],
+    ['P4_CLI_NOT_FOUND', '未找到可用的 P4 工具，请确认已安装 P4，或联系技术支持检查配置。', false, true],
+    ['P4_CLIENT_UNCONFIGURED', '当前目录未关联 P4 工作区，请在 P4V 中确认工作区后重试。', false, false],
+    ['P4_CLIENT_AMBIGUOUS', '当前目录匹配到多个 P4 工作区，请在 P4V 中确认要使用的工作区后重试。', false, false],
+    ['P4_NOT_IN_CLIENT_VIEW', '当前目录不在 P4 工作区范围内，请切换到正确的工作区目录后重试。', true, true],
   ] as const)('preserves actionable %s diagnostics in candidates and events', async (errorCode, message, shared, resolved) => {
     const { service, deps } = fixture(shared);
     const secret = 'private-scan-token';

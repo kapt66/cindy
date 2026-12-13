@@ -131,7 +131,7 @@ async function collectHostLogs(deps: HostDiagnosticsCoreDeps, signal: AbortSigna
   try {
     const stat = await handle.stat({ bigint: true });
     if (!stat.isFile() || stat.nlink !== 1n || stat.dev !== entry.dev || stat.ino !== entry.ino) return null;
-    if (stat.size > MAX_HOST_LOG_FILE_BYTES) return { status: 'partial', data: { lines: [], truncated: true }, error: '宿主日志超出读取上限' };
+    if (stat.size > MAX_HOST_LOG_FILE_BYTES) return { status: 'partial', data: { lines: [], truncated: true }, error: 'Cindy 日志文件过大，已保留可读取的近期记录。' };
     const fileSize = Number(stat.size);
     const file: RandomAccessFile = {
       size: async () => fileSize,
@@ -356,7 +356,7 @@ export function inferBottlenecks(input: Sections | Pick<MekaReviewDiagnosticsRep
     { kind: 'relogin', label: '重新登录' });
   else if (env.psbReachable === false || health.reachable === false || health.ok === false || runs.reachable === false ||
     ['error', 'timeout'].includes(sections.environment.status)) {
-    add('critical', 'PSB_UNREACHABLE', 'PSB 连接异常', '健康探测失败或超时。', '确认网络与当前 PSB 端点可用后重试。',
+    add('critical', 'PSB_UNREACHABLE', 'PSB 连接异常', '未能确认 PSB 服务可用。', '确认网络与 PSB 服务可用后重试。',
       { kind: 'retry_diagnostics', label: '重新诊断' });
   }
   const mode = env.collabAccessMode ?? env.accessMode ?? session.collabAccessMode ?? session.accessMode;
@@ -368,12 +368,12 @@ export function inferBottlenecks(input: Sections | Pick<MekaReviewDiagnosticsRep
   if (plugin.duplicateInstall === true || (plugin.devInstalled === true && plugin.marketInstalled === true) ||
     (instances.some(row => String(row.instanceId ?? row.id).startsWith('meka-dev-') || row.source === 'dev') &&
       instances.some(row => (row.instanceId ?? row.id) === 'meka-workspace' || row.source === 'market'))) {
-    add('warning', 'PLUGIN_DUPLICATE_INSTALL', '开发版和市场版同时安装', '宿主发现两个来源的 Meka 工作区插件。', '确认当前任务使用的插件实例并检查启用状态。',
+    add('warning', 'PLUGIN_DUPLICATE_INSTALL', '开发版和市场版同时安装', 'Cindy 检测到同时安装了两个版本的 Meka 工作区插件。', '确认当前任务使用的插件版本，检查该版本是否已启用。',
       { kind: 'open_plugin_settings', label: '打开插件设置' });
   } else if (plugin.ready === false || plugin.enabled === false || plugin.approved === false || plugin.installed === false ||
     plugin.brokerDestroyed === true || (instances.length > 0 && instances.every(row => row.enabled === false ||
       (typeof row.approvalState === 'string' && row.approvalState !== 'approved'))) || ['timeout', 'error'].includes(sections.pluginRuntime.status)) {
-    add('warning', 'PLUGIN_NOT_READY', 'Meka 工作区插件未就绪', '插件启用、批准或运行态探测未通过。', '检查插件是否已启用和批准，并刷新工作区。',
+    add('warning', 'PLUGIN_NOT_READY', 'Meka 工作区插件未就绪', '插件尚未启用、未获批准或无法正常运行。', '检查插件是否已启用和批准，并刷新工作区。',
       { kind: 'open_plugin_settings', label: '打开插件设置' });
   }
   const automation = sections.managedAutomation?.data;
@@ -382,14 +382,14 @@ export function inferBottlenecks(input: Sections | Pick<MekaReviewDiagnosticsRep
     const model = { kind: 'open_model_settings', label: '打开模型设置' } as const;
     const history = { kind: 'open_automation_runs', label: '查看运行记录' } as const;
     const automationFindings: Array<[string, string, string, NonNullable<MekaReviewDiagnosticBottleneck['recoveryAction']>]> = [];
-    if (automation.status === 'missing') automationFindings.push(['AUTOMATION_MISSING', '自动本地初检尚未创建', '当前账号未绑定初检自动化。', repair]);
-    if (automation.status === 'disabled') automationFindings.push(['AUTOMATION_DISABLED', '自动本地初检已停用', '对应自动化当前未启用。', repair]);
+    if (automation.status === 'missing') automationFindings.push(['AUTOMATION_MISSING', '自动本地初检尚未创建', '当前账号尚未启用自动初检。', repair]);
+    if (automation.status === 'disabled') automationFindings.push(['AUTOMATION_DISABLED', '自动本地初检已停用', '自动初检当前处于暂停状态。', repair]);
     const issues = {
-      MODEL_UNAVAILABLE: ['自动初检模型不可用', '当前绑定的模型未通过运行校验。', model],
-      TRIGGER_MISMATCH: ['自动初检触发器不匹配', '触发器未绑定当前插件实例声明的事件。', repair],
-      PRESET_OUTDATED: ['自动初检预设需更新', '自动化配置与当前宿主预设不同。', repair],
-      EVENT_SOURCE_ERROR: ['自动初检事件监听异常', '插件未就绪或事件订阅未生效。', repair],
-      RECENT_RUN_FAILURES: ['自动本地初检连续失败', '最近运行记录中存在连续失败。', history],
+      MODEL_UNAVAILABLE: ['自动初检模型不可用', '当前选择的模型无法运行。', model],
+      TRIGGER_MISMATCH: ['自动初检的触发设置有误', '自动初检无法收到当前 Meka 工作区的待检查任务。', repair],
+      PRESET_OUTDATED: ['自动初检设置需要更新', '当前设置与这个版本的 Cindy 不兼容。', repair],
+      EVENT_SOURCE_ERROR: ['自动初检无法自动启动', 'Meka 工作区未就绪，或自动初检没有收到任务。', repair],
+      RECENT_RUN_FAILURES: ['自动本地初检连续失败', '最近几次检查连续失败。', history],
     } as const;
     for (const issue of automation.issues) {
       const [title, evidence, action] = issues[issue];
@@ -398,34 +398,34 @@ export function inferBottlenecks(input: Sections | Pick<MekaReviewDiagnosticsRep
     for (const [code, title, evidence, action] of automationFindings) add('warning', code, title, evidence, action.label + '后复检。', action);
   }
   const connectivity = sections.mcprAndGit?.data;
-  if (connectivity?.mcpr === 'unavailable') add('warning', 'MCPR_OFFLINE', 'MCPR 连接异常', 'MCPR 宿主能力探测未通过。', '检查连接后重新诊断。',
+  if (connectivity?.mcpr === 'unavailable') add('warning', 'MCPR_OFFLINE', '远程项目服务连接异常', 'Cindy 无法连接远程项目服务。', '检查连接后重新诊断。',
     { kind: 'retry_diagnostics', label: '重新诊断' });
-  if (connectivity?.mcpr === 'expired') add('warning', 'MCPR_AUTH_REQUIRED', 'MCPR 授权已过期', 'MCPR 拒绝了当前凭证。', '重新登录后复检。',
+  if (connectivity?.mcpr === 'expired') add('warning', 'MCPR_AUTH_REQUIRED', '远程项目授权已过期', '远程项目服务已拒绝当前授权。', '重新登录后复检。',
     { kind: 'relogin', label: '重新登录' });
   if (connectivity?.gitlab === 'auth_required') add('warning', 'GITLAB_AUTH_REQUIRED', 'GitLab 需要授权', '已配置的 GitLab 凭证未通过校验。', '更新 GitLab 插件授权后复检。',
     { kind: 'open_plugin_settings', label: '打开插件设置' });
   const needsP4 = candidates.some(repo => repo.repoKind === 'p4' || repo.targetType === 'local_p4');
   const canUseLocalP4 = session.reviewScope !== 'remote_workspace' && session.reviewScope !== 'remote_project';
   if (canUseLocalP4 && (p4.found === false || p4.installed === false || p4.errorCode === 'P4_CLI_NOT_FOUND')) {
-    add(needsP4 ? 'critical' : 'warning', 'P4_CLI_NOT_FOUND', '未找到 Perforce CLI', 'P4 CLI 探测未找到可用的安装。', '检查受信任的 P4 安装路径与启动环境。');
+    add(needsP4 ? 'critical' : 'warning', 'P4_CLI_NOT_FOUND', '未检测到 P4 工具', 'Cindy 没有找到可用的 P4 工具。', '确认已安装 P4，或联系技术支持检查配置。');
   } else if (canUseLocalP4 && (p4.configValid === false || p4.configured === false || p4.ok === false ||
     ['P4_CLIENT_UNCONFIGURED', 'P4_NOT_IN_CLIENT_VIEW', 'P4_AUTH_REQUIRED', 'P4_CONNECT_FAILED', 'P4_TIMEOUT'].includes(String(p4.errorCode)) ||
     ['error', 'timeout'].includes(sections.p4Cli.status))) {
-    add(needsP4 ? 'critical' : 'warning', 'P4_CONFIGURATION_INVALID', 'Perforce 配置或连接异常', 'P4 健康探测未通过。', '检查工作区的客户端绑定、服务器地址和登录状态。');
+    add(needsP4 ? 'critical' : 'warning', 'P4_CONFIGURATION_INVALID', 'Perforce 配置或连接异常', 'Cindy 无法使用当前的 P4 工作区。', '检查 P4 工作区、服务器地址和登录状态。');
   }
   const failed = candidates.filter(repo => repo.scanError || repo.vcsState === 'error' || repo.vcsState === 'offline').length;
   if (failed || (session.eligible === true && ['error', 'partial'].includes(sections.sessionAndRepos.status))) {
-    add('critical', 'REPO_SCAN_FAILED', '仓库扫描失败', failed ? String(failed) + ' 个候选仓库报告错误或离线。' : '候选仓库快照未能完整采集。',
+    add('critical', 'REPO_SCAN_FAILED', '仓库扫描失败', failed ? String(failed) + ' 个候选仓库报告错误或离线。' : '候选仓库信息未能完整获取。',
       '检查对应工作区是否在线、映射是否正确，并刷新候选仓库。');
   }
   const scanning = candidates.filter(repo => repo.vcsState === 'scanning').length;
   if (scanning) add('warning', 'REPO_SCANNING', '候选仓库仍在扫描', String(scanning) + ' 个候选仓库处于扫描中。', '刷新扫描状态，确认工作区和版本控制服务有响应。');
   const blocked = candidates.filter(repo => Number(repo.conflictCount ?? 0) > 0 || Number(repo.lockedCount ?? repo.lockCount ?? 0) > 0).length;
-  if (blocked) add('warning', 'REPO_FILES_BLOCKED', '候选仓库存在待 Resolve 或被他人锁定的文件',
+  if (blocked) add('warning', 'REPO_FILES_BLOCKED', '候选仓库存在待解决冲突或被他人锁定的文件',
     String(blocked) + ' 个候选仓库含受影响的文件。只有选中这些文件才会影响本次提审。',
-    '如需提审这些文件，请先完成 Resolve 或联系锁持有人，再重新扫描。');
+    '如需提审这些文件，请先解决冲突或联系锁持有人，再重新扫描。');
   const ipcTimeouts = sections.recentEvents.data?.filter(event => event.timedOut || /TIMED?_?OUT|TIMEOUT/iu.test(event.errorCode ?? '')).length ?? 0;
-  if (ipcTimeouts) add('warning', 'IPC_TIMEOUT', '近期提审调用超时', String(ipcTimeouts) + ' 条调用事件报告超时。', '检查主进程、共享连接与仓库扫描状态后重试。');
+  if (ipcTimeouts) add('warning', 'IPC_TIMEOUT', '近期提审操作超时', String(ipcTimeouts) + ' 次提审操作未能及时完成。', '检查 Cindy 的连接与仓库扫描状态后重试。');
   if (activeRuns.some(run => run.paused === true || run.pauseReason || run.status === 'paused' || /^paused(?:_|$)/u.test(String(run.pipelineStage)))) {
     add('warning', 'RUN_PAUSED', '提审单已暂停', 'PSB 返回当前提审单处于暂停状态。', '查看提审单的暂停原因，处理后恢复流程。');
   }
@@ -435,8 +435,8 @@ export function inferBottlenecks(input: Sections | Pick<MekaReviewDiagnosticsRep
   }
   if (!findings.length) {
     const incomplete = Object.values(sections).some(section => section && ['error', 'timeout', 'partial', 'unavailable'].includes(section.status));
-    add('info', incomplete ? 'DIAGNOSTICS_PARTIAL' : 'NO_KNOWN_BOTTLENECK', '暂未定位到明确卡点',
-      incomplete ? '部分诊断信息不可用。' : '可用的诊断项中未发现已知异常。', '如问题仍可复现，可在相关操作后重新采集。');
+    add('info', incomplete ? 'DIAGNOSTICS_PARTIAL' : 'NO_KNOWN_BOTTLENECK', '暂未发现明确的阻塞原因',
+      incomplete ? '部分诊断信息不可用。' : '可用的诊断项中未发现已知异常。', '如果问题仍在，请在重试操作后重新诊断。');
   }
   const rank = { critical: 0, warning: 1, info: 2 };
   return findings.sort((a, b) => rank[a.severity] - rank[b.severity]).slice(0, 5);

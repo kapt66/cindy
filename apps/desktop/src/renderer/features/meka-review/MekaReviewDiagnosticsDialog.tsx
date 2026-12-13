@@ -36,7 +36,7 @@ type Collection =
   | { status: 'loading' | 'cancelled' | 'timeout' | 'unavailable' }
   | { status: 'error'; cause: unknown }
   | { status: 'success'; report: MekaReviewDiagnosticsReport };
-type ExportAction = 'markdown' | 'json' | 'save';
+type ExportAction = 'summary' | 'json' | 'save';
 
 const COLLECTION_TIMEOUT_MS = 18_000;
 const SEVERITY_ORDER = { critical: 0, warning: 1, info: 2 };
@@ -148,10 +148,15 @@ export function MekaReviewDiagnosticsDialog({ sessionId, deviceId, nested, onClo
           toast.error(failureMessage);
         }
       } else {
-        await window.navigator.clipboard.writeText(action === 'markdown' ? report.markdown : JSON.stringify(report, null, 2));
-        toast.success(action === 'markdown'
-          ? t('mekaReviewSubmit.diagCopiedMarkdown', '已复制 Markdown 诊断报告')
-          : t('mekaReviewSubmit.diagCopiedJson', '已复制 JSON 诊断报告'));
+        const summary = [t('mekaReviewSubmit.diagTitle', '提审诊断'),
+          ...(report.bottlenecks.length
+            ? report.bottlenecks.map(({ title, evidence, suggestion }) => [title, evidence, suggestion].join('\n'))
+            : [t('mekaReviewSubmit.diagNoBottlenecks', '未发现明显问题')]),
+        ].join('\n\n');
+        await window.navigator.clipboard.writeText(action === 'summary' ? summary : JSON.stringify(report, null, 2));
+        toast.success(action === 'summary'
+          ? t('mekaReviewSubmit.diagCopiedMarkdown', '已复制诊断摘要')
+          : t('mekaReviewSubmit.diagCopiedJson', '已复制完整诊断数据'));
       }
     } catch {
       toast.error(failureMessage);
@@ -176,10 +181,10 @@ export function MekaReviewDiagnosticsDialog({ sessionId, deviceId, nested, onClo
   const sectionLabels = {
     environment: t('mekaReviewSubmit.diagEnvironment', '环境与 PSB'),
     sessionAndRepos: t('mekaReviewSubmit.diagSessionRepos', '任务与仓库'),
-    p4Cli: t('mekaReviewSubmit.diagP4', 'P4 CLI'),
+    p4Cli: t('mekaReviewSubmit.diagP4', 'P4 命令行工具'),
     recentEvents: t('mekaReviewSubmit.diagEvents', '近期事件'),
     aiScopeAnalysis: t('mekaReviewSubmit.diagAiScopeAnalysis', 'AI 分析详情'),
-    hostLogs: t('mekaReviewSubmit.diagHostLogs', '宿主日志'),
+    hostLogs: t('mekaReviewSubmit.diagHostLogs', 'Cindy 运行日志'),
     pluginRuntime: t('mekaReviewSubmit.diagPlugin', '插件运行状态'),
     psbRuns: t('mekaReviewSubmit.diagPsbRuns', 'PSB 提审单'),
     guestLocal: t('mekaReviewSubmit.diagGuestLocal', '共享访客本地状态'),
@@ -192,6 +197,14 @@ export function MekaReviewDiagnosticsDialog({ sessionId, deviceId, nested, onClo
     disabled: t('mekaReviewSubmit.diagAutomationDisabled'),
     unhealthy: statusLabels.error,
     healthy: statusLabels.ok,
+  };
+  const runStatusLabels: Record<string, string> = {
+    running: t('scheduler.runs.status.running'),
+    success: t('scheduler.runs.status.success'),
+    failed: t('scheduler.runs.status.failed'),
+    aborted: t('scheduler.runs.status.aborted'),
+    interrupted: t('scheduler.runs.status.interrupted'),
+    skipped: t('scheduler.runs.status.skipped'),
   };
   const recoveryLabels: Record<MekaReviewRecoveryKind, string> = {
     ensure_managed_automation: t('mekaReviewSubmit.diagAutomationRepair'),
@@ -253,7 +266,7 @@ export function MekaReviewDiagnosticsDialog({ sessionId, deviceId, nested, onClo
           <header className="shrink-0 border-b border-[var(--border-default)] px-5 py-4">
             <Dialog.Title className={PICKER_TITLE}>{t('mekaReviewSubmit.diagTitle', '提审诊断')}</Dialog.Title>
             <Dialog.Description className="mt-1 text-12 text-[var(--text-secondary)]">
-              {t('mekaReviewSubmit.diagDescription', '检查提审链路，定位可能的阻塞原因。')}
+              {t('mekaReviewSubmit.diagDescription', '检查提审流程，找出可能受阻的原因。')}
             </Dialog.Description>
           </header>
           <div className="min-h-24 space-y-3 overflow-y-auto px-5 py-4">
@@ -266,7 +279,7 @@ export function MekaReviewDiagnosticsDialog({ sessionId, deviceId, nested, onClo
             {failure && <p role="alert" className={cn('break-words text-13', DANGER)}>{failure}</p>}
             {report && <>
               <section className="rounded-lg border border-[var(--border-default)] bg-[var(--surface)] p-3">
-                <h3 className="text-14 font-medium text-[var(--text-primary)]">{t('mekaReviewSubmit.diagSummary', '最可能卡点摘要')}</h3>
+                <h3 className="text-14 font-medium text-[var(--text-primary)]">{t('mekaReviewSubmit.diagSummary', '可能受阻的原因')}</h3>
                 {report.timedOut && <p className={cn('mt-1 text-12', WARNING)}>{t('mekaReviewSubmit.diagPartialReport', '部分检查超时，已保留收集到的信息。')}</p>}
                 {report.bottlenecks.length ? (
                   <ul className="mt-2 divide-y divide-[var(--border-default)]">
@@ -279,7 +292,7 @@ export function MekaReviewDiagnosticsDialog({ sessionId, deviceId, nested, onClo
                           {item.title}
                         </div>
                         <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-0.5 text-12 text-[var(--text-secondary)]">
-                          <dt>{t('mekaReviewSubmit.diagEvidence', '证据')}</dt><dd>{item.evidence}</dd>
+                          <dt>{t('mekaReviewSubmit.diagEvidence', '检查结果')}</dt><dd>{item.evidence}</dd>
                           <dt>{t('mekaReviewSubmit.diagSuggestion', '建议')}</dt><dd>{item.suggestion}</dd>
                         </dl>
                         {item.recoveryAction && !deviceId && <Button variant="secondary" size="sm"
@@ -290,7 +303,7 @@ export function MekaReviewDiagnosticsDialog({ sessionId, deviceId, nested, onClo
                     ))}
                   </ul>
                 ) : <p className="mt-1 text-13 text-[var(--text-secondary)]">
-                  {t('mekaReviewSubmit.diagNoBottlenecks', '未发现明显阻塞卡点')}
+                  {t('mekaReviewSubmit.diagNoBottlenecks', '未发现明显问题')}
                 </p>}
               </section>
               {automation && !deviceId && <section className="space-y-2 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] p-3">
@@ -311,7 +324,11 @@ export function MekaReviewDiagnosticsDialog({ sessionId, deviceId, nested, onClo
                 {!!automation.recentRuns.length && <ul aria-label={recoveryLabels.open_automation_runs} className="space-y-1 text-12 text-[var(--text-secondary)]">
                   {automation.recentRuns.map(run => <li key={run.id} className="break-words">
                     <time dateTime={new Date(run.firedAt).toISOString()}>{new Date(run.firedAt).toLocaleString()}</time>
-                    {' · '}{run.status}{run.errorMsg && ' · ' + run.errorMsg}
+                    {' · '}{Object.hasOwn(runStatusLabels, run.status) ? runStatusLabels[run.status] : statusLabels.unavailable}
+                    {run.errorMsg && <details className="mt-1">
+                      <summary className="cursor-pointer">{t('mekaReviewSubmit.diagTechnicalDetails', '查看技术详情')}</summary>
+                      <p className="break-words">{run.errorMsg}</p>
+                    </details>}
                   </li>)}
                 </ul>}
                 <div className="flex flex-wrap gap-2">
@@ -332,6 +349,8 @@ export function MekaReviewDiagnosticsDialog({ sessionId, deviceId, nested, onClo
                   const section = report.sections[key];
                   if (!section || (key === 'managedAutomation' && automation)) return null;
                   const { status, durationMs, error, data } = section;
+                  const errorCopy = error ? formatMekaReviewDetail(error) : '';
+                  const technicalError = error && error !== errorCopy ? error : null;
                   return <details key={key} className="group">
                     <summary className="flex cursor-pointer list-none flex-wrap items-center gap-2 rounded-md py-2 text-13 text-[var(--text-primary)]">
                       <ChevronRight size={14} aria-hidden="true" className="shrink-0 group-open:rotate-90" />
@@ -343,10 +362,14 @@ export function MekaReviewDiagnosticsDialog({ sessionId, deviceId, nested, onClo
                         {t('mekaReviewSubmit.diagDuration', '{{duration}} 毫秒', { duration: durationMs })}
                       </span>
                     </summary>
-                    {error && <p className="mb-2 break-words text-12 text-[var(--text-secondary)]">{error}</p>}
-                    {data !== null ? <pre className="mb-2 max-h-56 overflow-auto whitespace-pre-wrap break-all rounded-md bg-[var(--surface)] p-2 font-mono text-12 text-[var(--text-primary)]">
-                      {key === 'hostLogs' ? report.sections.hostLogs.data?.lines.join('\n') : JSON.stringify(data, null, 2)}
-                    </pre> : !error && <p className="mb-2 text-12 text-[var(--text-secondary)]">{t('mekaReviewSubmit.diagNoDetails', '暂无详情')}</p>}
+                    {errorCopy && <p className="mb-2 break-words text-12 text-[var(--text-secondary)]">{errorCopy}</p>}
+                    {data !== null || technicalError ? <details className="mb-2">
+                      <summary className="cursor-pointer text-12 text-[var(--text-secondary)]">{t('mekaReviewSubmit.diagTechnicalDetails', '查看技术详情')}</summary>
+                      <pre className="mt-1 max-h-56 overflow-auto whitespace-pre-wrap break-all rounded-md bg-[var(--surface)] p-2 font-mono text-12 text-[var(--text-primary)]">
+                        {[technicalError, data === null ? null : key === 'hostLogs' ? report.sections.hostLogs.data?.lines.join('\n') : JSON.stringify(data, null, 2)]
+                          .filter(Boolean).join('\n')}
+                      </pre>
+                    </details> : !error && <p className="mb-2 text-12 text-[var(--text-secondary)]">{t('mekaReviewSubmit.diagNoDetails', '暂无详情')}</p>}
                   </details>;
                 })}
               </div>
@@ -354,11 +377,11 @@ export function MekaReviewDiagnosticsDialog({ sessionId, deviceId, nested, onClo
           </div>
           <footer className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--border-default)] px-5 py-3">
             {report && <div className="flex flex-wrap gap-2">
-              <Button variant="cta" size="sm" disabled={exporting} onClick={() => void exportReport('markdown')}>
-                <Clipboard size={14} aria-hidden="true" />{t('mekaReviewSubmit.diagCopyMarkdown', '复制 Markdown')}
+              <Button variant="cta" size="sm" disabled={exporting} onClick={() => void exportReport('summary')}>
+                <Clipboard size={14} aria-hidden="true" />{t('mekaReviewSubmit.diagCopyMarkdown', '复制诊断摘要')}
               </Button>
               <Button variant="secondary" size="sm" disabled={exporting} onClick={() => void exportReport('json')}>
-                {t('mekaReviewSubmit.diagCopyJson', '复制 JSON')}
+                {t('mekaReviewSubmit.diagCopyJson', '复制完整数据')}
               </Button>
               <Button variant="secondary" size="sm" disabled={exporting} onClick={() => void exportReport('save')}>
                 <Download size={14} aria-hidden="true" />{t('mekaReviewSubmit.diagSave', '保存文件')}

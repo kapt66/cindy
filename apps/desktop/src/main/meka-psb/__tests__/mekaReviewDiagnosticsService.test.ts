@@ -331,7 +331,7 @@ describe('Meka review diagnostics', () => {
           mainLogTime + ' WARN meka-p4 scan timed out durationMs=' + (index + 1)) } });
         expect(result.markdown).not.toMatch(/secret-token|private-file|renderer-console|durationMs=99[89]/u);
       } else if (format === 'oversized') {
-        expect(logs).toMatchObject({ status: 'partial', data: { lines: [], truncated: true }, error: '宿主日志超出读取上限' });
+        expect(logs).toMatchObject({ status: 'partial', data: { lines: [], truncated: true }, error: 'Cindy 日志文件过大，已保留可读取的近期记录。' });
       } else {
         expect(logs.status).toBe('unavailable');
       }
