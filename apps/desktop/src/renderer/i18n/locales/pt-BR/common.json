@@ -27207,6 +27207,7 @@
     "actionChangeAssignee": "Trocar",
     "actionReason": "Motivo",
     "actionReasonPlaceholder": "Descreva o motivo desta ação",
+    "openJira": "Abrir no Jira",
     "mergePreviewHeading": "Prévia da mesclagem",
     "mergeRefresh": "Atualizar status",
     "mergePreviewLoading": "Carregando a prévia…",

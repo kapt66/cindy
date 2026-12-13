@@ -2,7 +2,7 @@ import { z } from 'zod';
 
 import { createIpcError, isIpcError } from '../../shared/ipc-errors.js';
 import { MEKA_REVIEW_MERGE_ACTIONS, MEKA_REVIEW_MERGE_DESCRIPTION_MAX_LENGTH, MEKA_REVIEW_MERGE_FIX_STATUS_MAX_LENGTH,
-  MEKA_REVIEW_MERGE_JOB_MAX_LENGTH, MEKA_REVIEW_MERGE_JOBS_MAX_COUNT, MEKA_REVIEW_MERGE_RUN_MAX_COUNT,
+  MEKA_REVIEW_MERGE_JOB_MAX_LENGTH, MEKA_REVIEW_MERGE_JOBS_MAX_COUNT, MEKA_REVIEW_MERGE_RUN_MAX_COUNT, safeMekaReviewJiraUrl,
   type MekaReviewFileDiffResponse, type MekaReviewMergeAction, type MekaReviewMergePreview, type MekaReviewMergePreviewTarget } from '../../shared/meka-review-submit.js';
 import { invalidateMekaPsbModelToken, mekaBearerHttpFailure, mekaCancelResponse, mekaReadJson, mekaToken,
   readMekaPsbModelScope, readMekaPsbModelToken, requestMekaBearerJson, type MekaPsbModelAccessDeps } from './mekaPsbModelAccess.js';
@@ -14,13 +14,14 @@ export const mergeFilePathSchema = z.string().min(1).max(4096).regex(/^[^\p{Cc}]
 const label = z.string().max(1024);
 const detail = z.string().max(4096);
 const count = z.int().nonnegative();
+const jiraUrl = z.unknown().transform(safeMekaReviewJiraUrl).optional();
 const mergePreviewSchema = z.object({
-  action: z.enum(MEKA_REVIEW_MERGE_ACTIONS), requestedRunId: mergeRunIdSchema,
+  action: z.enum(MEKA_REVIEW_MERGE_ACTIONS), requestedRunId: mergeRunIdSchema, jiraUrl,
   scopeDefault: z.enum(['group', 'single']), isJointGroup: z.boolean(), groupId: label.nullable(), canDetachSingle: z.boolean(),
   summary: z.object({ totalCount: count, actionableCount: count, alreadyLandedCount: count,
     blockedCount: count, unreviewedCount: count, differentAssigneeCount: count }),
   runs: z.array(z.object({
-    runId: mergeRunIdSchema, revision: z.int().positive(), jiraKey: label, displayTitle: label,
+    runId: mergeRunIdSchema, revision: z.int().positive(), jiraKey: label, jiraUrl, displayTitle: label,
     repoKey: label, repoDisplayName: label, remoteRepoAddress: detail.nullable(),
     targetType: z.enum(['local_p4', 'psb_remote_git', 'mcpr_remote_git']), provider: z.enum(['p4', 'gitlab']),
     clNumber: z.int().positive().nullable(), reviewId: label.nullable(), sourceBranch: label.nullable(),

@@ -11,12 +11,13 @@ import { Textarea } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
 
 import { canConfirmMekaMergePreview, canDetachMekaMergePreview, MEKA_REVIEW_CONFIRM_REASON_DEFAULT_LENGTH,
-  MEKA_REVIEW_MERGE_DESCRIPTION_MAX_LENGTH, selectedMekaMergeRuns, type MekaPickedPerson, type MekaReviewActionConfirmRequest,
+  MEKA_REVIEW_MERGE_DESCRIPTION_MAX_LENGTH, safeMekaReviewJiraUrl, selectedMekaMergeRuns, type MekaPickedPerson, type MekaReviewActionConfirmRequest,
   type MekaReviewActionConfirmResult, type MekaReviewDesktopSubmitBridge, type MekaReviewMergeOptionsEditor,
   type MekaReviewFileDiffResponse, type MekaReviewMergePreview as Preview, type MekaReviewMergeOptions,
   type MekaReviewMergePreviewRun } from '../../../shared/meka-review-submit';
 import { MekaReviewMergeFilesDialog } from './MekaReviewMergeFilesDialog';
 import { MekaReviewMergePreview } from './MekaReviewMergePreview';
+import { ReceiptLink } from './MekaReviewSubmitReceiptView';
 import { MekaProjectPersonPickerDialog } from './MekaReviewReviewerPickerDialog';
 import { PICKER_FOOTER, PICKER_TITLE } from './types';
 
@@ -156,6 +157,8 @@ export function MekaReviewActionConfirmDialog({ request, bridge, onFinish }: {
   const maxLength = reason?.maxLength ?? MEKA_REVIEW_CONFIRM_REASON_DEFAULT_LENGTH;
   const { Icon, badge } = toneStyles[tone];
   const jiraKey = request.jiraKey?.trim();
+  const jiraUrl = safeMekaReviewJiraUrl(preview?.jiraUrl) ??
+    safeMekaReviewJiraUrl(preview?.runs.find(run => run.runId === preview.requestedRunId)?.jiraUrl);
   const reviewTitle = request.reviewTitle.trim();
   const hasJiraPrefix = jiraKey && reviewTitle.toUpperCase().startsWith(jiraKey.toUpperCase()) &&
     !/^\d/u.test(reviewTitle.slice(jiraKey.length));
@@ -209,10 +212,13 @@ export function MekaReviewActionConfirmDialog({ request, bridge, onFinish }: {
                 </Button>
               </Dialog.Close>
             </div>
-            <Badge tone="outline" className="max-w-full justify-start gap-2 px-2.5 py-1">
-              {jiraKey && !hasJiraPrefix && <span className="shrink-0">{jiraKey}</span>}
-              <span className="truncate" title={reviewTitle}>{reviewTitle}</span>
-            </Badge>
+            <div className="flex items-center gap-2">
+              <Badge tone="outline" className="min-w-0 shrink justify-start gap-2 px-2.5 py-1">
+                {jiraKey && !hasJiraPrefix && <span className="shrink-0">{jiraKey}</span>}
+                <span className="truncate" title={reviewTitle}>{reviewTitle}</span>
+              </Badge>
+              <ReceiptLink url={jiraUrl} label={t('mekaReviewSubmit.openJira')} />
+            </div>
           </header>
           <div className="min-h-0 space-y-4 overflow-y-auto px-5 py-4">
             <Dialog.Description className="whitespace-pre-wrap break-words text-13 text-[var(--text-secondary)]">

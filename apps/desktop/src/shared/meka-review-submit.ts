@@ -100,6 +100,7 @@ export interface MekaReviewMergePreviewRun {
   runId: string;
   revision: number;
   jiraKey: string;
+  jiraUrl?: string | null;
   displayTitle: string;
   repoKey: string;
   repoDisplayName: string;
@@ -137,6 +138,7 @@ export interface MekaReviewMergePreviewRun {
 export interface MekaReviewMergePreview {
   action: MekaReviewMergeAction;
   requestedRunId: string;
+  jiraUrl?: string | null;
   scopeDefault: MekaReviewMergeScope;
   isJointGroup: boolean;
   groupId: string | null;
@@ -144,6 +146,17 @@ export interface MekaReviewMergePreview {
   summary: { totalCount: number; actionableCount: number; alreadyLandedCount: number; blockedCount: number;
     unreviewedCount: number; differentAssigneeCount: number };
   runs: MekaReviewMergePreviewRun[];
+}
+
+export function safeMekaReviewJiraUrl(value: unknown): string | null {
+  if (typeof value !== 'string' || value.length > 2048 || !/^https:\/\/[^/?#@]+/iu.test(value) ||
+      /[\\\s\p{Cc}]/u.test(value)) return null;
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' && !url.username && !url.password ? url.href : null;
+  } catch {
+    return null;
+  }
 }
 
 export function selectedMekaMergeRuns(preview: MekaReviewMergePreview, scope: MekaReviewMergeScope) {

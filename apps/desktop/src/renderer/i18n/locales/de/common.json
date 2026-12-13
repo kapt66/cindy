@@ -27192,6 +27192,7 @@
     "actionChangeAssignee": "Ändern",
     "actionReason": "Grund",
     "actionReasonPlaceholder": "Beschreibe den Grund für diese Aktion",
+    "openJira": "Jira öffnen",
     "mergePreviewHeading": "Vorschau der Zusammenführung",
     "mergeRefresh": "Status aktualisieren",
     "mergePreviewLoading": "Vorschau wird geladen…",

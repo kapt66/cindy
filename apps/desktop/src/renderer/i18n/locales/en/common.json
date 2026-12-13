@@ -27192,6 +27192,7 @@
     "actionChangeAssignee": "Change",
     "actionReason": "Reason",
     "actionReasonPlaceholder": "Describe why you’re taking this action",
+    "openJira": "Open Jira",
     "mergePreviewHeading": "Merge preview",
     "mergeRefresh": "Refresh status",
     "mergePreviewLoading": "Loading the merge preview…",

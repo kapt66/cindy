@@ -56,6 +56,22 @@ it('rejects a different or noncanonical origin before getting credentials', asyn
   expect(fetch).not.toHaveBeenCalled();
 });
 
+it('projects HTTPS Jira links on the preview and its runs', async () => {
+  const { read, fetch } = fixture();
+  const jiraUrl = 'https://jira.example.invalid/browse/GAME-42?focusedCommentId=12';
+  const withLinks = { ...preview, jiraUrl, runs: [{ ...preview.runs[0], jiraUrl }] };
+  fetch.mockResolvedValueOnce(Response.json({ data: withLinks }));
+  await expect(read()).resolves.toStrictEqual(withLinks);
+});
+
+it.each(['http://jira.example.invalid/browse/GAME-42', 'javascript:alert(1)',
+  'https://jira.example.invalid@other.invalid/browse/GAME-42', 'https:///jira.example.invalid', 42])(
+  'drops an invalid Jira link without losing the preview (%s)', async jiraUrl => {
+    const { read, fetch } = fixture();
+    fetch.mockResolvedValueOnce(Response.json({ data: { ...preview, jiraUrl, runs: [{ ...preview.runs[0], jiraUrl }] } }));
+    await expect(read()).resolves.toStrictEqual({ ...preview, jiraUrl: null, runs: [{ ...preview.runs[0], jiraUrl: null }] });
+  });
+
 it.each([
   () => Response.redirect('https://other.invalid'),
   () => new Response(' '.repeat(512_001)),

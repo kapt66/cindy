@@ -142,6 +142,27 @@ const preview: MekaReviewMergePreview = {
 };
 const target = { mergePreviewTarget: { runId: p4.runId, expectedRevision: p4.revision } };
 const p4Options = { p4: { cleanupPendingChangelist: true, commitDescription: '地图说明' } };
+const jiraUrl = 'https://jira.example.invalid/browse/APP-42';
+
+it.each(['preview', 'requested run'] as const)('opens the original Jira issue from the %s link', async source => {
+  const openExternal = vi.fn(async () => ({ success: true }));
+  vi.stubGlobal('electronAPI', { openExternal });
+  setup(target, async () => source === 'preview'
+    ? { ...preview, jiraUrl }
+    : { ...preview, runs: [{ ...p4, jiraUrl }, ...preview.runs.slice(1)] });
+  const button = await screen.findByRole('button', { name: 'mekaReviewSubmit.openJira' });
+  expect(button.closest('header')).toBeDefined();
+  await userEvent.click(button);
+  expect(openExternal).toHaveBeenCalledExactlyOnceWith(jiraUrl);
+});
+
+it.each([undefined, null, 'http://jira.example.invalid/browse/APP-42', 'javascript:alert(1)'])(
+  'hides the Jira button for a missing or unsafe current issue link (%s)', async unsafeUrl => {
+    setup(target, async () => ({ ...preview, jiraUrl: unsafeUrl,
+      runs: [{ ...p4, jiraUrl: unsafeUrl }, { ...git, jiraUrl: 'https://jira.example.invalid/browse/OTHER-42' }] }));
+    await screen.findByText('地图资源');
+    expect(screen.queryByRole('button', { name: 'mekaReviewSubmit.openJira' })).toBeNull();
+  });
 
 it('shows the group without inline files and returns only the outstanding repositories', async () => {
   const fetch = vi.fn(async () => preview);

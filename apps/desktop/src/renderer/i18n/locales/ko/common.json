@@ -27184,6 +27184,7 @@
     "actionChangeAssignee": "변경",
     "actionReason": "이유",
     "actionReasonPlaceholder": "이 작업을 수행하는 이유를 입력하세요",
+    "openJira": "Jira 열기",
     "mergePreviewHeading": "병합 미리보기",
     "mergeRefresh": "상태 새로고침",
     "mergePreviewLoading": "미리보기를 불러오는 중…",

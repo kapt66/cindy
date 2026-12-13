@@ -27184,6 +27184,7 @@
     "actionChangeAssignee": "更换",
     "actionReason": "原因",
     "actionReasonPlaceholder": "请说明操作原因",
+    "openJira": "查看 Jira",
     "mergePreviewHeading": "合并预览",
     "mergeRefresh": "刷新状态",
     "mergePreviewLoading": "正在加载合并预览…",

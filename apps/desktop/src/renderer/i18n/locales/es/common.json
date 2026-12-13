@@ -27207,6 +27207,7 @@
     "actionChangeAssignee": "Cambiar",
     "actionReason": "Motivo",
     "actionReasonPlaceholder": "Indica el motivo de esta acción",
+    "openJira": "Abrir Jira",
     "mergePreviewHeading": "Vista previa de la fusión",
     "mergeRefresh": "Actualizar estado",
     "mergePreviewLoading": "Cargando la vista previa…",
