@@ -18,7 +18,9 @@ const recordSchema = z.strictObject({
 type RecordEntry = z.infer<typeof recordSchema>;
 export const readManagedAutomationRecord = (file: string): RecordEntry | null => {
   const raw = readAtomicFileSync(file, { repair: false });
-  return raw === null ? null : recordSchema.parse(JSON.parse(raw));
+  if (raw === null) return null;
+  try { return recordSchema.safeParse(JSON.parse(raw)).data ?? null; }
+  catch (error) { if (error instanceof SyntaxError) return null; throw error; }
 };
 export const writeManagedAutomationRecord = (file: string, record: RecordEntry) =>
   atomicWriteFileSync(file, JSON.stringify(record));
@@ -72,12 +74,17 @@ function managedPrompt(deps: MekaManagedAutomationDeps) {
   ].join('\n');
 }
 
-function matchesTrigger(schedule: Schedule, pluginId: string): boolean {
+function localCheckRule(schedule: Schedule, pluginId: string) {
   const trigger = schedule.webhookTrigger;
   const source = trigger?.source;
-  if (trigger?.events?.length || source?.preset !== 'plugin' || source.sources.length !== 1) return false;
+  if (trigger?.events?.length || source?.preset !== 'plugin' || source.sources.length !== 1) return;
   const [rule] = source.sources;
-  return rule.plugin === pluginId && rule.events?.length === 1 && rule.events[0] === LOCAL_CHECK_EVENT && !rule.filters?.length;
+  if (rule.plugin === pluginId && rule.events?.length === 1 && rule.events[0] === LOCAL_CHECK_EVENT) return rule;
+}
+
+function matchesTrigger(schedule: Schedule, pluginId: string): boolean {
+  const rule = localCheckRule(schedule, pluginId);
+  return !!rule && !rule.filters?.length;
 }
 
 function matchesPreset(schedule: Schedule): boolean {
@@ -99,8 +106,10 @@ async function chooseSchedule(deps: MekaManagedAutomationDeps) {
   const bound = record ? await deps.scheduler.get(record.scheduleId) : null;
   deps.assertCurrent();
   if (bound && (!bound.source || bound.source === 'user')) return { schedule: bound, record };
+  const promptHash = sha256(managedPrompt(deps));
   const matching = (await deps.scheduler.list()).filter(schedule => (!schedule.source || schedule.source === 'user') &&
-    matchesTrigger(schedule, deps.pluginId) && !schedule.primaryHostKey);
+    !schedule.primaryHostKey && (matchesTrigger(schedule, deps.pluginId) ||
+      (localCheckRule(schedule, deps.pluginId) && sha256(schedule.prompt) === promptHash)));
   deps.assertCurrent();
   if (matching.length > 1) throw new MekaManagedAutomationError('MANAGED_AUTOMATION_AMBIGUOUS');
   return { schedule: matching[0] ?? null, record: null };
@@ -173,8 +182,11 @@ function preset(deps: MekaManagedAutomationDeps): Omit<CreateScheduleInput, 'age
 
 function isManagedTarget(deps: MekaManagedAutomationDeps, schedule: Schedule, record: RecordEntry | null): boolean {
   if ((schedule.source && schedule.source !== 'user') || schedule.primaryHostKey) return false;
-  return matchesTrigger(schedule, deps.pluginId) || (record?.scheduleId === schedule.id &&
-    (matchesTrigger(schedule, record.pluginId) || (!schedule.webhookTrigger && sha256(schedule.prompt) === record.promptSha256)));
+  return matchesTrigger(schedule, deps.pluginId) ||
+    (!!localCheckRule(schedule, deps.pluginId) && sha256(schedule.prompt) === sha256(managedPrompt(deps))) ||
+    (record?.scheduleId === schedule.id &&
+    (!!localCheckRule(schedule, deps.pluginId) || !!localCheckRule(schedule, record.pluginId) ||
+      (!schedule.webhookTrigger && sha256(schedule.prompt) === record.promptSha256)));
 }
 
 function assertManagedTarget(deps: MekaManagedAutomationDeps, schedule: Schedule, record: RecordEntry | null) {

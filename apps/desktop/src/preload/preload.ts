@@ -4687,6 +4687,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     respondPersonPicker: (response) => ipcRenderer.invoke('meka-review-submit:person-picker-respond', response),
     respondReviewActionConfirm: (response) => ipcRenderer.invoke('meka-review-submit:action-confirm-respond', response),
     fetchMergePreview: (request) => ipcRenderer.invoke('meka-review-submit:fetch-merge-preview', request),
+    submitReviewAction: (request) => ipcRenderer.invoke('meka-review-submit:submit-review-action', request),
     fetchFileDiff: (request) => ipcRenderer.invoke('meka-review-submit:fetch-file-diff', request),
     onReviewActionConfirmRequested: (callback) => {
       const receive = (_event: Electron.IpcRendererEvent, request: MekaReviewActionConfirmRequest, ownerStamp?: unknown) => callback(request, ownerStamp);

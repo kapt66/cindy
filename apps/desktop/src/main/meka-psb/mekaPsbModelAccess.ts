@@ -1,7 +1,7 @@
 import type { AuthState } from '../authManager.js';
 import { MEKA_PSB_SUPPLY_KEY_PATH } from './mekaPsbSupplyRoute.js';
 import {
-  buildPsbConnectionAudience, getPsbConnectionToken, resolvePsbConnectionIdentity,
+  buildPsbConnectionAudience, getPsbConnectionToken, PSB_REVIEW_CONNECTION_PLUGIN_SLUG, resolvePsbConnectionIdentity,
   type PsbConnectionTokenPort,
 } from '../remote-workspace/psbAuth.js';
 
@@ -119,11 +119,12 @@ export function readMekaPsbModelScope(deps: MekaPsbModelAccessDeps): MekaPsbMode
 }
 
 export function requestMekaBearerJson(
-  fetcher: typeof fetch, url: URL, method: 'GET' | 'POST', key: string, signal: AbortSignal,
+  fetcher: typeof fetch, url: URL, method: 'GET' | 'POST', key: string, signal: AbortSignal, body?: string,
 ): Promise<Response> {
   return fetcher(url, {
     method, signal, credentials: 'omit', redirect: 'manual', cache: 'no-store',
-    headers: { Accept: 'application/json', Authorization: 'Bearer ' + key },
+    headers: { Accept: 'application/json', Authorization: 'Bearer ' + key, ...(body !== undefined && { 'Content-Type': 'application/json' }) },
+    body,
   });
 }
 
@@ -132,18 +133,43 @@ export type MekaPsbModelFilterCategory = 'cindy-ai' | 'openai-codex';
 type MekaPsbModelOperation = { kind: 'credential' } |
   { kind: 'selected-models'; category: MekaPsbModelFilterCategory };
 
-export function readMekaPsbModelToken(deps: MekaPsbModelAccessDeps, scope: MekaPsbModelScope) {
-  return getPsbConnectionToken({ getAuthState: () => scope.auth, tokens: deps.tokens });
+export function readMekaPsbModelToken(deps: MekaPsbModelAccessDeps, scope: MekaPsbModelScope, pluginSlug?: string) {
+  return getPsbConnectionToken({ getAuthState: () => scope.auth, tokens: deps.tokens, pluginSlug });
 }
 
 export function invalidateMekaPsbModelToken(
-  deps: MekaPsbModelAccessDeps, scope: MekaPsbModelScope, expectedToken?: string,
+  deps: MekaPsbModelAccessDeps, scope: MekaPsbModelScope, expectedToken?: string, pluginSlug?: string,
 ): void {
   deps.tokens.invalidate({
     membershipId: scope.membershipId,
-    audience: buildPsbConnectionAudience(scope.orgSlug),
+    audience: buildPsbConnectionAudience(scope.orgSlug, pluginSlug),
     ...(expectedToken !== undefined ? { expectedToken } : {}),
   });
+}
+
+export async function requestMekaPsbWithRefresh(deps: MekaPsbModelAccessDeps, scope: MekaPsbModelScope, url: URL,
+  signal: AbortSignal, beforeDispatch: () => void, body?: string) {
+  if (url.origin !== scope.origin) throw new Error('PSB origin changed');
+  const pluginSlug = url.pathname.startsWith('/api/auto-review/') ? PSB_REVIEW_CONNECTION_PLUGIN_SLUG : undefined;
+  const assertCurrent = () => {
+    signal.throwIfAborted();
+    beforeDispatch();
+    const latest = readMekaPsbModelScope(deps);
+    if (!('key' in latest) || latest.key !== scope.key) throw new Error('PSB account changed');
+  };
+  for (let attempt = 0; attempt < 2; attempt++) {
+    assertCurrent();
+    const token = await readMekaPsbModelToken(deps, scope, pluginSlug);
+    assertCurrent();
+    if (!token.ok || !mekaToken(token.token)) return null;
+    const response = await requestMekaBearerJson(deps.fetch, url, body === undefined ? 'GET' : 'POST', token.token, signal, body);
+    try { assertCurrent(); } catch (error) { mekaCancelResponse(response); throw error; }
+    if (mekaBearerHttpFailure(response, url) !== 'unauthorized') return response;
+    invalidateMekaPsbModelToken(deps, scope, token.token, pluginSlug);
+    if (attempt === 1) return response;
+    mekaCancelResponse(response);
+  }
+  return null;
 }
 
 export function requestMekaPsbModelOperation(

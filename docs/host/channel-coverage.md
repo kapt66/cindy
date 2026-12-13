@@ -81,6 +81,7 @@
 | B | 可信桌面窗口返回本窗口的选人结果 | `^meka-review-submit:person-picker-respond$` | — |
 | B | 可信桌面窗口打开或关闭提审确认弹窗，并返回本窗口的确认结果 | <code>^meka-review-submit:action-confirm-(requested&#124;dismissed&#124;respond)$</code> | — |
 | B | 读取当前可信桌面窗口待确认提审的合并预览 | `^meka-review-submit:fetch-merge-preview$` | — |
+| B | 受理当前可信桌面窗口确认的提审操作 | `^meka-review-submit:submit-review-action$` | — |
 | B | 读取当前可信桌面窗口待确认文件的改动 | `^meka-review-submit:fetch-file-diff$` | — |
 | B | 在可信桌面窗口展示 Meka 工作区插件触发的全局提示 | `^meka-review-submit:toast$` | — |
 | C-设备互联（两半已接通） | 桌面发起添加仓库，共享任务通过既有设备互联通道由房主审批和执行 | `^meka-review-submit:add-repo$` | — |
@@ -1460,6 +1461,7 @@
 | `meka-review-submit:scan-repo` | invoke | A（Meka 提审的仓库扫描、诊断、范围分析与批量提交） | — | 0 | `meka-psb/mekaReviewSubmitIpc.ts` |
 | `meka-review-submit:search-jira` | invoke | A（Meka 提审的仓库扫描、诊断、范围分析与批量提交） | — | 0 | `meka-psb/mekaReviewSubmitIpc.ts` |
 | `meka-review-submit:submit-batch` | invoke | A（Meka 提审的仓库扫描、诊断、范围分析与批量提交） | — | 0 | `meka-psb/mekaReviewSubmitIpc.ts` |
+| `meka-review-submit:submit-review-action` | invoke | B（受理当前可信桌面窗口确认的提审操作） | 两次快照都未注册（按需注册或未走到） | 0 | `meka-psb/mekaReviewSubmitIpc.ts` |
 | `meka-role:create` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `localDb/ipc/mekaRoles.ts` |
 | `meka-role:delete` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `localDb/ipc/mekaRoles.ts` |
 | `meka-role:list` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `localDb/ipc/mekaRoles.ts` |

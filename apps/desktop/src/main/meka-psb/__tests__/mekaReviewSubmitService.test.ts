@@ -289,6 +289,7 @@ it('bounds pure MCPR open review discovery when PSB does not respond', async () 
     expect(deps.request).toHaveBeenCalledExactlyOnceWith(openReviewsRequest, expect.anything());
     expect(candidates).toHaveLength(2);
     expect(candidates.some(candidate => candidate.openReviews !== undefined)).toBe(false);
+    expect(candidates.every(candidate => candidate.openReviewsUnavailable === true)).toBe(true);
   } finally {
     vi.useRealTimers();
   }
@@ -697,7 +698,7 @@ describe('Meka review submission', () => {
     try {
       const pending = service.submitBatch({ originSessionId, jiraKey, reviewers, revertP4AfterShelve: true, items: [item] });
       const signal = await entered.promise;
-      if (outcome === 'timeout') await vi.advanceTimersByTimeAsync(10_000);
+      if (outcome === 'timeout') await vi.advanceTimersByTimeAsync(35_000);
       const receipt = await pending;
       expect(signal.aborted).toBe(outcome === 'timeout');
       expect(receipt).toMatchObject({ batchId: 'batch-1', psbStatus: 'queued', runs: [{ runId: 'run-1', psbStatus: 'queued',

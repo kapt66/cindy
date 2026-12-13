@@ -23,9 +23,9 @@ const request: MekaReviewActionConfirmRequest = {
 const ada = { id: 'member-1', email: 'ada@example.test', name: 'Ada', disciplines: ['program'] };
 
 function setup(overrides: Partial<MekaReviewActionConfirmRequest> = {}, fetchMergePreview?: MekaReviewDesktopSubmitBridge['fetchMergePreview'],
-  fetchFileDiff?: MekaReviewDesktopSubmitBridge['fetchFileDiff']) {
+  fetchFileDiff?: MekaReviewDesktopSubmitBridge['fetchFileDiff'], submitReviewAction?: MekaReviewDesktopSubmitBridge['submitReviewAction']) {
   const bridge = { listReviewers: vi.fn(async () => ({ items: [ada] })), cancel: vi.fn(async () => ({ cancelled: true })),
-    fetchMergePreview, fetchFileDiff };
+    fetchMergePreview, fetchFileDiff, submitReviewAction };
   const onFinish = vi.fn();
   render(<MekaReviewActionConfirmDialog request={{ ...request, ...overrides }} bridge={bridge} onFinish={onFinish} />);
   return { bridge, onFinish };
@@ -111,6 +111,7 @@ it.each([
     mergeOptionsEditor: { provider: 'gitlab', defaultDescription: '原合并说明', ...defaults } });
   const description = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'mekaReviewSubmit.mergeCommitMessage' });
   expect(description.value).toBe('原合并说明');
+  expect(screen.getByText('mekaReviewSubmit.mergeTrailerHint')).toBeDefined();
   expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'mekaReviewSubmit.mergeSquash' }).checked).toBe(squash);
   expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'mekaReviewSubmit.mergeRemoveSourceBranch' }).checked).toBe(removeSourceBranch);
   expect(screen.queryByText('mekaReviewSubmit.mergeMoreOptions')).toBeNull();
@@ -143,6 +144,35 @@ const preview: MekaReviewMergePreview = {
 const target = { mergePreviewTarget: { runId: p4.runId, expectedRevision: p4.revision } };
 const p4Options = { p4: { cleanupPendingChangelist: true, commitDescription: '地图说明' } };
 const jiraUrl = 'https://jira.example.invalid/browse/APP-42';
+
+it('locks confirmation until acceptance and keeps edited text after a conflict and refresh', async () => {
+  const acceptance = Promise.withResolvers<Awaited<ReturnType<NonNullable<MekaReviewDesktopSubmitBridge['submitReviewAction']>>>>();
+  const submit = vi.fn<NonNullable<MekaReviewDesktopSubmitBridge['submitReviewAction']>>()
+    .mockReturnValueOnce(acceptance.promise).mockResolvedValueOnce({ ok: true, run: { id: p4.runId, revision: 6, pipelineStage: 'auto_submitting' } });
+  const fetch = vi.fn<NonNullable<MekaReviewDesktopSubmitBridge['fetchMergePreview']>>()
+    .mockResolvedValueOnce(preview).mockResolvedValueOnce({ ...preview, runs: [{ ...p4, revision: 5 }, ...preview.runs.slice(1)] });
+  const { onFinish } = setup({ ...target, submitTarget: target.mergePreviewTarget }, fetch, undefined, submit);
+  const user = userEvent.setup();
+  const editor = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: 'mekaReviewSubmit.mergeCommitDescription' });
+  expect(screen.getByText('mekaReviewSubmit.mergeTrailerHint')).toBeDefined();
+  await user.clear(editor);
+  await user.type(editor, 'My revised content');
+  await user.click(screen.getByRole('button', { name: request.confirmLabel }));
+  expect(editor.matches(':disabled')).toBe(true);
+  await user.keyboard('{Escape}');
+  expect(onFinish).not.toHaveBeenCalled();
+  await act(async () => acceptance.resolve({ ok: false, reason: 'conflict' }));
+  await screen.findByText('mekaReviewSubmit.actionConflict');
+  expect(editor.value).toBe('My revised content');
+  await user.click(screen.getByRole('button', { name: 'mekaReviewSubmit.mergeRefresh' }));
+  expect(fetch).toHaveBeenLastCalledWith({ requestId: request.requestId, refresh: true });
+  await user.click(screen.getByRole('button', { name: request.confirmLabel }));
+  expect(submit).toHaveBeenLastCalledWith(expect.objectContaining({
+    expectedRevisions: { 'run-p4': 5, 'run-git': 3 },
+    perRunMergeOptions: { 'run-p4': { p4: { commitDescription: 'My revised content' } } },
+  }));
+  expect(onFinish).not.toHaveBeenCalled();
+});
 
 it.each(['preview', 'requested run'] as const)('opens the original Jira issue from the %s link', async source => {
   const openExternal = vi.fn(async () => ({ success: true }));

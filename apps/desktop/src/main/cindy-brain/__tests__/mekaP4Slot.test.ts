@@ -209,6 +209,40 @@ describe('Meka P4 host capability', () => {
       .toMatchObject({ ok: true, result: { passed: true, checkRevision: 'v1' } });
     expect(deps.checker).toHaveBeenCalledWith(expect.objectContaining({ files: [file], policy: expect.objectContaining({ checkerIds: ['required'] }) }));
   });
+  it.each(['subset', 'drift', 'foreign evidence', 'foreign workspace change'] as const)(
+    'checks local repair evidence and the full workspace inventory for %s', async scenario => {
+      const deps = await checkFixture();
+      const other = { ...file, path: 'b.ts' };
+      const foreign = { ...file, path: 'outside.ts' };
+      const changed = scenario === 'foreign workspace change';
+      await writeFile(path.join(directory, 'b.ts'), 'untouched');
+      if (changed) await writeFile(path.join(directory, 'outside.ts'), 'outside');
+      const authorizedPaths = ['a.ts', 'b.ts'];
+      const captureChanges = vi.fn(async () => ({
+        files: [file, other, ...(changed ? [foreign] : [])],
+        fileDigests: { 'a.ts': hash('after'), 'b.ts': hash('untouched'), ...(changed && { 'outside.ts': hash('outside') }) },
+        diffText: 'diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-before\n+after\n',
+      }));
+      const checks = { ...deps.checks, authorizedPaths, captureChanges, baseline: {
+        files: [file, other], fileDigests: { 'a.ts': hash('before'), 'b.ts': hash('untouched') },
+      } };
+      const execP4 = vi.fn<ExecP4>(async () => { throw new Error('Reached the authorized workspace command'); });
+      const authorize = async () => binding({ checks, review: { id: 'repair', journalDirectory: path.join(tmp, 'journal') } });
+      const expectedDigests = scenario === 'foreign evidence' ? { 'outside.ts': hash('after') }
+        : { 'a.ts': hash(scenario === 'drift' ? 'before' : 'after') };
+      const result = await handleMekaP4HostRequest({ authorize, execP4 }, 'meka-workspace', {
+        action: 'prepare_cl', directory, runId: 'run', jiraKey: 'SAGA-101', description: 'Repair',
+        paths: authorizedPaths, source: 'local_fix', leaseToken: 'fixture-token', expectedDigests,
+      });
+      if (scenario === 'subset') {
+        expect(result).toMatchObject({ ok: false, code: 'P4_FAILED', message: 'Reached the authorized workspace command' });
+        expect(execP4).toHaveBeenCalledOnce();
+      } else {
+        expect(result).toMatchObject({ ok: false,
+          code: scenario === 'drift' ? 'LOCAL_FIX_DIGEST_DRIFT' : 'LOCAL_FIX_SCOPE_VIOLATION' });
+        expect(execP4).not.toHaveBeenCalled();
+      }
+    });
   it('blocks absent required diff even if the plugin supplies a fabricated passing diff', async () => {
     const deps = await checkFixture();
     expect(await handleMekaP4HostRequest(deps, 'ghost', { action: 'evaluate_guards', directory,

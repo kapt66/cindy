@@ -5,7 +5,8 @@ import { canConfirmMekaMergePreview, MEKA_REVIEW_CONFIRM_REASON_DEFAULT_LENGTH, 
   MEKA_REVIEW_MERGE_ACTIONS, MEKA_REVIEW_MERGE_DESCRIPTION_MAX_LENGTH, MEKA_REVIEW_MERGE_FIX_STATUS_MAX_LENGTH,
   MEKA_REVIEW_MERGE_JOB_MAX_LENGTH, MEKA_REVIEW_MERGE_JOBS_MAX_COUNT, MEKA_REVIEW_MERGE_RUN_MAX_COUNT, selectedMekaMergeRuns,
   type MekaReviewActionConfirmOptions, type MekaReviewActionConfirmRequest,
-  type MekaReviewActionConfirmResult, type MekaReviewMergePreview } from '../../shared/meka-review-submit.js';
+  type MekaReviewActionConfirmResult, type MekaReviewActionSubmissionReply, type MekaReviewMergePreview,
+  type MekaReviewMergePreviewTarget } from '../../shared/meka-review-submit.js';
 import { mergeRunIdSchema } from '../meka-psb/mekaPsbMergePreview.js';
 
 export interface MekaReviewActionConfirmWindow {
@@ -29,9 +30,8 @@ const mergeOptionsSchema = z.strictObject({
 const revision = z.int().positive();
 const boundedRunCount = (items: Record<string, unknown>) => Object.keys(items).length <= MEKA_REVIEW_MERGE_RUN_MAX_COUNT;
 
-export const mekaReviewMergePreviewTargetSchema = z.strictObject({
-  runId: mergeRunIdSchema, expectedRevision: revision, psbOrigin: z.string().max(2048).optional(),
-});
+export const mekaReviewSubmitTargetSchema = z.strictObject({ runId: mergeRunIdSchema, expectedRevision: revision });
+export const mekaReviewMergePreviewTargetSchema = mekaReviewSubmitTargetSchema.extend({ psbOrigin: z.string().max(2048).optional() });
 
 export const mekaReviewMergeOptionsEditorSchema = z.strictObject({
   provider: z.enum(['p4', 'gitlab']),
@@ -68,17 +68,20 @@ function resultFor(input: MekaReviewActionConfirmOptions, reply: Response, previ
   const base = { cancelled: false as const, ...(reason && { reason }), ...(input.assigneePicker && { assignee: assignee ?? null }) };
   if (input.mergePreviewTarget) {
     const { scope, expectedRevisions, perRunMergeOptions } = reply;
-    if (!preview || !scope || !expectedRevisions || !perRunMergeOptions ||
+    if (!preview || !scope || !expectedRevisions || (!input.submitTarget && !perRunMergeOptions) ||
         !canConfirmMekaMergePreview(preview, input.mergePreviewTarget, scope) ||
         detach !== (preview.isJointGroup && scope === 'single')) return cancelled;
     const runs = selectedMekaMergeRuns(preview, scope);
-    if (Object.keys(expectedRevisions).length !== runs.length || Object.keys(perRunMergeOptions).length !== runs.length ||
+    const optionsByRun = perRunMergeOptions ?? {};
+    if (Object.keys(expectedRevisions).length !== runs.length ||
+        Object.keys(optionsByRun).some(id => !runs.some(run => run.runId === id)) ||
         runs.some(run => {
-          const options = perRunMergeOptions[run.runId];
-          return expectedRevisions[run.runId] !== run.revision || !options?.[run.provider] || (options.p4 && options.gitlab);
+          const options = optionsByRun[run.runId];
+          return expectedRevisions[run.runId] !== run.revision ||
+            (options ? !options[run.provider] || (options.p4 && options.gitlab) : !input.submitTarget);
         })) return cancelled;
-    return { ...base, scope, expectedRevisions, perRunMergeOptions, confirmDetachGroup: detach,
-      ...(runs.length === 1 && { mergeOptions: perRunMergeOptions[runs[0].runId] }) };
+    return { ...base, scope, expectedRevisions, ...(perRunMergeOptions && { perRunMergeOptions }), confirmDetachGroup: detach,
+      ...(runs.length === 1 && optionsByRun[runs[0].runId] && { mergeOptions: optionsByRun[runs[0].runId] }) };
   }
   if ((input.detachConfirm?.required && !detach) ||
       (provider && (!mergeOptions || !mergeOptions[provider] || (mergeOptions.p4 && mergeOptions.gitlab)))) return cancelled;
@@ -87,18 +90,22 @@ function resultFor(input: MekaReviewActionConfirmOptions, reply: Response, previ
 
 export class MekaReviewActionConfirmBridge {
   private readonly pending = new Map<number, { requestId: string; input: MekaReviewActionConfirmOptions;
-    preview?: MekaReviewMergePreview; previewRequest?: AbortController; respond(reply: Response): void }>();
+    preview?: MekaReviewMergePreview; previewRequest?: AbortController; submitting?: boolean;
+    lifecycle: AbortController; deadlineAt: number; finish(result: MekaReviewActionConfirmResult, dismiss?: boolean): void }>();
 
   constructor(private readonly timeoutMs = 180_000) {}
 
   request(target: MekaReviewActionConfirmWindow, input: MekaReviewActionConfirmOptions, signal: AbortSignal): Promise<MekaReviewActionConfirmResult> {
     if (signal.aborted || this.pending.has(target.id)) return Promise.resolve(cancelled);
+    const deadlineAt = Math.min(Date.now() + this.timeoutMs, input.deadlineAt ?? Infinity);
+    if (deadlineAt <= Date.now()) return Promise.resolve(cancelled);
     const requestId = randomUUID();
     return new Promise(resolve => {
       let stopWatching: (() => void) | undefined;
       const finish = (result: MekaReviewActionConfirmResult, dismiss = false) => {
         if (this.pending.get(target.id)?.requestId !== requestId) return;
         this.pending.delete(target.id);
+        entry.lifecycle.abort();
         entry.previewRequest?.abort();
         clearTimeout(timer);
         signal.removeEventListener('abort', cancel);
@@ -109,10 +116,10 @@ export class MekaReviewActionConfirmBridge {
         resolve(result);
       };
       const cancel = () => finish(cancelled, true);
-      const timer = setTimeout(cancel, this.timeoutMs);
+      const timer = setTimeout(cancel, Math.max(0, deadlineAt - Date.now()));
       timer.unref();
       const entry: NonNullable<ReturnType<typeof this.pending.get>> = {
-        requestId, input, respond: reply => finish(resultFor(input, reply, entry.preview)),
+        requestId, input, finish, deadlineAt, lifecycle: new AbortController(),
       };
       this.pending.set(target.id, entry);
       signal.addEventListener('abort', cancel, { once: true });
@@ -126,9 +133,9 @@ export class MekaReviewActionConfirmBridge {
     });
   }
 
-  beginPreview(senderId: number, requestId: string) {
+  beginPreview(senderId: number, requestId: string, refresh = false) {
     const entry = this.pending.get(senderId);
-    if (!entry || entry.requestId !== requestId || !entry.input.mergePreviewTarget) return null;
+    if (!entry || entry.requestId !== requestId || !entry.input.mergePreviewTarget || entry.submitting) return null;
     const action = MEKA_REVIEW_MERGE_ACTIONS.find(value => value === entry.input.reviewAction);
     if (!action) return null;
     entry.previewRequest?.abort();
@@ -139,6 +146,13 @@ export class MekaReviewActionConfirmBridge {
       input: { ...entry.input.mergePreviewTarget, action }, signal: controller.signal,
       accept: (preview: MekaReviewMergePreview) => {
         if (controller.signal.aborted) return false;
+        if (refresh && entry.input.submitTarget && entry.input.mergePreviewTarget) {
+          const latest = preview.runs.find(run => run.runId === preview.requestedRunId);
+          if (!latest) return false;
+          entry.input = { ...entry.input,
+            submitTarget: { ...entry.input.submitTarget, expectedRevision: latest.revision },
+            mergePreviewTarget: { ...entry.input.mergePreviewTarget, expectedRevision: latest.revision } };
+        }
         entry.preview = preview;
         return true;
       },
@@ -155,8 +169,29 @@ export class MekaReviewActionConfirmBridge {
   respond(senderId: number, raw: unknown): boolean {
     const reply = responseSchema.safeParse(raw);
     const entry = this.pending.get(senderId);
-    if (!reply.success || !entry || reply.data.requestId !== entry.requestId) return false;
-    entry.respond(reply.data);
+    if (!reply.success || !entry || reply.data.requestId !== entry.requestId || entry.submitting) return false;
+    if (entry.input.submitTarget && !reply.data.cancelled) return false;
+    entry.finish(resultFor(entry.input, reply.data, entry.preview));
     return true;
+  }
+
+  async submit(senderId: number, raw: unknown, send: (target: MekaReviewMergePreviewTarget,
+    action: MekaReviewActionConfirmOptions['reviewAction'], confirmation: Extract<MekaReviewActionConfirmResult, { cancelled: false }>,
+    signal: AbortSignal, deadlineAt: number) => Promise<MekaReviewActionSubmissionReply>): Promise<MekaReviewActionSubmissionReply> {
+    const reply = responseSchema.safeParse(raw);
+    const entry = this.pending.get(senderId);
+    if (!reply.success || !entry?.input.submitTarget || entry.submitting || reply.data.requestId !== entry.requestId) {
+      return { ok: false, reason: 'invalid' };
+    }
+    if (entry.deadlineAt <= Date.now()) return { ok: false, reason: 'timeout' };
+    const result = resultFor(entry.input, reply.data, entry.preview);
+    if (result.cancelled) return { ok: false, reason: 'invalid' };
+    entry.submitting = true;
+    try {
+      const accepted = await send({ ...entry.input.submitTarget, psbOrigin: entry.input.mergePreviewTarget?.psbOrigin },
+        entry.input.reviewAction, result, entry.lifecycle.signal, entry.deadlineAt);
+      if (accepted.ok) entry.finish({ ...result, executed: true, run: accepted.run }, true);
+      return accepted;
+    } finally { entry.submitting = false; }
   }
 }

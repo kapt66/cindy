@@ -727,16 +727,16 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
   }
 
   async function fetchOpenReviews(projectKey: string, jiraKey: string, ctx: RequestContext, timeoutMs = 2_500) {
-    if (!projectKey || timeoutMs < 1) return [];
+    if (!projectKey || timeoutMs < 1) return;
     const query = new URLSearchParams({ projectKey, jiraKey, updatableOnly: 'true' });
     try {
       const raw = await runApprovalPhase('list-candidates', ctx, timeoutMs, probe =>
         deps.request('/api/auto-review/runs?' + query, probe));
       ctx.beforeDispatch();
-      return readOpenReviews(openReviewList.safeParse(raw).data?.openReviews) ?? [];
+      return readOpenReviews(openReviewList.safeParse(raw).data?.openReviews);
     } catch {
       ctx.beforeDispatch();
-      return [];
+      return undefined;
     }
   }
 
@@ -1064,7 +1064,12 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
         needsLookup ? fetchOpenReviews(projectKey, jiraKey, ctx, Math.min(2_500, stateDeadline - performance.now())) : [],
         refreshLocalSubmittedReviews(rows, sessionId, ctx, params.refreshRemoteVcs === true, stateDeadline),
       ]);
-      attachOpenReviews(rows, [...resolved?.openReviews ?? [], ...additional]);
+      attachOpenReviews(rows, [...resolved?.openReviews ?? [], ...additional ?? []]);
+      if (needsLookup && !additional) {
+        for (const row of rows) {
+          if (row.targetType !== 'psb_remote_git' && !resolved?.openReviewCoverage.has(repoIdentity(row))) row.openReviewsUnavailable = true;
+        }
+      }
     }
     const remoteScanPending = rows.some(row => row.vcsState === 'scanning') || (!options?.shared && resolved?.remoteScanPending);
     return { deviceId: source?.deviceId, projectKey,
@@ -1288,7 +1293,8 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
         candidate = refreshed;
       }
       if (known.jiraKey && candidate.targetType !== 'psb_remote_git') {
-        attachOpenReviews([candidate], await fetchOpenReviews(known.projectKey, known.jiraKey, ctx, Math.min(2_500, deadline - performance.now())));
+        const reviews = await fetchOpenReviews(known.projectKey, known.jiraKey, ctx, Math.min(2_500, deadline - performance.now()));
+        if (reviews) attachOpenReviews([candidate], reviews);
       }
       ctx.beforeDispatch();
       remember(params.sessionId, ctx.scope, known.projectKey, [candidate], known.jiraKey);
@@ -1415,6 +1421,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
           const batchId = params.items.every(item => item.targetType === 'mcpr_remote_git') ? randomUUID() : candidateBatchId;
           if (!batchId || !batchId.trim()) throw new Error('PSB did not issue a review batch ID');
           const targets = updating ? await fetchOpenReviews(projectKey, jiraKey, ctx) : [];
+          if (!targets) throw createIpcError('MEKA_REVIEW_UNAVAILABLE', '暂时无法核对原提审，请刷新后重试。');
           const byIdentity = new Map(candidates.map(row => [selectionIdentity(row), row]));
           const submitted = new Set<string>();
           const updatedRuns = new Set<string>();
@@ -1784,7 +1791,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
           const localReverts = new Map<string, MekaReviewLocalRevertReceipt>();
           if (restores.length) {
             const outcomes = new Map<string, { receipt: MekaReviewLocalRevertReceipt; timedOut: boolean }>();
-            const interrupted = await runApprovalPhase('submit-batch', ctx, remainingBudget(1_000, 10_000), revertCtx =>
+            const interrupted = await runApprovalPhase('submit-batch', ctx, remainingBudget(1_000, 35_000), revertCtx =>
               mapWithConcurrency(restores, 4, async ({ runId, revert, paths }) => {
                 revertCtx.beforeDispatch();
                 try {

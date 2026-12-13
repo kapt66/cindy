@@ -181,6 +181,7 @@ import {
   onSubscribedEventPluginsChanged,
   onPluginEventSubscriptionsChanged,
   pluginEventSourceStatus,
+  onPluginEventStatusChanged,
   pluginEventSubscriptionsFor,
   setPluginRuntimeProbe,
   subscribedEventPluginIds,
@@ -721,8 +722,8 @@ import { authorizeSharedReviewRegistration, readSharedReviewCall } from '../mcp-
 import { discoverP4Cli, resolveBundledP4Executable, type P4BundledCliLocation, type P4CliProfile } from '../meka-p4-host/p4CliDiscovery.js';
 import { getMekaProjectById, listMekaProjectsForRuntime } from '../localDb/ipc/mekaProjects.js';
 import {
-  mekaBearerHttpFailure, mekaCancelResponse, mekaObject, mekaReadJson, mekaToken,
-  readMekaPsbModelScope, readMekaPsbModelToken, requestMekaBearerJson,
+  mekaBearerHttpFailure, mekaCancelResponse, mekaObject, mekaReadJson,
+  readMekaPsbModelScope, requestMekaPsbWithRefresh,
 } from '../meka-psb/mekaPsbModelAccess.js';
 import { resolvePsbEndpoint } from '../remote-workspace/psbEndpoint.js';
 import type { GhostTrustRegistry } from './ghostSignature.js';
@@ -3461,8 +3462,12 @@ export async function readMekaWorkspaceReviewCapability(sessionId: string, isCur
 const mekaPersonPicker = new MekaPersonPickerBridge();
 const mekaReviewActionConfirm = new MekaReviewActionConfirmBridge();
 
-export function beginMekaReviewMergePreview(senderId: number, requestId: string) {
-  return mekaReviewActionConfirm.beginPreview(senderId, requestId);
+export function beginMekaReviewMergePreview(senderId: number, requestId: string, refresh?: boolean) {
+  return mekaReviewActionConfirm.beginPreview(senderId, requestId, refresh);
+}
+
+export function submitPendingMekaReviewAction(...input: Parameters<MekaReviewActionConfirmBridge['submit']>) {
+  return mekaReviewActionConfirm.submit(...input);
 }
 
 export function getMekaReviewFileDiffTarget(senderId: number, input: { requestId: string; runId: string; path: string }) {
@@ -3527,9 +3532,20 @@ export async function runLocalCheckAutomation(request: MekaManagedAutomationRequ
       subscribed: pluginEventSubscriptionsFor(pluginId).some(item => item.events?.includes(LOCAL_CHECK_EVENT)) }),
     recoverEventSource: async () => {
       assertCurrent();
+      const listening = Promise.withResolvers<void>();
+      const onStatus = () => { if (pluginEventSourceStatus(pluginId).state === 'listening') listening.resolve(); };
+      const stop = onPluginEventStatusChanged(onStatus);
+      const timeout = setTimeout(listening.resolve, 2_500);
       if (pluginEventSourceStatus(pluginId).state === 'stopped') spawnIfResident(ghost);
       const message: GhostPipeRoutineSubscriptions = { type: 'routine-subscriptions', subscriptions: pluginEventSubscriptionsFor(pluginId) };
-      sendToGhostLogic(pluginId, message);
+      try {
+        sendToGhostLogic(pluginId, message);
+        onStatus();
+        await listening.promise;
+      } finally {
+        clearTimeout(timeout);
+        stop();
+      }
     },
     summarizeRunError: error => redactMekaReviewDiagnosticText(error, undefined, 300),
     broadcast: runtime.broadcast,
@@ -3571,16 +3587,10 @@ function routeMekaP4PluginRequest(id: string, payload: unknown, senderCurrent: (
   };
   async function readPsb(route: string, signal: AbortSignal, body?: { deviceId: string; leaseToken: string }) {
     if (!current() || !('key' in scope)) throw new Error('PSB account authorization unavailable');
-    const token = await readMekaPsbModelToken(psb, scope);
-    if (!current() || !token.ok || !mekaToken(token.token)) throw new Error('PSB account authorization unavailable');
     const url = new URL('/api/auto-review' + route, scope.origin);
-    signal.throwIfAborted();
-    const send: typeof fetch = body ? (input, init) => {
-      const headers = new Headers(init?.headers);
-      headers.set('Content-Type', 'application/json');
-      return psb.fetch(input, { ...init, headers, body: JSON.stringify(body) });
-    } : psb.fetch;
-    const response = await requestMekaBearerJson(send, url, body ? 'POST' : 'GET', token.token, AbortSignal.any([signal, AbortSignal.timeout(10_000)]));
+    const response = await requestMekaPsbWithRefresh(psb, scope, url, AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
+      () => { if (!current()) throw new Error('PSB account changed'); }, body && JSON.stringify(body));
+    if (!response) throw new Error('PSB account authorization unavailable');
     if (mekaBearerHttpFailure(response, url)) {
       mekaCancelResponse(response);
       throw new Error('PSB review authority unavailable');
@@ -5618,8 +5628,8 @@ function selectGhostConfirmWindow(targetWebContentsId?: number): BrowserWindow |
 }
 
 function watchGhostConfirmWindow(contents: BrowserWindow['webContents'], callback: () => void): () => void {
-  const onNavigate = (_event: unknown, _url: string, isSameDocument: boolean, isMainFrame: boolean) => {
-    if (isMainFrame && !isSameDocument) callback();
+  const onNavigate = (details: { isSameDocument?: boolean; isMainFrame?: boolean }, _url?: string, inPlace?: boolean, mainFrame?: boolean) => {
+    if ((details.isMainFrame ?? mainFrame) && !(details.isSameDocument ?? inPlace)) callback();
   };
   contents.once('destroyed', callback);
   contents.on('render-process-gone', callback);

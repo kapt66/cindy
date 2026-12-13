@@ -133,6 +133,11 @@ export interface MekaReviewMergePreviewRun {
   canApprove: boolean;
   canForceMerge: boolean;
   canRetryMerge: boolean;
+  singleCanApprove?: boolean;
+  singleCanForceMerge?: boolean;
+  singleCanRetryMerge?: boolean;
+  singlePreflightBlockers?: string[];
+  singlePreflightWarnings?: string[];
 }
 
 export interface MekaReviewMergePreview {
@@ -164,15 +169,30 @@ export function selectedMekaMergeRuns(preview: MekaReviewMergePreview, scope: Me
 }
 
 export function canDetachMekaMergePreview(preview: MekaReviewMergePreview) {
-  return preview.isJointGroup && preview.canDetachSingle && preview.action === 'force_merge';
+  return preview.isJointGroup && preview.canDetachSingle && preview.action !== 'approve_high_risk';
+}
+
+export function mekaMergePreflight(run: MekaReviewMergePreviewRun, detached: boolean) {
+  return {
+    blockers: (detached ? run.singlePreflightBlockers : undefined) ?? run.preflightBlockers,
+    warnings: (detached ? run.singlePreflightWarnings : undefined) ?? run.preflightWarnings,
+    allowed: {
+      approve_high_risk: (detached ? run.singleCanApprove : undefined) ?? run.canApprove,
+      force_merge: (detached ? run.singleCanForceMerge : undefined) ?? run.canForceMerge,
+      retry_merge: (detached ? run.singleCanRetryMerge : undefined) ?? run.canRetryMerge,
+    },
+  };
 }
 
 export function canConfirmMekaMergePreview(preview: MekaReviewMergePreview, target: MekaReviewMergePreviewTarget, scope: MekaReviewMergeScope) {
   const requested = preview.runs.find(run => run.runId === target.runId);
   if (!requested || requested.revision !== target.expectedRevision || requested.alreadyLanded ||
       (scope !== preview.scopeDefault && !(scope === 'single' && canDetachMekaMergePreview(preview)))) return false;
-  const allowed = { approve_high_risk: requested.canApprove, force_merge: requested.canForceMerge, retry_merge: requested.canRetryMerge };
-  return allowed[preview.action] && selectedMekaMergeRuns(preview, scope).every(run => !run.preflightBlockers.length);
+  const detached = scope === 'single' && canDetachMekaMergePreview(preview);
+  return selectedMekaMergeRuns(preview, scope).every(run => {
+    const { allowed, blockers } = mekaMergePreflight(run, detached);
+    return allowed[preview.action] && !blockers.length;
+  });
 }
 
 export interface MekaReviewMergeOptionsEditor {
@@ -215,6 +235,8 @@ export interface MekaReviewActionConfirmOptions {
   detachConfirm?: { required: boolean; label: string };
   mergeOptionsEditor?: MekaReviewMergeOptionsEditor;
   mergePreviewTarget?: MekaReviewMergePreviewTarget;
+  submitTarget?: Pick<MekaReviewMergePreviewTarget, 'runId' | 'expectedRevision'>;
+  deadlineAt?: number;
   sessionId?: string;
 }
 
@@ -231,9 +253,16 @@ export type MekaReviewActionConfirmResult = { cancelled: true } | {
   scope?: MekaReviewMergeScope;
   expectedRevisions?: Record<string, number>;
   perRunMergeOptions?: Record<string, MekaReviewMergeOptions>;
+  executed?: true;
+  run?: MekaReviewActionRun;
 };
 
 export type MekaReviewActionConfirmResponse = { requestId: string } & MekaReviewActionConfirmResult;
+export type MekaReviewActionRun = Record<string, unknown> & { id: string; revision: number; pipelineStage: string };
+export type MekaReviewActionSubmissionReply = { ok: true; run: MekaReviewActionRun } | {
+  ok: false; reason: 'conflict' | 'timeout' | 'forbidden' | 'invalid' | 'unavailable' | 'too_large';
+};
+export const MEKA_REVIEW_ACTION_BODY_MAX_BYTES = 4 * 1024 * 1024;
 
 export interface MekaReviewFileSubmittedGitReview {
   kind?: 'git';
@@ -340,6 +369,7 @@ export interface MekaReviewCandidateRepo {
   changedFiles: MekaReviewChangedFile[];
   existingActiveRun?: { runId: string; pipelineStage: string; revision: number; autoMerge?: boolean } | null;
   openReviews?: MekaReviewOpenTarget[];
+  openReviewsUnavailable?: boolean;
 }
 
 export interface MekaReviewCandidatesResponse {
@@ -656,7 +686,8 @@ export type MekaReviewDesktopSubmitBridge = MekaReviewSubmitBridge & Required<Pi
   onReviewActionConfirmRequested?: (callback: (request: MekaReviewActionConfirmRequest, ownerStamp?: unknown) => void) => () => void;
   onReviewActionConfirmDismissed?: (callback: (payload: Pick<MekaReviewActionConfirmRequest, 'requestId'>) => void) => () => void;
   respondReviewActionConfirm?: (response: MekaReviewActionConfirmResponse) => Promise<{ handled: boolean }>;
-  fetchMergePreview?: (request: { requestId: string }) => Promise<MekaReviewMergePreview>;
+  fetchMergePreview?: (request: { requestId: string; refresh?: boolean }) => Promise<MekaReviewMergePreview>;
+  submitReviewAction?: (request: MekaReviewActionConfirmResponse) => Promise<MekaReviewActionSubmissionReply>;
   fetchFileDiff?: (request: { requestId: string; runId: string; path: string }) => Promise<MekaReviewFileDiffResponse>;
 };
 

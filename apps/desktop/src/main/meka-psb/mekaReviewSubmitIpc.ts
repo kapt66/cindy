@@ -16,7 +16,7 @@ import { getAppCapabilities } from '../appCapabilities.js';
 import { getAuthState } from '../authManager.js';
 import { getActiveAppSession, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../appSessionState.js';
 import {
-  beginMekaReviewMergePreview, createMekaReviewWorkspaceHost, getConnectionTokenProvider, getGhostManager, getGhostNodeRuntimeBroker, getGhostRuntimeStates,
+  beginMekaReviewMergePreview, submitPendingMekaReviewAction, createMekaReviewWorkspaceHost, getConnectionTokenProvider, getGhostManager, getGhostNodeRuntimeBroker, getGhostRuntimeStates,
   getMekaReviewFileDiffTarget,
   isGhostAvailableForActiveSession, notifyMekaWorkspaceManagedAutomationChanged, notifyMekaWorkspaceReviewSubmitted, requestMekaWorkspaceDiagnosticsSnapshot,
   listMekaGitlabCredentialHosts, resolveMekaGitlabToken, runLocalCheckAutomation, setLocalCheckAutomationRuntime, setMekaReviewDiagnosticsCollector,
@@ -53,10 +53,10 @@ import { getSchedulerIfInitialized } from '../scheduler-host/index.desktop.js';
 import { getScheduleWebhookHost } from '../scheduler-host/webhook/runtime.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import {
-  invalidateMekaPsbModelToken, mekaBearerHttpFailure, mekaCancelResponse, mekaObject, mekaReadJson, mekaToken,
-  readMekaPsbModelScope, readMekaPsbModelToken, requestMekaBearerJson, type MekaPsbModelAccessDeps,
+  mekaBearerHttpFailure, mekaCancelResponse, mekaObject, mekaReadJson,
+  readMekaPsbModelScope, readMekaPsbModelToken, requestMekaPsbWithRefresh, type MekaPsbModelAccessDeps,
 } from './mekaPsbModelAccess.js';
-import { fetchMekaReviewFileDiff, fetchMekaReviewMergePreview, mergeFilePathSchema, mergeRunIdSchema } from './mekaPsbMergePreview.js';
+import { fetchMekaReviewFileDiff, fetchMekaReviewMergePreview, mergeFilePathSchema, mergeRunIdSchema, submitMekaReviewAction } from './mekaPsbMergePreview.js';
 import { createMekaReviewSubmitService, readPsbReviewResponse, runMekaReviewRequest, type MekaReviewSubmitServiceDeps } from './mekaReviewSubmitService.js';
 import { createMcprReviewProvider } from './mcprReviewProvider.js';
 import { createMekaReviewDiagnosticsService } from './mekaReviewDiagnosticsService.js';
@@ -314,31 +314,18 @@ export function createReviewService(sharedCurrent?: () => boolean, assertCanSubm
     ctx.beforeDispatch();
     const scope = readMekaPsbModelScope(psb);
     if (!('key' in scope)) throwReviewError('MEKA_REVIEW_AUTH_REQUIRED');
-    const workspaceAudience = route.startsWith('/api/auto-review/') ? scope.orgSlug + ':meka-workspace' : null;
-    const credential = workspaceAudience
-      ? await psb.tokens.getToken({ membershipId: scope.membershipId, audience: workspaceAudience })
-      : await readMekaPsbModelToken(psb, scope).then(token => token.ok ? token.token : null);
-    ctx.beforeDispatch();
-    if (!mekaToken(credential)) throwReviewError('MEKA_REVIEW_AUTH_REQUIRED');
     if (route === '/api/auto-review/runs/batch' && assertCanSubmit) {
       await assertCanSubmit();
       ctx.beforeDispatch();
     }
     const url = new URL(route, scope.origin);
     if (url.origin !== scope.origin) throw new Error('PSB 接口地址异常，请刷新后重试。');
-    const signal = ctx.signal;
-    const response = body === undefined
-      ? await requestMekaBearerJson(psb.fetch, url, 'GET', credential, signal)
-      : await psb.fetch(url, { method: 'POST', signal, redirect: 'manual', credentials: 'omit', cache: 'no-store',
-        headers: { Accept: 'application/json', 'Content-Type': 'application/json', Authorization: 'Bearer ' + credential },
-        body: JSON.stringify(body) });
+    const response = await requestMekaPsbWithRefresh(psb, scope, url, ctx.signal, () => ctx.beforeDispatch(),
+      body === undefined ? undefined : JSON.stringify(body));
+    if (!response) throwReviewError('MEKA_REVIEW_AUTH_REQUIRED');
     try {
       ctx.beforeDispatch();
       const failure = mekaBearerHttpFailure(response, url);
-      if (failure === 'unauthorized' || failure === 'forbidden') {
-        if (workspaceAudience) psb.tokens.invalidate({ membershipId: scope.membershipId, audience: workspaceAudience, expectedToken: credential });
-        else invalidateMekaPsbModelToken(psb, scope, credential);
-      }
       if (failure === 'redirect') throwReviewError('MEKA_REVIEW_UNAVAILABLE');
       if (failure) return await throwPsbReviewError(response, ctx);
       const json = mekaObject(await mekaReadJson(response, 4 * 1024 * 1024));
@@ -683,14 +670,13 @@ export async function collectMekaReviewDiagnostics(input: MekaReviewDiagnosticsR
       async psbRuns(_, signal) {
         if (!request.sessionId && !request.runId && !request.jiraKey) return null;
         if (!('key' in psbScope)) return { authenticated: false };
-        const token = await readMekaPsbModelToken(psb, psbScope);
-        if (!token.ok || !mekaToken(token.token)) return { authenticated: false };
-        const credential = token.token;
+        const scope = psbScope;
         async function read(route: string) {
           signal.throwIfAborted();
           assertCurrent();
           const url = new URL(route, endpoint.origin);
-          const response = await requestMekaBearerJson(psb.fetch, url, 'GET', credential, signal);
+          const response = await requestMekaPsbWithRefresh(psb, scope, url, signal, assertCurrent);
+          if (!response) throwReviewError('MEKA_REVIEW_AUTH_REQUIRED');
           try {
             if (mekaBearerHttpFailure(response, url)) throw new Error('读取 PSB 诊断信息失败（状态码 ' + response.status + '）。');
             return mekaObject(mekaObject(await mekaReadJson(response, 512 * 1024))?.data);
@@ -1060,13 +1046,20 @@ export function registerMekaReviewSubmitIpc(): void {
   registerAction('meka-review-submit:add-repo', 'add-repo');
   ipcMain.handle('meka-review-submit:fetch-merge-preview', async (event, raw: unknown) => {
     assertTrustedAppRendererEvent(event);
-    const input = z.strictObject({ requestId: z.uuid() }).safeParse(raw);
+    const input = z.strictObject({ requestId: z.uuid(), refresh: z.boolean().optional() }).safeParse(raw);
     if (!input.success) throwReviewError('MEKA_REVIEW_INVALID_INPUT');
-    const pending = beginMekaReviewMergePreview(event.sender.id, input.data.requestId);
+    const pending = beginMekaReviewMergePreview(event.sender.id, input.data.requestId, input.data.refresh);
     if (!pending) throwReviewError('MEKA_REVIEW_UNAVAILABLE');
     const preview = await fetchMekaReviewMergePreview(reviewPsbAccess(), pending.input, pending.signal);
     if (!pending.accept(preview)) throwReviewError('MEKA_REVIEW_UNAVAILABLE');
     return preview;
+  });
+  ipcMain.handle('meka-review-submit:submit-review-action', (event, raw: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    if (isAppSessionBoundaryPending()) throwReviewError('MEKA_REVIEW_UNAVAILABLE');
+    const psb = reviewPsbAccess();
+    return submitPendingMekaReviewAction(event.sender.id, raw,
+      (target, action, confirmation, signal, deadlineAt) => submitMekaReviewAction(psb, target, action, confirmation, signal, deadlineAt));
   });
   ipcMain.handle('meka-review-submit:fetch-file-diff', async (event, raw: unknown) => {
     assertTrustedAppRendererEvent(event);

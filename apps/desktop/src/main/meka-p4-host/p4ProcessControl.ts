@@ -40,7 +40,7 @@ type ProcessError = NodeJS.ErrnoException & { killed?: boolean; signal?: NodeJS.
 type ProcessOptions = { cwd: string; env: NodeJS.ProcessEnv; signal?: AbortSignal; timeout: number; maxBuffer: number; stdin?: string };
 
 export function runP4Process(executable: string, args: string[], options: ProcessOptions) {
-  return new Promise<{ launched: boolean; error?: ProcessError; stdout: string; stderr: string }>(resolve => {
+  return new Promise<{ launched: boolean; error?: ProcessError; stdout: Buffer; stderr: Buffer }>(resolve => {
     const { signal } = options;
     signal?.throwIfAborted();
     const child = spawn(executable, args, { cwd: options.cwd, env: options.env, shell: false, windowsHide: true,
@@ -69,7 +69,7 @@ export function runP4Process(executable: string, args: string[], options: Proces
           stop();
         }
       });
-      return () => Buffer.concat(chunks).toString('utf8');
+      return () => Buffer.concat(chunks);
     }
     const stdout = collect(child.stdout);
     const stderr = collect(child.stderr);

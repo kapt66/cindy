@@ -89,6 +89,42 @@ it('cancels when the submitted options do not match the hosted provider', async 
   await expect(result).resolves.toStrictEqual({ cancelled: true });
 });
 
+it('binds a native write to the latest confirmed revision and settles only after acceptance', async () => {
+  const targetRun = { runId: 'one', expectedRevision: 2 };
+  const { bridge, requestId, result, target } = fixture({ ...input, submitTarget: targetRun, mergePreviewTarget: targetRun });
+  const current = bridge.beginPreview(41, requestId, true)!;
+  expect(current.accept({ action: 'force_merge', requestedRunId: 'one', scopeDefault: 'group', isJointGroup: true, canDetachSingle: true,
+    runs: [{ runId: 'one', revision: 3, provider: 'p4', canForceMerge: false, singleCanForceMerge: true,
+      alreadyLanded: false, preflightBlockers: ['Group blocked'], singlePreflightBlockers: [] }],
+  } as MekaReviewMergePreview)).toBe(true);
+  const reply = { requestId, cancelled: false, reason: 'Reviewed', assignee: person, scope: 'single', confirmDetachGroup: true,
+    expectedRevisions: { one: 3 }, perRunMergeOptions: {} };
+  const run = { id: 'one', revision: 4, pipelineStage: 'auto_submitting' };
+  const send = vi.fn<Parameters<typeof bridge.submit>[2]>().mockResolvedValueOnce({ ok: false, reason: 'conflict' }).mockResolvedValueOnce({ ok: true, run });
+  expect(bridge.respond(41, reply)).toBe(false);
+  await expect(bridge.submit(42, reply, send)).resolves.toEqual({ ok: false, reason: 'invalid' });
+  await expect(bridge.submit(41, reply, send)).resolves.toEqual({ ok: false, reason: 'conflict' });
+  expect(target.dismiss).not.toHaveBeenCalled();
+  await expect(bridge.submit(41, reply, send)).resolves.toEqual({ ok: true, run });
+  expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ runId: 'one', expectedRevision: 3 }), 'force_merge',
+    expect.objectContaining({ scope: 'single', expectedRevisions: { one: 3 } }), expect.any(AbortSignal), expect.any(Number));
+  await expect(result).resolves.toMatchObject({ cancelled: false, executed: true, run });
+  expect(target.dismiss).toHaveBeenCalledExactlyOnceWith(requestId);
+});
+
+it('blocks dispatch after the panel deadline even before its timer fires', async () => {
+  vi.useFakeTimers();
+  const deadlineAt = Date.now() + 1_000;
+  const { bridge, requestId, result, controller } = fixture({ ...input, submitTarget: { runId: 'one', expectedRevision: 2 }, deadlineAt });
+  vi.setSystemTime(deadlineAt + 1);
+  const send = vi.fn<Parameters<typeof bridge.submit>[2]>();
+  await expect(bridge.submit(41, { requestId, cancelled: false, reason: 'Reviewed', assignee: person, confirmDetachGroup: true }, send))
+    .resolves.toEqual({ ok: false, reason: 'timeout' });
+  expect(send).not.toHaveBeenCalled();
+  controller.abort();
+  await expect(result).resolves.toEqual({ cancelled: true });
+});
+
 it.each(['cancel', 'window closed', 'account changed', 'timeout'] as const)('settles and removes listeners on %s', async (ending) => {
   vi.useFakeTimers();
   const { bridge, controller, result, requestId, target, close, unsubscribe } = fixture();

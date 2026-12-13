@@ -1,11 +1,12 @@
 import { z } from 'zod';
 
 import { createIpcError, isIpcError } from '../../shared/ipc-errors.js';
-import { MEKA_REVIEW_MERGE_ACTIONS, MEKA_REVIEW_MERGE_DESCRIPTION_MAX_LENGTH, MEKA_REVIEW_MERGE_FIX_STATUS_MAX_LENGTH,
+import { MEKA_REVIEW_ACTION_BODY_MAX_BYTES, MEKA_REVIEW_MERGE_ACTIONS, MEKA_REVIEW_MERGE_DESCRIPTION_MAX_LENGTH, MEKA_REVIEW_MERGE_FIX_STATUS_MAX_LENGTH,
   MEKA_REVIEW_MERGE_JOB_MAX_LENGTH, MEKA_REVIEW_MERGE_JOBS_MAX_COUNT, MEKA_REVIEW_MERGE_RUN_MAX_COUNT, safeMekaReviewJiraUrl,
+  type MekaReviewActionConfirmOptions, type MekaReviewActionConfirmResult, type MekaReviewActionSubmissionReply,
   type MekaReviewFileDiffResponse, type MekaReviewMergeAction, type MekaReviewMergePreview, type MekaReviewMergePreviewTarget } from '../../shared/meka-review-submit.js';
-import { invalidateMekaPsbModelToken, mekaBearerHttpFailure, mekaCancelResponse, mekaReadJson, mekaToken,
-  readMekaPsbModelScope, readMekaPsbModelToken, requestMekaBearerJson, type MekaPsbModelAccessDeps } from './mekaPsbModelAccess.js';
+import { mekaBearerHttpFailure, mekaCancelResponse, mekaReadJson,
+  readMekaPsbModelScope, requestMekaPsbWithRefresh, type MekaPsbModelAccessDeps } from './mekaPsbModelAccess.js';
 
 export const mergeRunIdSchema = z.string().regex(/^[A-Za-z0-9_:-]{1,128}$/u).refine(id =>
   id !== '__proto__' && id !== 'constructor' && id !== 'prototype');
@@ -41,6 +42,8 @@ const mergePreviewSchema = z.object({
     ]),
     preflightWarnings: z.array(detail), preflightBlockers: z.array(detail),
     canApprove: z.boolean(), canForceMerge: z.boolean(), canRetryMerge: z.boolean(),
+    singleCanApprove: z.boolean().optional(), singleCanForceMerge: z.boolean().optional(), singleCanRetryMerge: z.boolean().optional(),
+    singlePreflightWarnings: z.array(detail).optional(), singlePreflightBlockers: z.array(detail).optional(),
   })).min(1).max(MEKA_REVIEW_MERGE_RUN_MAX_COUNT),
 });
 
@@ -64,27 +67,18 @@ async function readRunReviewData(deps: MekaPsbModelAccessDeps, input: RunTarget,
     return !signal.aborted && 'key' in latest && latest.key === scope.key;
   };
   try {
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      if (!isCurrent()) throw unavailable();
-      const token = await readMekaPsbModelToken(deps, scope);
-      if (!isCurrent()) throw unavailable();
-      if (!token.ok || !mekaToken(token.token)) throw authRequired();
-      const response = await requestMekaBearerJson(deps.fetch, url, 'GET', token.token, signal);
+    const response = await requestMekaPsbWithRefresh(deps, scope, url, signal, () => {});
+    if (!response) throw authRequired();
+    try {
       const failure = mekaBearerHttpFailure(response, url);
-      if (!isCurrent() || failure) {
-        mekaCancelResponse(response);
-        if (!isCurrent()) throw unavailable();
-        if (failure === 'unauthorized' && attempt === 0) {
-          invalidateMekaPsbModelToken(deps, scope, token.token);
-          continue;
-        }
+      if (failure) {
         if (failure === 'forbidden' || failure === 'unauthorized') throw authRequired();
         throw unavailable();
       }
       const payload = await mekaReadJson(response, budget);
       if (!isCurrent()) throw unavailable();
       return payload;
-    }
+    } finally { mekaCancelResponse(response); }
   } catch (error) {
     if (isIpcError(error)) throw error;
   }
@@ -112,9 +106,47 @@ const diffResponseSchema = z.object({ data: z.object({
 export async function fetchMekaReviewFileDiff(deps: MekaPsbModelAccessDeps,
   input: RunTarget & { path: string }, signal: AbortSignal): Promise<MekaReviewFileDiffResponse> {
   const path = mergeFilePathSchema.parse(input.path);
-  const raw = await readRunReviewData(deps, input, 'file-diff', { path }, 256 * 1024, signal);
+  const raw = await readRunReviewData(deps, input, 'file-diff', { path }, 800 * 1024, signal);
   const parsed = diffResponseSchema.safeParse(raw);
   if (!parsed.success || parsed.data.data.path !== path) throw unavailable();
   const { diff, truncated, binary } = parsed.data.data;
   return { diff, truncated, binary };
+}
+
+const actionResultSchema = z.object({ data: z.object({ run: z.looseObject({
+  id: mergeRunIdSchema, revision: z.int().positive(), pipelineStage: label,
+}) }) });
+
+export async function submitMekaReviewAction(deps: MekaPsbModelAccessDeps,
+  target: MekaReviewMergePreviewTarget, action: MekaReviewActionConfirmOptions['reviewAction'],
+  confirmation: Extract<MekaReviewActionConfirmResult, { cancelled: false }>,
+  cancelSignal: AbortSignal, deadlineAt: number): Promise<MekaReviewActionSubmissionReply> {
+  const scope = readMekaPsbModelScope(deps);
+  if (!('key' in scope) || (target.psbOrigin !== undefined && target.psbOrigin !== scope.origin)) return { ok: false, reason: 'forbidden' };
+  if (deadlineAt <= Date.now() || cancelSignal.aborted) return { ok: false, reason: 'timeout' };
+  const signal = AbortSignal.any([cancelSignal, AbortSignal.timeout(Math.max(1, Math.min(20_000, deadlineAt - Date.now())))]);
+  const { reason, assignee, scope: mergeScope, confirmDetachGroup, mergeOptions, expectedRevisions, perRunMergeOptions } = confirmation;
+  const body = JSON.stringify({ action, expectedRevision: target.expectedRevision, reason, assignee: assignee ?? undefined,
+    scope: mergeScope, confirmDetachGroup, mergeOptions, expectedRevisions, perRunMergeOptions });
+  if (Buffer.byteLength(body) > MEKA_REVIEW_ACTION_BODY_MAX_BYTES) return { ok: false, reason: 'too_large' };
+  const url = new URL('/api/auto-review/runs/' + encodeURIComponent(mergeRunIdSchema.parse(target.runId)) + '/actions', scope.origin);
+  try {
+    const response = await requestMekaPsbWithRefresh(deps, scope, url, signal, () => {
+      if (Date.now() >= deadlineAt) throw new Error('Review confirmation expired');
+    }, body);
+    if (!response) return { ok: false, reason: 'forbidden' };
+    try {
+      const failure = mekaBearerHttpFailure(response, url);
+      if (failure) return { ok: false, reason: failure === 'redirect' ? 'unavailable' : response.status === 409 ? 'conflict'
+        : response.status === 413 ? 'too_large' : response.status === 400 || response.status === 422 ? 'invalid'
+          : response.status === 401 || response.status === 403 ? 'forbidden' : 'unavailable' };
+      const parsed = actionResultSchema.safeParse(await mekaReadJson(response, 2 * 1024 * 1024));
+      const latest = readMekaPsbModelScope(deps);
+      if (signal.aborted || !('key' in latest) || latest.key !== scope.key) return { ok: false, reason: 'unavailable' };
+      if (!parsed.success || parsed.data.data.run.id !== target.runId) return { ok: false, reason: 'unavailable' };
+      return { ok: true, run: parsed.data.data.run };
+    } finally { mekaCancelResponse(response); }
+  } catch {
+    return { ok: false, reason: signal.aborted || Date.now() >= deadlineAt ? 'timeout' : 'unavailable' };
+  }
 }

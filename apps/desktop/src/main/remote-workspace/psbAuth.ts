@@ -2,6 +2,7 @@ import type { AuthState } from '../authManager.js';
 import type { PsbRemoteFailure } from '../../shared/psb-remote-workspace.js';
 
 export const PSB_CONNECTION_PLUGIN_SLUG = 'meka-submit';
+export const PSB_REVIEW_CONNECTION_PLUGIN_SLUG = 'meka-workspace';
 
 export interface PsbConnectionIdentity {
   readonly membershipId: string;
@@ -58,8 +59,8 @@ export function resolvePsbConnectionIdentity(state: AuthState): PsbConnectionIde
   return { kind: 'ready', identity: { membershipId, orgSlug } };
 }
 
-export function buildPsbConnectionAudience(orgSlug: string): string {
-  return `${orgSlug}:${PSB_CONNECTION_PLUGIN_SLUG}`;
+export function buildPsbConnectionAudience(orgSlug: string, pluginSlug = PSB_CONNECTION_PLUGIN_SLUG): string {
+  return `${orgSlug}:${pluginSlug}`;
 }
 
 export interface PsbConnectionTokenPort {
@@ -70,6 +71,7 @@ export interface PsbConnectionTokenPort {
 export async function getPsbConnectionToken(deps: {
   getAuthState(): AuthState;
   tokens: PsbConnectionTokenPort;
+  pluginSlug?: string;
 }): Promise<PsbConnectionTokenResult> {
   const resolution = resolvePsbConnectionIdentity(deps.getAuthState());
   if (resolution.kind !== 'ready') {
@@ -77,7 +79,7 @@ export async function getPsbConnectionToken(deps: {
       resolution.kind === 'signed-out' ? 'signed-out' : 'need-org';
     return { ok: false, kind, reasonKey: resolution.reasonKey, detail: null };
   }
-  const audience = buildPsbConnectionAudience(resolution.identity.orgSlug);
+  const audience = buildPsbConnectionAudience(resolution.identity.orgSlug, deps.pluginSlug);
   try {
     const token = await deps.tokens.getToken({
       membershipId: resolution.identity.membershipId,

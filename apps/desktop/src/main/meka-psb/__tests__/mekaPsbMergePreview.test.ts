@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest';
 
 import type { AuthState } from '../../authManager.js';
-import { fetchMekaReviewFileDiff, fetchMekaReviewMergePreview } from '../mekaPsbMergePreview.js';
+import { fetchMekaReviewFileDiff, fetchMekaReviewMergePreview, submitMekaReviewAction } from '../mekaPsbMergePreview.js';
 
 const origin = 'https://psb.example.invalid';
 const input = { runId: 'review:one', action: 'force_merge' } as const;
@@ -28,7 +28,7 @@ function fixture() {
   const tokens = { getToken: vi.fn(async () => 'fixture-token'), invalidate: vi.fn() };
   const controller = new AbortController();
   const deps = { getAuthState: () => auth, getPsbOrigin: () => origin, isOwnerTransitioning: () => false, tokens, fetch };
-  return { fetch, tokens, auth, controller,
+  return { fetch, tokens, auth, controller, deps,
     read: (psbOrigin?: string) => fetchMekaReviewMergePreview(deps, { ...input, psbOrigin }, controller.signal),
     diff: (path: string, psbOrigin?: string) => fetchMekaReviewFileDiff(deps, { runId: input.runId, path, psbOrigin }, controller.signal) };
 }
@@ -45,7 +45,7 @@ it('uses only the scoped PSB and invalidates the rejected token once before retr
   expect(fetch).toHaveBeenNthCalledWith(2, url, expect.objectContaining({
     headers: expect.objectContaining({ Authorization: 'Bearer fixture-token' }),
   }));
-  expect(tokens.invalidate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ expectedToken: 'fixture-expired' }));
+  expect(tokens.invalidate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ expectedToken: 'fixture-expired', audience: 'fixture-org:meka-workspace' }));
 });
 
 it('rejects a different or noncanonical origin before getting credentials', async () => {
@@ -74,6 +74,14 @@ it('accepts a 2000-file changelist whose preview exceeds the old response budget
   expect(Buffer.byteLength(body)).toBeGreaterThan(512_000);
   fetch.mockResolvedValueOnce(new Response(body));
   await expect(read()).resolves.toStrictEqual(largePreview);
+});
+
+it('keeps the true file total and repository eligibility when PSB trims the file listing', async () => {
+  const { read, fetch } = fixture();
+  const run = { ...preview.runs[0], totalFileCount: 2400, truncated: true, files: [],
+    singleCanForceMerge: true, singlePreflightBlockers: [], singlePreflightWarnings: ['Review private_assets/full path'] };
+  fetch.mockResolvedValueOnce(Response.json({ data: { ...preview, runs: [run] } }));
+  await expect(read()).resolves.toStrictEqual({ ...preview, runs: [run] });
 });
 
 it.each(['http://jira.example.invalid/browse/GAME-42', 'javascript:alert(1)',
@@ -123,8 +131,34 @@ it('rejects a foreign origin, out-of-budget diff and response for another file',
   const { diff, fetch } = fixture();
   await expect(diff('map.txt', 'https://other.invalid')).rejects.toMatchObject({ code: 'MEKA_REVIEW_INVALID_INPUT' });
   expect(fetch).not.toHaveBeenCalled();
-  fetch.mockResolvedValueOnce(new Response(' '.repeat(256 * 1024 + 1)));
+  fetch.mockResolvedValueOnce(new Response(JSON.stringify({ data: { path: 'map.txt', diff: '', binary: false, truncated: true } })
+    .padEnd(800 * 1024 + 1, ' ')));
   await expect(diff('map.txt')).rejects.toMatchObject({ code: 'MEKA_REVIEW_UNAVAILABLE' });
   fetch.mockResolvedValueOnce(Response.json({ data: { path: 'other.txt', diff: '+changed', binary: false, truncated: false } }));
   await expect(diff('map.txt')).rejects.toMatchObject({ code: 'MEKA_REVIEW_UNAVAILABLE' });
+});
+
+it('reads an escaped patch larger on the wire than the previous JSON budget', async () => {
+  const { diff, fetch } = fixture();
+  const path = '地图 files/map.txt';
+  const text = '\u001b'.repeat(120_000);
+  fetch.mockResolvedValueOnce(Response.json({ data: { path, diff: text, binary: false, truncated: true } }));
+  await expect(diff(path)).resolves.toEqual({ diff: text, binary: false, truncated: true });
+});
+
+it('submits the confirmed operation with the workspace audience and retries only the rejected credential', async () => {
+  const { deps, fetch, tokens, controller } = fixture();
+  const run = { id: input.runId, revision: 3, pipelineStage: 'auto_submitting' };
+  tokens.getToken.mockResolvedValueOnce('fixture-expired');
+  fetch.mockResolvedValueOnce(new Response(null, { status: 401 })).mockResolvedValueOnce(Response.json({ data: { run, accepted: true } }));
+  const submit = () => submitMekaReviewAction(deps, { runId: input.runId, expectedRevision: 2 }, input.action,
+    { cancelled: false, reason: 'Verified' }, controller.signal, Date.now() + 10_000);
+  await expect(submit()).resolves.toEqual({ ok: true, run });
+  const [url, request] = fetch.mock.calls[1];
+  expect(String(url)).toBe(origin + '/api/auto-review/runs/review%3Aone/actions');
+  expect(request).toMatchObject({ method: 'POST', redirect: 'manual', body: '{"action":"force_merge","expectedRevision":2,"reason":"Verified"}' });
+  expect(tokens.getToken).toHaveBeenLastCalledWith({ membershipId: 'fixture-member', audience: 'fixture-org:meka-workspace' });
+  fetch.mockResolvedValueOnce(new Response(null, { status: 409 }));
+  await expect(submit()).resolves.toEqual({ ok: false, reason: 'conflict' });
+  expect(fetch).toHaveBeenCalledTimes(3);
 });

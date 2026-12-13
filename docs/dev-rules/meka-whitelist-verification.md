@@ -4599,7 +4599,7 @@ PSB 工作区 → Codex → Cindy Meka 型号 → 发送」，确认真实 Conne
 ### WL-37 Meka 提审动作原生确认（2026-12-13）
 
 获批的本机 `meka-workspace` 面板从 `meka-p4` 的 `capabilities.result.actions` 检查
-`confirm_review_action`。本动作只收集用户决定，后续由插件和 PSB 重新核对提审状态、权限与关联影响。
+`confirm_review_action`。请求省略 `submitTarget` 时只收集用户决定，由插件向 PSB 提交。
 允许的 `reviewAction` 为 `cancel`、`escalate_to_program_intervention`、`force_merge`、
 `approve_high_risk`、`reject_high_risk`、`retry_merge`。请求必须提供 `reviewTitle`、`title`、`description`、`confirmLabel`。
 可选字段包括 Jira 单号、语义色、返回文案、原因、经办人、受影响的提审及单独合并确认。
@@ -4619,6 +4619,11 @@ PSB 工作区 → Codex → Cindy Meka 型号 → 发送」，确认真实 Conne
 `approve_high_risk`、`force_merge`、`retry_merge` 可传 `mergePreviewTarget`，包含 `runId`、`expectedRevision` 与可选
 `psbOrigin`。可信窗口用当前确认请求 ID 读取 PSB 预览，主进程仅请求当前账号的已知 PSB 地址。刷新取消旧读取，
 确认时核对预览版本、范围、全部待处理成员与各仓选项。整组跳过已入库成员。仅允许直接合并时显式确认拆出当前提审。
+
+请求传入 `submitTarget: { runId, expectedRevision }` 时，主进程通过当前组织的 `meka-workspace` 凭据向 PSB
+提交该操作。窗口只传当前请求 ID 和用户确认结果。PSB 受理后返回 `executed: true` 和 `run`，插件可据此更新界面。
+失败时窗口保留输入；合并预览刷新后采用新的版本与资格，并重新核对拆组确认。可选的 `deadlineAt` 为 Unix 毫秒时间，
+可缩短宿主的等待期限。联签写入携带各仓版本与用户编辑的选项差量。
 
 「查看文件」打开只读文件窗，沿用提审文件窗的搜索、视图偏好与改动配色。读取文件改动时校验窗口、确认请求、
 仓库及当次预览中的路径。P4 原生选项保留提交说明和清理开关，任务关联与解决状态沿用 PSB 默认值。既有协议字段保持兼容。

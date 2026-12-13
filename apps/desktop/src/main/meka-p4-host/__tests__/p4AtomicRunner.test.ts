@@ -13,6 +13,7 @@ import { snapshotWritableRoots, withPrivateReviewDirectory } from '../p4ReviewJo
 import { findActiveP4SubmittedReviews } from '../p4SubmittedReviewIndex';
 import { discoverP4Cli, readP4ClientEnvironment } from '../p4CliDiscovery';
 import { abortAllActiveP4Processes, runP4Process, withP4WorkspaceScan } from '../p4ProcessControl';
+import { parseP4Output } from '../p4OutputParser';
 
 vi.mock('../../processIdentity.js', () => ({
   readProcessStartTimes: vi.fn(async (pids: readonly number[]) => new Map(pids.map(pid => [pid, 1_000]))),
@@ -38,7 +39,7 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true, maxRetries: 4 });
 });
 const hash = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
-function p4Child(stdout?: string, pid = 99_999, stderr = '', exitCode = 0) {
+function p4Child(stdout?: string | Buffer, pid = 99_999, stderr = '', exitCode = 0) {
   const child = Object.assign(new EventEmitter(), {
     pid, exitCode: null, signalCode: null,
     stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill: vi.fn(() => true),
@@ -54,7 +55,16 @@ function p4Command(argv: readonly string[] = []) {
   const list = argv.indexOf('-x');
   return argv.slice(list >= 0 ? list + 2 : argv.includes('-Mj') ? 5 : argv.includes('-ztag') ? 4 : 3);
 }
-async function fixture(names = ['a.txt']) {
+
+it('preserves raw GB18030 stdout until it reaches the P4 parser', async () => {
+  const bytes = Buffer.concat([Buffer.from('... clientFile //depot/'), Buffer.from([0xd6, 0xd0, 0xce, 0xc4]), Buffer.from('.txt\n')]);
+  vi.mocked(spawn).mockReturnValueOnce(p4Child(bytes));
+  const result = await runP4Process('p4', [], { cwd: directory, env: {}, timeout: 1_000, maxBuffer: 1_024 });
+  expect(result.stdout).toEqual(bytes);
+  expect(parseP4Output(result.stdout)).toEqual([{ clientFile: '//depot/中文.txt' }]);
+});
+async function fixture(names = ['a.txt'], workspace = directory, reviewId = 'review-1') {
+  const directory = workspace;
   const calls: string[][] = [], states = new Map<string, P4Record>(), base = new Map<string, string | Buffer>();
   const unopened = new Map<string, P4Record>();
   const changes = new Map([[7, 'Pending']]), shelves = new Map<number, P4Record[]>();
@@ -156,7 +166,7 @@ async function fixture(names = ['a.txt']) {
       default: throw new Error('Unexpected P4 command ' + cmd);
     }
   };
-  const review: P4ReviewBinding = { id: 'review-1', journalDirectory: path.join(root, 'journal') };
+  const review: P4ReviewBinding = { id: reviewId, journalDirectory: path.join(root, 'journal') };
   const runner = createP4AtomicRunner({ execP4: exec, review });
   const prepare = (paths = names) => runner.prepareCl({ directory, paths, jiraKey: 'DEV-8', description: 'Line\nFiles: still description', allowReopenFromChangelists: [7] });
   async function ready() {
@@ -195,6 +205,15 @@ async function setRevertActions(f: Awaited<ReturnType<typeof fixture>>, actions:
 }
 
 describe('post-shelf local revert', () => {
+  it('batches a large shelf into bounded writes', async () => {
+    const names = Array.from({ length: 20 }, (_, index) => 'file-' + index + '.txt');
+    const f = await fixture(names);
+    await setRevertActions(f, Object.fromEntries(names.map(name => [name, 'edit'])));
+    const input = await prepareRevert(f);
+    await expect(f.runner.revertAfterShelve(input)).resolves.toEqual({ status: 'reverted', revertedCount: names.length });
+    expect(f.calls.filter(args => args[0] === 'revert').map(args => args.length - 4)).toEqual([16, 4]);
+  }, 20_000);
+
   it('restores the original edit and delete, removes adds, preserves the shelf and invalidates the index', async () => {
     const f = await fixture(['edit.txt', 'add.txt', 'delete.txt', 'from.txt', 'to.txt']);
     await setRevertActions(f, { 'edit.txt': 'edit', 'add.txt': 'add', 'delete.txt': 'delete', 'from.txt': 'move/delete', 'to.txt': 'move/add' });
@@ -202,10 +221,7 @@ describe('post-shelf local revert', () => {
     const shelf = structuredClone(f.shelves.get(input.changelist));
     await expect(f.runner.revertAfterShelve(input)).resolves.toEqual({ status: 'reverted', revertedCount: 5 });
     expect(f.calls.filter(args => args[0] === 'revert')).toEqual([
-      ['revert', '-w', '-c', '31', '//depot/add.txt'],
-      ['revert', '-w', '-c', '31', '//depot/delete.txt'],
-      ['revert', '-w', '-c', '31', '//depot/edit.txt'],
-      ['revert', '-w', '-c', '31', '//depot/from.txt', '//depot/to.txt'],
+      ['revert', '-w', '-c', '31', '//depot/add.txt', '//depot/delete.txt', '//depot/edit.txt', '//depot/from.txt', '//depot/to.txt'],
     ]);
     for (const name of ['edit.txt', 'delete.txt', 'from.txt']) expect(await readFile(path.join(directory, name), 'utf8')).toBe('base ' + name);
     for (const name of ['add.txt', 'to.txt']) await expect(lstat(path.join(directory, name))).rejects.toMatchObject({ code: 'ENOENT' });
@@ -217,7 +233,7 @@ describe('post-shelf local revert', () => {
     await expect(findActiveP4SubmittedReviews({ journalDirectory: f.review.journalDirectory, root: directory,
       writableRoots: await snapshotWritableRoots([directory]), identity: { server: 'p4-1|p4.example:1666', client: 'dev', owner: 'user' } })).resolves.toEqual([]);
     await expect(f.runner.revertAfterShelve(input)).resolves.toEqual({ status: 'reverted', revertedCount: 5 });
-    expect(f.calls.filter(args => args[0] === 'revert')).toHaveLength(4);
+    expect(f.calls.filter(args => args[0] === 'revert')).toHaveLength(1);
   });
 
   it('skips a raw line-ending change and both halves of a move when one half drifts', async () => {
@@ -260,6 +276,15 @@ describe('post-shelf local revert', () => {
     await expect(f.runner.revertAfterShelve(input)).resolves.toMatchObject({ status: 'failed', revertedCount: 0, error: 'Shelf bytes differ: a.txt' });
     expect(f.calls.some(args => args[0] === 'revert')).toBe(false);
   });
+});
+
+it('allows real prepare operations to overlap across independent workspaces', async () => {
+  const otherDirectory = path.join(root, 'second-client');
+  await mkdir(otherDirectory);
+  const [first, second] = await Promise.all([fixture(), fixture(['second.txt'], otherDirectory, 'review-2')]);
+  await expect(Promise.all([first.prepare(), second.prepare()])).resolves.toEqual([
+    expect.objectContaining({ changelist: 31 }), expect.objectContaining({ changelist: 31 }),
+  ]);
 });
 
 async function addUnopenedFiles(f: Awaited<ReturnType<typeof fixture>>) {

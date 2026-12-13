@@ -13,7 +13,7 @@ import { cleanup, type CleanupRequest, type CleanupResult } from './p4Cleanup.js
 import { diffP4Files, P4DiffUnavailable, readP4Text, type DiffStats, type SkippedP4Diff } from './p4Diff.js';
 import { P4CliDiagnostic, readP4ClientEnvironment, withP4ScanIgnore, type P4DiagnosticCode } from './p4CliDiscovery.js';
 import { P4_CLIENT_LIST_TIMEOUT_MS, p4ClientRootCovers, resolveP4ClientForDirectory, type P4ClientResolution } from './p4ClientResolver.js';
-import { parseP4Output } from './p4OutputParser.js';
+import { decodeP4Output, parseP4Output } from './p4OutputParser.js';
 import { runP4Process, withP4WorkspaceScan } from './p4ProcessControl.js';
 import { assertSwarmReviewOpen, ensureSwarmReview, readSwarmReviewState, validateSwarmReviewers } from './p4SwarmClient.js';
 import { findActiveP4SubmittedReviews, invalidateP4SubmittedReview, pruneInactiveP4SubmittedReviews, recordP4SubmittedReview,
@@ -194,11 +194,13 @@ function cli(profile: P4CliProfile, writableRoots: WritableRoots, env: NodeJS.Pr
     } catch (error) {
       throw beginWrite ? rejectBeforeLaunch(error) : new P4CliDiagnostic('P4 command could not start');
     }
-    const { launched, error, stdout, stderr } = result;
+    const { launched, error } = result;
     if (!launched) throw beginWrite ? rejectBeforeLaunch(error) : new P4CliDiagnostic('P4 command could not start');
     signal?.throwIfAborted();
+    const stderr = decodeP4Output(result.stderr);
     if (error && args[0] === 'tickets') throw new P4CliDiagnostic('Unable to read P4 tickets');
     if (error && (error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' || error.killed)) throw commandDiagnostic(args[0], stderr, error);
+    const stdout = decodeP4Output(result.stdout);
     if (stdin !== undefined) {
       if (error) throw commandDiagnostic(args[0], stderr, error);
       return [{ data: stdout.trim() }];
@@ -510,7 +512,7 @@ async function annotateSubmittedReviews(scope: P4SubmittedReviewScope, workspace
   const openedChanges = new Set(openedFiles.map(file => file.changelist));
   const active = new Map(entries.filter(entry => openedChanges.has(entry.changelist) && shelved.has(entry.changelist))
     .map(entry => [String(entry.changelist), { entry, review: toP4SubmittedReview(entry) }]));
-  pruneInactiveP4SubmittedReviews(scope, entries.filter(entry => entry.submittedAt < scanStartedAt && !active.has(String(entry.changelist))));
+  await pruneInactiveP4SubmittedReviews(scope, entries.filter(entry => entry.submittedAt < scanStartedAt && !active.has(String(entry.changelist))));
   const eligible = files.flatMap(file => {
     const match = !file.unopened && file.changelist && active.get(file.changelist);
     if (!match || !Object.hasOwn(match.entry.files, file.path)) return [];
@@ -682,7 +684,7 @@ async function retainShelfFiles(workspace: WorkspaceFiles, run: Run, receipt: Re
 export async function describeShelf(run: Run, receipt: ReviewReceipt, expected: ReviewShelf, workspace?: WorkspaceFiles) {
   const listing = await readShelfListing(run, receipt);
   if (listing.size !== expected.files.length) throw new Error('Shelf membership mismatch');
-  for (const file of expected.files) {
+  await mapWithConcurrency(expected.files, 8, async file => {
     const actual = listing.get(file.depotFile);
     if (!actual || actual.action !== file.action || actual.filetype !== file.filetype ||
         (actual.movedFile && actual.movedFile !== file.movedFile)) {
@@ -700,7 +702,7 @@ export async function describeShelf(run: Run, receipt: ReviewReceipt, expected: 
         return local.raw === expectedDigest && local.review === actual.review;
       });
     if (!matches) throw new Error('Shelf bytes differ: ' + file.path);
-  }
+  });
 }
 export interface ReviewOperation {
   workspace: WorkspaceFiles; run: Run; receipt: ReviewReceipt; save: SaveReview; backupRoot: string; binding: P4ReviewBinding;
@@ -771,7 +773,7 @@ export function reason(e: unknown) {
   if (!(e instanceof Error)) return 'P4 operation failed';
   return 'code' in e ? 'P4 filesystem or process operation failed' : e.message;
 }
-let mutationBusy = false;
+const mutatingWorkspaces = new Set<string>();
 export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
 
   async function operation<T>(input: WorkspaceRequest,
@@ -928,8 +930,12 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
   async function review<T>(input: WorkspaceRequest, work: (op: ReviewOperation) => Promise<T>) {
     const binding = options.review;
     if (!binding?.id) throw new Error('Host P4 review binding is required');
-    if (mutationBusy) throw new Error('P4 workspace operation in progress');
-    mutationBusy = true;
+    const workspace = options.workspace ?? await bindWorkspace(input.directory, options.authorizedRoot).catch(error => {
+      throw new P4CliDiagnostic('P4 workspace directory could not be verified', { cause: error }, 'P4_WORKSPACE_PATH_INVALID');
+    });
+    const workspaceKey = pathKey(workspace.root);
+    if (mutatingWorkspaces.has(workspaceKey)) throw new Error('P4 workspace operation in progress');
+    mutatingWorkspaces.add(workspaceKey);
     const controller = new AbortController();
     const signal = options.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal;
     const timer = options.isCurrent && setInterval(() => {
@@ -999,10 +1005,10 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
           };
           return work({ workspace, run: rawRun, receipt, save, backupRoot, writableRoots, binding, signal, verifyWrite, write, reconcile });
         });
-      }, signal);
+      }, signal, workspace);
     } finally {
       if (timer) clearInterval(timer);
-      mutationBusy = false;
+      mutatingWorkspaces.delete(workspaceKey);
     }
   }
 
@@ -1398,8 +1404,9 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
           if (record.shelfRevision !== shelf.version) throw new Error('The local revert receipt belongs to a different shelf');
           for (const file of record.files) if (selectedPaths.has(file.path)) reverted.add(file.path);
           if (reverted.size && !extend) await invalidateIndex();
-          const verifyUnit = async (unit: ReviewFile[], proofs?: PostShelveRevertFile[]) => {
-            const live = new Map((await opened(workspace, run, extend ? unit.map(file => file.path) : undefined, cl)).map(file => [file.path, file]));
+          const readLive = async (files: ReviewFile[]) =>
+            new Map((await opened(workspace, run, files.map(file => file.path), cl)).map(file => [file.path, file]));
+          const verifyUnit = async (live: Awaited<ReturnType<typeof readLive>>, unit: ReviewFile[], proofs?: PostShelveRevertFile[]) => {
             const checked = await Promise.all(unit.map(async (file, index) => {
               const current = live.get(file.path);
               if (!current || current.conflict || current.lockedBy || current.action !== file.action || current.filetype !== file.filetype ||
@@ -1413,22 +1420,30 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
             }));
             return checked.every(value => value !== null) ? checked : null;
           };
-          for (const unit of revertUnits(revertFiles)) {
+          const units = revertUnits(revertFiles).filter(unit => unit.every(file => !reverted.has(file.path)));
+          const batchSize = 16;
+          for (let offset = 0; offset < units.length; offset += batchSize) {
             signal.throwIfAborted();
-            if (unit.some(file => reverted.has(file.path))) continue;
-            if (!unit.every(file => file.depotFile.startsWith('//'))) throw new Error('Invalid P4 depot path for revert');
-            const checked = await verifyUnit(unit);
-            if (!checked) continue;
-            const proofs = await Promise.all(checked.map(async (file, index): Promise<PostShelveRevertFile> => ({ ...file,
-              baselineDigest: file.have ? await depotDigest(run, unit[index].depotFile + '#' + file.have) : null,
-            })));
+            const batch = units.slice(offset, offset + batchSize);
+            const live = await readLive(batch.flat());
+            const eligible = await mapWithConcurrency(batch, 8, async unit => {
+              const checked = await verifyUnit(live, unit);
+              return checked ? checked.map((proof, index) => ({ file: unit[index], proof })) : [];
+            });
+            const checked = eligible.flat();
+            if (!checked.length) continue;
+            const files = checked.map(({ file }) => file);
+            if (!files.every(file => file.depotFile.startsWith('//'))) throw new Error('Invalid P4 depot path for revert');
+            const proofs = await mapWithConcurrency(checked, 8, async ({ file, proof }): Promise<PostShelveRevertFile> => ({ ...proof,
+              baselineDigest: proof.have ? await depotDigest(run, file.depotFile + '#' + proof.have) : null,
+            }));
             record.inFlight = proofs;
             let drifted = false;
             try {
               await write(revertUnitStep, ['revert', '-w', '-c', String(cl)], {
-                argLines: unit.map(file => file.depotFile),
+                argLines: files.map(file => file.depotFile),
                 beforeLaunch: async () => {
-                  if (await verifyUnit(unit, proofs)) return;
+                  if (await verifyUnit(await readLive(files), files, proofs)) return;
                   drifted = true;
                   throw new Error('P4 checkout or local bytes changed before revert');
                 },
@@ -1440,7 +1455,7 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
             }
             await finishPostShelveRevert(op);
             const firstRevert = reverted.size === 0;
-            for (const file of unit) reverted.add(file.path);
+            for (const file of files) reverted.add(file.path);
             if (firstRevert && !extend) await invalidateIndex();
           }
           await verifyShelf();

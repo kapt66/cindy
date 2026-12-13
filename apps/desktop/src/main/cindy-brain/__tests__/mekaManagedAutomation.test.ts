@@ -61,6 +61,22 @@ function fixture(scope: string) {
 }
 
 describe('Meka managed local check automation', () => {
+  it('repairs filters on the still-bound plugin and event', async () => {
+    const h = fixture('bound-filter-drift');
+    const initial = await h.run(ensure);
+    const scheduleId = initial.scheduleId!;
+    const selected = h.schedules.get(scheduleId)!;
+    const trigger = selected.webhookTrigger!;
+    const source = trigger.source;
+    if (source?.preset !== 'plugin') throw new Error('Expected plugin trigger');
+    h.schedules.set(scheduleId, { ...selected, webhookTrigger: { ...trigger, source: { ...source, sources: [
+      { ...source.sources[0], filters: [{ field: 'jiraKey', operator: 'equals', value: 'GAME-42' }] },
+    ] } } });
+    expect(await h.run(inspect)).toMatchObject({ status: 'unhealthy', scheduleId, issues: ['TRIGGER_MISMATCH'] });
+    expect(await h.run(ensure)).toMatchObject({ status: 'healthy', scheduleId, issues: [] });
+    expect(h.scheduler.create).toHaveBeenCalledTimes(1);
+  });
+
   it('waits for subscriptions to refresh before returning ensure and resume health', async () => {
     const h = fixture('subscription-refresh');
     let subscribed = false;

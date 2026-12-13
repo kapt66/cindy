@@ -12,8 +12,12 @@ export class MekaReviewAnalysisError extends Error {
 
 export class MekaReviewRemoteRootMissingError extends Error {}
 
-export function formatMekaReviewDetail(message: string): string {
+export function formatMekaReviewDetail(message: string, source?: 'preflight'): string {
   const detail = message.replace(/\[[A-Z][A-Z_0-9]*\]/gu, '').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim();
+  if (source === 'preflight') {
+    return /(?:^|\n)\s*(?:at\s+.+\([^\n]+:\d+:\d+\)|(?:Type|Reference|Syntax)Error:)|^[A-Z][A-Z_0-9]+$/u.test(message.trim())
+      ? '' : detail.slice(0, 600);
+  }
   const copy = detail.replace(/\b(?:Cindy|PSB|Meka|Jira|Perforce|P4V?|CL|Git|MR|Swarm(?: Review)?|GitLab|GitHub|AI)\b/gu, '');
   return /\p{Script=Han}/u.test(copy) &&
     !/租约|幂等|快照|回执|宿主|待 Resolve|分离 HEAD|\b(?:MCPR|JSON|IPC|OIDC|CLI|SHA-256|Reconcile|Shelve|P4CLIENT|P4PORT)\b|\.p4config|\b(?:[a-z]+[A-Z][a-zA-Z0-9]*|[A-Z][a-z]+[A-Z][a-zA-Z0-9]*|[a-z]+_[a-z0-9_]+|[A-Z]{2,}_[A-Z0-9_]+)\b/u.test(copy)

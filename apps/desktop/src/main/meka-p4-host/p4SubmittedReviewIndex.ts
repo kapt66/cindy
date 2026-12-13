@@ -145,10 +145,10 @@ export function invalidateP4SubmittedReview(scope: P4SubmittedReviewScope, targe
     ? entry.changelist !== target.changelist : entry.reviewId !== target.reviewId));
 }
 
-export function pruneInactiveP4SubmittedReviews(scope: P4SubmittedReviewScope, inactive: P4SubmittedReviewEntry[]) {
+export async function pruneInactiveP4SubmittedReviews(scope: P4SubmittedReviewScope, inactive: P4SubmittedReviewEntry[]) {
   if (!inactive.length) return;
   const observed = new Map(inactive.map(entry => [entry.changelist, JSON.stringify(entry)]));
-  void update(scope, false, entries => entries.filter(entry => observed.get(entry.changelist) !== JSON.stringify(entry))).catch(() => undefined);
+  await update(scope, false, entries => entries.filter(entry => observed.get(entry.changelist) !== JSON.stringify(entry))).catch(() => undefined);
 }
 
 export async function findActiveP4SubmittedReviews(scope: P4SubmittedReviewScope, jiraKey?: string) {

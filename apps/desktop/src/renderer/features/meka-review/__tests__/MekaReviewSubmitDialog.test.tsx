@@ -231,15 +231,23 @@ describe('MekaReviewSubmitDialog', () => {
 
   it('submits an explicit null after leaving the local check unassigned', async () => {
     const { user } = renderDialog();
-    await user.click(localCheckAssigneeField().getByRole('button', { name: '留空（待认领）' }));
+    await user.click(localCheckAssigneeField().getByRole('button', { name: '取消指派' }));
     await selectJira(user);
     await selectReviewer(user);
     await selectLocalFile(user);
-    expect(localCheckAssigneeField().getByText('待认领（留空）')).toBeTruthy();
+    expect(localCheckAssigneeField().getByText('未指派（待认领）')).toBeTruthy();
     expect(localCheckAssigneeField().getByRole('button', { name: '指派给我' })).toHaveProperty('disabled', false);
     expect(localCheckAssigneeField().getByRole('button', { name: '选择经办人' })).toHaveProperty('disabled', false);
     await user.click(screen.getByRole('button', { name: '发起提审' }));
     expect(bridge.submitBatch.mock.calls[0][0].items[0].localCheckAssignee).toBeNull();
+  });
+
+  it('uses the directory display name when the account name is only its email prefix', async () => {
+    collab.name = 'self';
+    const { user } = renderDialog();
+    expect(localCheckAssigneeField().getByText('self')).toBeTruthy();
+    await selectReviewer(user);
+    expect(localCheckAssigneeField().getByText('登录用户')).toBeTruthy();
   });
 
   it('uses the single-select member picker to assign a non-program colleague', async () => {
@@ -264,7 +272,7 @@ describe('MekaReviewSubmitDialog', () => {
 
   it.each([
     { existing: { email: 'chen@example.com', name: '陈晨' }, label: '陈晨' },
-    { existing: null, label: '待认领（留空）' },
+    { existing: null, label: '未指派（待认领）' },
   ])('uses the open review assignee $label on update', async ({ existing, label }) => {
     listGitReviews((key) => key === jira.key ? [{ ...newestReview, localCheckAssignee: existing }] : undefined);
     const { user } = renderDialog();

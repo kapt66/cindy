@@ -7,7 +7,7 @@ import { MEKA_REVIEW_CONFIRM_ACTIONS, MEKA_REVIEW_CONFIRM_REASON_MAX_LENGTH, MEK
 import type { MekaReviewDiagnosticsReport, MekaReviewDiagnosticsRequest } from '../../shared/meka-review-diagnostics.js';
 import { MEKA_MANAGED_AUTOMATION_ACTIONS, type MekaManagedAutomationRequest } from '../../shared/meka-managed-automation.js';
 import { MekaManagedAutomationError, runMekaManagedAutomation } from './mekaManagedAutomation.js';
-import { mekaReviewMergeOptionsEditorSchema, mekaReviewMergePreviewTargetSchema } from './mekaReviewActionConfirmBridge.js';
+import { mekaReviewMergeOptionsEditorSchema, mekaReviewMergePreviewTargetSchema, mekaReviewSubmitTargetSchema } from './mekaReviewActionConfirmBridge.js';
 import { isIpcError, type MekaReviewErrorCode } from '../../shared/ipc-errors.js';
 import type { McprReviewSnapshot } from '../meka-psb/mcprReviewProvider.js';
 import { createLogger } from '../logger.js';
@@ -188,8 +188,12 @@ const requestSchema = z.discriminatedUnion('action', [
     detachConfirm: z.strictObject({ required: z.boolean(), label: z.string().trim().min(1).max(512) }).optional(),
     mergeOptionsEditor: mekaReviewMergeOptionsEditorSchema.optional(),
     mergePreviewTarget: mekaReviewMergePreviewTargetSchema.optional(),
+    submitTarget: mekaReviewSubmitTargetSchema.optional(),
+    deadlineAt: z.int().positive().optional(),
     sessionId: sessionId.optional(), callId }).refine(input => !input.mergePreviewTarget ||
-      MEKA_REVIEW_MERGE_ACTIONS.some(action => action === input.reviewAction)),
+      (MEKA_REVIEW_MERGE_ACTIONS.some(action => action === input.reviewAction) &&
+        (!input.submitTarget || (input.submitTarget.runId === input.mergePreviewTarget.runId &&
+          input.submitTarget.expectedRevision === input.mergePreviewTarget.expectedRevision)))),
   z.strictObject({ action: z.literal('diagnose_review'), sessionId: sessionId.optional(),
     runId: z.string().max(128).regex(/^[A-Za-z0-9_:-]+$/u).optional(),
     jiraKey: z.string().max(80).regex(/^[A-Z][A-Z0-9_]*-[1-9]\d*$/iu).optional(), includeLogs: z.boolean().optional(), pluginSnapshot: pluginSnapshot.optional() }),
@@ -463,8 +467,8 @@ export async function handleMekaP4HostRequest(deps: MekaP4SlotDeps, ghostId: str
       if (!localFix) return;
       const names = Object.keys(repairDigests!);
       const authorized = new Set(auth.checks?.authorizedPaths);
-      if (!authorized.size || names.length !== authorized.size || names.some(name => !authorized.has(name)))
-        throw new LocalFixRejected('LOCAL_FIX_SCOPE_VIOLATION', 'Repair evidence must match the authorized review paths');
+      if (!names.length || names.some(name => !authorized.has(name)))
+        throw new LocalFixRejected('LOCAL_FIX_SCOPE_VIOLATION', 'Repair evidence must be within the authorized review paths');
       const actual = await workspaceDigests(workspace, names);
       if (detectDigestDrift(repairDigests!, actual).length)
         throw new P4CliDiagnostic('Files changed after the repair snapshot was captured', undefined, 'P4_WORKSPACE_DRIFT');
@@ -483,7 +487,9 @@ export async function handleMekaP4HostRequest(deps: MekaP4SlotDeps, ghostId: str
       if (!guards.changed || !guards.result.passed ||
         guards.changed.some(file => !auth.checks?.authorizedPaths?.includes(file.path)))
         throw new LocalFixRejected('LOCAL_FIX_SCOPE_VIOLATION', 'Host auto-fix guards did not pass');
-      assertLocalFixDigests(repairDigests!, guards.checkedDigests);
+      const checked = Object.fromEntries(Object.keys(repairDigests!).flatMap(name =>
+        Object.hasOwn(guards.checkedDigests, name) ? [[name, guards.checkedDigests[name]]] : []));
+      assertLocalFixDigests(repairDigests!, checked);
       return guards;
     };
     const dispatch = async () => {

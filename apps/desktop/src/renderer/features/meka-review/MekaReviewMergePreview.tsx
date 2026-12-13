@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { cn } from '@/lib/utils';
 
-import { canDetachMekaMergePreview, type MekaReviewMergePreview as Preview, type MekaReviewMergePreviewRun } from '../../../shared/meka-review-submit';
+import { canDetachMekaMergePreview, mekaMergePreflight, type MekaReviewMergePreview as Preview, type MekaReviewMergePreviewRun } from '../../../shared/meka-review-submit';
 import { formatMekaReviewDetail } from './errorFormatting';
 import { ReceiptLink, safeExternalHttpUrl } from './MekaReviewSubmitReceiptView';
 
@@ -23,16 +23,18 @@ export function MergeRepositoryLink({ run }: { run: MekaReviewMergePreviewRun })
   return <ReceiptLink url={link} label={label} />;
 }
 
-function MergeRepository({ run, expanded, renderOptions, onFiles, loading }: {
+function MergeRepository({ run, expanded, renderOptions, onFiles, loading, single }: {
   run: MekaReviewMergePreviewRun;
   expanded: boolean;
   renderOptions: (run: MekaReviewMergePreviewRun) => ReactNode;
   onFiles: (run: MekaReviewMergePreviewRun, opener: HTMLButtonElement) => void;
   loading: boolean;
+  single: boolean;
 }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState<boolean>();
   const showOptions = !run.alreadyLanded && (open ?? expanded);
+  const { warnings, blockers } = mekaMergePreflight(run, single);
   const protectedCount = run.files.filter(file => file.protectedPath).length;
   const ref = run.provider === 'p4' && run.clNumber ? 'CL ' + run.clNumber : run.sourceBranch;
   const heading = <>
@@ -67,13 +69,13 @@ function MergeRepository({ run, expanded, renderOptions, onFiles, loading }: {
       </div>
     </div>
     {showOptions && <div className="space-y-3 border-t border-[var(--border-default)] px-3.5 py-3">
-      {[...new Set([run.unreviewedWarning, ...run.preflightWarnings].filter(Boolean))].map(warning => (
+      {[...new Set([run.unreviewedWarning, ...warnings].filter(Boolean))].map(warning => (
         <p key={warning} className="break-words text-12 text-[var(--warning-fg)]">
-          {formatMekaReviewDetail(warning ?? '') || t('mekaReviewSubmit.mergeReviewWarning')}
+          {formatMekaReviewDetail(warning ?? '', 'preflight') || t('mekaReviewSubmit.mergeReviewWarning')}
         </p>
       ))}
-      {run.preflightBlockers.map((blocker, index) => <p key={index} className="break-words text-12 text-[var(--text-danger)]">
-        {formatMekaReviewDetail(blocker) || t('mekaReviewSubmit.mergeBlocked')}
+      {blockers.map((blocker, index) => <p key={index} className="break-words text-12 text-[var(--text-danger)]">
+        {formatMekaReviewDetail(blocker, 'preflight') || t('mekaReviewSubmit.mergeBlocked')}
       </p>)}
       {renderOptions(run)}
     </div>}
@@ -95,8 +97,12 @@ export function MekaReviewMergePreview({ preview, loading, failed, stale, single
   renderOptions: (run: MekaReviewMergePreviewRun) => ReactNode;
 }) {
   const { t } = useTranslation();
-  const summary = preview?.summary;
-  const files = preview?.runs.reduce((count, run) => count + run.totalFileCount, 0);
+  const runs = preview?.runs.filter(run => !single || run.runId === preview.requestedRunId) ?? [];
+  const requested = single && runs[0] ? mekaMergePreflight(runs[0], true) : undefined;
+  const ready = preview && requested && requested.allowed[preview.action] && requested.blockers.length === 0;
+  const summary = requested ? { totalCount: 1, actionableCount: ready ? 1 : 0, alreadyLandedCount: 0,
+    blockedCount: ready ? 0 : 1, unreviewedCount: Number(!runs[0].localCheckPassed), differentAssigneeCount: 0 } : preview?.summary;
+  const files = runs.reduce((count, run) => count + run.totalFileCount, 0);
   return <section className="space-y-3" aria-busy={loading}>
     <div className="flex items-center justify-between gap-2">
       <h3 className="text-14 font-medium">{t('mekaReviewSubmit.mergePreviewHeading')}</h3>
@@ -121,10 +127,10 @@ export function MekaReviewMergePreview({ preview, loading, failed, stale, single
       <div className="flex flex-wrap gap-2 text-[var(--warning-fg)]">
         {summary.unreviewedCount > 0 && <Badge tone="outline">{t('mekaReviewSubmit.mergeUnreviewedRepos', { total: summary.unreviewedCount })}</Badge>}
         {summary.differentAssigneeCount > 0 && <Badge tone="outline">{t('mekaReviewSubmit.mergeCosignRepos', { total: summary.differentAssigneeCount })}</Badge>}
-        {preview.runs.some(run => run.files.some(file => file.protectedPath)) && <Badge tone="outline">{t('mekaReviewSubmit.mergeProtectedPath')}</Badge>}
+        {runs.some(run => run.files.some(file => file.protectedPath)) && <Badge tone="outline">{t('mekaReviewSubmit.mergeProtectedPath')}</Badge>}
         {summary.blockedCount > 0 && <Badge tone="outline" className="text-[var(--text-danger)]">{t('mekaReviewSubmit.mergeBlockedRepos', { total: summary.blockedCount })}</Badge>}
       </div>
-      <ul className="space-y-2">{preview.runs.map(run => <MergeRepository key={run.runId} run={run} renderOptions={renderOptions} loading={loading || failed} onFiles={onFiles}
+      <ul className="space-y-2">{runs.map(run => <MergeRepository key={run.runId} run={run} renderOptions={renderOptions} loading={loading || failed} onFiles={onFiles} single={single}
         expanded={run.runId === preview.requestedRunId || Boolean(run.unreviewedWarning || run.preflightWarnings.length ||
           run.preflightBlockers.length || run.files.some(file => file.protectedPath))} />)}</ul>
       {canDetachMekaMergePreview(preview) && <details className="group/detach rounded-lg border border-[var(--border-default)] px-3 py-2">

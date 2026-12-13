@@ -321,7 +321,7 @@ public static class CindyP4Directory {
 [CindyP4Directory]::Run([int]$env:CINDY_P4_PARENT_PID, $env:CINDY_P4_DIRECTORY, $env:CINDY_P4_CREATE_DIRECTORY -eq '1')
 `, 'utf16le').toString('base64');
 
-async function withWindowsDirectory<T>(directory: string, create: boolean, work: (dir: PrivateDirectory) => Promise<T>) {
+async function pinWindowsDirectory(directory: string, create: boolean) {
   const systemRoot = process.env.SystemRoot;
   if (!systemRoot || !path.isAbsolute(systemRoot)) throw new Error('Windows P4 directory guard unavailable');
   const powershell = path.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
@@ -336,6 +336,12 @@ async function withWindowsDirectory<T>(directory: string, create: boolean, work:
   child.stdin.on('error', () => undefined);
   const output = createInterface({ input: child.stdout });
   let ready = false;
+  const close = async () => {
+    output.close();
+    child.stdin.end();
+    if (!ready) child.kill();
+    await exited;
+  };
   try {
     const answer = await Promise.race([
       once(output, 'line', { signal: AbortSignal.timeout(10_000) }).then(([line]) => line),
@@ -343,15 +349,35 @@ async function withWindowsDirectory<T>(directory: string, create: boolean, work:
     ]);
     ready = answer === 'READY';
     if (!ready || await realpath(directory) !== directory) throw new Error('Untrusted P4 review directory');
-    return await work(localDirectory(directory));
-  } finally {
-    output.close();
-    child.stdin.end();
-    if (!ready) child.kill();
-    await exited;
+    return { dir: localDirectory(directory), close };
+  } catch (error) {
+    await close();
+    throw error;
   }
 }
 
+const windowsDirectoryPins = new Map<string, { users: number; create: boolean; pin: ReturnType<typeof pinWindowsDirectory> }>();
+
+async function withWindowsDirectory<T>(directory: string, create: boolean, work: (dir: PrivateDirectory) => Promise<T>): Promise<T> {
+  const lease = windowsDirectoryPins.get(directory) ?? { users: 0, create, pin: pinWindowsDirectory(directory, create) };
+  windowsDirectoryPins.set(directory, lease);
+  lease.users++;
+  const forget = () => { if (windowsDirectoryPins.get(directory) === lease) windowsDirectoryPins.delete(directory); };
+  let pin: Awaited<ReturnType<typeof pinWindowsDirectory>> | undefined;
+  try {
+    pin = await lease.pin.catch(error => {
+      forget();
+      if (create && !lease.create) return undefined;
+      throw error;
+    });
+    return pin ? await work(pin.dir) : await withWindowsDirectory(directory, create, work);
+  } finally {
+    if (--lease.users === 0) {
+      forget();
+      await pin?.close();
+    }
+  }
+}
 
 const darwinDirectoryScript = String.raw`
 use strict;
