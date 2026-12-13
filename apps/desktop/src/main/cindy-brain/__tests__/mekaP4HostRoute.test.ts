@@ -121,6 +121,35 @@ describe('Meka managed automation routing', () => {
     await expect(h.bridge.request({ ...request, action: 'inspect_managed_automation' })).resolves.toMatchObject({ ok: false, code: 'PERMISSION_DENIED' });
     expect(managedAutomation).not.toHaveBeenCalled();
   });
+
+  it('keeps an unexpected scheduler failure in the diagnostic ring without exposing credentials', async () => {
+    const managedAutomation = vi.fn(async () => { throw new Error('Invalid cron expression; Authorization: Bearer fixture-token'); });
+    const h = fixture({ managedAutomation, canManageAutomation: () => true, consumeManagedAutomationGesture: () => true });
+    await expect(h.bridge.request({ ...request, action: 'ensure_managed_automation' })).resolves.toEqual({
+      ok: false, code: 'MEKA_REVIEW_UNAVAILABLE', message: 'Managed automation is unavailable',
+    });
+    const event = listMekaReviewEvents().find(entry => entry.action === 'ensure_managed_automation');
+    expect(event).toMatchObject({ ok: false, errorCode: 'MEKA_REVIEW_UNAVAILABLE',
+      message: 'Invalid cron expression; <redacted:credential>' });
+  });
+});
+
+it('advertises and delivers global toasts only for approved workspace panel requests', async () => {
+  const showToast = vi.fn(() => true);
+  const consumeManagedAutomationGesture = vi.fn(() => false);
+  const h = fixture({ showToast, consumeManagedAutomationGesture });
+  await expect(h.bridge.request({ kind: 'meka-p4', action: 'capabilities' })).resolves.toEqual({
+    ok: true, result: { actions: ['show_toast'] },
+  });
+  const request = { kind: 'meka-p4', action: 'show_toast', message: '自动初检已启用', variant: 'success' };
+  await expect(h.bridge.request(request)).resolves.toEqual({ ok: true, result: { shown: true } });
+  await expect(h.bridge.request({ ...request, callId: 'live' })).resolves.toMatchObject({ ok: false, code: 'PERMISSION_DENIED' });
+  await expect(h.bridge.request({ ...request, message: 'x'.repeat(201) })).resolves.toMatchObject({ ok: false, code: 'INVALID_REQUEST' });
+  await expect(h.bridge.request({ ...request, variant: 'loading' })).resolves.toMatchObject({ ok: false, code: 'INVALID_REQUEST' });
+  h.deps.approvedPlugin = () => ({ id: 'meka-p4', revision: 'receipt-1' });
+  await expect(h.bridge.request(request)).resolves.toMatchObject({ ok: false, code: 'PERMISSION_DENIED' });
+  expect(showToast).toHaveBeenCalledExactlyOnceWith({ message: request.message, variant: 'success' });
+  expect(consumeManagedAutomationGesture).not.toHaveBeenCalled();
 });
 
 describe('Meka workspace candidate discovery and scan', () => {

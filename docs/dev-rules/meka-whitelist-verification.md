@@ -4582,9 +4582,16 @@ PSB 工作区 → Codex → Cindy Meka 型号 → 发送」，确认真实 Conne
 `installedGhostStoragePart`，按账号与托管键串行写入。配置保存 schedule ID、安装实例、预设版本和提示词摘要，
 沿用调度器存储。使用单一、精确匹配旧自动化时认领。已记录的旧实例可重绑，变为其他事件的任务受保护。
 创建采用本机事件触发、对话型 AI 任务、每次新会话、无事务时静默的版本 1 预设。保留健康模型，显式同步或模型失效时解析并校验默认路由。
+纯事件预设及原生草稿使用合法占位 `cronExpr: '0 9 * * *'`，由 `manual: true` 关闭定时触发，`recurring: true` 保持事件可重复触发。
+插件面板的广播重试复用原请求 ID，插件逻辑层复用同一 Promise。宿主的可信点击仍只消费一次。
 无可用模型返回 `NO_AVAILABLE_MODEL`，匹配多个旧任务返回 `MANAGED_AUTOMATION_AMBIGUOUS`。
+
+**全局反馈**。`capabilities` 也为获批的本机 Meka 工作区面板列出 `show_toast`。请求提供
+`message`（非空，最多 200 字符）与 `variant: 'info' | 'success' | 'warning' | 'error'`，成功返回
+`{ ok: true, result: { shown: true } }`。拒绝带 `callId` 的请求。消息通过带当前账号标记的窗口推送进入全局 Toast。
 
 **诊断与验证**。本机报告包含自动化健康和 MCPR / GitLab 探针。GitLab 只用已配置主机的对应凭证验证，
 未配置或无法探测时记为未验证。共享访客不采集这两项。本机原生诊断中的修复操作执行后自动重新采集。
 定向用例覆盖健康四态、并发创建、认领、模型同步、插件实例漂移、切换、权限限制及诊断复检。
+真实调度器用例覆盖纯事件任务的创建、检查、停启及修复，并断言无计划定时执行。
 真实 PSB / MCPR / GitLab 与 Desktop 实机验证待联调。

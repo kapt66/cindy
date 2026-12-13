@@ -1,4 +1,4 @@
-import type { Schedule, ScheduleRun } from '@cindy/maker-scheduler';
+import { Scheduler, type Schedule, type ScheduleRun, type ScheduleStorage } from '@cindy/maker-scheduler';
 import { describe, expect, it, vi } from 'vitest';
 import { LOCAL_CHECK_EVENT, runMekaManagedAutomation, type MekaManagedAutomationDeps } from '../mekaManagedAutomation.js';
 import type { MekaManagedAutomationRequest } from '../../../shared/meka-managed-automation.js';
@@ -12,8 +12,8 @@ function trigger(plugin: string) {
 }
 
 function legacySchedule(plugin = 'meka-workspace'): Schedule {
-  return { id: 'legacy-schedule', name: 'My automation', status: 'paused', kind: 'cron', cronExpr: '', timezone: 'UTC',
-    recurring: true, manual: false, workspaceKind: 'dialogue', useWorktree: false, notify: { desktop: false, feishu: false },
+  return { id: 'legacy-schedule', name: 'My automation', status: 'paused', kind: 'cron', cronExpr: '0 9 * * *', timezone: 'UTC',
+    recurring: true, manual: true, workspaceKind: 'dialogue', useWorktree: false, notify: { desktop: false, feishu: false },
     agentKind: 'codex', model: 'custom-model', providerId: 'custom-provider', prompt: 'Old prompt', createdAt: 1, updatedAt: 1,
     webhookTrigger: trigger(plugin) };
 }
@@ -61,6 +61,52 @@ function fixture(scope: string) {
 }
 
 describe('Meka managed local check automation', () => {
+  it('creates, inspects, pauses, resumes and repairs an event-only task through the real scheduler', async () => {
+    const h = fixture('real-scheduler');
+    const saved = new Map<string, Schedule>();
+    const unexpectedOperation = async (): Promise<never> => { throw new Error('Unexpected schedule execution'); };
+    const storage: ScheduleStorage = {
+      async list() { return [...saved.values()].map(schedule => structuredClone(schedule)); },
+      async listActive() { return (await this.list()).filter(schedule => schedule.status === 'active'); },
+      async get(id) { return structuredClone(saved.get(id) ?? null); },
+      async insert(schedule) {
+        saved.set(schedule.id, structuredClone(schedule));
+        return structuredClone(schedule);
+      },
+      async update(id, patch, expected) {
+        const current = saved.get(id);
+        if (!current || (expected && current.scheduleRevision !== expected.scheduleRevision)) return null;
+        return this.insert({ ...current, ...patch });
+      },
+      async listRuns() { return []; },
+      async hasRunningRuns() { return false; },
+      async hasFreshRunningRuns() { return false; },
+      async hasUnfinishedRuns() { return false; },
+      delete: unexpectedOperation, claimDueFire: unexpectedOperation, insertRun: unexpectedOperation,
+      updateRun: unexpectedOperation, deleteRun: unexpectedOperation, markRunningAsInterrupted: unexpectedOperation,
+      touchRunHeartbeats: unexpectedOperation,
+    };
+    const scheduler = new Scheduler({ storage, runner: { fire: unexpectedOperation },
+      clock: { now: () => Date.UTC(2026, 11, 13, 8) }, generateId: () => 'real-schedule' });
+    h.deps.scheduler = scheduler;
+    await expect(h.run(ensure)).resolves.toMatchObject({ status: 'healthy', scheduleId: 'real-schedule' });
+    await expect(h.run()).resolves.toMatchObject({ status: 'healthy', issues: [] });
+    const schedule = (await scheduler.list())[0];
+    expect(schedule).toMatchObject({ kind: 'cron', cronExpr: '0 9 * * *', manual: true, recurring: true });
+    expect(schedule.nextFireAt).toBeUndefined();
+    const toggle = { action: 'toggle_managed_automation', managedKey: 'local_check' } as const;
+    await expect(h.run({ ...toggle, enabled: false })).resolves.toMatchObject({ status: 'disabled' });
+    await expect(h.run({ ...toggle, enabled: true })).resolves.toMatchObject({ status: 'healthy' });
+    expect((await scheduler.get(schedule.id))?.nextFireAt).toBeUndefined();
+    await scheduler.update(schedule.id, { prompt: 'Outdated prompt', manual: false });
+    await expect(h.run()).resolves.toMatchObject({ status: 'unhealthy', issues: ['PRESET_OUTDATED'] });
+    await expect(h.run(ensure)).resolves.toMatchObject({ status: 'healthy', scheduleId: schedule.id });
+    const repaired = await scheduler.get(schedule.id);
+    expect(repaired).toMatchObject({ prompt: schedule.prompt, manual: true });
+    expect(repaired?.nextFireAt).toBeUndefined();
+    expect(saved.size).toBe(1);
+  });
+
   it('serializes create requests and uses the versioned local event preset', async () => {
     const h = fixture('create');
     await expect(h.run()).resolves.toMatchObject({ status: 'missing', scheduleId: null, model: null, issues: [] });
@@ -68,7 +114,7 @@ describe('Meka managed local check automation', () => {
     expect(receipts).toEqual(Array(2).fill(expect.objectContaining({ status: 'healthy', scheduleId: 'schedule-1', presetVersion: 1 })));
     expect(h.scheduler.create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       agentKind: 'codex', model: 'default-model', providerId: 'default-provider', workspaceKind: 'dialogue', persistentSession: false,
-      silentWhenIdle: true, recurring: true, cronExpr: '', agentDeviceId: undefined,
+      silentWhenIdle: true, recurring: true, manual: true, cronExpr: '0 9 * * *', agentDeviceId: undefined,
       webhookTrigger: { events: [], source: { preset: 'plugin', sources: [{ plugin: 'meka-workspace', events: [LOCAL_CHECK_EVENT] }] } },
     }));
     expect(h.deps.readRecord()).toMatchObject({ scheduleId: 'schedule-1', presetVersion: 1, promptSha256: expect.stringMatching(/^[a-f0-9]{64}$/u) });

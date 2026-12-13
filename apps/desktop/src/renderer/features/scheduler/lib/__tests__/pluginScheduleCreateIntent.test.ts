@@ -24,7 +24,7 @@ describe('readPluginScheduleCreateIntent', () => {
     const draft = { ...intent, intervalMs: undefined, routineEventTrigger: { pluginId: 'ghost-instance', eventName: 'local_check.pending' } };
     const restored = readPluginScheduleCreateIntent(pluginScheduleNavigationState(draft));
     expect(buildPluginScheduleFormOverrides(restored!)).toMatchObject({
-      cronExpr: '', webhookEnabled: true, webhookPreset: 'plugin', webhookPluginSources: [
+      cronExpr: '0 9 * * *', manual: true, recurring: true, webhookEnabled: true, webhookPreset: 'plugin', webhookPluginSources: [
         { plugin: 'ghost-instance', events: ['local_check.pending'] },
       ], model: '', providerId: '',
     });
@@ -83,6 +83,7 @@ describe('buildPluginScheduleFormOverrides', () => {
   it('落成普通 agent 自动化 —— 不带任何插件专属执行配置', () => {
     const overrides = buildPluginScheduleFormOverrides(intent);
     expect(overrides.executionMode).toBe('agent');
+    expect(overrides.manual).toBe(false);
     expect(overrides).not.toHaveProperty('scriptCommand');
     expect(overrides).not.toHaveProperty('pluginConfig');
   });

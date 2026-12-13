@@ -107,6 +107,9 @@ export function MekaReviewSubmitDialogHost({ navigation }: { navigation?: MekaRe
   const [target, setTarget] = useState<OpenMekaReviewDialogPayload | null>(null);
   const [diagnosticsTarget, setDiagnosticsTarget] = useState<OpenMekaReviewDialogPayload | null>(null);
   const bridge = window.electronAPI?.mekaReviewSubmit;
+  useLayoutEffect(() => bridge?.onToast?.(({ message, variant }, ownerStamp) => {
+    if (isDataOwnerPushCurrent(ownerStamp)) toast[variant](message);
+  }), [bridge]);
   const pendingPersonPicker = useRef<MekaPersonPickerRequest | null>(null);
   const [personPicker, setPersonPicker] = useState<MekaPersonPickerRequest | null>(null);
   const dismissPersonPicker = useCallback((requestId: string) => {

@@ -6,6 +6,7 @@ import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFil
 import type { MekaManagedAutomationErrorCode, MekaManagedAutomationHealth, MekaManagedAutomationRequest } from '../../shared/meka-managed-automation.js';
 
 export const LOCAL_CHECK_EVENT = 'local_check.pending';
+const EVENT_ONLY_CRON = '0 9 * * *';
 const PRESET_VERSION = 1;
 const NAME = 'Meka 自动本地初检';
 const AGENTS = ['claude-code', 'codex', 'pi'] as const;
@@ -78,8 +79,8 @@ function matchesTrigger(schedule: Schedule, pluginId: string): boolean {
 }
 
 function matchesPreset(schedule: Schedule): boolean {
-  return (schedule.executionMode ?? 'agent') === 'agent' && schedule.kind === 'cron' && !schedule.cronExpr && schedule.recurring &&
-    !schedule.intervalMs && !schedule.manual && !schedule.agentDeviceId && schedule.workspaceKind === 'dialogue' &&
+  return (schedule.executionMode ?? 'agent') === 'agent' && schedule.kind === 'cron' && schedule.cronExpr === EVENT_ONLY_CRON && schedule.recurring &&
+    !schedule.intervalMs && schedule.manual && !schedule.agentDeviceId && schedule.workspaceKind === 'dialogue' &&
     !schedule.workingDir && !schedule.useWorktree && !schedule.targetSessionId && !schedule.persistentSession &&
     schedule.silentWhenIdle === true && !schedule.prTrigger && !schedule.preRunHook && !schedule.preRunPlugin &&
     !schedule.primaryHostKey && !schedule.groupDelivery && !schedule.expireAt && Object.values(schedule.notify).every(value => !value);
@@ -157,7 +158,7 @@ async function defaultModel(deps: MekaManagedAutomationDeps) {
 
 function preset(deps: MekaManagedAutomationDeps): Omit<CreateScheduleInput, 'agentKind'> {
   return {
-    name: NAME, prompt: managedPrompt(deps), executionMode: 'agent', kind: 'cron', cronExpr: '', recurring: true, manual: false,
+    name: NAME, prompt: managedPrompt(deps), executionMode: 'agent', kind: 'cron', cronExpr: EVENT_ONLY_CRON, recurring: true, manual: true,
     timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC', workspaceKind: 'dialogue', workingDir: '',
     useWorktree: false, persistentSession: false, silentWhenIdle: true, targetSessionId: undefined, agentDeviceId: undefined,
     intervalMs: undefined, inheritedProjectDir: undefined, scriptConfig: null, preRunHook: null, preRunPlugin: null,

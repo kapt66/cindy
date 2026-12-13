@@ -3548,7 +3548,7 @@ function routeMekaP4PluginRequest(id: string, payload: unknown, senderCurrent: (
   const scope = readMekaPsbModelScope(psb);
   const action = mekaObject(payload)?.action;
   const diagnostic = action === 'diagnose_review' || action === 'open_review_diagnostics' || action === 'diagnostics_snapshot_reply';
-  const managed = action === 'capabilities' || MEKA_MANAGED_AUTOMATION_ACTIONS.some(name => name === action);
+  const managed = action === 'capabilities' || action === 'show_toast' || MEKA_MANAGED_AUTOMATION_ACTIONS.some(name => name === action);
   const current = () => {
     if (!ownerCurrent()) return false;
     if (managed) return true;
@@ -3595,6 +3595,12 @@ function routeMekaP4PluginRequest(id: string, payload: unknown, senderCurrent: (
     canManageAutomation: instance => !authorizedReviewSessionId && canManageLocalCheckAutomation(instance),
     consumeManagedAutomationGesture: instance => getGhostErrandSlot().consumeUserGesture(instance),
     managedAutomation: (instance, request, current) => runLocalCheckAutomation(request, current, instance),
+    showToast: toast => {
+      const contents = dialogWindow(null)?.webContents;
+      if (!contents || contents.isDestroyed() || !current()) return false;
+      sendGhostContentsPush(contents, 'meka-review-submit:toast', toast);
+      return true;
+    },
     callSession: getPluginTaskSourceSessionId,
     reviewCallSession: (instance, callId, revision) =>
       dispatcherSingleton?.pendingCallSessionIdFor(instance, callId, revision) ?? null,

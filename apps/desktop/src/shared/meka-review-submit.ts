@@ -484,7 +484,12 @@ export interface MekaReviewSubmitBridge {
 }
 
 type DesktopReviewMethods = 'diagnose' | 'saveDiagnostics' | 'onDiagnosticsRequested' | 'listAddableRepos';
+
+export const MEKA_REVIEW_TOAST_VARIANTS = ['info', 'success', 'warning', 'error'] as const;
+export type MekaReviewToast = { message: string; variant: typeof MEKA_REVIEW_TOAST_VARIANTS[number] };
+
 export type MekaReviewDesktopSubmitBridge = MekaReviewSubmitBridge & Required<Pick<MekaReviewSubmitBridge, DesktopReviewMethods>> & {
+  onToast?: (callback: (payload: MekaReviewToast, ownerStamp?: unknown) => void) => () => void;
   onPersonPickerRequested?: (callback: (request: MekaPersonPickerRequest, ownerStamp?: unknown) => void) => () => void;
   onPersonPickerDismissed?: (callback: (payload: Pick<MekaPersonPickerRequest, 'requestId'>) => void) => () => void;
   respondPersonPicker?: (response: MekaPersonPickerResponse) => Promise<{ handled: boolean }>;

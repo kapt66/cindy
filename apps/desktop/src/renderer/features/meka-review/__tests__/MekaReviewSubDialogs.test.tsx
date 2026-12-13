@@ -12,7 +12,7 @@ import { MekaReviewRepoFilesDialog } from '../MekaReviewRepoFilesDialog';
 import { MekaPersonPickerDialog, MekaReviewReviewerPickerDialog } from '../MekaReviewReviewerPickerDialog';
 import { MekaReviewSubmitDialogHost } from '../MekaReviewSubmitDialogHost';
 
-vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn() } }));
+vi.mock('@/lib/toast', () => ({ toast: { info: vi.fn(), success: vi.fn(), warning: vi.fn(), error: vi.fn() } }));
 
 vi.mock('react-i18next', async (importOriginal) => ({
   ...await importOriginal<typeof import('react-i18next')>(),
@@ -93,6 +93,23 @@ describe('Meka review pickers', () => {
     expect(screen.getByText('2 / 20')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '确定' }));
     expect(confirm).toHaveBeenCalledExactlyOnceWith([alice, bob]);
+  });
+
+  it('shows a current owner toast globally and removes the listener on unmount', () => {
+    const { bridge } = setup();
+    const unsubscribe = vi.fn();
+    const onToast = vi.fn<NonNullable<MekaReviewDesktopSubmitBridge['onToast']>>(() => unsubscribe);
+    vi.stubGlobal('electronAPI', { mekaReviewSubmit: { ...bridge, onToast } });
+    const mounted = render(<MekaReviewSubmitDialogHost />);
+    act(() => {
+      const receive = onToast.mock.calls[0][0];
+      receive({ message: '自动初检已启用', variant: 'success' });
+      receive({ message: '旧账号消息', variant: 'warning' }, { dataOwnerId: 'previous', ownerGeneration: 1 });
+    });
+    expect(toast.success).toHaveBeenCalledExactlyOnceWith('自动初检已启用');
+    expect(toast.warning).not.toHaveBeenCalled();
+    mounted.unmount();
+    expect(unsubscribe).toHaveBeenCalledOnce();
   });
 
   it.each(['confirm', 'cancel', 'unmount'] as const)('uses list-reviewers and responds to the hosted request on %s', async (action) => {

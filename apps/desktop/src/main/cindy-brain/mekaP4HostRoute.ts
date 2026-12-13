@@ -161,6 +161,7 @@ export interface MekaP4HostRouteDeps {
   current(): boolean;
   approvedPlugin(instance: string): { id: string; revision: string } | null;
   canManageAutomation?(instance: string): boolean;
+  showToast?: MekaP4SlotDeps['showToast'];
   consumeManagedAutomationGesture?(instance: string): boolean;
   managedAutomation?(instance: string, request: Parameters<NonNullable<MekaP4SlotDeps['managedAutomation']>>[0],
     current: () => boolean): ReturnType<NonNullable<MekaP4SlotDeps['managedAutomation']>>;
@@ -724,9 +725,16 @@ export async function dispatchMekaP4HostRequest(deps: MekaP4HostRouteDeps, insta
       durationMs: Math.round(performance.now() - started), ok, errorCode, message,
       timedOut: errorCode === 'P4_TIMEOUT' || errorCode === 'MEKA_REVIEW_TIMEOUT' });
   };
+  let managedFailureRecorded = false;
   try {
   const result = await handleMekaP4HostRequest({
     execP4: deps.execP4,
+    showToast: approved.id === 'meka-workspace' && deps.showToast && !deps.authorizedReviewSessionId && !deps.nativeReviewCapability
+      ? toast => candidateCurrent() && deps.showToast!(toast) : undefined,
+    recordManagedAutomationFailure: message => {
+      managedFailureRecorded = true;
+      record(false, 'MEKA_REVIEW_UNAVAILABLE', message);
+    },
     managedAutomation: approved.id === 'meka-workspace' && deps.managedAutomation && deps.canManageAutomation?.(instance)
       ? async action => {
           if (!candidateCurrent() || !deps.canManageAutomation?.(instance) ||
@@ -1158,6 +1166,8 @@ export async function dispatchMekaP4HostRequest(deps: MekaP4HostRouteDeps, insta
   if (result.ok) {
     const timedOut = 'timedOut' in result.result && result.result.timedOut === true;
     record(!timedOut, timedOut ? 'MEKA_REVIEW_TIMEOUT' : undefined);
+  } else if (managedFailureRecorded) {
+    return result;
   } else if ('code' in result) {
     record(false, 'details' in result ? result.details?.code ?? result.code : result.code, result.message);
   } else record(false, result.error?.code, result.error?.message);
