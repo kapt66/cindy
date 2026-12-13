@@ -9,7 +9,7 @@ import { toast } from '@/lib/toast';
 import type { MekaPersonPickerRequest, MekaPickedPerson, MekaReviewActionConfirmRequest,
   MekaReviewActionConfirmResult, MekaReviewDesktopSubmitBridge, MekaReviewOwnerApprovalRequest } from '../../../shared/meka-review-submit';
 import { MekaReviewActionConfirmDialog } from './MekaReviewActionConfirmDialog';
-import { MekaReviewDiagnosticsDialog, type MekaReviewDiagnosticsNavigation } from './MekaReviewDiagnosticsDialog';
+import { MekaReviewDiagnosticsDialog, type MekaReviewDiagnosticsNavigation, type MekaReviewDiagnosticsRecoveryVisit } from './MekaReviewDiagnosticsDialog';
 import { MekaProjectPersonPickerDialog } from './MekaReviewReviewerPickerDialog';
 import { MekaReviewSubmitDialog } from './MekaReviewSubmitDialog';
 import { subscribeOpenMekaReviewDiagnostics, subscribeOpenMekaReviewDialog,
@@ -89,6 +89,7 @@ function PersonPickerRequestDialog({ request, bridge, onFinish }: {
     searchPlaceholder={request.searchPlaceholder}
     confirmLabel={request.confirmLabel}
     currentEmail={request.currentEmail}
+    purpose={request.discipline === 'all' ? 'local_check_assignee' : 'reviewers'}
     onClose={() => onFinish(request.requestId)}
     onCloseAutoFocus={event => {
       if (focusTarget?.isConnected) {
@@ -103,7 +104,13 @@ function PersonPickerRequestDialog({ request, bridge, onFinish }: {
 export function MekaReviewSubmitDialogHost({ navigation }: { navigation?: MekaReviewDiagnosticsNavigation }): JSX.Element {
   const { t } = useTranslation();
   const [target, setTarget] = useState<OpenMekaReviewDialogPayload | null>(null);
-  const [diagnosticsTarget, setDiagnosticsTarget] = useState<(OpenMekaReviewDiagnosticsPayload & { nested: boolean }) | null>(null);
+  const [diagnosticsTarget, setDiagnosticsTarget] = useState<(OpenMekaReviewDiagnosticsPayload & { nested: boolean; openId: number }) | null>(null);
+  const [recoveryVisit, setRecoveryVisit] = useState<(MekaReviewDiagnosticsRecoveryVisit & { target: OpenMekaReviewDiagnosticsPayload }) | null>(null);
+  const diagnosticsOpenId = useRef(0);
+  const openDiagnostics = useCallback((payload: OpenMekaReviewDiagnosticsPayload, nested: boolean) => {
+    setRecoveryVisit(null);
+    setDiagnosticsTarget({ ...payload, nested, openId: ++diagnosticsOpenId.current });
+  }, []);
   const bridge = window.electronAPI?.mekaReviewSubmit;
   useLayoutEffect(() => bridge?.onToast?.(({ message, variant }, ownerStamp) => {
     if (isDataOwnerPushCurrent(ownerStamp)) toast[variant](message);
@@ -186,8 +193,11 @@ export function MekaReviewSubmitDialogHost({ navigation }: { navigation?: MekaRe
   useLayoutEffect(() => {
     const open = ({ sessionId, ...payload }: OpenMekaReviewDialogPayload) => {
       const id = sessionId?.trim();
-      if (id) setTarget({ ...payload, sessionId: id });
-      else toast.warning(t('mekaReviewSubmit.needEligibleSession', '请先切换到可提审的 Meka 任务'));
+      if (id) {
+        setRecoveryVisit(null);
+        setDiagnosticsTarget(null);
+        setTarget({ ...payload, sessionId: id });
+      } else toast.warning(t('mekaReviewSubmit.needEligibleSession', '请先切换到可提审的 Meka 任务'));
     };
     const offLocal = subscribeOpenMekaReviewDialog(open);
     const offIpc = window.electronAPI?.mekaReviewSubmit?.onOpenRequested((payload) => {
@@ -195,18 +205,40 @@ export function MekaReviewSubmitDialogHost({ navigation }: { navigation?: MekaRe
     });
     const offLocalDiagnostics = subscribeOpenMekaReviewDiagnostics(payload => {
       setTarget(null);
-      setDiagnosticsTarget({ ...payload, nested: false });
+      openDiagnostics(payload, false);
     });
     const offDiagnostics = window.electronAPI?.mekaReviewSubmit?.onDiagnosticsRequested?.(({ sessionId, deviceId }) => {
       setTarget(null);
-      setDiagnosticsTarget({ sessionId: sessionId ?? null, deviceId, nested: false });
+      openDiagnostics({ sessionId: sessionId ?? null, deviceId }, false);
     });
     const offOwner = subscribeDataOwnerGeneration(() => {
       setTarget(null);
       setDiagnosticsTarget(null);
+      setRecoveryVisit(null);
     });
     return () => { offLocal(); offIpc?.(); offLocalDiagnostics(); offDiagnostics?.(); offOwner(); };
-  }, [t]);
+  }, [openDiagnostics, t]);
+
+  useLayoutEffect(() => {
+    if (!navigation || !recoveryVisit) return;
+    let arrived = false;
+    let settled = false;
+    const onNavigate = () => {
+      if (settled) return;
+      const page = navigation.getPage();
+      if (page === recoveryVisit.destination) {
+        arrived = true;
+        return;
+      }
+      if (page === recoveryVisit.returnPage && !arrived) return;
+      settled = true;
+      if (page === recoveryVisit.returnPage) openDiagnostics(recoveryVisit.target, false);
+      else setRecoveryVisit(null);
+    };
+    const unsubscribe = navigation.subscribe(onNavigate);
+    onNavigate();
+    return unsubscribe;
+  }, [navigation, openDiagnostics, recoveryVisit]);
 
   return <>
     <MekaReviewSubmitDialog
@@ -215,18 +247,22 @@ export function MekaReviewSubmitDialogHost({ navigation }: { navigation?: MekaRe
       deviceId={target?.deviceId}
       updateTarget={target?.updateTarget}
       onClose={() => setTarget(null)}
-      onOpenDiagnostics={() => { if (target) setDiagnosticsTarget({ ...target, nested: true }); }}
+      onOpenDiagnostics={() => { if (target) openDiagnostics(target, true); }}
     />
     {diagnosticsTarget && <MekaReviewDiagnosticsDialog
-      key={JSON.stringify([diagnosticsTarget.sessionId, diagnosticsTarget.deviceId ?? null, diagnosticsTarget.nested])}
+      key={diagnosticsTarget.openId}
       sessionId={diagnosticsTarget.sessionId}
       deviceId={diagnosticsTarget.deviceId}
       navigation={navigation}
       nested={diagnosticsTarget.nested}
       returnFocus={diagnosticsTarget.returnFocus}
-      onClose={reason => {
+      onClose={(reason, visit) => {
         setDiagnosticsTarget(null);
-        if (reason === 'draft' && diagnosticsTarget.nested) setTarget(null);
+        if ((reason === 'draft' || reason === 'navigate') && diagnosticsTarget.nested) setTarget(null);
+        if (visit) {
+          const { sessionId, deviceId, returnFocus } = diagnosticsTarget;
+          setRecoveryVisit({ ...visit, target: { sessionId, deviceId, returnFocus } });
+        }
       }}
     />}
     {approval && <OwnerApprovalDialog key={approval.approvalId} request={approval} onDismiss={dismissApproval} />}

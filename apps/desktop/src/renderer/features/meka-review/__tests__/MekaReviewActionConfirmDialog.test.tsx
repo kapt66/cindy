@@ -14,7 +14,10 @@ import { MekaReviewSubmitDialogHost } from '../MekaReviewSubmitDialogHost';
 
 vi.mock('react-i18next', async importOriginal => ({
   ...await importOriginal<typeof import('react-i18next')>(),
-  useTranslation: () => ({ t: (key: string, fallback?: unknown) => typeof fallback === 'string' ? fallback : key }),
+  useTranslation: () => ({
+    t: (key: string, fallback?: string | { total?: number }) =>
+      typeof fallback === 'string' ? fallback : fallback?.total === undefined ? key : key + ' · ' + fallback.total,
+  }),
 }));
 vi.mock('@/lib/toast', () => ({ toast: { warning: vi.fn() } }));
 
@@ -67,6 +70,12 @@ it('submits the explicit unchecked choice through the native confirmation bridge
   await user.click(screen.getByRole('checkbox', { name: '同时关闭对应的 Swarm Review' }));
   await user.click(screen.getByRole('button', { name: request.confirmLabel }));
   expect(submit).toHaveBeenCalledExactlyOnceWith({ requestId: request.requestId, cancelled: false, closeUpstreamReview: false });
+  const submitting = await screen.findByRole('button', { name: 'mekaReviewSubmit.actionSubmitting' });
+  expect(submitting).toHaveProperty('disabled', true);
+  expect(screen.getByRole('button', { name: 'mekaReviewSubmit.actionClose' })).toHaveProperty('disabled', true);
+  await user.keyboard('{Escape}');
+  await user.click(submitting);
+  expect(submit).toHaveBeenCalledOnce();
   expect(onFinish).not.toHaveBeenCalled();
 });
 
@@ -299,7 +308,7 @@ it('requires acknowledgement to remove one member and returns only that member',
   const user = userEvent.setup();
   await user.click(await screen.findByText('mekaReviewSubmit.mergeDetachHeading'));
   await user.click(screen.getByRole('checkbox', { name: 'mekaReviewSubmit.mergeDetachSingle' }));
-  expect(screen.getByText('mekaReviewSubmit.mergeCosignRepos')).toBeDefined();
+  expect(screen.getByText('mekaReviewSubmit.mergeCosignRepos · 1')).toBeDefined();
   const confirm = screen.getByRole<HTMLButtonElement>('button', { name: request.confirmLabel });
   expect(confirm.disabled).toBe(true);
   await user.click(screen.getByRole('checkbox', { name: 'mekaReviewSubmit.mergeDetachRisk' }));
@@ -317,6 +326,25 @@ it('allows a retry after a failed preview and blocks confirmation when the revie
   await userEvent.click(screen.getByRole('button', { name: '重试' }));
   await screen.findByText('mekaReviewSubmit.mergePreviewStale');
   expect(screen.getByRole<HTMLButtonElement>('button', { name: request.confirmLabel }).disabled).toBe(true);
+});
+
+it('counts an already merged single review as skipped after refresh', async () => {
+  const fetch = vi.fn<NonNullable<MekaReviewDesktopSubmitBridge['fetchMergePreview']>>()
+    .mockResolvedValueOnce(preview)
+    .mockResolvedValueOnce({ ...preview, runs: [{ ...p4, alreadyLanded: true, localCheckPassed: false }, ...preview.runs.slice(1)] });
+  setup(target, fetch);
+  const user = userEvent.setup();
+  await user.click(await screen.findByText('mekaReviewSubmit.mergeDetachHeading'));
+  await user.click(screen.getByRole('checkbox', { name: 'mekaReviewSubmit.mergeDetachSingle' }));
+  await user.click(screen.getByRole('checkbox', { name: 'mekaReviewSubmit.mergeDetachRisk' }));
+  const confirm = screen.getByRole<HTMLButtonElement>('button', { name: request.confirmLabel });
+  expect(confirm.disabled).toBe(false);
+  await user.click(screen.getByRole('button', { name: 'mekaReviewSubmit.mergeRefresh' }));
+  expect(await screen.findByText('mekaReviewSubmit.mergeLandedSkipped')).toBeDefined();
+  expect(screen.getByText('mekaReviewSubmit.mergeReadyRepos · 0')).toBeDefined();
+  expect(screen.getByText('mekaReviewSubmit.mergeSkippedRepos · 1')).toBeDefined();
+  expect(screen.queryByText(/mekaReviewSubmit.mergeBlockedRepos|mekaReviewSubmit.mergeUnreviewedRepos/)).toBeNull();
+  expect(confirm.disabled).toBe(true);
 });
 
 it('offers sign-in from a preview authentication error instead of showing a generic failure', async () => {

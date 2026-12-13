@@ -317,7 +317,7 @@ export function MekaReviewSubmitDialog(props: MekaReviewSubmitDialogProps): JSX.
   if (!props.open) return null;
   const ownerId = owner.dataOwnerId ?? user?.id ?? (user?.email?.trim().toLowerCase() || 'default');
   const scope = JSON.stringify([ownerId, props.sessionId, props.deviceId ?? 'local']);
-  return <OpenMekaReviewSubmitDialog key={JSON.stringify([scope, props.updateTarget?.runId ?? null])}
+  return <OpenMekaReviewSubmitDialog key={JSON.stringify([scope, props.updateTarget?.runId ?? null, props.updateTarget?.expectedRevision ?? null])}
     {...props} draftScope={props.sessionId && !props.updateTarget ? scope : undefined} />;
 }
 
@@ -377,7 +377,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
   const unshelveSlot = sharedHost ? 'approveUnshelve' : 'unshelve';
   const restoringShelf = task[unshelveSlot].status === 'loading';
   const [restoredShelf, setRestoredShelf] = useState(false);
-  const [unshelveProblem, setUnshelveProblem] = useState<{ message: string; paths?: string[] }>();
+  const [unshelveProblem, setUnshelveProblem] = useState<{ message: string; paths: string[] }>();
   const [receipt, setReceipt] = useState<MekaReviewSubmitReceipt>();
   const collabEmails = useCollabReviewerEmails(sessionId);
   const [sessionDraft, setSessionDraft] = useState<ReviewSubmitSessionDraft>(() => updateTarget ? {
@@ -685,7 +685,9 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
       if (jira) setAssigneeSelection(undefined);
       setDiscoveries((previous) => Object.fromEntries(SCOPES.map((scope) => {
         const discovery = previous[scope];
-        return [scope, discovery && { ...discovery, candidates: discovery.candidates.map((repo) => ({ ...repo, openReviews: undefined })) }];
+        return [scope, discovery && { ...discovery, candidates: discovery.candidates.map((repo) => ({
+          ...repo, openReviews: undefined, openReviewsUnavailable: undefined,
+        })) }];
       })));
       for (const scope of SCOPES) void loadRepos(scope, false, extraRemoteProjectIds);
       tasks.cancel('aiAnalyze');
@@ -960,7 +962,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
     })), result => {
       if (!result.ok) {
         const message = unshelveFailureMessage(t, result);
-        setUnshelveProblem({ message, paths: result.conflictPaths });
+        if (result.conflictPaths?.length) setUnshelveProblem({ message, paths: result.conflictPaths });
         toast.error(message);
         return;
       }
@@ -972,7 +974,6 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
       if (!isTaskFailure(failure)) return;
       const notification = formatMekaReviewApprovalFailure(t, unshelveSlot, failure);
       if (!notification) return;
-      setUnshelveProblem({ message: notification.message });
       if (notification.warning) toast.warning(notification.message);
       else toast.error(notification.message);
     });
@@ -1164,9 +1165,9 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
           }}>{t('mekaReviewSubmit.unshelveRestore', '恢复搁置改动到本机')}</Button>}
         {unshelveProblem && <div role="alert" className="space-y-1 break-words text-12 text-[var(--text-danger)]">
           <p>{unshelveProblem.message}</p>
-          {unshelveProblem.paths?.length ? <ul className="max-h-24 list-disc overflow-y-auto ps-4 font-mono">
+          <ul className="max-h-24 list-disc overflow-y-auto ps-4 font-mono">
             {unshelveProblem.paths.map(path => <li key={path}>{path}</li>)}
-          </ul> : null}
+          </ul>
         </div>}
       </div>}
       {!updateTarget && jira && paths.length > 0 && repo.openReviewsUnavailable && reviewChoices.get(key) !== null &&

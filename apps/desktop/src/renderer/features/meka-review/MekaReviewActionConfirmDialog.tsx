@@ -222,12 +222,14 @@ export function MekaReviewActionConfirmDialog({ request, bridge, onFinish, onRel
     inFlight.current = true;
     setSubmitting(true);
     setSubmissionError(undefined);
-    void bridge.submitReviewAction({ requestId: request.requestId, ...result }).then(reply => {
-      if (!reply.ok) setSubmissionError(reply.reason);
-    }, () => setSubmissionError('unavailable')).finally(() => {
+    const rejectSubmission = (reason: NonNullable<typeof submissionError>) => {
+      setSubmissionError(reason);
       inFlight.current = false;
       setSubmitting(false);
-    });
+    };
+    void bridge.submitReviewAction({ requestId: request.requestId, ...result }).then(reply => {
+      if (!reply.ok) rejectSubmission(reply.reason);
+    }, () => rejectSubmission('unavailable'));
   };
   const confirm = () => {
     if (!canConfirm) return;

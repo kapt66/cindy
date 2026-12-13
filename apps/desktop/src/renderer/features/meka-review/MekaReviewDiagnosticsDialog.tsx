@@ -1,6 +1,6 @@
 import * as Dialog from '@radix-ui/react-dialog';
 import { ChevronRight, Clipboard, Download, MessageSquare, RotateCw } from 'lucide-react';
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { focusPluginUiDraftEditor } from '@/cindy-brain/pluginUiContext';
@@ -15,7 +15,7 @@ import { cn } from '@/lib/utils';
 import { extractIpcError } from '@/utils/ipcError';
 
 import type { MekaManagedAutomationIssue } from '../../../shared/meka-managed-automation';
-import { formatMekaReviewDiagnosticsForChat, type MekaReviewAutomationCommand,
+import { formatMekaReviewDiagnosticsForChat, renderMekaReviewDiagnosticsMarkdown, type MekaReviewAutomationCommand,
   type MekaReviewDiagnosticsReport, type MekaReviewRecoveryKind } from '../../../shared/meka-review-diagnostics';
 import { formatMekaReviewDetail, reviewApprovalErrorCode } from './errorFormatting';
 import { PICKER_TITLE } from './types';
@@ -28,11 +28,16 @@ export interface MekaReviewDiagnosticsNavigation {
 
 const noNavigation = { subscribe: () => () => undefined, getPage: () => null, goTo: () => undefined };
 
+export interface MekaReviewDiagnosticsRecoveryVisit {
+  returnPage: string;
+  destination: string;
+}
+
 interface MekaReviewDiagnosticsDialogProps {
   sessionId: string | null;
   deviceId?: string | null;
   nested: boolean;
-  onClose: (reason?: 'draft') => void;
+  onClose: (reason?: 'draft' | 'navigate', recoveryVisit?: MekaReviewDiagnosticsRecoveryVisit) => void;
   returnFocus?: () => void;
   navigation?: MekaReviewDiagnosticsNavigation;
 }
@@ -56,19 +61,23 @@ const WARNING = 'text-[var(--warning-fg)]';
 export function MekaReviewDiagnosticsDialog({ sessionId, deviceId, nested, onClose, returnFocus, navigation = noNavigation }: MekaReviewDiagnosticsDialogProps) {
   const { t } = useTranslation();
   const bridge = window.electronAPI?.mekaReviewSubmit;
-  const currentPage = useSyncExternalStore(navigation.subscribe, navigation.getPage);
   const [collection, setCollection] = useState<Collection>({ status: 'loading' });
   const [request, setRequest] = useState<CollectionRequest>({ kind: 'diagnostics' });
   const [sharedHostLogs, setSharedHostLogs] = useState<MekaReviewDiagnosticsReport['sections']['hostLogs']>();
-  const [recoveryVisit, setRecoveryVisit] = useState<{ returnPage: string; departed: boolean } | null>(null);
   const [exporting, setExporting] = useState(false);
   const abortCollection = useRef<() => void>(undefined);
   const opener = useRef<HTMLElement | null>(null);
   const focusDraft = useRef(false);
+  const navigating = useRef(false);
   const loading = collection.status === 'loading';
   const requestingLogs = loading && request.kind === 'share-logs';
   const activeControl = collection.status === 'loading' ? collection.control : undefined;
   const report = collection.status === 'success' ? collection.report : collection.status === 'loading' ? collection.previous : undefined;
+  const effectiveReport = useMemo(() => {
+    if (!report || !sharedHostLogs) return report;
+    const updated = { ...report, sections: { ...report.sections, hostLogs: sharedHostLogs } };
+    return { ...updated, markdown: renderMekaReviewDiagnosticsMarkdown(updated) };
+  }, [report, sharedHostLogs]);
   const acceptReport = useStableCallback((report: MekaReviewDiagnosticsReport, command?: MekaReviewAutomationCommand) => {
     setCollection({ status: 'success', report });
     if (report.managedAutomationError) {
@@ -76,7 +85,8 @@ export function MekaReviewDiagnosticsDialog({ sessionId, deviceId, nested, onClo
         ? t('mekaReviewSubmit.diagAutomationNoModel')
         : t('mekaReviewSubmit.diagAutomationActionFailed'));
     } else if (command?.action === 'open_managed_automation_runs') {
-      onClose();
+      navigating.current = true;
+      onClose('navigate');
     } else if (command) {
       const status = report.sections.managedAutomation?.data?.status;
       const paused = command.action === 'toggle_managed_automation' && !command.enabled;
@@ -169,18 +179,6 @@ export function MekaReviewDiagnosticsDialog({ sessionId, deviceId, nested, onClo
     };
   }, [acceptReport, bridge, deviceId, notifyLogRequestError, request, sessionId]);
 
-  useEffect(() => {
-    if (!recoveryVisit) return;
-    if (currentPage !== recoveryVisit.returnPage && !recoveryVisit.departed) {
-      setRecoveryVisit({ ...recoveryVisit, departed: true });
-    } else if (currentPage === recoveryVisit.returnPage && recoveryVisit.departed) {
-      setRecoveryVisit(null);
-      setSharedHostLogs(undefined);
-      setCollection({ status: 'loading' });
-      setRequest({ kind: 'diagnostics' });
-    }
-  }, [currentPage, recoveryVisit]);
-
   const rerun = (command?: MekaReviewAutomationCommand, control?: AutomationControl) => {
     if (loading) return;
     setSharedHostLogs(undefined);
@@ -195,23 +193,22 @@ export function MekaReviewDiagnosticsDialog({ sessionId, deviceId, nested, onClo
   };
 
   const appendReportToDraft = () => {
-    if (!sessionId || !report || loading) return;
-    const chatReport = sharedHostLogs ? { ...report, sections: { ...report.sections, hostLogs: sharedHostLogs } } : report;
-    appendTextToDraft(sessionId, formatMekaReviewDiagnosticsForChat(chatReport));
+    if (!sessionId || !effectiveReport || loading) return;
+    appendTextToDraft(sessionId, formatMekaReviewDiagnosticsForChat(effectiveReport));
     focusDraft.current = true;
     onClose('draft');
     toast.success(t('mekaReviewSubmit.diagDraftFilled'));
   };
 
   const exportReport = async (action: ExportAction) => {
-    if (!report || loading || exporting) return;
+    if (!effectiveReport || loading || exporting) return;
     const failureMessage = action === 'save'
       ? t('mekaReviewSubmit.diagSaveFailed', '无法保存诊断文件')
       : t('mekaReviewSubmit.diagCopyFailed', '无法写入剪贴板');
     setExporting(true);
     try {
       if (action === 'save') {
-        const receipt = await bridge?.saveDiagnostics?.({ format: 'markdown', content: report.markdown });
+        const receipt = await bridge?.saveDiagnostics?.({ format: 'markdown', content: effectiveReport.markdown });
         if (receipt?.cancelled) return;
         if (receipt?.saved) {
           toast.success(t('mekaReviewSubmit.diagSaved', '已保存诊断文件'));
@@ -220,11 +217,11 @@ export function MekaReviewDiagnosticsDialog({ sessionId, deviceId, nested, onClo
         }
       } else {
         const summary = [t('mekaReviewSubmit.diagTitle', '提审诊断'),
-          ...(report.bottlenecks.length
-            ? report.bottlenecks.map(({ title, evidence, suggestion }) => [title, evidence, suggestion].join('\n'))
+          ...(effectiveReport.bottlenecks.length
+            ? effectiveReport.bottlenecks.map(({ title, evidence, suggestion }) => [title, evidence, suggestion].join('\n'))
             : [t('mekaReviewSubmit.diagNoBottlenecks', '未发现明显问题')]),
         ].join('\n\n');
-        await window.navigator.clipboard.writeText(action === 'summary' ? summary : JSON.stringify(report, null, 2));
+        await window.navigator.clipboard.writeText(action === 'summary' ? summary : JSON.stringify(effectiveReport, null, 2));
         toast.success(action === 'summary'
           ? t('mekaReviewSubmit.diagCopiedMarkdown', '已复制诊断摘要')
           : t('mekaReviewSubmit.diagCopiedJson', '已复制完整诊断数据'));
@@ -326,9 +323,10 @@ export function MekaReviewDiagnosticsDialog({ sessionId, deviceId, nested, onClo
     if (kind === 'open_automation_runs') return openRuns();
     if (kind === 'retry_diagnostics') return rerun();
     const destination = recoveryRoutes[kind];
+    const currentPage = navigation.getPage();
     if (destination === currentPage) return rerun();
-    if (currentPage) setRecoveryVisit({ returnPage: currentPage, departed: false });
-    else onClose();
+    navigating.current = true;
+    onClose('navigate', currentPage ? { returnPage: currentPage, destination } : undefined);
     navigation.goTo(destination, kind === 'relogin' && currentPage ? { returnTo: currentPage } : undefined);
   };
   const ipcError = collection.status === 'error' ? extractIpcError(collection.cause) : null;
@@ -342,7 +340,7 @@ export function MekaReviewDiagnosticsDialog({ sessionId, deviceId, nested, onClo
   const layer = nested ? 'z-modal-nested' : 'z-modal';
 
   return (
-    <Dialog.Root open={!recoveryVisit} onOpenChange={(open) => {
+    <Dialog.Root open onOpenChange={(open) => {
       if (open) return;
       if (requestingLogs) abortCollection.current?.();
       onClose();
@@ -355,6 +353,7 @@ export function MekaReviewDiagnosticsDialog({ sessionId, deviceId, nested, onClo
           onOpenAutoFocus={() => { opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null; }}
           onCloseAutoFocus={(event) => {
             event.preventDefault();
+            if (navigating.current) return;
             const restoreFocus = returnFocus ?? (() => opener.current?.focus());
             if (focusDraft.current && sessionId) {
               requestAnimationFrame(() => { if (!focusPluginUiDraftEditor(sessionId)) restoreFocus(); });

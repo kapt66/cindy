@@ -99,9 +99,10 @@ export function MekaReviewMergePreview({ preview, loading, failed, stale, single
   const { t } = useTranslation();
   const runs = preview?.runs.filter(run => !single || run.runId === preview.requestedRunId) ?? [];
   const requested = single && runs[0] ? mekaMergePreflight(runs[0], true) : undefined;
-  const ready = preview && requested && requested.allowed[preview.action] && requested.blockers.length === 0;
-  const summary = requested ? { totalCount: 1, actionableCount: ready ? 1 : 0, alreadyLandedCount: 0,
-    blockedCount: ready ? 0 : 1, unreviewedCount: Number(!runs[0].localCheckPassed),
+  const alreadyLanded = runs[0]?.alreadyLanded === true;
+  const ready = preview && requested && !alreadyLanded && requested.allowed[preview.action] && requested.blockers.length === 0;
+  const summary = requested ? { totalCount: 1, actionableCount: ready ? 1 : 0, alreadyLandedCount: Number(alreadyLanded),
+    blockedCount: alreadyLanded || ready ? 0 : 1, unreviewedCount: Number(!alreadyLanded && !runs[0].localCheckPassed),
     differentAssigneeCount: Number(Boolean(runs[0]?.isDifferentAssignee)) } : preview?.summary;
   const files = runs.reduce((count, run) => count + run.totalFileCount, 0);
   return <section className="space-y-3" aria-busy={loading}>

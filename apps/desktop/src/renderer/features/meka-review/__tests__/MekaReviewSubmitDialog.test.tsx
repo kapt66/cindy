@@ -26,6 +26,7 @@ import type {
 import { MEKA_REVIEW_ANALYSIS_HINT_MAX_LENGTH } from '../../../../shared/meka-review-submit';
 import { MekaReviewSubmitDialog } from '../MekaReviewSubmitDialog';
 import { MekaReviewSubmitDialogHost } from '../MekaReviewSubmitDialogHost';
+import { MekaReviewSubmitReceiptView } from '../MekaReviewSubmitReceiptView';
 import { TASK_TIMEOUT_MS } from '../asyncTasks';
 import { openMekaReviewDialog } from '../openMekaReviewDialog';
 import { P4_REVERT_PREFERENCE_KEY } from '../p4RevertPreference';
@@ -292,6 +293,19 @@ describe('scoped review updates', () => {
     expect(bridge.submitBatch).not.toHaveBeenCalled();
   });
 
+  it('opens a fresh update form when the same review is reopened with a newer revision', async () => {
+    bridge.listCandidates.mockResolvedValue({ ...candidates, candidates: [scopedRepo] });
+    const user = renderUpdate();
+    const hint = await screen.findByRole('textbox', { name: 'AI 分析提示' });
+    await user.type(hint, '，旧备注');
+    await act(async () => openMekaReviewDialog({
+      sessionId: 'session-1', updateTarget: { ...updateTarget, expectedRevision: 3, failureSummary: '修复回归用例' },
+    }));
+    expect(screen.getByText('修复回归用例')).toBeTruthy();
+    expect(screen.getByRole('textbox', { name: 'AI 分析提示' })).toHaveProperty('value', '修复本次初检指出的问题：修复回归用例');
+    expect(hint.isConnected).toBe(false);
+  });
+
   it('keeps an empty target visible, restores its shelf, and refreshes the selectable files', async () => {
     bridge.listCandidates.mockResolvedValue({ ...candidates, candidates: [{ ...scopedRepo, changedFiles: [], hasChanges: false }] });
     const openedFiles = [{ ...local.changedFiles[0], changelist: '42', shelved: true }, local.changedFiles[1]];
@@ -338,9 +352,61 @@ describe('scoped review updates', () => {
     await userEvent.click(within(dialog).getByRole('button', { name: '允许' }));
     expect(bridge.respondOwnerApproval).toHaveBeenCalledExactlyOnceWith({ approvalId: 'restore-approval', approved: true });
   });
+
+  it.each(['missing shelf', 'approval denied'] as const)('reports %s through Toast without adding a repository alert', async failure => {
+    bridge.listCandidates.mockResolvedValue({ ...candidates, candidates: [{ ...scopedRepo, changedFiles: [] }] });
+    if (failure === 'missing shelf') {
+      bridge.unshelveReview.mockResolvedValue({ ok: false, errorCode: 'MEKA_REVIEW_P4_SHELF_NOT_FOUND' });
+    } else {
+      bridge.unshelveReview.mockRejectedValue(createIpcError('PRECONDITION_FAILED', 'MEKA_REVIEW_APPROVAL_DENIED'));
+    }
+    const deviceId = failure === 'approval denied' ? sharedTaskHostPeer('task-1', 'host-device') : undefined;
+    const user = renderUpdate(deviceId);
+    await user.click(await screen.findByRole('button', { name: '恢复搁置改动到本机' }));
+    if (deviceId) await user.click(screen.getByRole('button', { name: '发送请求' }));
+    const message = failure === 'missing shelf' ? '原 CL 中没有可恢复的搁置改动。' : '房主拒绝了请求';
+    const notify = failure === 'missing shelf' ? toast.error : toast.warning;
+    await waitFor(() => expect(notify).toHaveBeenCalledExactlyOnceWith(message));
+    expect(within(repoRow('GameDepot')).queryByRole('alert')).toBeNull();
+    expect(screen.queryByText(message)).toBeNull();
+    expect(bridge.scanRepo).not.toHaveBeenCalled();
+  });
 });
 
 describe('MekaReviewSubmitDialog', () => {
+  it('clears an old review lookup warning while loading repositories for a different Jira issue', async () => {
+    const pending = Promise.withResolvers<void>();
+    bridge.listCandidates.mockImplementation(async ({ scope, jiraKey }) => {
+      if (jiraKey === otherJira.key) await pending.promise;
+      return { ...candidates, candidates: scope === 'local' ? [local] : [{ ...root, openReviewsUnavailable: jiraKey === jira.key }] };
+    });
+    const { user } = renderDialog();
+    await selectJira(user);
+    await selectGitFile(user);
+    expect(within(repoRow(root.displayName)).getByRole('alert').textContent).toContain('mekaReviewSubmit.openReviewLookupFailed');
+    await user.click(screen.getByRole('button', { name: '更换' }));
+    await user.click(await screen.findByRole('option', { name: /SAGA2-102/ }));
+    expect(bridge.listCandidates).toHaveBeenCalledWith(expect.objectContaining({ jiraKey: otherJira.key }));
+    expect(screen.queryByText('mekaReviewSubmit.openReviewLookupFailed')).toBeNull();
+    await act(() => pending.resolve());
+  });
+
+  it.each([
+    ['submitted', '已入队'], ['pending_local_check', '本地初检 · 待检查'],
+    ['local_checking', '本地初检'], ['local_fixing', '本地修复'], ['local_check_failed', '本地初检 · 未通过'],
+    ['local_check_passed', '本地初检 · 已通过'], ['waiting_related_submissions', '等待合并'],
+    ['remote_reviewing', '云端评审'], ['merge_reviewing', '云端评审'],
+    ['merge_review_failed', '云端评审 · 未通过'], ['merge_review_passed', '云端评审 · 已通过'],
+    ['program_intervention', '待程序终审'], ['auto_submitting', '正在入库'], ['merge_failed', '合并 · 失败'],
+    ['completed', '已完成'], ['cancelled', '已取消'], ['failed', '未通过'], ['unknown-stage', '等待状态更新'],
+  ])('renders the localized submission status for %s', (pipelineStage, label) => {
+    render(<MekaReviewSubmitReceiptView receipt={{
+      response: { ...submitted, runs: [{ runId: 'run', repoKey: root.repoKey, targetKey: root.targetKey, attached: false, pipelineStage }] },
+      fallback: { repos: [] },
+    }} onClose={vi.fn()} />);
+    expect(screen.getByText(label)).toBeTruthy();
+  });
+
   it.each(['retry', 'create'] as const)('recovers from an unverified existing review by choosing %s', async (action) => {
     let unavailable = true;
     bridge.listCandidates.mockImplementation(async ({ scope, jiraKey }) => ({ ...candidates,
@@ -2500,17 +2566,32 @@ describe('MekaReviewSubmitDialog', () => {
     expect(screen.queryByRole('dialog', { name: '提审' })).toBeNull();
   });
 
-  it('opens one standalone diagnostics dialog for repeated board events', async () => {
+  it('replaces the standalone diagnostics request for each board event', async () => {
     const { unmount } = render(<MekaReviewSubmitDialogHost />);
     const handler = bridge.onDiagnosticsRequested.mock.lastCall![0];
-    act(() => handler({ sessionId: 'board-1', source: 'plugin_panel' }));
+    await act(async () => handler({ sessionId: 'board-1', source: 'plugin_panel' }));
     await waitFor(() => expect(bridge.diagnose).toHaveBeenCalledOnce());
-    act(() => handler({ sessionId: 'board-1', source: 'plugin_panel' }));
+    await act(async () => handler({ sessionId: 'board-1', source: 'plugin_panel' }));
     expect(screen.getAllByRole('dialog', { name: '提审诊断' })).toHaveLength(1);
     expect(screen.queryByRole('dialog', { name: '提审' })).toBeNull();
-    expect(bridge.diagnose).toHaveBeenCalledExactlyOnceWith({ sessionId: 'board-1', deviceId: undefined, requestId: expect.any(String), includeLogs: true });
+    expect(bridge.diagnose).toHaveBeenCalledTimes(2);
+    const first = bridge.diagnose.mock.calls[0][0]?.requestId;
+    expect(bridge.diagnose).toHaveBeenLastCalledWith({ sessionId: 'board-1', deviceId: undefined, requestId: expect.any(String), includeLogs: true });
+    expect(bridge.diagnose.mock.calls[1][0]?.requestId).not.toBe(first);
+    expect(bridge.cancel).toHaveBeenCalledExactlyOnceWith({ requestId: first });
     const stop = bridge.onDiagnosticsRequested.mock.results.at(-1)?.value;
     unmount();
     expect(stop).toHaveBeenCalledOnce();
+  });
+
+  it('closes standalone diagnostics when the board opens a different submission', async () => {
+    render(<MekaReviewSubmitDialogHost />);
+    await act(async () => bridge.onDiagnosticsRequested.mock.lastCall![0]({ sessionId: 'session-1', source: 'plugin_panel' }));
+    expect(screen.getByRole('dialog', { name: '提审诊断' })).toBeTruthy();
+    const requestId = bridge.diagnose.mock.calls[0][0]?.requestId;
+    act(() => bridge.onOpenRequested.mock.lastCall![0]({ sessionId: 'session-2', source: 'plugin_panel' }));
+    expect(await screen.findByRole('dialog', { name: '提审' })).toBeTruthy();
+    expect(screen.queryByRole('dialog', { name: '提审诊断' })).toBeNull();
+    expect(bridge.cancel).toHaveBeenCalledWith({ requestId });
   });
 });

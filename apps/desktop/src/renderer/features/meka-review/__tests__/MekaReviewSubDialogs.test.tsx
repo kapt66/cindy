@@ -112,6 +112,28 @@ describe('Meka review pickers', () => {
     expect(unsubscribe).toHaveBeenCalledOnce();
   });
 
+  it('loads all disciplines and omits people with blank or duplicate emails for a hosted reassignment', async () => {
+    const { bridge } = setup();
+    const onRequested = vi.fn<NonNullable<MekaReviewDesktopSubmitBridge['onPersonPickerRequested']>>();
+    const respond = vi.fn(async () => ({ handled: true }));
+    bridge.listReviewers.mockResolvedValue({ items: [
+      alice, bob, { ...bob, id: 'duplicate', email: ' BOB@example.test ', name: 'Duplicate' },
+      { ...alice, id: 'blank', email: ' ', name: 'No email' },
+    ] });
+    vi.stubGlobal('electronAPI', { mekaReviewSubmit: { ...bridge, onPersonPickerRequested: onRequested, respondPersonPicker: respond } });
+    render(<MekaReviewSubmitDialogHost />);
+    await act(async () => onRequested.mock.calls[0][0]({
+      requestId: 'reassign', sessionId: 'session-1', mode: 'single', discipline: 'all', title: '转派经办人', confirmLabel: '确认转派',
+    }));
+    expect(bridge.listReviewers).toHaveBeenCalledExactlyOnceWith({
+      sessionId: 'session-1', requestId: expect.any(String), purpose: 'local_check_assignee',
+    });
+    expect(screen.queryByRole('button', { name: /No email|Duplicate/ })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /Bob/ }));
+    fireEvent.click(screen.getByRole('button', { name: '确认转派' }));
+    expect(respond).toHaveBeenCalledExactlyOnceWith({ requestId: 'reassign', people: [{ email: bob.email, name: bob.name }] });
+  });
+
   it.each(['confirm', 'cancel', 'unmount'] as const)('uses list-reviewers and responds to the hosted request on %s', async (action) => {
     const { bridge } = setup();
     const unsubscribe = vi.fn();

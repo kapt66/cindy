@@ -15,11 +15,15 @@ import { createIpcError } from '../../../../shared/ipc-errors';
 import { formatMekaReviewDiagnosticsForChat, renderMekaReviewDiagnosticsMarkdown, type MekaReviewDiagnosticsReport } from '../../../../shared/meka-review-diagnostics';
 import type { MekaReviewSubmitBridge } from '../../../../shared/meka-review-submit';
 import { MekaReviewDiagnosticsDialog } from '../MekaReviewDiagnosticsDialog';
+import { MekaReviewSubmitDialogHost } from '../MekaReviewSubmitDialogHost';
+import { openMekaReviewDiagnostics, openMekaReviewDialog } from '../openMekaReviewDialog';
 
-vi.mock('react-i18next', () => ({
+vi.mock('react-i18next', async importOriginal => ({
+  ...await importOriginal<typeof import('react-i18next')>(),
   useTranslation: () => ({
-    t: (key: string, fallback?: string, values?: Record<string, unknown>) =>
-      (fallback ?? key).replace(/\{\{(\w+)\}\}/g, (_, name: string) => String(values?.[name] ?? '')),
+    t: (key: string, fallback?: string | Record<string, unknown>, values?: Record<string, unknown>) =>
+      (typeof fallback === 'string' ? fallback : key).replace(/\{\{(\w+)\}\}/g,
+        (_, name: string) => String((typeof fallback === 'object' ? fallback : values)?.[name] ?? '')),
   }),
 }));
 
@@ -78,6 +82,34 @@ function withAutomation(data: Partial<MekaManagedAutomationHealth>): MekaReviewD
       recentRuns: [], consecutiveFailures: 0, ...data,
     } },
   } };
+}
+
+function setupNestedDiagnostics() {
+  const bridge = setup();
+  const listeners = new Set<() => void>();
+  const source = '/cc-agent/task-1';
+  let currentPage = source;
+  const navigate = (page: string) => {
+    currentPage = page;
+    for (const listener of listeners) listener();
+  };
+  const navigation = {
+    getPage: () => currentPage,
+    goTo: vi.fn(navigate),
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+  };
+  vi.stubGlobal('electronAPI', { mekaReviewSubmit: {
+    ...bridge, onOpenRequested: vi.fn(),
+    availability: vi.fn(async () => ({ available: true })),
+    listCandidates: vi.fn(async () => ({ candidates: [], projectKey: 'Meka', batchId: null })),
+    listReviewers: vi.fn(async () => ({ items: [] })),
+  } });
+  render(<MekaReviewSubmitDialogHost navigation={navigation} />);
+  act(() => openMekaReviewDialog({ sessionId: 'task-1' }));
+  return { bridge, navigation, navigate, source, listeners };
 }
 
 afterEach(() => {
@@ -353,6 +385,29 @@ describe('MekaReviewDiagnosticsDialog', () => {
     expect(toast.error).not.toHaveBeenCalled();
   });
 
+  it('copies and saves the same approved logs that are included in the diagnosis for chat', async () => {
+    const bridge = setup();
+    bridge.diagnose.mockResolvedValueOnce(guestReport).mockResolvedValueOnce(report);
+    const user = userEvent.setup();
+    render(<MekaReviewDiagnosticsDialog {...guestLogProps} onClose={vi.fn()} />);
+    await screen.findByText('远程设备离线');
+    await user.click(openHostLogs());
+    const line = '[info] Repository scan started';
+    await screen.findByText(line);
+    await user.click(screen.getByRole('button', { name: '复制完整数据' }));
+    const copied = JSON.parse(await navigator.clipboard.readText()) as MekaReviewDiagnosticsReport;
+    expect(copied.sections.hostLogs).toEqual(report.sections.hostLogs);
+    expect(copied.markdown).toContain(line);
+    await user.click(screen.getByRole('button', { name: '保存文件' }));
+    expect(bridge.saveDiagnostics).toHaveBeenCalledExactlyOnceWith({ format: 'markdown', content: copied.markdown });
+    try {
+      await user.click(screen.getByRole('button', { name: 'mekaReviewSubmit.diagSendToChat' }));
+      expect(composerDocumentToPlainText(getDraft(guestLogProps.sessionId)?.text)).toContain(line);
+    } finally {
+      clearDraft(guestLogProps.sessionId);
+    }
+  });
+
   it.each(['复制诊断摘要', '复制完整数据'])('shows an error toast when %s fails', async (label) => {
     setup();
     const user = userEvent.setup();
@@ -447,6 +502,54 @@ describe('MekaReviewDiagnosticsDialog', () => {
     render(<MekaReviewDiagnosticsDialog nested={false} sessionId={null} onClose={onClose} navigation={navigation} />);
     await userEvent.click(await screen.findByRole('button', { name: 'mekaReviewSubmit.' + label }));
     expect(navigation.goTo).toHaveBeenCalledExactlyOnceWith(route, undefined);
-    expect(onClose).toHaveBeenCalledOnce();
+    expect(onClose).toHaveBeenCalledExactlyOnceWith('navigate', undefined);
+  });
+
+  it.each(['return directly', 'leave for another page', 'open again from the recovery page'] as const)(
+    'unmounts both nested dialogs for recovery and handles %s', async (action) => {
+      const { bridge, navigation, navigate, source, listeners } = setupNestedDiagnostics();
+      const recovered = { ...report, scope: 'local' as const, bottlenecks: [] };
+      bridge.diagnose.mockResolvedValueOnce({ ...recovered, bottlenecks: [
+        { ...report.bottlenecks[0], recoveryAction: { kind: 'open_model_settings', label: 'diagAutomationModelSettings' } },
+      ] }).mockResolvedValue(recovered);
+      const user = userEvent.setup();
+      await user.click(await screen.findByRole('button', { name: '诊断' }));
+      expect(screen.getByRole('dialog', { name: '提审诊断' }).classList.contains('z-modal-nested')).toBe(true);
+      await user.click(await screen.findByRole('button', { name: 'mekaReviewSubmit.diagAutomationModelSettings' }));
+      expect(navigation.goTo).toHaveBeenCalledExactlyOnceWith('/settings?tab=providers', undefined);
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(listeners.size).toBe(1);
+      if (action === 'leave for another page') {
+        act(() => navigate('/cc-agent/other'));
+        expect(listeners.size).toBe(0);
+        act(() => navigate(source));
+        expect(screen.queryByRole('dialog')).toBeNull();
+        expect(bridge.diagnose).toHaveBeenCalledOnce();
+      } else {
+        if (action === 'return directly') act(() => navigate(source));
+        else act(() => openMekaReviewDiagnostics({ sessionId: 'task-1' }));
+        expect(await screen.findByText('未发现明显问题')).toBeTruthy();
+        expect(screen.getByRole('dialog', { name: '提审诊断' }).classList.contains('z-modal-nested')).toBe(false);
+        expect(bridge.diagnose).toHaveBeenCalledTimes(2);
+        expect(bridge.diagnose.mock.calls[0][0]?.requestId).not.toBe(bridge.diagnose.mock.calls[1][0]?.requestId);
+        expect(listeners.size).toBe(0);
+      }
+    },
+  );
+
+  it('unmounts the nested submit and diagnostics dialogs once opening automation runs succeeds', async () => {
+    const { bridge, navigate, listeners } = setupNestedDiagnostics();
+    bridge.diagnose.mockResolvedValueOnce(withAutomation({})).mockImplementationOnce(async () => {
+      navigate('/cc-agent/scheduled?focus=local_check');
+      return withAutomation({});
+    });
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: '诊断' }));
+    await user.click(await screen.findByRole('button', { name: 'mekaReviewSubmit.diagAutomationRuns' }));
+    expect(bridge.diagnose).toHaveBeenLastCalledWith(expect.objectContaining({
+      managedAutomation: { action: 'open_managed_automation_runs', managedKey: 'local_check' },
+    }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(listeners.size).toBe(0);
   });
 });

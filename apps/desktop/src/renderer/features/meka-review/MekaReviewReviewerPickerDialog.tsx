@@ -161,7 +161,14 @@ export function MekaProjectPersonPickerDialog({ bridge, sessionId, purpose, ...p
   const load = useCallback(() => {
     void tasks.run('reviewers', ({ request }) => request(requestId => bridge.listReviewers({
       requestId, sessionId, ...(purpose === 'local_check_assignee' && { purpose }),
-    })), ({ items }) => setPeople([...new Map(items.map(person => [reviewerEmail(person), person])).values()]));
+    })), ({ items }) => {
+      const byEmail = new Map<string, MekaReviewReviewerOption>();
+      for (const person of items) {
+        const email = reviewerEmail(person);
+        if (email && !byEmail.has(email)) byEmail.set(email, person);
+      }
+      setPeople([...byEmail.values()]);
+    });
   }, [bridge, purpose, sessionId, tasks]);
   useLayoutEffect(load, [load]);
 
