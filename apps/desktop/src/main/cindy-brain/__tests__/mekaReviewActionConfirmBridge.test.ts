@@ -4,6 +4,17 @@ import type { MekaReviewActionConfirmOptions, MekaReviewActionConfirmRequest, Me
 import { MekaReviewActionConfirmBridge } from '../mekaReviewActionConfirmBridge.js';
 
 const person = { email: 'ada@example.test', name: 'Ada' };
+const previewFixture: MekaReviewMergePreview = {
+  action: 'force_merge', requestedRunId: 'one', scopeDefault: 'group', isJointGroup: true, groupId: 'group', canDetachSingle: true,
+  summary: { totalCount: 1, actionableCount: 1, alreadyLandedCount: 0, blockedCount: 0, unreviewedCount: 0, differentAssigneeCount: 0 },
+  runs: [{ runId: 'one', revision: 2, jiraKey: 'ABC-1', displayTitle: 'World update', repoKey: 'repo', repoDisplayName: 'Game',
+    remoteRepoAddress: null, targetType: 'local_p4', provider: 'p4', clNumber: 31, reviewId: null, sourceBranch: null,
+    targetBranch: null, reviewUrl: null, pipelineStage: 'awaiting_merge', stageLabel: 'Awaiting merge', alreadyLanded: false,
+    landedRef: null, localCheckPassed: true, unreviewedWarning: null, currentAssignee: null, isDifferentAssignee: false,
+    files: [{ path: 'map.txt', action: 'edit', protectedPath: false }], totalFileCount: 1, truncated: false,
+    mergeOptionDefaults: { provider: 'p4', defaultDescription: '', defaultCleanupPendingChangelist: true, defaultJobs: [] },
+    preflightWarnings: [], preflightBlockers: [], canApprove: true, canForceMerge: true, canRetryMerge: false }],
+};
 const input: MekaReviewActionConfirmOptions = {
   reviewAction: 'force_merge', reviewTitle: 'World update', title: 'Merge now', description: 'Review the impact.',
   confirmLabel: 'Merge now', reason: { visible: true, required: true, maxLength: 24 },
@@ -95,11 +106,7 @@ it('binds preview loads to the waiting window and rejects confirmation against a
   const old = bridge.beginPreview(41, requestId)!;
   const latest = bridge.beginPreview(41, requestId)!;
   expect(old.signal.aborted).toBe(true);
-  const preview = {
-    action: 'force_merge', requestedRunId: 'one', scopeDefault: 'group', isJointGroup: true,
-    runs: [{ runId: 'one', revision: 2, provider: 'p4', canForceMerge: true, alreadyLanded: false, preflightBlockers: [],
-      files: [{ path: 'map.txt', action: 'edit', protectedPath: false }] }],
-  } as MekaReviewMergePreview;
+  const preview = structuredClone(previewFixture);
   expect(old.accept(preview)).toBe(false);
   expect(latest.accept(preview)).toBe(true);
   expect(bridge.fileDiffTarget(42, requestId, 'one', 'map.txt')).toBeNull();
@@ -126,10 +133,10 @@ it('binds a native write to the latest confirmed revision and settles only after
   const targetRun = { runId: 'one', expectedRevision: 2 };
   const { bridge, requestId, result, target } = fixture({ ...input, submitTarget: targetRun, mergePreviewTarget: targetRun });
   const current = bridge.beginPreview(41, requestId, true)!;
-  expect(current.accept({ action: 'force_merge', requestedRunId: 'one', scopeDefault: 'group', isJointGroup: true, canDetachSingle: true,
-    runs: [{ runId: 'one', revision: 3, provider: 'p4', canForceMerge: false, singleCanForceMerge: true,
-      alreadyLanded: false, preflightBlockers: ['Group blocked'], singlePreflightBlockers: [] }],
-  } as MekaReviewMergePreview)).toBe(true);
+  expect(current.accept({ ...previewFixture,
+    runs: [{ ...previewFixture.runs[0], revision: 3, canForceMerge: false, singleCanForceMerge: true,
+      preflightBlockers: ['Group blocked'], singlePreflightBlockers: [] }],
+  })).toBe(true);
   const reply = { requestId, cancelled: false, reason: 'Reviewed', assignee: person, scope: 'single', confirmDetachGroup: true,
     expectedRevisions: { one: 3 }, perRunMergeOptions: {} };
   const run = { id: 'one', revision: 4, pipelineStage: 'auto_submitting' };

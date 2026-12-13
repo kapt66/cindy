@@ -189,7 +189,7 @@ const requestSchema = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('open_review_dialog'), sessionId: sessionId.optional(), updateTarget: updateTargetSchema.optional() }),
   z.strictObject({ action: z.literal('pick_person'), mode: z.enum(['single', 'multiple']).optional(),
     title: pickerLabel, searchPlaceholder: pickerLabel, confirmLabel: pickerLabel,
-    currentEmail: z.email().max(254).nullish(), sessionId: sessionId.optional() }),
+    currentEmail: z.email().max(254).nullish(), sessionId: sessionId.optional(), discipline: z.enum(['program', 'all']).optional() }),
   z.strictObject({ action: z.literal('confirm_review_action'), reviewAction: z.enum(MEKA_REVIEW_CONFIRM_ACTIONS),
     reviewTitle, jiraKey: pickerLabel, title: dialogLabel, description: z.string().trim().min(1).max(4096),
     confirmLabel: dialogLabel, cancelLabel: pickerLabel, tone: z.enum(['primary', 'warning', 'danger']).optional(),

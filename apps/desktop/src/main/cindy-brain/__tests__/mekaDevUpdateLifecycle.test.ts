@@ -19,7 +19,7 @@ import { GhostInstallConsentRequiredError, obtainGhostInstallConsent } from '../
 import { createDesktopGhostPackageInstaller } from '../ghostPackageInstall.desktop';
 import { runGhostSnapshotWorkerRequest } from '../ghostSnapshotWorkerProcess';
 import { ownerScopedGhostPartitionForInstalledGhost } from '../ghostWebviewPartition';
-import { GhostManager, type InspectedGhostPackage } from '../GhostManager';
+import { GhostManager, type InstallRejection } from '../GhostManager';
 import { MekaDevPluginManager, mekaDevRuntimeId, packMekaDevPluginSource, type MekaDevPluginManagerDeps } from '../mekaDevPlugins';
 import { PLUGIN_LIFECYCLE_INVALIDATED, PluginRetirement, type PluginRetirementDeps } from '../pluginRetirement';
 import { GhostRuntime } from '../runtime/GhostRuntime';
@@ -286,10 +286,10 @@ it('persists approved shared session header actions and automatically updates pa
   });
   const current = () => manager.findInstalledInstance(instanceKey);
   const order: string[] = [];
-  const { runtime, pluginRetirement } = createRuntimeHarness(current, order);
+  const { runtime, pluginRetirement } = createRuntimeHarness(() => current() ?? null, order);
   const spawnIfResident = vi.fn((ghost: InstalledGhost) => runtime.spawn(ghost));
   const operations = createGhostProductionCallbacks<{
-    inspectDevelopmentPackage: (file: string) => Promise<InspectedGhostPackage>;
+    inspectDevelopmentPackage: (file: string) => Promise<Exclude<Awaited<ReturnType<GhostManager['inspect']>>, { rejection: InstallRejection }>>;
     installDevelopmentPackage: MekaDevPluginManagerDeps['installPackage'];
     updateDevelopmentPackage: MekaDevPluginManagerDeps['updatePackage'];
   }>({

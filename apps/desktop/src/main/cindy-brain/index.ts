@@ -587,9 +587,10 @@ import type { SupportedLocale } from '../../shared/locale.js';
 import { focusMainWindow, getDeepLinkMainWindow, openMainWindowPluginEngineSettings, openMainWindowSession, sendWindowDeepLink } from '../deepLink.js';
 import { redactMekaReviewDiagnosticText } from '../meka-psb/mekaReviewEventRing.js';
 import { MEKA_MANAGED_AUTOMATION_ACTIONS, type MekaLocalCheckExecutionRequest, type MekaManagedAutomationRequest } from '../../shared/meka-managed-automation.js';
-import { LOCAL_CHECK_EVENT, MekaManagedAutomationError, isManagedLocalCheckSchedule, readManagedAutomationRecord, runMekaManagedAutomation, writeManagedAutomationRecord,
+import { LOCAL_CHECK_EVENT, MekaManagedAutomationError, isManagedLocalCheckSchedule, readManagedAutomationRecord, recoverManagedEventSource, runMekaManagedAutomation, writeManagedAutomationRecord,
   type MekaManagedAutomationDeps } from './mekaManagedAutomation.js';
 import { MekaLocalCheckExecutions } from './mekaLocalCheckExecutions.js';
+import { readMcprHeadFileSize } from './mekaReviewGitChecks.js';
 import { onAgentInputSessionStopped, stopAgentInputSession } from '../maker-ipc/agentInputStopEvents.js';
 import { reconcileGhostSkillLinks, removeGhostSkillLinksForRoots, ghostSkillPluginRoot } from './skillSlot.js';
 import { diagnoseScheduleHookPlugin } from './scheduleHookPluginDiagnosis.js';
@@ -3596,20 +3597,11 @@ export async function runLocalCheckAutomation(request: MekaManagedAutomationRequ
       subscribed: pluginEventSubscriptionsFor(pluginId).some(item => item.events?.includes(LOCAL_CHECK_EVENT)) }),
     recoverEventSource: async () => {
       assertCurrent();
-      const listening = Promise.withResolvers<void>();
-      const onStatus = () => { if (pluginEventSourceStatus(pluginId).state === 'listening') listening.resolve(); };
-      const stop = onPluginEventStatusChanged(onStatus);
-      const timeout = setTimeout(listening.resolve, 2_500);
-      if (pluginEventSourceStatus(pluginId).state === 'stopped') spawnIfResident(ghost);
-      const message: GhostPipeRoutineSubscriptions = { type: 'routine-subscriptions', subscriptions: pluginEventSubscriptionsFor(pluginId) };
-      try {
+      await recoverManagedEventSource(() => pluginEventSourceStatus(pluginId).state === 'listening', onPluginEventStatusChanged, () => {
+        if (pluginEventSourceStatus(pluginId).state === 'stopped') spawnIfResident(ghost);
+        const message: GhostPipeRoutineSubscriptions = { type: 'routine-subscriptions', subscriptions: pluginEventSubscriptionsFor(pluginId) };
         sendToGhostLogic(pluginId, message);
-        onStatus();
-        await listening.promise;
-      } finally {
-        clearTimeout(timeout);
-        stop();
-      }
+      });
     },
     summarizeRunError: error => redactMekaReviewDiagnosticText(error, undefined, 300),
     reportReconcileFailure: warning => log.warn('Meka 自动初检静默修复失败', warning),
@@ -3782,6 +3774,7 @@ function routeMekaP4PluginRequest(id: string, payload: unknown, senderCurrent: (
         return response;
       },
     }),
+    readMcprHeadFileSize: (...input) => readMcprHeadFileSize(request => getMekaRouterService().callPluginCapability(request), ...input),
     runs: async ({ sessionId, runId }, signal) => {
       const data = await readPsb(runId ? '/runs/' + encodeURIComponent(runId) : '/runs?' + new URLSearchParams({ sessionId: sessionId! }), signal);
       return (runId ? (data?.run ? [data.run] : []) : Array.isArray(data?.items) ? data.items : []) as MekaP4Run[];

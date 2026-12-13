@@ -7,7 +7,7 @@ import {
   type P4CliProfile, type P4ReviewBinding, type LocalCheckInput, type LocalPolicy, type ProjectCheckers, type ExecP4, type SwarmReviewState,
 } from '../meka-p4-host/index.js';
 import { assertLocalFixDigests, handleMekaP4HostRequest, LocalFixRejected, reviewUpdateSource, type MekaP4CandidateChanges, type MekaP4CandidateWorkspaces, type MekaP4CheckBinding } from './mekaP4Slot.js';
-import { captureGitRepair, checkLocalGit, checkRemoteGit, diffAfterBytes } from './mekaReviewGitChecks.js';
+import { captureGitRepair, checkLocalGit, checkRemoteGit, psbGitFileEvidence, remoteBinaryFile } from './mekaReviewGitChecks.js';
 import type { PsbRemoteService } from '../remote-workspace/index.js';
 import { parsePluginInstanceId } from '../../shared/pluginIdentity.js';
 import { verifyInstalledMarketManifest, type InstalledMarketManifestIdentity } from '../plugin-market/installedManifestIdentity.js';
@@ -151,7 +151,7 @@ export interface MekaP4Run {
   submitTitle?: string; description?: string | null;
   submittedAt?: number | null; mergeCommitSha?: string | null; submitMode?: string; submitIdempotencyKey?: string | null;
   externalReview?: { mergeRequestIid: number; mergeRequestUrl: string; sourceBranch: string; targetBranch: string; commitSha: string };
-  snapshot?: { files?: { path: string; digest: string; action?: 'add' | 'edit' | 'delete'; binary?: boolean }[] }; fileDigests?: Record<string, string>;
+  snapshot?: { files?: { path: string; digest: string; action?: 'add' | 'edit' | 'delete'; binary?: boolean; size?: number }[] }; fileDigests?: Record<string, string>;
 }
 type Policy = {
   policyRevision: number;
@@ -190,6 +190,7 @@ export interface MekaP4HostRouteDeps {
   verifyLocalFixLease?(runId: string, deviceId: string, leaseToken: string, signal: AbortSignal): Promise<boolean>;
   psbWorkspaceVcs?: PsbRemoteService['mekaWorkspaceVcs'];
   mcprReviewProvider?(beforeDispatch: (writing: boolean) => Promise<void>): McprReviewProvider;
+  readMcprHeadFileSize?(instanceId: string, path: string, headSha: string, submodulePath?: string): Promise<number>;
   journalDirectory: string;
   cli?: P4CliProfile | (() => Promise<P4CliProfile | undefined>);
   execP4?: ExecP4;
@@ -884,6 +885,9 @@ export async function dispatchMekaP4HostRequest(deps: MekaP4HostRouteDeps, insta
         deps.confirmLocalCheckExecution?.(instance, run.id, run.revision, input.originSessionId);
       }
       const { policy, checkers } = projectPolicy(await deps.policy(run.projectKey, signal), run.policyRevision);
+      const assertAuthorizationCurrent = () => {
+        if (!runCurrent()) throw new Error('Review authorization expired');
+      };
       const assertCurrent = async () => {
         const latest = await readRun(run.id, kind, true);
         if (!latest || !sameScope(run, latest) || latest.headSha !== run.headSha ||
@@ -909,11 +913,19 @@ export async function dispatchMekaP4HostRequest(deps: MekaP4HostRouteDeps, insta
           if (writing || !runCurrent()) throw new Error('Review authorization expired');
         });
         const files = run.snapshot.files.map(file => ({ ...file, action: file.action ?? 'edit', filetype: '', isBinary: file.binary }));
-        return checkRemoteGit({ targetType: kind, files, authorizedPaths, policy, checkers, assertCurrent, read: async file => {
+        const snapshotFiles = new Map(run.snapshot.files.map(file => [file.path, file]));
+        await assertCurrent();
+        const result = await checkRemoteGit({ targetType: kind, files, authorizedPaths, policy, checkers, assertCurrent: assertAuthorizationCurrent, read: async file => {
           if (file.action === 'delete') return null;
+          if (file.isBinary) {
+            const size = snapshotFiles.get(file.path)?.size ?? await deps.readMcprHeadFileSize?.(remoteProjectId, file.path, head, run.submodulePath);
+            return remoteBinaryFile(size);
+          }
           if (!provider.readHeadFile) throw new Error('MCPRouter did not provide snapshot file contents');
           return provider.readHeadFile(remoteProjectId, file.path, head, run.submodulePath);
         } });
+        await assertCurrent();
+        return result;
       }
       const vcs = deps.psbWorkspaceVcs;
       const workspaceId = run.workspaceId ?? run.targetKey;
@@ -927,18 +939,23 @@ export async function dispatchMekaP4HostRequest(deps: MekaP4HostRouteDeps, insta
         const rows = [{ ...file, action, filetype: '' }];
         return file.previousPath ? [...rows, { path: file.previousPath, action: 'delete', filetype: '' }] : rows;
       });
-      return checkRemoteGit({ targetType: kind, files, authorizedPaths, policy, checkers, assertCurrent: async () => {
-        await assertCurrent();
-        const fresh = await vcs({ workspaceId, repositoryId, action: 'readRepository' });
-        if (fresh.kind !== 'repository' || fresh.snapshot.truncated || JSON.stringify(fresh.snapshot.changes) !== JSON.stringify(snapshot.snapshot.changes))
-          throw new Error('PSB Git change inventory changed during local checks');
-      }, read: async file => {
-        const response = await vcs({ workspaceId, repositoryId, action: 'readFileDiff', path: file.path });
-        if (response.kind !== 'fileDiff' || response.diff.truncated) throw new Error('Incomplete PSB Git file evidence');
+      const snapshotFiles = new Map(run.snapshot?.files?.map(file => [file.path, file]));
+      await assertCurrent();
+      const result = await checkRemoteGit({ targetType: kind, files, authorizedPaths, policy, checkers, assertCurrent: assertAuthorizationCurrent, read: async file => {
         if (file.action === 'delete') return null;
-        const digest = run.snapshot?.files?.find(item => item.path === file.path)?.digest;
-        return diffAfterBytes(file.path, { ...response.diff, diff: response.diff.text }, false, digest);
+        const response = await vcs({ workspaceId, repositoryId, action: 'readFileDiff', path: file.path });
+        if (response.kind !== 'fileDiff' || response.diff.path !== file.path || response.diff.truncated) throw new Error('Incomplete PSB Git file evidence');
+        const evidence = snapshotFiles.get(file.path);
+        const digest = evidence?.digest ?? (run.fileDigests && Object.hasOwn(run.fileDigests, file.path) ? run.fileDigests[file.path] : undefined);
+        return psbGitFileEvidence(file, { ...response.diff, diff: response.diff.text }, evidence?.size, digest);
       } });
+      await assertCurrent();
+      const fresh = await vcs({ workspaceId, repositoryId, action: 'readRepository' });
+      assertAuthorizationCurrent();
+      if (fresh.kind !== 'repository' || fresh.snapshot.truncated || fresh.snapshot.total !== fresh.snapshot.changes.length ||
+        JSON.stringify(fresh.snapshot.changes) !== JSON.stringify(snapshot.snapshot.changes))
+        throw new Error('PSB Git change inventory changed during local checks');
+      return result;
     } : undefined,
     repushMcprReview: approved.id === 'meka-workspace' && deps.mcprReviewProvider ? async input => {
       const localFix = input.source === 'local_fix';
@@ -1018,7 +1035,8 @@ export async function dispatchMekaP4HostRequest(deps: MekaP4HostRouteDeps, insta
               .catch(() => { throw new LocalFixRejected('LOCAL_FIX_DIGEST_DRIFT', 'Could not verify complete Git repair digests'); });
             assertLocalFixDigests(input.expectedDigests!, captured.fileDigests);
             const guards = evaluateAutoFixGuards({ authorizedPaths: scope.selectedPaths, currentFiles: files, diffText: captured.diffText,
-              requiredDiffPaths: files.map(file => file.path), policy: { protectedPaths: configured.protectedPaths, highRiskPaths: configured.risk } });
+              requiredDiffPaths: files.map(file => file.path).filter(file => !captured.emptyAddPaths.has(file)),
+              policy: { protectedPaths: configured.protectedPaths, highRiskPaths: configured.risk } });
             if (!guards.passed) throw new LocalFixRejected('LOCAL_FIX_SCOPE_VIOLATION', 'Host auto-fix guards did not pass');
           };
           await verifyRepair();

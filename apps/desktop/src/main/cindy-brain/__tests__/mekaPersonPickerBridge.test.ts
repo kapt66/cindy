@@ -35,6 +35,15 @@ it('settles only the hosted request from its assigned renderer', async () => {
   expect(unsubscribe).toHaveBeenCalledOnce();
 });
 
+it.each(['program', 'all'] as const)('passes discipline %s through to the renderer', async discipline => {
+  const { target, bridge, controller } = fixture();
+  const result = bridge.request(target, { mode: 'single', discipline }, controller.signal);
+  const [{ requestId }] = target.open.mock.calls[0];
+  expect(target.open).toHaveBeenCalledExactlyOnceWith({ mode: 'single', discipline, requestId });
+  expect(bridge.respond(target.id, { requestId, people: [] })).toBe(true);
+  await expect(result).resolves.toEqual(cancelled);
+});
+
 it.each(['cancel', 'close', 'timeout', 'abort'] as const)('settles and cleans up when the request ends via %s', async ending => {
   vi.useFakeTimers();
   const { target, closed, unsubscribe, bridge, controller } = fixture();

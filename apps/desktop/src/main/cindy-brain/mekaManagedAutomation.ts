@@ -29,6 +29,22 @@ export class MekaManagedAutomationError extends Error {
   constructor(readonly code: MekaManagedAutomationErrorCode) { super(code); }
 }
 
+export async function recoverManagedEventSource(isListening: () => boolean, subscribe: (listener: () => void) => () => void,
+  reconnect: () => void): Promise<void> {
+  const listening = Promise.withResolvers<void>();
+  const onStatus = () => { if (isListening()) listening.resolve(); };
+  const stop = subscribe(onStatus);
+  const timeout = setTimeout(listening.resolve, 2_500);
+  try {
+    reconnect();
+    onStatus();
+    await listening.promise;
+  } finally {
+    clearTimeout(timeout);
+    stop();
+  }
+}
+
 export interface MekaManagedAutomationDeps {
   ownerScopeKey: string;
   pluginId: string;

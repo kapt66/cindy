@@ -1,5 +1,5 @@
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
-import { createHash } from 'node:crypto';
+import { createHash, webcrypto } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { runInNewContext } from 'node:vm';
 import os from 'node:os';
@@ -19,6 +19,7 @@ import { readInstalledGhostManifestSnapshot } from '../../installedGhostManifest
 import { PluginMarketLedger } from '../../plugin-market/ledger.js';
 import { loadConnectionAudienceResolver } from '../connectionAudienceResolver.js';
 import { MEKA_MANAGED_AUTOMATION_ACTIONS } from '../../../shared/meka-managed-automation.js';
+import { readMcprHeadFileSize } from '../mekaReviewGitChecks.js';
 
 let directory: string;
 beforeEach(async () => { directory = await realpath(await mkdtemp(path.join(os.tmpdir(), 'meka-p4-route-'))); });
@@ -49,6 +50,18 @@ it('returns the person picker result through the workspace host request and reje
   expect(pickPerson).toHaveBeenCalledExactlyOnceWith({ mode: 'single', title: 'Reassign', sessionId: 'focused' }, expect.any(AbortSignal));
   await expect(h.bridge.request({ ...request, sessionId: 'unrelated' })).resolves.toMatchObject({ ok: false, code: 'PERMISSION_DENIED' });
   expect(pickPerson).toHaveBeenCalledOnce();
+});
+
+it('forwards supported picker disciplines and rejects unknown ones', async () => {
+  const pickPerson = vi.fn(async () => ({ cancelled: true, person: null, people: [] }));
+  const { bridge } = fixture({ pickPerson });
+  const request = { kind: 'meka-p4', action: 'pick_person' };
+  for (const discipline of ['program', 'all']) {
+    await expect(bridge.request({ ...request, discipline })).resolves.toMatchObject({ ok: true });
+    expect(pickPerson).toHaveBeenLastCalledWith({ discipline, sessionId: 'focused' }, expect.any(AbortSignal));
+  }
+  await expect(bridge.request({ ...request, discipline: 'other' })).resolves.toMatchObject({ code: 'INVALID_REQUEST' });
+  expect(pickPerson).toHaveBeenCalledTimes(2);
 });
 
 describe('Meka review action confirmation', () => {
@@ -1188,57 +1201,46 @@ it.runIf(!!process.env.CINDY_MEKA_WORKSPACE_TEST_SOURCE)('runs the workspace plu
   const origin = 'https://mekabot-test.meka.pawdy.fun';
   Object.assign(f.run, { batchId: 'batch', originSessionId: 'lead', sourceKind: 'orca_worker',
     sourceDeviceId: 'desktop-device', scopeLocked: true });
-  f.deps.focusedSession = () => null;
-  f.deps.orcaCandidateMembers = async () => [{ sessionId: 'lead' }, { sessionId: 'task-1' }];
-  f.deps.session = async id => id === 'task-1' ? { status: 'active', workingDir: f.run.targetKey } : null;
+  f.run.pipelineStage = 'pending_local_check';
+  f.deps.canManageAutomation = () => true;
+  f.deps.localCheckExecution = vi.fn(async () => ({ executions: [] }));
   const send = vi.fn(async (payload: unknown) => dispatchMekaP4HostRequest(f.deps, 'installed', payload));
   const bridge = createGhostPageBridge({ ping: async () => ({ ok: true, id: 'installed' }), send }).api;
+  const routine = vi.fn(async (message: { type: string; action?: string }) => message.action === 'subscriptions'
+    ? { ok: true, subscriptions: [{ events: ['local_check.pending'] }] }
+    : { ok: true, accepted: 1 });
   const requests: string[] = [];
   let finishPoll!: () => void;
   const poll = new Promise<void>(resolve => { finishPoll = resolve; });
   runInNewContext(source, {
     BroadcastChannel: class { postMessage() {} },
+    crypto: webcrypto, TextEncoder,
     fetch: async () => ({ ok: true, json: async () => ({}) }),
-    setTimeout: finishPoll, setInterval: () => 1, clearInterval: () => {},
+    setTimeout: finishPoll, clearTimeout: () => {}, setInterval: () => 1, clearInterval: () => {},
     cindy: {
       request: async (payload: { kind: string }) => payload.kind === 'app-context'
-        ? { ok: true, context: { psbBaseUrl: origin, user: { email: f.run.ownerEmail } } }
+        ? { ok: true, context: { psbBaseUrl: origin, deviceId: 'desktop-device', user: { email: f.run.ownerEmail } } }
         : bridge.request(payload),
       onHostMessage: () => {},
-      fetch: async (req: { url: string; body?: string }) => {
+      send: routine,
+      fetch: async (req: { url: string }) => {
         const pathname = new URL(req.url).pathname;
         const route = pathname.slice('/api/auto-review'.length);
         requests.push(route);
-        const body = req.body ? JSON.parse(req.body) : null;
-        let data: unknown;
-        switch (route) {
-          case '/dashboard': data = { items: [{ run: f.run }] }; break;
-          case '/runs/run': data = { run: f.run }; break;
-          case '/runs/run/claim':
-            expect(body.deviceId).toBe('desktop-device');
-            f.run.activeLease = { deviceId: body.deviceId, ownerEmail: f.run.ownerEmail!, claimedStage: f.run.pipelineStage };
-            data = { run: f.run, lease: { ...f.run.activeLease, leaseToken: 'fixture' } };
-            break;
-          case '/runs/run/progress':
-            expect(body).toMatchObject({ expectedRevision: 1, pipelineStage: 'local_checking', clNumber: 31,
-              fileDigests: { 'a.txt': digest('first') }, leaseToken: 'fixture' });
-            Object.assign(f.run, { pipelineStage: 'local_checking', clNumber: body.clNumber, revision: 2 });
-            data = { run: f.run };
-            break;
-          case '/runs/run/release': f.run.activeLease = null; data = { released: true }; break;
-          default: throw new Error('Unexpected fixture route ' + route);
-        }
-        return { ok: true, status: 200, body: JSON.stringify({ data }) };
+        if (route !== '/dashboard') throw new Error('Unexpected fixture route ' + route);
+        return { ok: true, status: 200, body: JSON.stringify({ data: { items: [{ run: f.run }] } }) };
       },
     },
   });
   await poll;
   expect(send.mock.calls.map(([payload]) => payload)).toEqual([
-    { ...runBinding },
-    expect.objectContaining({ action: 'prepare_cl', runId: 'run', directory: f.run.targetKey, paths: ['a.txt'] }),
+    { type: 'host-request', kind: 'meka-p4', action: 'list_local_check_executions', managedKey: 'local_check' },
   ]);
-  expect(requests).toEqual(['/dashboard', '/runs/run/claim', '/runs/run', '/runs/run/progress', '/runs/run/release']);
-  expect(f.run).toMatchObject({ pipelineStage: 'local_checking', clNumber: 31, revision: 2 });
+  expect(f.deps.localCheckExecution).toHaveBeenCalledOnce();
+  expect(requests).toEqual(['/dashboard']);
+  expect(routine).toHaveBeenCalledWith(expect.objectContaining({ type: 'routine-request', action: 'publish',
+    event: expect.objectContaining({ type: 'local_check.pending', data: expect.objectContaining({ runId: 'run', revision: 1 }) }) }));
+  expect(f.execP4).not.toHaveBeenCalled();
 }, 15_000);
 
 it('binds two shelves of one run to separate CLs and refuses cleanup under an older CL receipt', async () => {
@@ -1597,6 +1599,55 @@ it('checks PSB workspace Git evidence and blocks an out-of-scope file without re
   ]);
 });
 
+it.each(['valid', 'conflict', 'invalid encoding'] as const)('checks PSB edits with multiple noninitial hunks and %s', async mode => {
+  const run: MekaP4Run = { id: 'psb-run', sessionId: 'task-1', targetKey: 'ws-1', workspaceId: 'ws-1', repositoryId: 'repo-1',
+    jiraKey: 'ABC-1', projectKey: 'ABC', targetType: 'psb_remote_git', pipelineStage: 'local_checking',
+    policyRevision: 0, revision: 1, ownerEmail: 'local@example.test', authorizedPaths: ['a.txt', 'old.txt'] };
+  const added = { valid: 'new ending', conflict: '<<<<<<< HEAD', 'invalid encoding': '\ufffd' }[mode];
+  const vcs = vi.fn<NonNullable<MekaP4HostRouteDeps['psbWorkspaceVcs']>>(async request => request.action === 'readFileDiff' ? {
+    kind: 'fileDiff', workspaceId: 'ws-1', repositoryId: 'repo-1', path: request.path,
+    diff: { path: request.path, text: `@@ -18 +18 @@\n-old\n+new\n@@ -65 +65 @@\n-ending\n+${added}\n`,
+      binary: false, truncated: false, lines: 6 },
+  } : { kind: 'repository', workspaceId: 'ws-1', verifiedGitRevert: false, filesSupported: true,
+    snapshot: { repositoryId: 'repo-1', changes: [{ path: 'a.txt', action: 'edit' }, { path: 'old.txt', action: 'delete' }],
+      total: 2, truncated: false, scannedAt: null } });
+  const { bridge } = fixture({ runs: async () => [run], policy: async () => gitCheckPolicy, psbWorkspaceVcs: vcs });
+  const result = await bridge.request({ kind: 'meka-p4', action: 'local_check', targetType: run.targetType, runId: run.id });
+  expect(result).toMatchObject({ ok: true, result: { passed: mode === 'valid' } });
+  if (mode === 'conflict') expect(result).toMatchObject({ result: { items: [{ rule: 'conflict-marker', file: 'a.txt', line: 65 }] } });
+  if (mode === 'invalid encoding') expect(result).toMatchObject({ result: { items: [{ rule: 'workspace-file', file: 'a.txt' }] } });
+  expect(vcs.mock.calls.filter(([request]) => request.action === 'readFileDiff').map(([request]) => request)).toEqual([
+    { workspaceId: 'ws-1', repositoryId: 'repo-1', action: 'readFileDiff', path: 'a.txt' },
+  ]);
+});
+
+it.each(['mcpr_remote_git', 'psb_remote_git'])('uses verified size for %s binary assets without running text checks', async targetType => {
+  const asset = 'art/scene.uasset';
+  const head = 'a'.repeat(40);
+  let size = 32;
+  const run: MekaP4Run = { id: 'binary-run', sessionId: 'task-1', targetKey: 'ws-1', workspaceId: 'ws-1', repositoryId: 'repo-1',
+    remoteProjectId: 'instance-1', headSha: head, jiraKey: 'ABC-1', projectKey: 'ABC', targetType, pipelineStage: 'local_checking',
+    policyRevision: 0, revision: 1, ownerEmail: 'local@example.test', authorizedPaths: [asset] };
+  const router = vi.fn(async ({ route }: { route: string }) => ({ ok: true as const, route, contractVersion: 1 as const,
+    output: { commitSha: head, entries: [{ path: asset, type: 'file', size }] } }));
+  const vcs = vi.fn<NonNullable<MekaP4HostRouteDeps['psbWorkspaceVcs']>>(async request => request.action === 'readFileDiff' ? {
+    kind: 'fileDiff', workspaceId: 'ws-1', repositoryId: 'repo-1', path: request.path,
+    diff: { path: request.path, text: '', binary: true, truncated: false, lines: 0 },
+  } : { kind: 'repository', workspaceId: 'ws-1', verifiedGitRevert: false, filesSupported: true,
+    snapshot: { repositoryId: 'repo-1', changes: [{ path: asset, action: 'edit' }], total: 1, truncated: false, scannedAt: null } });
+  const { bridge } = fixture({ runs: async () => [{ ...run, snapshot: { files: [{ path: asset, digest: digest('binary'), binary: true,
+    ...(targetType === 'psb_remote_git' ? { size } : {}) }] } }], policy: async () => gitCheckPolicy,
+  mcprReviewProvider: () => createMcprReviewProvider({ callPluginCapability: router }),
+  readMcprHeadFileSize: (...input) => readMcprHeadFileSize(router, ...input), psbWorkspaceVcs: vcs });
+  const request = { kind: 'meka-p4', action: 'local_check', targetType, runId: run.id };
+  expect(await bridge.request(request)).toMatchObject({ ok: true, result: { passed: true } });
+  size = 9 * 1024 * 1024;
+  expect(await bridge.request(request)).toMatchObject({ ok: true, result: { passed: false, items: [{ rule: 'size', file: asset }] } });
+  if (targetType === 'mcpr_remote_git') expect(router.mock.calls).toEqual(Array.from({ length: 2 }, () => [
+    { route: 'git.tree', contractVersion: 1, input: { instanceId: 'instance-1', path: 'art' } },
+  ]));
+});
+
 it.each(['psb_remote_git', 'mcpr_remote_git'])('lets a reassigned checker run %s checks on the lease device', async targetType => {
   const contents = 'clean\n';
   const run: MekaP4Run = { id: 'remote-run', sessionId: 'task-1', targetKey: 'ws-1', workspaceId: 'ws-1', repositoryId: 'repo-1',
@@ -1605,7 +1656,7 @@ it.each(['psb_remote_git', 'mcpr_remote_git'])('lets a reassigned checker run %s
     ownerEmail: 'submitter@example.test', sourceDeviceId: 'source-device', localCheckAssignee: { email: 'local@example.test' },
     activeLease: { ownerEmail: 'local@example.test', deviceId: 'desktop-device', claimedStage: 'local_checking' }, authorizedPaths: ['a.txt'] };
   const router = vi.fn(async ({ route }: { route: string }) => ({
-    ok: true as const, route, contractVersion: 1,
+    ok: true as const, route, contractVersion: 1 as const,
     output: { path: 'a.txt', commitSha: run.headSha, size: Buffer.byteLength(contents), content: contents },
   }));
   const vcs = vi.fn<NonNullable<MekaP4HostRouteDeps['psbWorkspaceVcs']>>(async request => request.action === 'readFileDiff' ? {

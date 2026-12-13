@@ -1,12 +1,25 @@
 import { createHash } from 'node:crypto';
 import { Scheduler, type Schedule, type ScheduleRun, type ScheduleStorage } from '@cindy/maker-scheduler';
 import { describe, expect, it, vi } from 'vitest';
-import { LOCAL_CHECK_EVENT, reconcileActiveManagedAutomation, runMekaManagedAutomation, type MekaManagedAutomationDeps } from '../mekaManagedAutomation.js';
+import { LOCAL_CHECK_EVENT, reconcileActiveManagedAutomation, recoverManagedEventSource, runMekaManagedAutomation, type MekaManagedAutomationDeps } from '../mekaManagedAutomation.js';
 import type { MekaManagedAutomationRequest } from '../../../shared/meka-managed-automation.js';
 
 const inspect = { action: 'inspect_managed_automation', managedKey: 'local_check' } as const;
 const ensure = { action: 'ensure_managed_automation', managedKey: 'local_check' } as const;
 const open = { action: 'open_managed_automation_runs', managedKey: 'local_check' } as const;
+
+it('clears the event listener and timeout when resident recovery throws', async () => {
+  vi.useFakeTimers();
+  const stop = vi.fn();
+  const subscribe = vi.fn(() => stop);
+  try {
+    await expect(recoverManagedEventSource(() => false, subscribe, () => { throw new Error('resident startup failed'); }))
+      .rejects.toThrow('resident startup failed');
+    expect(subscribe).toHaveBeenCalledOnce();
+    expect(stop).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  } finally { vi.useRealTimers(); }
+});
 
 function trigger(plugin: string) {
   return { endpointId: 'event-endpoint', events: [], source: { preset: 'plugin' as const, sources: [{ plugin, events: [LOCAL_CHECK_EVENT] }] } };
