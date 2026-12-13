@@ -101,7 +101,8 @@ export function MekaReviewMergePreview({ preview, loading, failed, stale, single
   const requested = single && runs[0] ? mekaMergePreflight(runs[0], true) : undefined;
   const ready = preview && requested && requested.allowed[preview.action] && requested.blockers.length === 0;
   const summary = requested ? { totalCount: 1, actionableCount: ready ? 1 : 0, alreadyLandedCount: 0,
-    blockedCount: ready ? 0 : 1, unreviewedCount: Number(!runs[0].localCheckPassed), differentAssigneeCount: 0 } : preview?.summary;
+    blockedCount: ready ? 0 : 1, unreviewedCount: Number(!runs[0].localCheckPassed),
+    differentAssigneeCount: Number(Boolean(runs[0]?.isDifferentAssignee)) } : preview?.summary;
   const files = runs.reduce((count, run) => count + run.totalFileCount, 0);
   return <section className="space-y-3" aria-busy={loading}>
     <div className="flex items-center justify-between gap-2">

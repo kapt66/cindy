@@ -245,10 +245,12 @@ it('keeps the merge draft while browsing and retrying a cached file diff', async
 });
 
 it('requires acknowledgement to remove one member and returns only that member', async () => {
-  const { onFinish } = setup(target, async () => preview);
+  const { onFinish } = setup(target, async () => ({ ...preview, runs: [{ ...p4, currentAssignee: ada, isDifferentAssignee: true },
+    { ...git, currentAssignee: null, isDifferentAssignee: false }, ...preview.runs.slice(2)] }));
   const user = userEvent.setup();
   await user.click(await screen.findByText('mekaReviewSubmit.mergeDetachHeading'));
   await user.click(screen.getByRole('checkbox', { name: 'mekaReviewSubmit.mergeDetachSingle' }));
+  expect(screen.getByText('mekaReviewSubmit.mergeCosignRepos')).toBeDefined();
   const confirm = screen.getByRole<HTMLButtonElement>('button', { name: request.confirmLabel });
   expect(confirm.disabled).toBe(true);
   await user.click(screen.getByRole('checkbox', { name: 'mekaReviewSubmit.mergeDetachRisk' }));

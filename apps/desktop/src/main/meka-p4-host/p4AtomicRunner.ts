@@ -114,6 +114,14 @@ const commandErrors: [RegExp, P4DiagnosticCode, string][] = [
   [/connect|ssl|certificate|trust/iu, 'P4_CONNECT_FAILED', 'P4 server connection or trust could not be verified'],
 ];
 
+function decodeP4DiagnosticOutput(output: Buffer): string {
+  try { return decodeP4Output(output); }
+  catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    return output.toString('utf8');
+  }
+}
+
 function commandDiagnostic(command: string, messages: string, error?: { code?: string | number | null; killed?: boolean }, serverCode?: string) {
   const diagnostic = (code: P4DiagnosticCode, message: string) => new P4CliDiagnostic('P4 ' + command + ': ' + message, undefined, code);
   if (error?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') return diagnostic('P4_BUFFER_OVERFLOW', 'command output exceeds the scan limit');
@@ -197,26 +205,26 @@ function cli(profile: P4CliProfile, writableRoots: WritableRoots, env: NodeJS.Pr
     const { launched, error } = result;
     if (!launched) throw beginWrite ? rejectBeforeLaunch(error) : new P4CliDiagnostic('P4 command could not start');
     signal?.throwIfAborted();
-    const stderr = decodeP4Output(result.stderr);
     if (error && args[0] === 'tickets') throw new P4CliDiagnostic('Unable to read P4 tickets');
-    if (error && (error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' || error.killed)) throw commandDiagnostic(args[0], stderr, error);
-    const stdout = decodeP4Output(result.stdout);
-    if (stdin !== undefined) {
-      if (error) throw commandDiagnostic(args[0], stderr, error);
-      return [{ data: stdout.trim() }];
-    }
+    if (error && (error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' || error.killed)) throw commandDiagnostic(args[0], '', error);
+    const stderr = decodeP4DiagnosticOutput(result.stderr);
+    if (stdin !== undefined && error) throw commandDiagnostic(args[0], stderr, error);
     const probingFormat = format === 'auto' && args[0] === 'info' && !beginWrite;
-    if (probingFormat && error &&
-      /(?:invalid|unknown|unsupported|unrecognized) (?:global )?(?:option|flag)\b/iu.test(stderr + '\n' + stdout)) {
-      format = 'tagged';
-      return run(args, options, input);
-    }
+    let stdout: string | undefined;
     let rows: P4Record[];
     try {
+      stdout = decodeP4Output(result.stdout);
+      if (stdin !== undefined) return [{ data: stdout.trim() }];
+      if (probingFormat && error &&
+        /(?:invalid|unknown|unsupported|unrecognized) (?:global )?(?:option|flag)\b/iu.test(stderr + '\n' + stdout)) {
+        format = 'tagged';
+        return run(args, options, input);
+      }
       rows = parseP4Output(stdout, format);
       if (probingFormat && rows[0]?.clientName && /^\s*\.\.\. /u.test(stdout)) format = 'tagged';
     } catch (parseError) {
       if (!(parseError instanceof SyntaxError)) throw parseError;
+      if (stdout === undefined) throw commandDiagnostic(args[0], stderr + '\n' + result.stdout.toString('utf8'), error);
       if (args[0] === 'tickets' && !result.error) return stdout.trim().split(/\r?\n/u).map(data => ({ data }));
       if (probingFormat && !result.error) {
         format = 'tagged';

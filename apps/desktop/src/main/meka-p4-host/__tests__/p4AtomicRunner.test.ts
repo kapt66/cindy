@@ -399,6 +399,43 @@ describe('P4 CLI discovery and settings', () => {
     }
   });
 
+  it.each([
+    ['invalid encoding', 'P4_COMMAND_FAILED'],
+    ['output limit', 'P4_BUFFER_OVERFLOW'],
+    ['timeout', 'P4_TIMEOUT'],
+  ])('keeps a structured P4 diagnostic for %s with incomplete output', async (failure, code) => {
+    const executable = path.join(root, 'test-p4');
+    await writeFile(executable, 'fixture executable');
+    const runner = createP4AtomicRunner({ cli: { executable, sha256: hash('fixture executable'), env: {}, writableRoots: [directory] } });
+    const child = p4Child(undefined);
+    const started = Promise.withResolvers<void>();
+    const launch = vi.mocked(spawn).mockImplementationOnce(() => {
+      started.resolve();
+      return child;
+    });
+    const taskkill = vi.mocked(execFile).mockImplementation((...args) => {
+      queueMicrotask(() => (args.at(-1) as (error: null) => void)(null));
+      return p4Child();
+    });
+    const group = vi.spyOn(process, 'kill').mockReturnValue(true);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const result = runner.inspectWorkspace({ directory });
+      const checked = expect(result).rejects.toMatchObject({ code });
+      await started.promise;
+      child.stdout!.emit('data', Buffer.from([0x81]));
+      child.stderr!.emit('data', Buffer.from('中').subarray(0, 1));
+      if (failure === 'output limit') child.stdout!.emit('data', Buffer.alloc(32 * 1024 * 1024));
+      if (failure === 'timeout') await vi.advanceTimersByTimeAsync(60_000);
+      child.emit('close', 0, null);
+      await checked;
+    } finally {
+      launch.mockReset();
+      taskkill.mockReset();
+      group.mockRestore();
+    }
+  });
+
   it.each(['Invalid option: -Mj.', 'Invalid option'])('falls back to legacy tagged output after %s and keeps opened file metadata', async diagnostic => {
     const executable = path.join(root, 'test-p4');
     await writeFile(executable, 'fixture executable');
