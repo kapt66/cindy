@@ -7,7 +7,7 @@ import type { MekaManagedAutomationErrorCode, MekaManagedAutomationHealth, MekaM
 
 export const LOCAL_CHECK_EVENT = 'local_check.pending';
 const EVENT_ONLY_CRON = '0 9 * * *';
-const PRESET_VERSION = 1;
+const PRESET_VERSION = 2;
 const NAME = 'Meka 自动本地初检';
 const AGENTS = ['claude-code', 'codex', 'pi'] as const;
 type AgentKind = typeof AGENTS[number];
@@ -69,6 +69,8 @@ function managedPrompt(deps: MekaManagedAutomationDeps) {
   return [
     '你正在处理 Meka 自动本地初检。逐条处理触发事件中的 runId 和 revision。',
     '调用 auto_review_local_check_start，将触发事件的 revision 作为 expectedRevision。使用返回的授权文件与项目信息检查语义、回归测试和项目规则。调用 auto_review_local_check_report 上报实际结果。',
+    '当返回 checkMode: "p4_shelf"，或 P4 提审因工作区已还原而返回 autoFixEligible: false 时，基础硬门禁已基于 P4 Shelf 执行。采信 layer1Report 的结果，使用返回的 changelist（或 run.clNumber）只读核验送审版本，如 p4 describe -S -du <cl>、p4 print <depotFile>@=<cl>。仅核验授权文件，结合仓库上下文检查语义与项目规则。',
+    '工作区已还原或无法在本机运行回归测试，均不单独构成失败。非代码改动或纯 Shelf 审查可在报告中说明回归测试不适用或已跳过，并写明原因。基础硬门禁通过且未发现实际语义或规则问题时，上报 passed: true。autoFixEligible: false 仅表示发现真实问题时不能自动修改本地文件，仍须如实上报问题。',
     '启动或执行工具报错时，回报工具给出的具体失败原因和下一步建议。区分启动失败、执行失败与实际检查未通过。只有用户主动停止才称为暂停。',
     '仅在状态为 local_fixing 且工具明确允许自动修复时，在 authorizedPaths 内修复。提交前按工具指引记录 SHA-256 摘要，删除用 null，再调用 auto_review_local_fix_submit。发现越界、漂移、租约失效或需要人工介入时立即结束。',
     '后续工具调用使用最新返回的 revision 和租约。租约只放在工具参数中。下一轮由新事件触发。',

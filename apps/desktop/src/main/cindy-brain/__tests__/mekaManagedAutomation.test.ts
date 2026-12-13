@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { Scheduler, type Schedule, type ScheduleRun, type ScheduleStorage } from '@cindy/maker-scheduler';
 import { describe, expect, it, vi } from 'vitest';
 import { LOCAL_CHECK_EVENT, reconcileActiveManagedAutomation, runMekaManagedAutomation, type MekaManagedAutomationDeps } from '../mekaManagedAutomation.js';
@@ -149,10 +150,25 @@ describe('Meka managed local check automation', () => {
     await expect(h.run({ ...toggle, enabled: false })).resolves.toMatchObject({ status: 'disabled' });
     await expect(h.run({ ...toggle, enabled: true })).resolves.toMatchObject({ status: 'healthy' });
     expect((await scheduler.get(schedule.id))?.nextFireAt).toBeUndefined();
-    await scheduler.update(schedule.id, { prompt: 'Outdated prompt', manual: false });
-    await expect(h.run()).resolves.toMatchObject({ status: 'healthy', scheduleId: schedule.id });
+    const oldPrompt = '旧版托管初检提示词';
+    await scheduler.update(schedule.id, { prompt: oldPrompt, manual: false });
+    h.deps.writeRecord({ ...h.deps.readRecord()!, presetVersion: 1, promptSha256: createHash('sha256').update(oldPrompt).digest('hex') });
+    await expect(runMekaManagedAutomation(h.deps, inspect, true)).resolves.toMatchObject({
+      status: 'unhealthy', presetVersion: 1, expectedPresetVersion: 2, issues: ['PRESET_OUTDATED'],
+    });
+    await expect(h.run()).resolves.toMatchObject({
+      status: 'healthy', scheduleId: schedule.id, presetVersion: 2, expectedPresetVersion: 2, issues: [],
+    });
     const repaired = await scheduler.get(schedule.id);
     expect(repaired).toMatchObject({ prompt: schedule.prompt, manual: true });
+    expect(repaired?.prompt).toContain('checkMode: "p4_shelf"');
+    expect(repaired?.prompt).toContain('autoFixEligible: false');
+    expect(repaired?.prompt).toContain('p4 describe -S -du <cl>、p4 print <depotFile>@=<cl>');
+    expect(repaired?.prompt).toContain('工作区已还原或无法在本机运行回归测试，均不单独构成失败');
+    expect(repaired?.prompt).toContain('基础硬门禁通过且未发现实际语义或规则问题时，上报 passed: true');
+    expect(h.deps.readRecord()).toMatchObject({
+      scheduleId: schedule.id, presetVersion: 2, promptSha256: createHash('sha256').update(schedule.prompt).digest('hex'),
+    });
     expect(repaired?.nextFireAt).toBeUndefined();
     expect(saved.size).toBe(1);
   });
@@ -161,13 +177,13 @@ describe('Meka managed local check automation', () => {
     const h = fixture('create');
     await expect(h.run()).resolves.toMatchObject({ status: 'missing', scheduleId: null, model: null, issues: [] });
     const receipts = await Promise.all([h.run(ensure), h.run(ensure)]);
-    expect(receipts).toEqual(Array(2).fill(expect.objectContaining({ status: 'healthy', scheduleId: 'schedule-1', presetVersion: 1 })));
+    expect(receipts).toEqual(Array(2).fill(expect.objectContaining({ status: 'healthy', scheduleId: 'schedule-1', presetVersion: 2 })));
     expect(h.scheduler.create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       agentKind: 'codex', model: 'default-model', providerId: 'default-provider', workspaceKind: 'dialogue', persistentSession: false,
       silentWhenIdle: true, recurring: true, manual: true, cronExpr: '0 9 * * *', agentDeviceId: undefined,
       webhookTrigger: { events: [], source: { preset: 'plugin', sources: [{ plugin: 'meka-workspace', events: [LOCAL_CHECK_EVENT] }] } },
     }));
-    expect(h.deps.readRecord()).toMatchObject({ scheduleId: 'schedule-1', presetVersion: 1, promptSha256: expect.stringMatching(/^[a-f0-9]{64}$/u) });
+    expect(h.deps.readRecord()).toMatchObject({ scheduleId: 'schedule-1', presetVersion: 2, promptSha256: expect.stringMatching(/^[a-f0-9]{64}$/u) });
     await expect(h.run(open)).resolves.toEqual({ opened: true, scheduleId: 'schedule-1' });
     expect(h.deps.openRuns).toHaveBeenCalledWith('schedule-1');
   });
