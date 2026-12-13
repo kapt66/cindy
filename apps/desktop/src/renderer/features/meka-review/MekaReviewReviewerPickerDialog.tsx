@@ -1,5 +1,5 @@
 import * as Dialog from '@radix-ui/react-dialog';
-import { useState } from 'react';
+import { useCallback, useLayoutEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
@@ -9,8 +9,8 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { SearchInput } from '@/components/ui/search-input';
 import { Spinner } from '@/components/ui/spinner';
 
-import type { MekaReviewReviewerOption } from '../../../shared/meka-review-submit';
-import { isTaskFailure, useMekaReviewTaskStates } from './asyncTasks';
+import type { MekaReviewReviewerOption, MekaReviewSubmitBridge } from '../../../shared/meka-review-submit';
+import { isTaskFailure, useMekaReviewAsyncTasks, useMekaReviewTaskStates } from './asyncTasks';
 import { formatMekaReviewError } from './errorFormatting';
 import { PICKER_FOOTER, PICKER_PANEL, PICKER_TITLE, REVIEWERS_MAX, type MekaReviewPickerProps } from './types';
 
@@ -147,3 +147,23 @@ export function MekaPersonPickerDialog({
 }
 
 export { MekaPersonPickerDialog as MekaReviewReviewerPickerDialog };
+
+interface ProjectPersonPickerProps extends Omit<PersonPickerProps, 'people' | 'tasks' | 'onRetry'> {
+  bridge: Pick<MekaReviewSubmitBridge, 'listReviewers' | 'cancel'>;
+  sessionId?: string;
+  purpose?: 'reviewers' | 'local_check_assignee';
+}
+
+export function MekaProjectPersonPickerDialog({ bridge, sessionId, purpose, ...props }: ProjectPersonPickerProps) {
+  const [people, setPeople] = useState<MekaReviewReviewerOption[]>();
+  const cancel = useCallback((requestId: string) => bridge.cancel({ requestId }), [bridge]);
+  const tasks = useMekaReviewAsyncTasks(cancel);
+  const load = useCallback(() => {
+    void tasks.run('reviewers', ({ request }) => request(requestId => bridge.listReviewers({
+      requestId, sessionId, ...(purpose === 'local_check_assignee' && { purpose }),
+    })), ({ items }) => setPeople([...new Map(items.map(person => [reviewerEmail(person), person])).values()]));
+  }, [bridge, purpose, sessionId, tasks]);
+  useLayoutEffect(load, [load]);
+
+  return <MekaPersonPickerDialog {...props} people={people} tasks={tasks} onRetry={load} />;
+}

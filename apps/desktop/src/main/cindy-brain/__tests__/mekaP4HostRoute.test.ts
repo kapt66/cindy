@@ -51,6 +51,48 @@ it('returns the person picker result through the workspace host request and reje
   expect(pickPerson).toHaveBeenCalledOnce();
 });
 
+describe('Meka review action confirmation', () => {
+  const options = { reviewTitle: 'Engine update', title: 'Merge review', description: 'Review the impact.',
+    confirmLabel: 'Merge now', jiraKey: 'APP-42' };
+  const request = { kind: 'meka-p4', action: 'confirm_review_action', reviewAction: 'force_merge', ...options };
+
+  it.each(['cancel', 'escalate_to_program_intervention', 'force_merge', 'approve_high_risk', 'reject_high_risk'])(
+    'advertises and forwards the approved workspace action %s', async reviewAction => {
+      const result = { cancelled: false as const, reason: 'Reviewed', confirmDetachGroup: true };
+      const confirmReviewAction = vi.fn(async () => result);
+      const { bridge } = fixture({ confirmReviewAction });
+      await expect(bridge.request({ kind: 'meka-p4', action: 'capabilities' })).resolves.toEqual({
+        ok: true, result: { actions: ['confirm_review_action'] },
+      });
+      await expect(bridge.request({ ...request, reviewAction })).resolves.toEqual({ ok: true, result });
+      expect(confirmReviewAction).toHaveBeenCalledExactlyOnceWith({ ...options, reviewAction, sessionId: 'focused' }, expect.any(AbortSignal));
+    });
+
+  it('rejects LLM, mismatched task, foreign plugin, shared relay, and unexpected fields', async () => {
+    const confirmReviewAction = vi.fn(async () => ({ cancelled: true as const }));
+    const { bridge, deps } = fixture({ confirmReviewAction });
+    for (const extra of [{ callId: 'live' }, { sessionId: 'elsewhere' }]) {
+      await expect(bridge.request({ ...request, ...extra })).resolves.toMatchObject({ ok: false, code: 'PERMISSION_DENIED' });
+    }
+    await expect(bridge.request({ ...request, detachConfirm: { required: true, label: 'Merge separately', unexpected: true } }))
+      .resolves.toMatchObject({ ok: false, code: 'INVALID_REQUEST' });
+    await expect(fixture({ confirmReviewAction, nativeReviewCapability: true }).bridge.request(request))
+      .resolves.toMatchObject({ ok: false, code: 'PERMISSION_DENIED' });
+    deps.approvedPlugin = () => ({ id: 'meka-p4', revision: 'receipt-1' });
+    await expect(bridge.request(request)).resolves.toMatchObject({ ok: false, code: 'PERMISSION_DENIED' });
+    expect(confirmReviewAction).not.toHaveBeenCalled();
+  });
+
+  it('discards a confirmation when its approval or account expires', async () => {
+    let current = true;
+    const h = fixture({ current: () => current, confirmReviewAction: async () => {
+      current = false;
+      return { cancelled: false };
+    } });
+    await expect(h.bridge.request(request)).resolves.toEqual({ ok: true, result: { cancelled: true } });
+  });
+});
+
 describe('Meka workspace diagnostics routing', () => {
   it('uses the focused task and forwards a projected plugin snapshot to the host collector', async () => {
     const result = { schemaVersion: 1 as const, scope: 'local' as const, timedOut: false, bottlenecks: [], sections: {}, markdown: 'diagnostics' };

@@ -14,6 +14,7 @@ import { verifyInstalledMarketManifest, type InstalledMarketManifestIdentity } f
 import type { MarketInstallationLookup } from './connectionAudienceResolver.js';
 import type { GhostInstallReceipt } from './ghostInstallReceipt.js';
 import { cancelledMekaPersonPicker, isMekaReviewRemoteHostId, type MekaPersonPickerOptions, type MekaPersonPickerResult,
+  type MekaReviewActionConfirmOptions, type MekaReviewActionConfirmResult,
   type MekaReviewExternalP4Review, type MekaReviewLocalRevertReceipt } from '../../shared/meka-review-submit.js';
 import { snapshotWritableRoots, withReviewJournal, type ReviewReceipt, type WritableRoots } from '../meka-p4-host/p4ReviewJournal.js';
 import { createIpcError } from '../../shared/ipc-errors.js';
@@ -170,6 +171,7 @@ export interface MekaP4HostRouteDeps {
   focusedSession(): string | null;
   openReviewDialog?(sessionId: string): boolean;
   pickPerson?(input: MekaPersonPickerOptions, signal: AbortSignal): Promise<MekaPersonPickerResult>;
+  confirmReviewAction?(input: MekaReviewActionConfirmOptions, signal: AbortSignal): Promise<MekaReviewActionConfirmResult>;
   diagnoseReview?: MekaP4SlotDeps['diagnoseReview'];
   openReviewDiagnostics?(sessionId: string | null): boolean;
   acceptDiagnosticsSnapshot?: MekaP4SlotDeps['acceptDiagnosticsSnapshot'];
@@ -766,6 +768,13 @@ export async function dispatchMekaP4HostRequest(deps: MekaP4HostRouteDeps, insta
       const result = await deps.pickPerson!({ ...input, sessionId: sessionId ?? undefined }, signal);
       return candidateCurrent() && (!input.sessionId || reviewScopeCurrent(input.sessionId)) ? result : cancelledMekaPersonPicker();
     } : undefined,
+    confirmReviewAction: approved.id === 'meka-workspace' && deps.confirmReviewAction &&
+      !deps.authorizedReviewSessionId && !deps.nativeReviewCapability ? async input => {
+        const sessionId = targetDiagnosticsSession(input.sessionId);
+        if (sessionId === undefined) return null;
+        const result = await deps.confirmReviewAction!({ ...input, sessionId: sessionId ?? undefined }, signal);
+        return candidateCurrent() && (!input.sessionId || reviewScopeCurrent(input.sessionId)) ? result : { cancelled: true };
+      } : undefined,
     readReviewOriginCapability: approved.id === 'meka-workspace' ? async (sessionId, callId) => {
       const canStartReview = (await readReviewOrigin(sessionId, callId, deps.nativeReviewCapability)) !== null;
       return callId !== undefined && !isReviewSource(sessionId, callId) ? null : { sessionId, canStartReview };
@@ -1161,6 +1170,7 @@ export async function dispatchMekaP4HostRequest(deps: MekaP4HostRouteDeps, insta
   }, instance, request);
   if (signal.aborted || !current()) {
     record(false, 'CANCELLED');
+    if (result.ok && request.action === 'confirm_review_action') return { ok: true as const, result: { cancelled: true as const } };
     return { ok: false as const, code: 'CANCELLED', message: 'Workspace authorization expired' };
   }
   if (result.ok) {

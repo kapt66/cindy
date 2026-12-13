@@ -4595,3 +4595,21 @@ PSB 工作区 → Codex → Cindy Meka 型号 → 发送」，确认真实 Conne
 定向用例覆盖健康四态、并发创建、认领、模型同步、插件实例漂移、切换、权限限制及诊断复检。
 真实调度器用例覆盖纯事件任务的创建、检查、停启及修复，并断言无计划定时执行。
 真实 PSB / MCPR / GitLab 与 Desktop 实机验证待联调。
+
+### WL-37 Meka 提审动作原生确认（2026-12-13）
+
+获批的本机 `meka-workspace` 面板从 `meka-p4` 的 `capabilities.result.actions` 检查
+`confirm_review_action`。本动作只收集用户决定，后续由插件和 PSB 重新核对提审状态、权限与关联影响。
+允许的 `reviewAction` 为 `cancel`、`escalate_to_program_intervention`、`force_merge`、
+`approve_high_risk`、`reject_high_risk`。请求必须提供 `reviewTitle`、`title`、`description`、`confirmLabel`。
+可选字段包括 Jira 单号、语义色、返回文案、原因、经办人、受影响的提审及单独合并确认。
+`assigneePicker.discipline` 缺省时使用程序成员列表，`all` 使用完整成员列表。现有经办人由
+`currentEmail` 和 `currentName` 回显，用户可在同一原生选人弹窗更换。
+
+成功回包为 `{ ok: true, result }`。确认时 `result.cancelled` 为 false，按所展示的选项返回
+`reason?`、`assignee?: { email, name } | null`、`confirmDetachGroup?`。宿主校验必填项及原因长度，
+缺省上限为 512 字符。拒绝 LLM 的 `callId` 及共享转接调用。每个窗口保留一个请求。
+重复请求、用户退出、180 秒超时、主框架导航、窗口关闭、渲染进程重置或账号域变更返回
+`{ ok: true, result: { cancelled: true } }`。监听器随请求结束回收。
+
+定向测试覆盖五种动作、权限、必填项、选人、取消及回收。验证真实提交时使用测试提审单，并核对确认后由 PSB 执行相应动作。

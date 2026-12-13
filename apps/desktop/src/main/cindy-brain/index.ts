@@ -714,6 +714,7 @@ import { createMcprReviewProvider } from '../meka-psb/mcprReviewProvider.js';
 import { dispatchMekaP4HostRequest, handleMekaP4ElectronRequest, isMekaNativeReviewOrigin, mekaReviewStartSession, readApprovedMekaP4Plugin, resolveMekaReviewOriginScope, type MekaP4HostRouteDeps, type MekaP4Run } from './mekaP4HostRoute.js';
 import type { MekaReviewOriginScope, MekaReviewPluginSnapshot } from './mekaP4Slot.js';
 import { MekaPersonPickerBridge } from './mekaPersonPickerBridge.js';
+import { MekaReviewActionConfirmBridge } from './mekaReviewActionConfirmBridge.js';
 import { cancelledMekaPersonPicker } from '../../shared/meka-review-submit.js';
 import { formatMekaReviewDiagnosticsForAgent, type MekaReviewDiagnosticsRequest, type MekaReviewDiagnosticsReport } from '../../shared/meka-review-diagnostics.js';
 import { authorizeSharedReviewRegistration, readSharedReviewCall } from '../mcp-apps/pluginPageCall.js';
@@ -3458,6 +3459,7 @@ export async function readMekaWorkspaceReviewCapability(sessionId: string, isCur
 }
 
 const mekaPersonPicker = new MekaPersonPickerBridge();
+const mekaReviewActionConfirm = new MekaReviewActionConfirmBridge();
 
 function canManageLocalCheckAutomation(instance: string) {
   const ghost = findGhostForInstanceId(instance);
@@ -3620,6 +3622,23 @@ function routeMekaP4PluginRequest(id: string, payload: unknown, senderCurrent: (
           if (!contents.isDestroyed()) contents.send('meka-review-submit:person-picker-dismissed', { requestId });
         },
         onClosed: callback => watchGhostConfirmWindow(contents, callback),
+      }, input, signal);
+    },
+    confirmReviewAction: (input, signal) => {
+      const contents = dialogWindow(input.sessionId)?.webContents;
+      if (!contents || contents.isDestroyed() || !current()) return Promise.resolve({ cancelled: true });
+      const ownerStamp = getGhostOwnerPushStamp();
+      return mekaReviewActionConfirm.request({
+        id: contents.id,
+        open: request => sendGhostContentsPush(contents, 'meka-review-submit:action-confirm-requested', request, ownerStamp),
+        dismiss: requestId => {
+          if (!contents.isDestroyed()) contents.send('meka-review-submit:action-confirm-dismissed', { requestId });
+        },
+        onClosed: callback => {
+          const offWindow = watchGhostConfirmWindow(contents, callback);
+          const offAccount = onAppSessionInvalidated(callback);
+          return () => { offWindow(); offAccount(); };
+        },
       }, input, signal);
     },
     openReviewDiagnostics: sessionId => openDialog('meka-review-submit:diagnostics-requested', sessionId),
@@ -12402,6 +12421,10 @@ export function registerGhostIpc(
   ipcMain.handle('meka-review-submit:person-picker-respond', (event, raw: unknown) => {
     assertTrustedAppRendererEvent(event);
     return { handled: !isAppSessionBoundaryPending() && mekaPersonPicker.respond(event.sender.id, raw) };
+  });
+  ipcMain.handle('meka-review-submit:action-confirm-respond', (event, raw: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    return { handled: !isAppSessionBoundaryPending() && mekaReviewActionConfirm.respond(event.sender.id, raw) };
   });
 
   ipcMain.handle('forge-oidc-install:resolve-confirm', async (event, raw: unknown) => {

@@ -79,6 +79,8 @@
 | B | 可信桌面窗口通过系统保存对话框导出已生成的提审报告 | `^meka-review-submit:save-diagnostics$` | — |
 | B | 可信桌面窗口返回共享提审审批决定 | `^meka-review-submit:owner-approval-respond$` | — |
 | B | 可信桌面窗口返回本窗口的选人结果 | `^meka-review-submit:person-picker-respond$` | — |
+| B | 可信桌面窗口打开或关闭提审确认弹窗，并返回本窗口的确认结果 | <code>^meka-review-submit:action-confirm-(requested&#124;dismissed&#124;respond)$</code> | — |
+| B | 在可信桌面窗口展示 Meka 工作区插件触发的全局提示 | `^meka-review-submit:toast$` | — |
 | C-设备互联（两半已接通） | 桌面发起添加仓库，共享任务通过既有设备互联通道由房主审批和执行 | `^meka-review-submit:add-repo$` | — |
 | A | 会话讨论状态、消息与输入队列 | `^maker:discussion:` | — |
 | A | Meka 会话协作、邀请与共享任务访问 | `^meka-collab:` | — |
@@ -1438,6 +1440,7 @@
 | `meka-project:resolve-path` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `localDb/ipc/mekaProjects.ts` |
 | `meka-project:save` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `localDb/ipc/mekaProjectMetadata.ts` |
 | `meka-project:update` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `localDb/ipc/mekaProjects.ts` |
+| `meka-review-submit:action-confirm-respond` | invoke | B（可信桌面窗口打开或关闭提审确认弹窗，并返回本窗口的确认结果） | 两次快照都未注册（按需注册或未走到） | 0 | `cindy-brain/index.ts` |
 | `meka-review-submit:add-repo` | invoke | C-设备互联（两半已接通）（桌面发起添加仓库，共享任务通过既有设备互联通道由房主审批和执行） | — | 0 | `meka-psb/mekaReviewSubmitIpc.ts` |
 | `meka-review-submit:analyze-scope` | invoke | A（Meka 提审的仓库扫描、诊断、范围分析与批量提交） | — | 0 | `meka-psb/mekaReviewSubmitIpc.ts` |
 | `meka-review-submit:availability` | invoke | A（Meka 提审的仓库扫描、诊断、范围分析与批量提交） | — | 0 | `meka-psb/mekaReviewSubmitIpc.ts` |

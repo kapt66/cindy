@@ -1,8 +1,9 @@
 import path from 'node:path';
 import { z } from 'zod';
 import type { GhostPsbWorkspaceBinding } from '@cindy/plugin-protocol';
-import { MEKA_REVIEW_TOAST_VARIANTS, type MekaPersonPickerOptions, type MekaPersonPickerResult,
-  type MekaReviewChangedFile, type MekaReviewToast } from '../../shared/meka-review-submit.js';
+import { MEKA_REVIEW_CONFIRM_ACTIONS, MEKA_REVIEW_CONFIRM_REASON_MAX_LENGTH, MEKA_REVIEW_TOAST_VARIANTS,
+  type MekaPersonPickerOptions, type MekaPersonPickerResult, type MekaReviewActionConfirmOptions,
+  type MekaReviewActionConfirmResult, type MekaReviewChangedFile, type MekaReviewToast } from '../../shared/meka-review-submit.js';
 import type { MekaReviewDiagnosticsReport, MekaReviewDiagnosticsRequest } from '../../shared/meka-review-diagnostics.js';
 import { MEKA_MANAGED_AUTOMATION_ACTIONS, type MekaManagedAutomationRequest } from '../../shared/meka-managed-automation.js';
 import { MekaManagedAutomationError, runMekaManagedAutomation } from './mekaManagedAutomation.js';
@@ -57,6 +58,7 @@ export interface MekaP4SlotDeps {
   scanCandidateChanges?(sessionId: string, directories: string[]): Promise<MekaP4CandidateChanges | null>;
   openReviewDialog?(sessionId?: string): Promise<boolean>;
   pickPerson?(input: MekaPersonPickerOptions): Promise<MekaPersonPickerResult | null>;
+  confirmReviewAction?(input: MekaReviewActionConfirmOptions): Promise<MekaReviewActionConfirmResult | null>;
   diagnoseReview?(input: MekaReviewDiagnosticsRequest, pluginSnapshot?: MekaReviewPluginSnapshot): Promise<MekaReviewAgentDiagnostics | null>;
   openReviewDiagnostics?(sessionId?: string): Promise<boolean>;
   acceptDiagnosticsSnapshot?(requestId: string, snapshot: MekaReviewPluginSnapshot): boolean;
@@ -128,7 +130,9 @@ const paths = z.array(file).min(1).max(4096);
 const cl = z.number().int().positive();
 const reopenChangelists = z.array(cl).max(4096);
 const sessionId = z.string().min(1).max(200).refine(value => !/[\s\p{Cc}]/u.test(value));
-const pickerLabel = z.string().trim().min(1).max(160).regex(/^[^\p{Cc}]+$/u).optional();
+const dialogLabel = z.string().trim().min(1).max(160).regex(/^[^\p{Cc}]+$/u);
+const pickerLabel = dialogLabel.optional();
+const reviewTitle = z.string().trim().min(1).max(512);
 const diagnosticText = z.string().max(512).nullish();
 const pluginSnapshot = z.object({
   collectedAt: diagnosticText, pluginVersion: diagnosticText, endpoint: diagnosticText,
@@ -167,6 +171,21 @@ const requestSchema = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('pick_person'), mode: z.enum(['single', 'multiple']).optional(),
     title: pickerLabel, searchPlaceholder: pickerLabel, confirmLabel: pickerLabel,
     currentEmail: z.email().max(254).nullish(), sessionId: sessionId.optional() }),
+  z.strictObject({ action: z.literal('confirm_review_action'), reviewAction: z.enum(MEKA_REVIEW_CONFIRM_ACTIONS),
+    reviewTitle, jiraKey: pickerLabel, title: dialogLabel, description: z.string().trim().min(1).max(4096),
+    confirmLabel: dialogLabel, cancelLabel: pickerLabel, tone: z.enum(['primary', 'warning', 'danger']).optional(),
+    reason: z.strictObject({ visible: z.boolean(), required: z.boolean(), label: pickerLabel, placeholder: pickerLabel,
+      maxLength: z.number().int().min(1).max(MEKA_REVIEW_CONFIRM_REASON_MAX_LENGTH).optional(),
+    }).refine(reason => reason.visible || !reason.required).optional(),
+    assigneePicker: z.strictObject({ required: z.boolean(), label: pickerLabel, placeholder: pickerLabel,
+      pickerTitle: pickerLabel, pickerConfirmLabel: pickerLabel, discipline: z.enum(['program', 'all']).optional(),
+      currentEmail: z.email().max(254).nullish(), currentName: z.string().trim().max(512).regex(/^[^\p{Cc}]*$/u).nullish(),
+    }).optional(),
+    affectedRuns: z.array(z.strictObject({ runId, jiraKey: pickerLabel, displayTitle: reviewTitle, stageLabel: dialogLabel,
+      effectLabel: pickerLabel })).max(256).optional(),
+    affectedRunsHeading: pickerLabel,
+    detachConfirm: z.strictObject({ required: z.boolean(), label: z.string().trim().min(1).max(512) }).optional(),
+    sessionId: sessionId.optional(), callId }),
   z.strictObject({ action: z.literal('diagnose_review'), sessionId: sessionId.optional(),
     runId: z.string().max(128).regex(/^[A-Za-z0-9_:-]+$/u).optional(),
     jiraKey: z.string().max(80).regex(/^[A-Z][A-Z0-9_]*-[1-9]\d*$/iu).optional(), includeLogs: z.boolean().optional(), pluginSnapshot: pluginSnapshot.optional() }),
@@ -192,7 +211,7 @@ export type MekaP4HostRequest = z.infer<typeof requestSchema>;
 type MekaP4WorkspaceRequest = Exclude<MekaP4HostRequest, {
   action: 'session_binding' | 'focused_session' | 'review_origin_capability' | 'review_run_binding' | 'collect_candidate_workspaces' | 'scan_candidate_changes' | 'open_review_dialog' |
     'diagnose_review' | 'open_review_diagnostics' | 'diagnostics_snapshot_reply' | 'repush_mcpr_review' | 'pick_person' |
-    'capabilities' | 'show_toast' | MekaManagedAutomationRequest['action'];
+    'capabilities' | 'show_toast' | 'confirm_review_action' | MekaManagedAutomationRequest['action'];
 }>;
 const failure = (code: 'INVALID_REQUEST' | 'PERMISSION_DENIED' | 'CANCELLED' | 'P4_FAILED' | 'MEKA_REVIEW_UNAVAILABLE' | 'LOCAL_FIX_DIGEST_DRIFT' | 'LOCAL_FIX_SCOPE_VIOLATION', message: string) =>
   ({ ok: false as const, code, message });
@@ -277,7 +296,9 @@ export async function handleMekaP4HostRequest(deps: MekaP4SlotDeps, ghostId: str
   if (!parsed.success) return failure('INVALID_REQUEST', 'Invalid P4 host request');
   const request = parsed.data;
   if (request.action === 'capabilities') {
-    const actions = [...(deps.managedAutomation ? MEKA_MANAGED_AUTOMATION_ACTIONS : []), ...(deps.showToast ? ['show_toast'] as const : [])];
+    const actions = [...(deps.managedAutomation ? MEKA_MANAGED_AUTOMATION_ACTIONS : []),
+      ...(deps.showToast ? ['show_toast'] as const : []),
+      ...(deps.confirmReviewAction ? ['confirm_review_action'] as const : [])];
     return { ok: true as const, result: { actions } };
   }
   if (request.action === 'show_toast') {
@@ -354,6 +375,15 @@ export async function handleMekaP4HostRequest(deps: MekaP4SlotDeps, ghostId: str
     return result
       ? { ok: true as const, result }
       : failure('PERMISSION_DENIED', 'Plugin is not authorized to open the person picker');
+  }
+  if (request.action === 'confirm_review_action') {
+    const { action: _action, callId: originCallId, ...options } = request;
+    if (originCallId !== undefined || !deps.confirmReviewAction)
+      return failure('PERMISSION_DENIED', 'Review action confirmation requires the Meka workspace panel');
+    const result = await deps.confirmReviewAction(options);
+    return result
+      ? { ok: true as const, result }
+      : failure('PERMISSION_DENIED', 'Review origin is outside the authorized scope');
   }
   if (request.action === 'repush_mcpr_review') {
     try {

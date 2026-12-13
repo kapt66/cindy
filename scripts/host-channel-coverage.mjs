@@ -28,6 +28,7 @@ export const OWNERSHIP_RULES = [
   { owner: 'B', reason: '可信桌面窗口通过系统保存对话框导出已生成的提审报告', channel: /^meka-review-submit:save-diagnostics$/ },
   { owner: 'B', reason: '可信桌面窗口返回共享提审审批决定', channel: /^meka-review-submit:owner-approval-respond$/ },
   { owner: 'B', reason: '可信桌面窗口返回本窗口的选人结果', channel: /^meka-review-submit:person-picker-respond$/ },
+  { owner: 'B', reason: '可信桌面窗口打开或关闭提审确认弹窗，并返回本窗口的确认结果', channel: /^meka-review-submit:action-confirm-(requested|dismissed|respond)$/ },
   { owner: 'B', reason: '在可信桌面窗口展示 Meka 工作区插件触发的全局提示', channel: /^meka-review-submit:toast$/ },
   { owner: 'C', sub: 'device-link', reason: '桌面发起添加仓库，共享任务通过既有设备互联通道由房主审批和执行', channel: /^meka-review-submit:add-repo$/ },
   { owner: 'A', reason: '会话讨论状态、消息与输入队列', channel: /^maker:discussion:/ },

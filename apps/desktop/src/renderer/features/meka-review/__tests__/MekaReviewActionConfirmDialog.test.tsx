@@ -1,0 +1,101 @@
+/** @vitest-environment jsdom */
+import { act, cleanup, render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, expect, it, vi } from 'vitest';
+
+import { __testing, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+
+import type { MekaReviewActionConfirmRequest, MekaReviewDesktopSubmitBridge } from '../../../../shared/meka-review-submit';
+import { MekaReviewActionConfirmDialog } from '../MekaReviewActionConfirmDialog';
+import { MekaReviewSubmitDialogHost } from '../MekaReviewSubmitDialogHost';
+
+vi.mock('react-i18next', async importOriginal => ({
+  ...await importOriginal<typeof import('react-i18next')>(),
+  useTranslation: () => ({ t: (key: string, fallback?: string) => fallback ?? key }),
+}));
+
+const request: MekaReviewActionConfirmRequest = {
+  requestId: 'review-confirm-request', reviewAction: 'force_merge', reviewTitle: '引擎变更',
+  jiraKey: 'APP-42', title: '跳过审查直接合并', description: '合并前请核对受影响的提审。', confirmLabel: '直接合并',
+  tone: 'warning', sessionId: 'task-1',
+};
+const ada = { id: 'member-1', email: 'ada@example.test', name: 'Ada', disciplines: ['program'] };
+
+function setup(overrides: Partial<MekaReviewActionConfirmRequest> = {}) {
+  const bridge = { listReviewers: vi.fn(async () => ({ items: [ada] })), cancel: vi.fn(async () => ({ cancelled: true })) };
+  const onFinish = vi.fn();
+  render(<MekaReviewActionConfirmDialog request={{ ...request, ...overrides }} bridge={bridge} onFinish={onFinish} />);
+  return { bridge, onFinish };
+}
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  __testing.reset();
+});
+
+it('shows the selected review and related impact, and requires both a reason and the separate merge checkbox', async () => {
+  const { onFinish } = setup({
+    reason: { visible: true, required: true },
+    affectedRuns: [{ runId: 'run-2', jiraKey: 'APP-43', displayTitle: '关联变更', stageLabel: '待检查', effectLabel: '稍后处理' }],
+    detachConfirm: { required: true, label: '仅合并本单' },
+  });
+  const user = userEvent.setup();
+  expect(screen.getByRole('dialog', { name: request.title })).toBeDefined();
+  expect(screen.getByText('APP-42')).toBeDefined();
+  expect(screen.getByText('APP-43 · 关联变更')).toBeDefined();
+  expect(screen.getByText('待检查')).toBeDefined();
+  expect(screen.getByText('稍后处理')).toBeDefined();
+  expect(screen.getByText('0 / 512')).toBeDefined();
+  const confirm = screen.getByRole<HTMLButtonElement>('button', { name: request.confirmLabel });
+  expect(confirm.disabled).toBe(true);
+  await user.type(screen.getByRole('textbox'), '   ');
+  await user.click(screen.getByRole('checkbox', { name: '仅合并本单' }));
+  expect(confirm.disabled).toBe(true);
+  await user.type(screen.getByRole('textbox'), '已核对');
+  expect(screen.getByText('6 / 512')).toBeDefined();
+  expect(confirm.disabled).toBe(false);
+  await user.click(confirm);
+  expect(onFinish).toHaveBeenCalledExactlyOnceWith({ cancelled: false, reason: '已核对', confirmDetachGroup: true });
+});
+
+it.each([['program', undefined], ['all', 'local_check_assignee']] as const)('reuses the single picker for %s and leaves the reason optional', async (discipline, purpose) => {
+  const { bridge, onFinish } = setup({
+    title: '申请紧急介入', confirmLabel: '申请介入', reviewAction: 'escalate_to_program_intervention',
+    assigneePicker: { required: true, discipline, placeholder: '未选择', pickerTitle: '选择经办人', pickerConfirmLabel: '选中此人' },
+    reason: { visible: true, required: false },
+  });
+  const user = userEvent.setup();
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: '申请介入' }).disabled).toBe(true);
+  await user.click(screen.getByRole('button', { name: /未选择/ }));
+  const picker = within(await screen.findByRole('dialog', { name: '选择经办人' }));
+  expect(bridge.listReviewers).toHaveBeenCalledExactlyOnceWith({ sessionId: 'task-1', requestId: expect.any(String), ...(purpose && { purpose }) });
+  await user.click(await picker.findByRole('button', { name: /Ada/ }));
+  await user.click(picker.getByRole('button', { name: '选中此人' }));
+  expect(screen.getByRole('button', { name: /Ada.*ada@example.test/ })).toBeDefined();
+  await user.click(screen.getByRole('button', { name: '申请介入' }));
+  expect(onFinish).toHaveBeenCalledExactlyOnceWith({ cancelled: false, assignee: { name: ada.name, email: ada.email } });
+});
+
+it.each(['escape', 'close', 'cancel', 'dismissed', 'owner changed', 'unmounted'] as const)('closes the hosted native dialog on %s', async (ending) => {
+  const unsubscribe = vi.fn();
+  const onRequested = vi.fn<NonNullable<MekaReviewDesktopSubmitBridge['onReviewActionConfirmRequested']>>(() => unsubscribe);
+  const onDismissed = vi.fn<NonNullable<MekaReviewDesktopSubmitBridge['onReviewActionConfirmDismissed']>>(() => unsubscribe);
+  const respond = vi.fn(async () => ({ handled: true }));
+  vi.stubGlobal('electronAPI', { mekaReviewSubmit: { onOpenRequested: vi.fn(), onReviewActionConfirmRequested: onRequested,
+    onReviewActionConfirmDismissed: onDismissed, respondReviewActionConfirm: respond } });
+  const mounted = render(<MekaReviewSubmitDialogHost />);
+  act(() => onRequested.mock.calls[0][0](request));
+  expect(screen.getByRole('dialog', { name: request.title })).toBeDefined();
+  const user = userEvent.setup();
+  if (ending === 'escape') await user.keyboard('{Escape}');
+  if (ending === 'close') await user.click(screen.getByRole('button', { name: 'mekaReviewSubmit.actionClose' }));
+  if (ending === 'cancel') await user.click(screen.getByRole('button', { name: '取消' }));
+  if (ending === 'dismissed') act(() => onDismissed.mock.calls[0][0]({ requestId: request.requestId }));
+  if (ending === 'owner changed') act(() => setDataOwnerGeneration('other'));
+  if (ending === 'unmounted') mounted.unmount();
+  expect(screen.queryByRole('dialog', { name: request.title })).toBeNull();
+  if (ending === 'dismissed') expect(respond).not.toHaveBeenCalled();
+  else expect(respond).toHaveBeenCalledExactlyOnceWith({ requestId: request.requestId, cancelled: true });
+  if (ending === 'unmounted') expect(unsubscribe).toHaveBeenCalledTimes(2);
+});

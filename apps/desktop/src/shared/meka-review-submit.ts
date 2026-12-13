@@ -75,6 +75,51 @@ export function cancelledMekaPersonPicker(): MekaPersonPickerResult {
   return { cancelled: true, person: null, people: [] };
 }
 
+export const MEKA_REVIEW_CONFIRM_ACTIONS = [
+  'cancel', 'escalate_to_program_intervention', 'force_merge', 'approve_high_risk', 'reject_high_risk',
+] as const;
+export const MEKA_REVIEW_CONFIRM_REASON_DEFAULT_LENGTH = 512;
+export const MEKA_REVIEW_CONFIRM_REASON_MAX_LENGTH = 4096;
+
+export interface MekaReviewActionConfirmOptions {
+  reviewAction: typeof MEKA_REVIEW_CONFIRM_ACTIONS[number];
+  reviewTitle: string;
+  jiraKey?: string;
+  title: string;
+  description: string;
+  confirmLabel: string;
+  cancelLabel?: string;
+  tone?: 'primary' | 'warning' | 'danger';
+  reason?: { visible: boolean; required: boolean; label?: string; placeholder?: string; maxLength?: number };
+  assigneePicker?: {
+    required: boolean;
+    label?: string;
+    placeholder?: string;
+    pickerTitle?: string;
+    pickerConfirmLabel?: string;
+    discipline?: 'program' | 'all';
+    currentEmail?: string | null;
+    currentName?: string | null;
+  };
+  affectedRuns?: Array<{ runId: string; jiraKey?: string; displayTitle: string; stageLabel: string; effectLabel?: string }>;
+  affectedRunsHeading?: string;
+  detachConfirm?: { required: boolean; label: string };
+  sessionId?: string;
+}
+
+export interface MekaReviewActionConfirmRequest extends MekaReviewActionConfirmOptions {
+  requestId: string;
+}
+
+export type MekaReviewActionConfirmResult = { cancelled: true } | {
+  cancelled: false;
+  reason?: string;
+  assignee?: MekaPickedPerson | null;
+  confirmDetachGroup?: boolean;
+};
+
+export type MekaReviewActionConfirmResponse = { requestId: string } & MekaReviewActionConfirmResult;
+
 export interface MekaReviewFileSubmittedGitReview {
   kind?: 'git';
   branch: string;
@@ -493,6 +538,9 @@ export type MekaReviewDesktopSubmitBridge = MekaReviewSubmitBridge & Required<Pi
   onPersonPickerRequested?: (callback: (request: MekaPersonPickerRequest, ownerStamp?: unknown) => void) => () => void;
   onPersonPickerDismissed?: (callback: (payload: Pick<MekaPersonPickerRequest, 'requestId'>) => void) => () => void;
   respondPersonPicker?: (response: MekaPersonPickerResponse) => Promise<{ handled: boolean }>;
+  onReviewActionConfirmRequested?: (callback: (request: MekaReviewActionConfirmRequest, ownerStamp?: unknown) => void) => () => void;
+  onReviewActionConfirmDismissed?: (callback: (payload: Pick<MekaReviewActionConfirmRequest, 'requestId'>) => void) => () => void;
+  respondReviewActionConfirm?: (response: MekaReviewActionConfirmResponse) => Promise<{ handled: boolean }>;
 };
 
 export function resolveMekaReviewRepoKind(
