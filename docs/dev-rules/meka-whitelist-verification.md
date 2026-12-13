@@ -4569,7 +4569,7 @@ PSB 工作区 → Codex → Cindy Meka 型号 → 发送」，确认真实 Conne
 
 **宿主契约**。已批准且声明 `local_check.pending` 的 `meka-workspace` 可调用
 `cindy.request({ kind: 'meka-p4', action: 'capabilities' })`，读取 `result.actions` 核验支持情况。
-下面四个动作均需 `managedKey: 'local_check'`，成功回包为 `{ ok: true, result }`。
+以下动作均需 `managedKey: 'local_check'`，成功回包为 `{ ok: true, result }`。
 
 | 动作 | 可选或额外参数 | `result` |
 |---|---|---|
@@ -4577,14 +4577,25 @@ PSB 工作区 → Codex → Cindy Meka 型号 → 发送」，确认真实 Conne
 | `ensure_managed_automation` | `syncDefaultModel?: boolean` | 创建、认领或修复后的健康快照 |
 | `toggle_managed_automation` | 必填 `enabled: boolean` | 暂停或恢复后的健康快照 |
 | `open_managed_automation_runs` | 无 | `{ opened: true, scheduleId }`，主窗口在自动化页定位该任务 |
+| `list_local_check_executions` | 无 | `{ executions }`，当前账号和安装实例的活动及近期初检执行状态 |
+| `open_local_check_session` | `sessionId` | `{ opened: true, sessionId }`，打开托管初检对话 |
+| `stop_local_check_session` | `reviewRunId`、`sessionId` | `{ stopped: true, stopKind: 'manual_stop' }`，请求停止该托管对话 |
 
-**写入边界**。后三个动作拒绝 `callId`，并消费本机该插件面板的一次可信点击。主进程核验当前账号、安装回执和真实
+**写入边界**。创建、切换、打开及停止动作拒绝 `callId`，并消费本机该插件面板的一次可信点击。主进程核验当前账号、安装回执和真实
 `installedGhostStoragePart`，按账号与托管键串行写入。配置保存 schedule ID、安装实例、预设版本和提示词摘要，
 沿用调度器存储。使用单一、精确匹配旧自动化时认领。已记录的旧实例可重绑，变为其他事件的任务受保护。
 创建采用本机事件触发、对话型 AI 任务、每次新会话、无事务时静默的版本 1 预设。保留健康模型，显式同步或模型失效时解析并校验默认路由。
 纯事件预设及原生草稿使用合法占位 `cronExpr: '0 9 * * *'`，由 `manual: true` 关闭定时触发，`recurring: true` 保持事件可重复触发。
 插件面板的广播重试复用原请求 ID，插件逻辑层复用同一 Promise。宿主的可信点击仍只消费一次。
 无可用模型返回 `NO_AVAILABLE_MODEL`，匹配多个旧任务返回 `MANAGED_AUTOMATION_AMBIGUOUS`。
+
+**实时初检状态**。从已登记的本机托管任务接收 `local_check.pending`，按提审 ID 和触发版本关联调度记录与对话。
+通过 `meka-local-check-execution` 推送排队、启动、执行、手动停止、失败及完成，失败原因脱敏后发送。
+快照只读请求拒绝 `callId`，无需点击。打开和停止验证本账号的绑定，停止还要求对应调度仍在运行。
+重启或账号切换清空内存状态，由插件与 PSB 同步流程状态。
+
+**P4 初检**。存在已核验的 Shelf 时，按该版本的文件清单和摘要检查。内容读取使用同一 Shelf 文件版本，删除项按不存在处理。
+工作区已还原或内容与 Shelf 不一致时，宿主回传 `autoFixEligible: false`。诊断区分初检执行失败、质量检查未通过和手动暂停。
 
 **全局反馈**。`capabilities` 也为获批的本机 Meka 工作区面板列出 `show_toast`。请求提供
 `message`（非空，最多 200 字符）与 `variant: 'info' | 'success' | 'warning' | 'error'`，成功返回

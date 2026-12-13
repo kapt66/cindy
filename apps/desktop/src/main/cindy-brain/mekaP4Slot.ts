@@ -5,8 +5,9 @@ import { MEKA_REVIEW_CONFIRM_ACTIONS, MEKA_REVIEW_CONFIRM_REASON_MAX_LENGTH, MEK
   type MekaPersonPickerOptions, type MekaPersonPickerResult, type MekaReviewActionConfirmOptions,
   type MekaReviewActionConfirmResult, type MekaReviewChangedFile, type MekaReviewToast } from '../../shared/meka-review-submit.js';
 import type { MekaReviewDiagnosticsReport, MekaReviewDiagnosticsRequest } from '../../shared/meka-review-diagnostics.js';
-import { MEKA_MANAGED_AUTOMATION_ACTIONS, type MekaManagedAutomationRequest } from '../../shared/meka-managed-automation.js';
+import { MEKA_MANAGED_AUTOMATION_ACTIONS, type MekaLocalCheckExecutionRequest, type MekaManagedAutomationRequest } from '../../shared/meka-managed-automation.js';
 import { MekaManagedAutomationError, runMekaManagedAutomation } from './mekaManagedAutomation.js';
+import type { MekaLocalCheckExecutions } from './mekaLocalCheckExecutions.js';
 import { mekaReviewMergeOptionsEditorSchema, mekaReviewMergePreviewTargetSchema, mekaReviewSubmitTargetSchema } from './mekaReviewActionConfirmBridge.js';
 import { isIpcError, type MekaReviewErrorCode } from '../../shared/ipc-errors.js';
 import type { McprReviewSnapshot } from '../meka-psb/mcprReviewProvider.js';
@@ -26,6 +27,7 @@ export interface MekaP4Authorization {
   review?: P4ReviewBinding;
   expectedCleanupDigests?: FileDigests;
   checks?: MekaP4CheckBinding;
+  shelfCheck?: { policyRevision: string; run(): Promise<LocalCheckResult> };
   revalidate?: () => Promise<void>;
   revalidateWrite?: () => Promise<void>;
   cli?: P4CliProfile;
@@ -43,6 +45,7 @@ export interface MekaP4CheckBinding {
 }
 export interface MekaP4SlotDeps {
   managedAutomation?(request: MekaManagedAutomationRequest): ReturnType<typeof runMekaManagedAutomation>;
+  localCheckExecution?(request: MekaLocalCheckExecutionRequest): ReturnType<MekaLocalCheckExecutions['request']>;
   recordManagedAutomationFailure?(message: string): void;
   showToast?(toast: MekaReviewToast): boolean;
   authorize(ghostId: string, callId: string | undefined, request: MekaP4WorkspaceRequest): Promise<MekaP4Authorization | null>;
@@ -161,6 +164,9 @@ const requestSchema = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('ensure_managed_automation'), managedKey: z.literal('local_check'), syncDefaultModel: z.boolean().optional(), callId }),
   z.strictObject({ action: z.literal('toggle_managed_automation'), managedKey: z.literal('local_check'), enabled: z.boolean(), callId }),
   z.strictObject({ action: z.literal('open_managed_automation_runs'), managedKey: z.literal('local_check'), callId }),
+  z.strictObject({ action: z.literal('list_local_check_executions'), managedKey: z.literal('local_check'), callId }),
+  z.strictObject({ action: z.literal('open_local_check_session'), managedKey: z.literal('local_check'), sessionId, callId }),
+  z.strictObject({ action: z.literal('stop_local_check_session'), managedKey: z.literal('local_check'), reviewRunId: runId, sessionId, callId }),
   z.strictObject({ action: z.literal('focused_session') }),
   z.strictObject({ action: z.literal('review_origin_capability'), sessionId, callId }),
   z.strictObject({ action: z.literal('review_run_binding'), runId }),
@@ -210,6 +216,7 @@ const requestSchema = z.discriminatedUnion('action', [
   z.strictObject({ ...envelope, action: z.literal('cleanup_after_submit'), changelist: cl, submittedChangelist: cl,
     expectedDigests: z.record(file, z.string().regex(/^[0-9a-f]{64}$/).nullable()) }),
   z.strictObject({ ...envelope, action: z.literal('local_check'), directory: envelope.directory.optional(),
+    originSessionId: sessionId.optional(),
     targetType: z.enum(localCheckTargets).optional(),
     leaseToken: updateSource.leaseToken, files: z.array(localFileSchema.extend({ path: file })).max(4096).optional(), policy: localPolicySchema.optional() }),
   z.strictObject({ ...envelope, action: z.literal('evaluate_guards'), authorizedPaths: paths.optional(), currentFiles: z.array(guardFileSchema.extend({ path: file })).max(4096).optional(),
@@ -219,7 +226,7 @@ export type MekaP4HostRequest = z.infer<typeof requestSchema>;
 type MekaP4WorkspaceRequest = Exclude<MekaP4HostRequest, {
   action: 'session_binding' | 'focused_session' | 'review_origin_capability' | 'review_run_binding' | 'collect_candidate_workspaces' | 'scan_candidate_changes' | 'open_review_dialog' |
     'diagnose_review' | 'open_review_diagnostics' | 'diagnostics_snapshot_reply' | 'repush_mcpr_review' | 'pick_person' |
-    'capabilities' | 'show_toast' | 'confirm_review_action' | MekaManagedAutomationRequest['action'];
+    'capabilities' | 'show_toast' | 'confirm_review_action' | MekaManagedAutomationRequest['action'] | MekaLocalCheckExecutionRequest['action'];
 }>;
 const failure = (code: 'INVALID_REQUEST' | 'PERMISSION_DENIED' | 'CANCELLED' | 'P4_FAILED' | 'MEKA_REVIEW_UNAVAILABLE' | 'LOCAL_FIX_DIGEST_DRIFT' | 'LOCAL_FIX_SCOPE_VIOLATION', message: string) =>
   ({ ok: false as const, code, message });
@@ -253,10 +260,18 @@ export function mekaReviewP4ErrorCode(error: P4CliDiagnostic): MekaReviewErrorCo
 }
 
 function checkInventory(files: GuardFile[], digests: FileDigests) {
-  const byPath = new Map(files.map(f => [relativeFile(f.path), f]));
-  if (byPath.size !== files.length || byPath.size !== Object.keys(digests).length ||
-    [...byPath].some(([name, f]) => name !== f.path || !Object.hasOwn(digests, name) ||
-      (digests[name] === null) !== /delete$/.test(f.action))) throw new Error('Incomplete host review file inventory');
+  const byPath = new Map<string, GuardFile>();
+  for (const file of files) {
+    const name = relativeFile(file.path);
+    if (name !== file.path || byPath.has(name) || !Object.hasOwn(digests, name)) {
+      throw new Error('Incomplete host review file inventory: ' + name);
+    }
+    if ((digests[name] === null) !== file.action.endsWith('delete')) {
+      throw new Error('P4 file action does not match captured file presence: ' + name + ' (' + file.action + ')');
+    }
+    byPath.set(name, file);
+  }
+  if (byPath.size !== Object.keys(digests).length) throw new Error('Unexpected digest in host review file inventory');
   return byPath;
 }
 async function boundCheck(action: 'evaluate_guards' | 'local_check', checks: MekaP4CheckBinding, workspace: WorkspaceFiles,
@@ -304,7 +319,8 @@ export async function handleMekaP4HostRequest(deps: MekaP4SlotDeps, ghostId: str
   if (!parsed.success) return failure('INVALID_REQUEST', 'Invalid P4 host request');
   const request = parsed.data;
   if (request.action === 'capabilities') {
-    const actions = [...(deps.managedAutomation ? MEKA_MANAGED_AUTOMATION_ACTIONS : []),
+    const actions = [...MEKA_MANAGED_AUTOMATION_ACTIONS.filter(action =>
+      isLocalCheckExecutionAction(action) ? deps.localCheckExecution : deps.managedAutomation),
       ...(deps.showToast ? ['show_toast'] as const : []),
       ...(deps.confirmReviewAction ? ['confirm_review_action'] as const : [])];
     return { ok: true as const, result: { actions } };
@@ -317,6 +333,14 @@ export async function handleMekaP4HostRequest(deps: MekaP4SlotDeps, ghostId: str
   }
   if ('managedKey' in request) {
     const { callId: originCallId, ...action } = request;
+    if (action.action === 'list_local_check_executions' || action.action === 'open_local_check_session' || action.action === 'stop_local_check_session') {
+      if (!deps.localCheckExecution || originCallId !== undefined) return failure('PERMISSION_DENIED', 'Local check controls require the Meka workspace panel');
+      try { return { ok: true as const, result: await deps.localCheckExecution(action) }; }
+      catch (error) {
+        if (error instanceof MekaManagedAutomationError) return { ok: false as const, code: error.code, message: error.message };
+        return failure('MEKA_REVIEW_UNAVAILABLE', 'Local check session is unavailable');
+      }
+    }
     if (!deps.managedAutomation || (originCallId !== undefined && action.action !== 'inspect_managed_automation'))
       return failure('PERMISSION_DENIED', 'Managed automation changes require a panel click');
     try {
@@ -522,7 +546,12 @@ export async function handleMekaP4HostRequest(deps: MekaP4SlotDeps, ghostId: str
         }
         case 'cleanup_after_submit': return runner.cleanupAfterSubmit({ ...request, directory,
           expectedDigests: auth.expectedCleanupDigests ?? request.expectedDigests });
-        case 'local_check': return (await check('local_check')).result;
+        case 'local_check': {
+          if (!auth.shelfCheck) return (await check('local_check')).result;
+          const revision = request.policy?.policyRevision;
+          if (revision && revision !== auth.shelfCheck.policyRevision) throw new Error('Host policy revision changed');
+          return auth.shelfCheck.run();
+        }
         case 'evaluate_guards': {
           const evidence = await check('evaluate_guards');
           return { ...evidence.result, fileDigests: evidence.checkedDigests };
@@ -542,5 +571,9 @@ export async function handleMekaP4HostRequest(deps: MekaP4SlotDeps, ghostId: str
     }
     return failure('P4_FAILED', e instanceof Error ? e.message : 'P4 host request failed');
   }
+}
+
+function isLocalCheckExecutionAction(action: typeof MEKA_MANAGED_AUTOMATION_ACTIONS[number]): action is MekaLocalCheckExecutionRequest['action'] {
+  return action === 'list_local_check_executions' || action === 'open_local_check_session' || action === 'stop_local_check_session';
 }
 export type MekaP4HostReply = Awaited<ReturnType<typeof handleMekaP4HostRequest>>;

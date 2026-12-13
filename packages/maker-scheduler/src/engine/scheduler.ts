@@ -124,7 +124,7 @@ export interface RunNowOptions {
   webhook?: FireContext['webhook'];
   trigger?: ScheduleRunTrigger;
   mrObservation?: ScheduleRun['mrObservation'];
-  onRunCreated?: () => Promise<void>;
+  onRunCreated?: (run: Readonly<ScheduleRun>) => Promise<void>;
 }
 
 const WEBHOOK_EVENT_NAME = /^[A-Za-z0-9_.:-]{1,100}$/;
@@ -1639,7 +1639,7 @@ export class Scheduler extends EventEmitter {
           readAt: finishedAt,
           ...(knownSessionId ? { sessionId: knownSessionId } : {}),
         });
-        this.emitFailed(schedule.id, runId, 'aborted', knownSessionId);
+        this.emitFailed(schedule.id, runId, 'aborted', knownSessionId, undefined, true);
       } else if (runError !== undefined) {
         const quietFailure = this.quietFailedRuns.has(runId);
         await this.storage.updateRun(runId, {
@@ -2110,7 +2110,7 @@ export class Scheduler extends EventEmitter {
     if (!recovery) await this.storage.insertRun(initialRun);
     if (!recovery && options?.onRunCreated) {
       try {
-        await options.onRunCreated();
+        await options.onRunCreated(initialRun);
       } catch (error) {
         await this.storage.deleteRun(runId).catch(() => undefined);
         throw error;
@@ -2332,7 +2332,7 @@ export class Scheduler extends EventEmitter {
         readAt: finishedAt,
         ...(knownSessionId ? { sessionId: knownSessionId } : {}),
       });
-      this.emitFailed(schedule.id, runId, 'aborted', knownSessionId);
+      this.emitFailed(schedule.id, runId, 'aborted', knownSessionId, undefined, true);
     } else if (runError !== undefined) {
       const quietFailure = this.quietFailedRuns.has(runId);
       await this.storage.updateRun(runId, {
@@ -3651,6 +3651,7 @@ export class Scheduler extends EventEmitter {
     error: string,
     sessionId?: string,
     silenced?: boolean,
+    aborted?: true,
   ): void {
     this.schedulesWithKnownCleanCheck.delete(scheduleId);
     this.emitEvent({
@@ -3658,6 +3659,7 @@ export class Scheduler extends EventEmitter {
       scheduleId,
       runId,
       error,
+      ...(aborted ? { aborted } : {}),
       ...(sessionId ? { sessionId } : {}),
       ...(silenced ? { silenced: true } : {}),
     });

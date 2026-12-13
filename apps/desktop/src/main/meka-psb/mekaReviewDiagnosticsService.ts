@@ -268,8 +268,7 @@ function projectRuns(value: unknown, sessionId: string | null | undefined, guest
   return { ...fields(input, guest ? ['reachable', 'authenticated', 'errorCode', 'statusCode'] : ['reachable', 'authenticated', 'errorCode', 'statusCode', 'error'], homeDir),
     runs: rows(input.runs ?? input.items ?? value, 100).filter(run => !guest || !!sessionId &&
       (run.originSessionId ?? run.sessionId) === sessionId).slice(0, 3).map(run => ({
-      ...fields(run, [...runFields, ...(guest ? [] : ['sessionId', 'originSessionId', 'pauseReason'])], homeDir),
-      ...(run.pauseReason && (guest || typeof run.pauseReason !== 'string') ? { paused: true } : {}),
+      ...fields(run, [...runFields, 'localCheckStopKind', ...(guest ? [] : ['sessionId', 'originSessionId', 'pauseReason', 'localCheckFailureDetail'])], homeDir),
       ...(run.activeLease ? { activeLease: fields(run.activeLease, ['kind', 'status', 'expiresAt'], homeDir) } : {}),
       ...(run.cloudReviewRecovery ? { cloudReviewRecovery: fields(run.cloudReviewRecovery, ['status', 'updatedAt', 'attempts'], homeDir) } : {}),
       ...(!guest && Array.isArray(run.auditEvents) ? { auditEvents: rows(run.auditEvents, 10).map(event =>
@@ -329,6 +328,7 @@ function projectEvents(value: unknown, sessionId: string | null | undefined, gue
     if (typeof event.sessionId === 'string' && /^[a-z0-9_.:-]{1,128}$/iu.test(event.sessionId)) item.sessionId = event.sessionId;
     if (!guest) item.message = safeText(event.message, homeDir,
       source === 'ipc' && action === 'analyze-scope-trace' ? MEKA_REVIEW_SCOPE_TRACE_MAX_LENGTH : undefined);
+    if (!guest && typeof event.reviewRunId === 'string' && /^[a-z0-9_.:-]{1,128}$/iu.test(event.reviewRunId)) item.reviewRunId = event.reviewRunId;
     return [item];
   });
 }
@@ -426,7 +426,16 @@ export function inferBottlenecks(input: Sections | Pick<MekaReviewDiagnosticsRep
     '如需提审这些文件，请先解决冲突或联系锁持有人，再重新扫描。');
   const ipcTimeouts = sections.recentEvents.data?.filter(event => event.timedOut || /TIMED?_?OUT|TIMEOUT/iu.test(event.errorCode ?? '')).length ?? 0;
   if (ipcTimeouts) add('warning', 'IPC_TIMEOUT', '近期提审操作超时', String(ipcTimeouts) + ' 次提审操作未能及时完成。', '检查 Cindy 的连接与仓库扫描状态后重试。');
-  if (activeRuns.some(run => run.paused === true || run.pauseReason || run.status === 'paused' || /^paused(?:_|$)/u.test(String(run.pipelineStage)))) {
+  const failedCheck = activeRuns.find(run => run.pipelineStage === 'local_check_failed' && run.localCheckStopKind !== 'manual_stop');
+  if (failedCheck) {
+    const recentP4Error = sections.recentEvents.data?.find(event => event.action === 'local_check' && !event.ok &&
+      event.errorCode?.startsWith('P4_') && event.reviewRunId && event.reviewRunId === (failedCheck.id ?? failedCheck.runId));
+    const detail = [failedCheck.localCheckFailureDetail ?? failedCheck.pauseReason, recentP4Error?.message]
+      .flatMap(value => safeText(value) ?? []).filter(reason => !reason.startsWith('<redacted:'));
+    add('warning', 'LOCAL_CHECK_FAILED', failedCheck.localCheckStopKind === 'runtime_error' ? '本地初检执行失败' : '本地初检未通过',
+      [...new Set(detail)].join(' · ') || '这条提审的本地初检没有通过。', '检查失败原因，处理后重新初检。');
+  }
+  if (activeRuns.some(run => run.localCheckStopKind === 'manual_stop' || /^paused(?:_|$)/u.test(String(run.pipelineStage)))) {
     add('warning', 'RUN_PAUSED', '提审单已暂停', 'PSB 返回当前提审单处于暂停状态。', '查看提审单的暂停原因，处理后恢复流程。');
   }
   if (activeRuns.some(run => run.riskLevel === 'low' && (run.autoMerge === false || run.manualApprovalReason === 'auto_merge_disabled') &&

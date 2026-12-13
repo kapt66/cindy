@@ -21,6 +21,25 @@ function hostDiagnosticsFor(directory: string): HostDiagnosticsCoreDeps {
 }
 
 describe('Meka review diagnostics', () => {
+  it('reports a failed local check with only its own failure detail and reserves paused for a manual stop', async () => {
+    const runtimeError = { ts: event.ts, source: 'meka-p4', action: 'local_check', ok: false, errorCode: 'P4_FAILED' };
+    const failed = { id: 'run-1', pipelineStage: 'local_check_failed', localCheckStopKind: 'runtime_error',
+      localCheckFailureDetail: '无法读取送审文件。', pauseReason: '旧提示', paused: true };
+    const recentEvents = () => [
+      { ...runtimeError, reviewRunId: 'run-2', message: 'Other review details' },
+      { ...runtimeError, reviewRunId: 'run-1', message: 'Shelf bytes differ for selected file' },
+    ];
+    const report = await collectMekaReviewDiagnostics({}, { psbRuns: () => ({ runs: [failed] }), recentEvents });
+    expect(report.bottlenecks).toContainEqual(expect.objectContaining({ code: 'LOCAL_CHECK_FAILED', title: '本地初检执行失败',
+      evidence: '无法读取送审文件。 · Shelf bytes differ for selected file' }));
+    expect(report.bottlenecks.some(item => item.code === 'RUN_PAUSED')).toBe(false);
+    const paused = await collectMekaReviewDiagnostics({}, { psbRuns: () => ({ runs: [
+      { ...failed, localCheckStopKind: 'manual_stop', pipelineStage: 'pending_local_check' },
+    ] }) });
+    expect(paused.bottlenecks.map(item => item.code)).toContain('RUN_PAUSED');
+    expect(paused.bottlenecks.map(item => item.code)).not.toContain('LOCAL_CHECK_FAILED');
+  });
+
   it('projects managed automation and connectivity fixes while withholding local sections in shared reports', async () => {
     const managedAutomation = vi.fn((): MekaManagedAutomationHealth => ({
       status: 'unhealthy', scheduleId: 'schedule-1', name: 'Automatic local check', presetVersion: 1, expectedPresetVersion: 1,

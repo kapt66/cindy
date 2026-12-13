@@ -1,4 +1,4 @@
-import type { PluginEventSubscription, PluginPublishedEvent } from '@cindy/maker-scheduler';
+import type { PluginEventSubscription, PluginPublishedEvent, Schedule, ScheduleRun, ScheduleWebhookEvent, Scheduler } from '@cindy/maker-scheduler';
 
 export type PluginEventListenState = 'listening' | 'disconnected' | 'error';
 
@@ -15,6 +15,22 @@ export interface PluginEventPublishResult {
 }
 
 type Sink = (plugin: string, event: PluginPublishedEvent) => Promise<PluginEventPublishResult>;
+
+export type PluginScheduleDelivery = { scheduler: Scheduler; schedule: Schedule } & (
+  | { state: 'queued'; plugin: string; event: PluginPublishedEvent }
+  | { state: 'starting'; run: Readonly<ScheduleRun>; events: readonly ScheduleWebhookEvent[] }
+);
+
+const deliveryListeners = new Set<(delivery: PluginScheduleDelivery) => void>();
+
+export function onPluginScheduleDelivery(listener: (delivery: PluginScheduleDelivery) => void): () => void {
+  deliveryListeners.add(listener);
+  return () => deliveryListeners.delete(listener);
+}
+
+export function notifyPluginScheduleDelivery(delivery: PluginScheduleDelivery): void {
+  for (const listener of deliveryListeners) listener(delivery);
+}
 
 const reports = new Map<string, { state: PluginEventListenState; reportedAt: number }>();
 const lastEvents = new Map<string, number>();

@@ -1311,6 +1311,7 @@ import {
 import { AgentInputCoordinator, type DirectInputRecoveryReceipt, markManualSchedulerContinuation, SESSION_REWIND_INPUT_LOCK_ID } from './agent-input-coordinator.desktop.js';
 import { applyQueueHold } from './queueHoldHandler.js';
 import type { AgentInputSendOpts } from './agent-input-coordinator.js';
+import { notifyAgentInputSessionStopped, setAgentInputSessionStopper } from './agentInputStopEvents.js';
 import { createAutomaticContinueEligibility, createScheduledQuotaDispatchGuard, isQuotaScheduleCurrent, isActiveCompanionFailoverSession, isStartupResumableBotSession } from './automaticContinueEligibility.js';
 import { bindSilentStopContinuationGeneration } from './silentStopContinuationBinding.js';
 import { notePromptPredictionSessionStopped } from './promptPredictionStopLedger.js';
@@ -25286,6 +25287,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     inputCoordinator.stop(sessionId, options?.keepQueue ? { keepQueue: true, pauseQueue: true, resumeOnUserInput: true, discardActiveInput: true } : undefined);
     await Promise.all([goalPause, awaitAgentInputQueueSnapshotPersistence(sessionId)]);
   };
+  setAgentInputSessionStopper((sessionId, stillOwned) => stopSessionTurnExplicitly(sessionId, { keepQueue: true, stillOwned }));
   setSharedTaskQueueReader((sessionId, clientId) => {
     const item = inputCoordinator.getProjection(sessionId).pendingQueue.find((pending) => pending.clientId === clientId);
     return item ? { sessionId, authorAccountId: item.sharedTaskAuthor?.accountId ?? '', state: 'pending', attachments: item.files } : undefined;
@@ -26940,6 +26942,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     }
     handleAgentIslandSessionStopped(sess);
     const directAbortBoundary = beginDirectAbortReconciliation(sessionId, sess);
+    notifyAgentInputSessionStopped(sessionId);
     const goalPauseResult = goalPause.then(
       () => ({ ok: true as const }),
       (error: unknown) => ({ ok: false as const, error }),

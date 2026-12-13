@@ -28,6 +28,7 @@ import { atomicWriteFileSync, readAtomicFileSync } from '../../utils/atomicWrite
 import { createWebhookIngress, type WebhookDeliveryOutcome } from './ingress.js';
 import type { GithubAppStatus } from './github';
 import {
+  notifyPluginScheduleDelivery,
   pluginEventSourceStatus,
   setPluginEventSink,
   setPluginEventSubscriptions,
@@ -190,13 +191,20 @@ export class ScheduleWebhookHost {
       getSchedule: (id) => scheduler.get(id),
       isBusy: (id) => scheduler.getInflightCount(id) > 0,
       fire: (id, webhook, onRunCreated) => runDetached(async () => {
-        if (this.remote && !this.options.local && !isPluginSource(await scheduler.get(id))) {
+        const schedule = await scheduler.get(id);
+        if (this.remote && !this.options.local && !isPluginSource(schedule)) {
           await this.remote.refresh({ passive: true });
           if (this.remote.problem(id) === 'released') return {};
           if (!this.remote.canDeliver(id)) return { deferred: true };
         }
         if (this.stopped) return { deferred: true };
-        return scheduler.runNow(id, { deferToCaller: true, webhook, onRunCreated });
+        return scheduler.runNow(id, { deferToCaller: true, webhook, onRunCreated: async run => {
+          await onRunCreated();
+          if (!this.stopped && schedule && isPluginSource(schedule)) {
+            try { notifyPluginScheduleDelivery({ scheduler, schedule, state: 'starting', run, events: webhook.events }); }
+            catch { logger.warn?.('[schedule-webhook] plugin run observer failed'); }
+          }
+        } });
       }),
       onMaxRunsReached: (id, { maxRuns, dispatched }) => runDetached(async () => {
         if (this.stopped) return;
@@ -592,7 +600,13 @@ export class ScheduleWebhookHost {
         const result = await this.queue.acceptPlugin(schedule.id, plugin, published, trigger.endpointId);
         if (result === 'filtered') continue;
         matched += 1;
-        if (result === 'queued') accepted += 1;
+        if (result === 'queued') {
+          accepted += 1;
+          if (!this.stopped) {
+            try { notifyPluginScheduleDelivery({ scheduler: this.scheduler, schedule, state: 'queued', plugin, event: published }); }
+            catch { this.logger.warn?.('[schedule-webhook] plugin queue observer failed'); }
+          }
+        }
         if (result === 'duplicate') duplicates += 1;
       }
       return { accepted, duplicate: matched > 0 && duplicates === matched };

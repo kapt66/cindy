@@ -166,6 +166,9 @@ export interface MekaP4HostRouteDeps {
   consumeManagedAutomationGesture?(instance: string): boolean;
   managedAutomation?(instance: string, request: Parameters<NonNullable<MekaP4SlotDeps['managedAutomation']>>[0],
     current: () => boolean): ReturnType<NonNullable<MekaP4SlotDeps['managedAutomation']>>;
+  localCheckExecution?(instance: string, request: Parameters<NonNullable<MekaP4SlotDeps['localCheckExecution']>>[0],
+    current: () => boolean): ReturnType<NonNullable<MekaP4SlotDeps['localCheckExecution']>>;
+  confirmLocalCheckExecution?(instance: string, reviewRunId: string, revision: number, sessionId?: string): boolean;
   callSession(instance: string, callId: string): string | undefined;
   reviewCallSession?(instance: string, callId: string, approvalRevision: string): string | null;
   focusedSession(): string | null;
@@ -692,6 +695,7 @@ export async function dispatchMekaP4HostRequest(deps: MekaP4HostRouteDeps, insta
     ? deps.reviewCallSession?.(instance, callId, approved.revision)
     : deps.authorizedReviewSessionId ?? deps.focusedSession());
   let eventSessionId: string | null = null;
+  let eventReviewRunId: string | undefined;
   const readReviewOrigin = async (id: string, callId?: string, native = false) => {
     if (!candidateCurrent() || !isReviewSource(id, callId)) return null;
     const row = await deps.session(id);
@@ -723,7 +727,7 @@ export async function dispatchMekaP4HostRequest(deps: MekaP4HostRouteDeps, insta
   const record = (ok: boolean, errorCode?: string, message?: string) => {
     if (typeof request.action !== 'string') return;
     recordMekaReviewEvent({ ts: new Date().toISOString(), source: 'meka-p4', action: request.action,
-      sessionId: eventSessionId,
+      sessionId: eventSessionId, reviewRunId: eventReviewRunId,
       durationMs: Math.round(performance.now() - started), ok, errorCode, message,
       timedOut: errorCode === 'P4_TIMEOUT' || errorCode === 'MEKA_REVIEW_TIMEOUT' });
   };
@@ -744,6 +748,14 @@ export async function dispatchMekaP4HostRequest(deps: MekaP4HostRouteDeps, insta
             throw new MekaManagedAutomationError('PERMISSION_DENIED');
           }
           return deps.managedAutomation!(instance, action, candidateCurrent);
+        } : undefined,
+    localCheckExecution: approved.id === 'meka-workspace' && deps.localCheckExecution && deps.canManageAutomation?.(instance)
+      ? async input => {
+          if (!candidateCurrent() || !deps.canManageAutomation?.(instance) ||
+              (input.action !== 'list_local_check_executions' && !deps.consumeManagedAutomationGesture?.(instance))) {
+            throw new MekaManagedAutomationError('PERMISSION_DENIED');
+          }
+          return deps.localCheckExecution!(instance, input, candidateCurrent);
         } : undefined,
     diagnoseReview: approved.id === 'meka-workspace' && deps.diagnoseReview ? async (input, snapshot) => {
       const sessionId = targetDiagnosticsSession(input.sessionId);
@@ -823,8 +835,12 @@ export async function dispatchMekaP4HostRequest(deps: MekaP4HostRouteDeps, insta
       const callSession = input.callId ? deps.callSession(instance, input.callId) : undefined;
       if (input.callId && callSession !== run.sessionId) return null;
       eventSessionId = run.sessionId;
+      eventReviewRunId = run.id;
       const authorizedPaths = scopeOf(run);
       if (!authorizedPaths.length) return null;
+      if (input.leaseToken && !input.callId && run.pipelineStage === 'local_checking') {
+        deps.confirmLocalCheckExecution?.(instance, run.id, run.revision, input.originSessionId);
+      }
       const { policy, checkers } = projectPolicy(await deps.policy(run.projectKey, signal), run.policyRevision);
       const assertCurrent = async () => {
         const latest = await readRun(run.id, kind, true);
@@ -1051,8 +1067,12 @@ export async function dispatchMekaP4HostRequest(deps: MekaP4HostRouteDeps, insta
       }
       if (!isCurrent()) return null;
       eventSessionId = pinnedSession;
+      eventReviewRunId = run?.id;
       const pinned = run;
       const authoritativePaths = run && (boundRun || input.action !== 'inspect_workspace') ? scopeOf(run) : [];
+      if (boundRun && run && input.action === 'local_check' && input.leaseToken && !callId && run.pipelineStage === 'local_checking') {
+        deps.confirmLocalCheckExecution?.(instance, run.id, run.revision, input.originSessionId);
+      }
       const revalidate = async () => {
         if (boundRun && pinned && workspace) {
           const latest = await readRun(boundRun, 'local_p4', localExecutor);
@@ -1093,6 +1113,7 @@ export async function dispatchMekaP4HostRequest(deps: MekaP4HostRouteDeps, insta
       const initialReviewId = await resolveRunReviewKey(deps.journalDirectory, roots, reviewKey(pinned), root);
       const binding = (previousCl?: number): P4ReviewBinding => ({
         id: previousCl === undefined ? initialReviewId : reviewKey(pinned, previousCl), journalDirectory: deps.journalDirectory, runRevision: pinned.revision,
+        ...(localFix && { preventRepairAfterRevert: true }),
       });
       let review = binding();
       const runnerFor = (review: P4ReviewBinding) => createP4AtomicRunner({ ...auth, execP4: deps.execP4, review, revalidateWrite });
@@ -1104,6 +1125,9 @@ export async function dispatchMekaP4HostRequest(deps: MekaP4HostRouteDeps, insta
       const recoverBoundCl = input.action === 'prepare_cl' && input.reuseChangelist !== undefined &&
         generation.changelist === undefined && !generation.pending && input.reuseChangelist === run.clNumber;
       if (!isCurrent() || run.clNumber != null && generation.changelist !== run.clNumber && !recoverBoundCl) return null;
+      if ((localFix || input.action === 'evaluate_guards') && generation.postShelveRevert) {
+        throw new Error('Restore the shelved changes in your workspace and update the review before attempting a repair');
+      }
       const checksFor = async (review: P4ReviewBinding, baseline: NonNullable<typeof generation.baseline>, changelist: number): Promise<MekaP4CheckBinding> => {
         const configured = projectPolicy(await deps.policy(pinned.projectKey, signal), pinned.policyRevision);
         const runner = runnerFor(review);
@@ -1142,6 +1166,21 @@ export async function dispatchMekaP4HostRequest(deps: MekaP4HostRouteDeps, insta
           checks: localFix ? await checksFor(review, generation.baseline!, generation.changelist!) : undefined };
       }
       const { baseline, changelist } = generation;
+      if (input.action === 'local_check' && generation.shelf && changelist && CHECK_STAGES.has(run.pipelineStage)) {
+        const shelf = generation.shelf;
+        if (run.fileDigests && !matchesCleanupDigests(shelf.digests, run.fileDigests)) {
+          throw new Error('The verified Perforce shelf does not match the review files');
+        }
+        const configured = projectPolicy(await deps.policy(pinned.projectKey, signal), pinned.policyRevision);
+        const authorizedPaths = authoritativePaths.length ? authoritativePaths : baseline?.authorizedPaths;
+        if (!isCurrent() || !authorizedPaths?.length) return null;
+        const runner = runnerFor(review);
+        return { ...auth, review, shelfCheck: {
+          policyRevision: configured.policy.policyRevision,
+          run: () => runner.checkReviewShelf({ directory: root, changelist, shelfRevision: shelf.version,
+            policy: configured.policy, authorizedPaths, projectCheckers: configured.checkers }),
+        } };
+      }
       if (!baseline || !changelist) return null;
       if (input.action === 'cleanup_after_submit') {
         if (!KEPT_STAGES.has(run.pipelineStage) || run.submittedChangelist !== input.submittedChangelist || run.clNumber !== input.changelist) return null;

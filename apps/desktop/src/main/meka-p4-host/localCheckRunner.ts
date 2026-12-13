@@ -25,7 +25,7 @@ export interface LocalCheckReportItem {
   file?: string; line?: number; message: string; autoFixable?: boolean;
 }
 export interface LocalCheckReport { passed: boolean; durationMs: number; summary: string; items: LocalCheckReportItem[] }
-export interface LocalCheckResult extends LocalCheckReport { checkRevision: string; issues: LocalIssue[]; policyTampered: boolean }
+export interface LocalCheckResult extends LocalCheckReport { checkRevision: string; issues: LocalIssue[]; policyTampered: boolean; autoFixEligible?: boolean }
 export type ProjectCheckers = ReadonlyMap<string, (input: Readonly<LocalCheckInput>) => Promise<LocalIssue[]>>;
 export interface LocalCheckFiles {
   assertCurrent(): void | Promise<void>;

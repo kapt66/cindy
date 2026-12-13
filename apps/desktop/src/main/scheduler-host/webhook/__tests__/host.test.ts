@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Schedule, Scheduler } from '@cindy/maker-scheduler';
+import type { Schedule, ScheduleRun, Scheduler } from '@cindy/maker-scheduler';
 import type { ScheduleWebhookRemoteDeps } from '../remote';
 
 const dirs = vi.hoisted(() => ({ root: '' }));
@@ -44,12 +44,12 @@ vi.mock('../../../plugin-oauth/identityStore.js', () => ({ oauthSecureStorageAva
 
 import { admitTaskAction, hasTaskActionAuthorization } from '../../../maker-ipc/taskActionAuthorization.js';
 import { ScheduleWebhookHost } from '../index';
-import { publishPluginEvent, subscribedEventPluginIds } from '../pluginEvents.js';
+import { onPluginScheduleDelivery, publishPluginEvent, subscribedEventPluginIds } from '../pluginEvents.js';
 
 class FakeScheduler extends EventEmitter {
   schedules: Schedule[] = [];
-  runNow = vi.fn(async (_id: string, opts?: { onRunCreated?: () => Promise<void> }) => {
-    await opts?.onRunCreated?.();
+  runNow = vi.fn(async (id: string, opts?: { onRunCreated?: (run: ScheduleRun) => Promise<void> }) => {
+    await opts?.onRunCreated?.({ id: 'r1', scheduleId: id, firedAt: Date.now(), status: 'running' });
     return { runId: 'r1' };
   });
   pause = vi.fn(async (id: string) => {
@@ -337,6 +337,29 @@ describe('ScheduleWebhookHost', () => {
     expect(await publishPluginEvent('public/chat', { ...message, id: 'm4' })).toEqual({ accepted: 0, duplicate: false });
   });
 
+  it('relays accepted plugin data and the persisted scheduled run before its session starts', async () => {
+    const stateDir = path.join(dirs.root, 'schedule-webhooks');
+    fs.mkdirSync(stateDir, { recursive: true });
+    fs.writeFileSync(path.join(stateDir, 'state.json'), JSON.stringify({ endpoints: { s1: {
+      endpointId: 'plugin-endpoint', pending: [], omitted: 0, firstPendingAt: Date.now() - 60_000, received: 0, ignored: 0, receipts: {},
+    } } }));
+    scheduler.schedules = [{ ...withTrigger, id: 's1', webhookTrigger: { endpointId: 'plugin-endpoint',
+      source: { preset: 'plugin', sources: [{ plugin: 'meka-workspace', events: ['local_check.pending'] }] } } }];
+    host = new ScheduleWebhookHost(scheduler as unknown as Scheduler, {}, { local: true });
+    const observe = vi.fn();
+    const release = onPluginScheduleDelivery(observe);
+    try {
+      await host.start();
+      const event = { id: 'event-1', type: 'local_check.pending', occurredAt: 1, data: { runId: 'review-1', revision: 4 } };
+      await publishPluginEvent('meka-workspace', event);
+      await vi.waitFor(() => expect(observe).toHaveBeenCalledTimes(2));
+      expect(observe).toHaveBeenNthCalledWith(1, expect.objectContaining({ state: 'queued', plugin: 'meka-workspace', event }));
+      expect(observe).toHaveBeenNthCalledWith(2, expect.objectContaining({ state: 'starting',
+        run: expect.objectContaining({ id: 'r1', scheduleId: 's1' }),
+        events: [expect.objectContaining({ source: 'plugin:meka-workspace', fields: event.data })] }));
+    } finally { release(); }
+  });
+
   it('waits for queued refreshes and reports only pending work for the requested schedule', async () => {
     await host.start();
     const schedule = { ...withTrigger, webhookTrigger: { endpointId: 'plugin-pending', source: {
@@ -495,8 +518,8 @@ describe('ScheduleWebhookHost', () => {
     let finishRun!: () => void;
     const started = new Promise<void>((resolve) => { entered = resolve; });
     const running = new Promise<void>((resolve) => { finishRun = resolve; });
-    scheduler.runNow.mockImplementationOnce(async (_id, opts) => {
-      await opts?.onRunCreated?.();
+    scheduler.runNow.mockImplementationOnce(async (id, opts) => {
+      await opts?.onRunCreated?.({ id: 'r1', scheduleId: id, firedAt: Date.now(), status: 'running' });
       entered();
       await running;
       return { runId: 'r1' };

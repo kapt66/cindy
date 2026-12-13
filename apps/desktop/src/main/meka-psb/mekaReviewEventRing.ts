@@ -97,6 +97,7 @@ export function recordMekaReviewEvent(entry: MekaReviewDiagnosticEventEntry): vo
     ...(typeof entry.errorCode === 'string' && /^[a-z0-9_.:-]{1,96}$/iu.test(entry.errorCode) ? { errorCode: entry.errorCode } : {}),
     ...(typeof entry.message === 'string' ? { message: redactMekaReviewDiagnosticText(entry.message) } : {}),
     ...(typeof entry.sessionId === 'string' && /^[a-z0-9_.:-]{1,128}$/iu.test(entry.sessionId) ? { sessionId: entry.sessionId } : {}),
+    ...(typeof entry.reviewRunId === 'string' && /^[a-z0-9_.:-]{1,128}$/iu.test(entry.reviewRunId) ? { reviewRunId: entry.reviewRunId } : {}),
   };
   const bytes = Buffer.byteLength(JSON.stringify(event)) + 1;
   while (entries.length >= MAX_EVENTS || totalBytes + bytes + 2 > MAX_BYTES) totalBytes -= entries.shift()!.bytes;

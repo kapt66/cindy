@@ -22,6 +22,7 @@ export interface MekaReviewDiagnosticBottleneck {
 }
 
 export interface MekaReviewDiagnosticEventEntry {
+  reviewRunId?: string;
   ts: string;
   source: 'ipc' | 'meka-p4' | 'shared-proxy' | 'plugin';
   action: string;

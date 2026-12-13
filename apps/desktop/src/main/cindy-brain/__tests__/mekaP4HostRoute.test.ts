@@ -174,7 +174,8 @@ describe('Meka managed automation routing', () => {
   it('advertises the approved capability and allows inspection without consuming a panel gesture', async () => {
     const managedAutomation = vi.fn(async () => reply);
     const consumeManagedAutomationGesture = vi.fn(() => false);
-    const h = fixture({ managedAutomation, consumeManagedAutomationGesture, canManageAutomation: () => true });
+    const h = fixture({ managedAutomation, localCheckExecution: async () => ({ executions: [] }),
+      consumeManagedAutomationGesture, canManageAutomation: () => true });
     await expect(h.bridge.request({ kind: 'meka-p4', action: 'capabilities' })).resolves.toEqual({
       ok: true, result: { actions: MEKA_MANAGED_AUTOMATION_ACTIONS },
     });
@@ -182,6 +183,24 @@ describe('Meka managed automation routing', () => {
     expect(consumeManagedAutomationGesture).not.toHaveBeenCalled();
     expect(managedAutomation).toHaveBeenCalledExactlyOnceWith('verified-instance',
       { managedKey: 'local_check', action: 'inspect_managed_automation' }, expect.any(Function));
+  });
+
+  it('allows readback without a gesture and requires a verified panel gesture to open or stop a check', async () => {
+    const localCheckExecution = vi.fn(async () => ({ executions: [] }));
+    const gesture = vi.fn(() => true);
+    const h = fixture({ localCheckExecution, consumeManagedAutomationGesture: gesture, canManageAutomation: () => true });
+    await expect(h.bridge.request({ ...request, action: 'list_local_check_executions' }))
+      .resolves.toEqual({ ok: true, result: { executions: [] } });
+    expect(gesture).not.toHaveBeenCalled();
+    const commands = [{ action: 'open_local_check_session', sessionId: 'scheduled' },
+      { action: 'stop_local_check_session', sessionId: 'scheduled', reviewRunId: 'run-1' }];
+    for (const command of commands) {
+      await expect(h.bridge.request({ ...request, ...command, callId: 'live' })).resolves.toMatchObject({ code: 'PERMISSION_DENIED' });
+      gesture.mockReturnValueOnce(false);
+      await expect(h.bridge.request({ ...request, ...command })).resolves.toMatchObject({ code: 'PERMISSION_DENIED' });
+      await expect(h.bridge.request({ ...request, ...command })).resolves.toMatchObject({ ok: true });
+    }
+    expect(localCheckExecution).toHaveBeenCalledTimes(3);
   });
 
   it('rejects writes from LLM calls, requires a trusted gesture and rejects unknown managed keys', async () => {

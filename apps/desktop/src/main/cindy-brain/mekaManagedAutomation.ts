@@ -68,6 +68,7 @@ function managedPrompt(deps: MekaManagedAutomationDeps) {
   return [
     '你正在处理 Meka 自动本地初检。逐条处理触发事件中的 runId 和 revision。',
     '调用 auto_review_local_check_start，将触发事件的 revision 作为 expectedRevision。使用返回的授权文件与项目信息检查语义、回归测试和项目规则。调用 auto_review_local_check_report 上报实际结果。',
+    '启动或执行工具报错时，回报工具给出的具体失败原因和下一步建议。区分启动失败、执行失败与实际检查未通过。只有用户主动停止才称为暂停。',
     '仅在状态为 local_fixing 且工具明确允许自动修复时，在 authorizedPaths 内修复。提交前按工具指引记录 SHA-256 摘要，删除用 null，再调用 auto_review_local_fix_submit。发现越界、漂移、租约失效或需要人工介入时立即结束。',
     '后续工具调用使用最新返回的 revision 和租约。租约只放在工具参数中。下一轮由新事件触发。',
     '调用工具时使用 ghost_id ' + JSON.stringify(deps.ghostId) + '，' + address + '。',
@@ -85,6 +86,10 @@ function localCheckRule(schedule: Schedule, pluginId: string) {
 function matchesTrigger(schedule: Schedule, pluginId: string): boolean {
   const rule = localCheckRule(schedule, pluginId);
   return !!rule && !rule.filters?.length;
+}
+
+export function isManagedLocalCheckSchedule(schedule: Schedule, record: RecordEntry | null, pluginId: string): boolean {
+  return record?.scheduleId === schedule.id && record.pluginId === pluginId && matchesTrigger(schedule, pluginId) && matchesPreset(schedule);
 }
 
 function matchesPreset(schedule: Schedule): boolean {
