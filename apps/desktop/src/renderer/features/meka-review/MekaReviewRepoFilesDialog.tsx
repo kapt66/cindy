@@ -34,6 +34,7 @@ interface RepoFilesProps extends MekaReviewPickerProps {
   repo: MekaReviewCandidateRepo;
   selectedPaths: readonly string[];
   deviceId?: string | null;
+  allowedShelfCl?: string;
   onRepoUpdated?: (repo: MekaReviewCandidateRepo) => void;
   onConfirm: (paths: string[]) => void;
 }
@@ -131,7 +132,7 @@ function ReconcileElapsedTime({ startedAt }: { startedAt?: number }) {
 }
 
 export function MekaReviewRepoFilesDialog({
-  bridge, tasks, sessionId, repo, deviceId, selectedPaths, onRepoUpdated, onConfirm, onClose, onCloseAutoFocus,
+  bridge, tasks, sessionId, repo, deviceId, allowedShelfCl, selectedPaths, onRepoUpdated, onConfirm, onClose, onCloseAutoFocus,
 }: RepoFilesProps) {
   const { t } = useTranslation();
   const fileCheckboxId = useId();
@@ -139,7 +140,7 @@ export function MekaReviewRepoFilesDialog({
   const [view, setView] = useReviewFileView();
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
   const [expandedReviews, setExpandedReviews] = useState<ReadonlySet<string>>(() => new Set());
-  const [selection, setSelection] = useState<ReadonlyMap<string, string | null>>(() => captureFileSelection(repo, new Set(selectedPaths)));
+  const [selection, setSelection] = useState<ReadonlyMap<string, string | null>>(() => captureFileSelection(repo, new Set(selectedPaths), allowedShelfCl));
   const [reconciled, setReconciled] = useState<{ source: MekaReviewCandidateRepo; candidate: MekaReviewCandidateRepo }>();
   const currentRepo = reconciled?.source === repo ? reconciled.candidate : repo;
   const [expandedPath, setExpandedPath] = useState<string | null>(null);
@@ -154,18 +155,18 @@ export function MekaReviewRepoFilesDialog({
   const localP4 = currentRepo.targetType === 'local_p4';
   const hasSubmittedFiles = currentRepo.changedFiles.some((file) => file.submittedReview);
   const hasPendingFiles = hasSubmittedFiles && currentRepo.changedFiles.some((file) => !file.submittedReview);
-  const shelvedClIds = useMemo(() => shelvedChangelists(currentRepo), [currentRepo]);
+  const shelvedClIds = useMemo(() => shelvedChangelists(currentRepo, allowedShelfCl), [currentRepo, allowedShelfCl]);
   const groups = useMemo(() => {
     const files = currentRepo.changedFiles.filter(({ path }) => path.toLowerCase().includes(term));
     return groupFiles(files, isP4, shelvedClIds).filter((group) => group.files.length > 0)
       .map((group) => ({ ...group, tree: view === 'tree' ? buildFileTree(group.files) : [] }));
   }, [currentRepo.changedFiles, isP4, shelvedClIds, term, view]);
-  const selected = useMemo(() => new Set(resolveFileSelection(currentRepo, selection)), [currentRepo, selection]);
+  const selected = useMemo(() => new Set(resolveFileSelection(currentRepo, selection, allowedShelfCl)), [currentRepo, selection, allowedShelfCl]);
 
   useLayoutEffect(() => {
     if (currentRepo.scanError || (currentRepo.vcsState && currentRepo.vcsState !== 'ready')) return;
-    setSelection((previous) => retainFileSelection(currentRepo, previous));
-  }, [currentRepo]);
+    setSelection((previous) => retainFileSelection(currentRepo, previous, allowedShelfCl));
+  }, [currentRepo, allowedShelfCl]);
 
   const readDiff = useCallback(() => {
     if (!expandedPath) return;
@@ -216,12 +217,12 @@ export function MekaReviewRepoFilesDialog({
 
   const changeSelection = (paths: readonly string[], shouldSelect: (selected: boolean) => boolean) => {
     setSelection((previous) => {
-      const next = new Set(resolveFileSelection(currentRepo, previous));
+      const next = new Set(resolveFileSelection(currentRepo, previous, allowedShelfCl));
       for (const path of paths) {
         if (shouldSelect(next.has(path))) next.add(path);
         else next.delete(path);
       }
-      return captureFileSelection(currentRepo, next);
+      return captureFileSelection(currentRepo, next, allowedShelfCl);
     });
   };
 

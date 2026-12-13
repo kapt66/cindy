@@ -3,7 +3,7 @@ import { access, lstat, mkdtemp, realpath, rm } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { MekaReviewExternalP4Review, MekaReviewFileSubmittedP4Review, MekaReviewLocalRevertReceipt } from '../../shared/meka-review-submit.js';
+import type { MekaReviewExternalP4Review, MekaReviewFileSubmittedP4Review, MekaReviewLocalRevertReceipt, MekaReviewUnshelveResult } from '../../shared/meka-review-submit.js';
 import { mapWithConcurrency } from '../git-review/cappedDiff.js';
 import { recordMekaReviewEvent } from '../meka-psb/mekaReviewEventRing.js';
 import { binaryFile, detectDigestDrift, exclusiveType, p4FileAction, relativeFile, type FileDigests, type GuardFile, type P4FileAction } from './p4Guards.js';
@@ -29,6 +29,7 @@ export interface P4ScanResult {
   vcsState: 'ready';
 }
 export interface RevertAfterShelveRequest extends WorkspaceRequest { changelist: number; shelfRevision?: string }
+export interface UnshelveReviewChangelistRequest extends WorkspaceRequest { changelist: number; authorizedPaths: string[] }
 export interface InspectRequest extends WorkspaceRequest { paths?: string[]; includeDiff?: boolean; includeClient?: boolean }
 export interface PrepareRequest extends WorkspaceRequest {
   jiraKey: string; description: string; paths: string[]; allowReopenFromChangelists?: number[]; reuseChangelist?: number;
@@ -647,6 +648,10 @@ async function readShelfListing(run: Run, receipt: ReviewReceipt) {
   const stream = (receipt.identity as WorkspaceIdentity).stream;
   if (row?.change !== String(cl) || row.user !== receipt.identity.owner || row.client !== receipt.identity.client ||
       row.status !== 'pending' || (row.stream && row.stream !== stream)) throw new Error('Shelf ownership cannot be verified');
+  return parseShelfListing(row);
+}
+
+function parseShelfListing(row: P4Record) {
   const indices = Object.keys(row).flatMap(key => /^depotFile(\d+)$/.exec(key)?.[1] ?? []);
   const listing = new Map(indices.map(index => [row['depotFile' + index], {
     action: row['action' + index], filetype: row['type' + index], movedFile: row['movedFile' + index],
@@ -659,6 +664,21 @@ function assertDepotSpec(depotFile: string) {
   if (!depotFile.startsWith('//') || depotFile.includes('...') || /[*@#\p{Cc}]/u.test(depotFile)) {
     throw new Error('Invalid P4 depot path for incremental shelving');
   }
+}
+
+function unshelveConflict(conflictPaths?: string[]): MekaReviewUnshelveResult {
+  return { ok: false, errorCode: 'MEKA_REVIEW_P4_UNSHELVE_CONFLICT', ...(conflictPaths?.length && { conflictPaths: [...new Set(conflictPaths)] }) };
+}
+
+function unshelvePreviewConflicts(rows: P4Record[], depotPaths: Map<string, string>, names: string[]) {
+  const conflicts = rows.filter(row => Number(row.severity) >= 2 ||
+    /must resolve|can(?:not|'t) clobber|already opened|no such file|would overwrite|can't unshelve/iu.test(row.data ?? row.fmt0 ?? ''));
+  return conflicts.flatMap(row => {
+    const message = row.data ?? row.fmt0 ?? '';
+    const matched = [...depotPaths].filter(([depot, name]) => row.depotFile === depot || message.includes(depot) || message.includes(name))
+      .map(([, name]) => name);
+    return matched.length ? matched : names;
+  });
 }
 
 async function retainShelfFiles(workspace: WorkspaceFiles, run: Run, receipt: ReviewReceipt, selected: ReviewFile[]) {
@@ -1058,6 +1078,119 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
   }
 
   return {
+    unshelveReviewChangelist(input: UnshelveReviewChangelistRequest): Promise<MekaReviewUnshelveResult> {
+      return review(input, async ({ workspace, run, receipt, save, write, signal }) => {
+        const cl = positive(input.changelist);
+        const who = receipt.identity as WorkspaceIdentity;
+        const clNotOwned = { ok: false, errorCode: 'MEKA_REVIEW_P4_CL_NOT_OWNED' } as const;
+        const shelfNotFound = { ok: false, errorCode: 'MEKA_REVIEW_P4_SHELF_NOT_FOUND' } as const;
+        if (receipt.finished || receipt.submittedChangelist || (receipt.changelist !== undefined && receipt.changelist !== cl)) return clNotOwned;
+        const ownsChange = async () => {
+          const [form] = await run(['change', '-o', String(cl)]).catch(error => {
+            if (p4ScanDiagnosticCode(error) === 'P4_COMMAND_FAILED') return [];
+            throw error;
+          });
+          return form?.Change === String(cl) && form.Client === who.client && form.User === who.owner && form.Status === 'pending';
+        };
+        if (!await ownsChange()) return clNotOwned;
+        const readShelf = () => run(['describe', '-s', '-S', String(cl)]).catch(error => {
+          if (p4ScanDiagnosticCode(error) === 'P4_COMMAND_FAILED') return [];
+          throw error;
+        });
+        const [shelf] = await readShelf();
+        if (!shelf) return shelfNotFound;
+        if (shelf.change !== String(cl) || shelf.client !== who.client || shelf.user !== who.owner ||
+            shelf.status !== 'pending' || (shelf.stream && shelf.stream !== who.stream)) return clNotOwned;
+        const listing = parseShelfListing(shelf);
+        if (!listing.size) return shelfNotFound;
+        const allowed = new Set(uniquePaths(input.authorizedPaths).map(pathKey));
+        if (listing.size > allowed.size || receipt.pending || receipt.postShelveRevert?.inFlight?.length) return unshelveConflict();
+        const depots = [...listing.keys()];
+        depots.forEach(assertDepotSpec);
+        const readLocations = async () => Map.groupBy(await run(['where'], { argLines: depots }), row => row.depotFile);
+        const locations = await readLocations();
+        const files = await mapWithConcurrency(depots, 8, async depotFile => {
+          const mapped = locations.get(depotFile);
+          if (mapped?.length !== 1 || Object.hasOwn(mapped[0], 'unmap') || !mapped[0].path || !containsPath(workspace.root, mapped[0].path)) {
+            throw new P4CliDiagnostic('P4 shelf contains files outside the authorized workspace', undefined, 'P4_WORKSPACE_PATH_INVALID');
+          }
+          const name = localName(workspace.root, mapped[0].path);
+          if (!allowed.has(pathKey(name))) throw new P4CliDiagnostic('P4 shelf exceeds the authorized scope', undefined, 'P4_WORKSPACE_PATH_INVALID');
+          return { name, depotFile, disk: await workspace.pathFor(name), action: p4FileAction(listing.get(depotFile)!.action) };
+        });
+        const names = uniquePaths(files.map(file => file.name));
+        const depotPaths = new Map(files.map(file => [file.depotFile, file.name]));
+        const active = await opened(workspace, run, names);
+        if (active.length) return unshelveConflict(active.map(file => file.path));
+        const locks = await run(['fstat', '-T', 'depotFile,otherLock,otherLock0,otherOpen,type,headType'], { argLines: depots });
+        const locked = locks.flatMap(row => depotPaths.has(row.depotFile) && changeStatus(row, row.type ?? row.headType ?? '').lockedBy
+          ? [depotPaths.get(row.depotFile)!] : []);
+        if (locked.length) return unshelveConflict(locked);
+        const before = await workspaceDigests(workspace, names);
+        const collisions = files.filter(file => file.action.endsWith('add') && before[file.name] !== null).map(file => file.name);
+        if (collisions.length) return unshelveConflict(collisions);
+        const dirty = await run(['reconcile', '-n', '-I', '-l', '-e', '-a', '-d'], { argLines: files.map(file => spec(file.disk)) });
+        if (dirty.some(row => row.action || Number(row.severity) >= 2)) {
+          return unshelveConflict(dirty.filter(row => row.action || Number(row.severity) >= 2).flatMap(row =>
+            depotPaths.get(row.depotFile) ?? files.find(file => [row.clientFile, row.localFile, row.path].includes(file.disk))?.name ?? names));
+        }
+        const args = ['unshelve', '-s', String(cl), '-c', String(cl), '-Af'];
+        try {
+          const dryRun = await run(['unshelve', '-n', ...args.slice(1)], { argLines: depots });
+          const blocked = unshelvePreviewConflicts(dryRun, depotPaths, names);
+          if (blocked.length) return unshelveConflict(blocked);
+        } catch (error) {
+          signal.throwIfAborted();
+          if (error instanceof P4CliDiagnostic && error.code === 'P4_COMMAND_FAILED') return unshelveConflict(names);
+          throw error;
+        }
+        let conflicts: string[] = [];
+        let ownershipChanged = false;
+        try {
+          await write('unshelve review changelist', args, { argLines: depots, async beforeLaunch() {
+            if (receipt.changelist === undefined && !await ownsChange()) {
+              ownershipChanged = true;
+              throw new Error('P4 changelist ownership changed before restore');
+            }
+            const [latest] = await readShelf();
+            if (!latest || latest.change !== shelf.change || latest.client !== shelf.client || latest.user !== shelf.user ||
+                latest.status !== shelf.status || latest.time !== shelf.time ||
+                JSON.stringify([...parseShelfListing(latest)]) !== JSON.stringify([...listing])) {
+              conflicts = names;
+              throw new Error('P4 shelf changed before restore');
+            }
+            const currentLocations = await readLocations();
+            conflicts = files.filter(file => {
+              const mapped = currentLocations.get(file.depotFile);
+              return mapped?.length !== 1 || Object.hasOwn(mapped[0], 'unmap') || !mapped[0].path ||
+                pathKey(mapped[0].path) !== pathKey(file.disk);
+            }).map(file => file.name);
+            if (conflicts.length) throw new Error('P4 workspace mapping changed before restore');
+            const finalOpened = await opened(workspace, run, names);
+            const after = await workspaceDigests(workspace, names);
+            conflicts = [...new Set([...finalOpened.map(file => file.path), ...names.filter(name => before[name] !== after[name])])];
+            if (conflicts.length) throw new Error('P4 workspace changed before restore');
+          } });
+        } catch (error) {
+          signal.throwIfAborted();
+          if (ownershipChanged) return clNotOwned;
+          if (conflicts.length) return unshelveConflict(conflicts);
+          if (error instanceof P4CliDiagnostic && error.code === 'P4_COMMAND_FAILED') return unshelveConflict(names);
+          throw error;
+        }
+        const restored = new Map((await opened(workspace, run, names, cl)).map(file => [pathKey(file.path), file]));
+        const missing = files.filter(file => {
+          const actual = restored.get(pathKey(file.name));
+          return actual?.depotFile !== file.depotFile || actual.action !== file.action || actual.conflict;
+        }).map(file => file.name);
+        if (missing.length) return unshelveConflict(missing);
+        if (receipt.postShelveRevert) {
+          delete receipt.postShelveRevert;
+          await save();
+        }
+        return { ok: true, changelist: cl, restoredFiles: names, shelvedCount: listing.size };
+      });
+    },
     invalidateSubmittedReview(input: WorkspaceRequest, journalDirectory: string, target: { changelist: number } | { reviewId: string }) {
       return operation(input, async (workspace, run, writableRoots) => invalidateP4SubmittedReview({
         journalDirectory, root: workspace.root, identity: await identity(run), writableRoots,

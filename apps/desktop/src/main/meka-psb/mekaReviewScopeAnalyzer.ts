@@ -131,6 +131,14 @@ async function buildEvidence(
   trace?: MekaReviewScopeTrace,
 ) {
   const { jira } = input;
+  const priorAuthorizedPaths: string[] = [];
+  let priorPathBudget = 8_192;
+  for (const name of new Set(input.priorAuthorizedPaths)) {
+    const bytes = jsonBytes(name) + 1;
+    if (bytes > priorPathBudget) break;
+    priorAuthorizedPaths.push(name);
+    priorPathBudget -= bytes;
+  }
   const evidence = {
     jira: {
       key: fitJsonString(prefix(jira.key, 128), 256),
@@ -140,6 +148,12 @@ async function buildEvidence(
       description: fitJsonString(jira.description ?? '', withDiffs ? 2048 : 8192),
     },
     sessionSummary: '',
+    ...(priorAuthorizedPaths.length && {
+      priorAuthorizedPaths: {
+        guidance: '原提审已包含文件，优先纳入参考，允许按本次修复增删。仅从本轮候选改动中选文件。',
+        paths: priorAuthorizedPaths,
+      },
+    }),
     ...(manualScope.selections.size || manualScope.skipped.size ? {
       manualScope: { textOnly: manualScope.selections.size, skipped: manualScope.skipped.size },
     } : {}),

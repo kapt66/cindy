@@ -4682,6 +4682,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     cancel: (input) => ipcRenderer.invoke('meka-review-submit:cancel', input),
     submitBatch: (input) => ipcRenderer.invoke('meka-review-submit:submit-batch', input),
     diagnose: (input) => ipcRenderer.invoke('meka-review-submit:diagnose', input),
+    unshelveReview: (input) => ipcRenderer.invoke('meka-review-submit:unshelve-review', input),
     saveDiagnostics: (input) => ipcRenderer.invoke('meka-review-submit:save-diagnostics', input),
     respondOwnerApproval: (decision) => ipcRenderer.invoke('meka-review-submit:owner-approval-respond', decision),
     respondPersonPicker: (response) => ipcRenderer.invoke('meka-review-submit:person-picker-respond', response),

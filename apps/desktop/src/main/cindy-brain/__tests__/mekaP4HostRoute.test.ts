@@ -599,6 +599,10 @@ describe('Meka review origin authorization', () => {
     expect(await h.bridge.request({ kind: 'meka-p4', action: 'open_review_dialog' })).toMatchObject({ ok: true });
     expect(await h.bridge.request(request('open_review_dialog', 'other'))).toMatchObject({ ok: false });
     expect(openReviewDialog.mock.calls).toEqual([['focused']]);
+    const updateTarget = { runId: 'run-1', jiraKey: 'GAME-42', repoKey: 'gitlab:game/maps', targetType: 'psb_remote_git' };
+    await expect(h.bridge.request({ ...request('open_review_dialog', 'focused'), updateTarget })).resolves.toMatchObject({ ok: true });
+    await expect(h.bridge.request({ ...request('open_review_dialog', 'other'), updateTarget })).resolves.toMatchObject({ ok: false });
+    expect(openReviewDialog.mock.calls).toEqual([['focused'], ['focused', updateTarget]]);
     const trusted = fixture({ session, psbSessionStatus, nativeReviewCapability: true, authorizedReviewSessionId: 'host-task' });
     expect(await trusted.bridge.request(capability('host-task'))).toMatchObject({ ok: true, result: { canStartReview: true } });
     expect(await trusted.bridge.request(capability('focused'))).toMatchObject({ ok: true, result: { canStartReview: false } });

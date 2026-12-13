@@ -19,6 +19,9 @@ import type {
   MekaReviewScopeAnalyzeResult,
   MekaReviewSubmitBatchResponse,
   MekaReviewSubmitBridge,
+  MekaReviewDesktopSubmitBridge,
+  MekaReviewUnshelveResult,
+  MekaReviewUpdateTarget,
 } from '../../../../shared/meka-review-submit';
 import { MEKA_REVIEW_ANALYSIS_HINT_MAX_LENGTH } from '../../../../shared/meka-review-submit';
 import { MekaReviewSubmitDialog } from '../MekaReviewSubmitDialog';
@@ -117,13 +120,14 @@ function setupBridge() {
     analyzeScope: vi.fn<MekaReviewSubmitBridge['analyzeScope']>(async () => analysis),
     cancel: vi.fn<MekaReviewSubmitBridge['cancel']>(async () => ({ cancelled: true })),
     submitBatch: vi.fn<MekaReviewSubmitBridge['submitBatch']>(async () => submitted),
+    unshelveReview: vi.fn<MekaReviewDesktopSubmitBridge['unshelveReview']>(),
     onOwnerApprovalRequested: vi.fn<NonNullable<MekaReviewSubmitBridge['onOwnerApprovalRequested']>>(() => vi.fn()),
     onOwnerApprovalDismissed: vi.fn<NonNullable<MekaReviewSubmitBridge['onOwnerApprovalDismissed']>>(() => vi.fn()),
     respondOwnerApproval: vi.fn<NonNullable<MekaReviewSubmitBridge['respondOwnerApproval']>>(async () => ({ accepted: true })),
     onOpenRequested: vi.fn<MekaReviewSubmitBridge['onOpenRequested']>(() => vi.fn()),
     diagnose: vi.fn<NonNullable<MekaReviewSubmitBridge['diagnose']>>(() => new Promise(() => undefined)),
     onDiagnosticsRequested: vi.fn<NonNullable<MekaReviewSubmitBridge['onDiagnosticsRequested']>>(() => vi.fn()),
-  } satisfies MekaReviewSubmitBridge;
+  } satisfies MekaReviewSubmitBridge & Pick<MekaReviewDesktopSubmitBridge, 'unshelveReview'>;
 }
 
 let bridge: ReturnType<typeof setupBridge>;
@@ -215,6 +219,126 @@ function listLocalCandidate(candidate: MekaReviewCandidateRepo) {
 function localCheckAssigneeField() {
   return within(screen.getByRole('region', { name: '本地初检经办人' }));
 }
+
+describe('scoped review updates', () => {
+  const updateTarget: MekaReviewUpdateTarget = {
+    runId: 'scoped-run', expectedRevision: 2, jiraKey: jira.key, jiraTitle: jira.summary,
+    repoKey: local.repoKey, targetKey: local.targetKey, targetType: 'local_p4', clNumber: 42,
+    failureSummary: '修复权限检查', authorizedPaths: ['auth/login.ts'], reviewers: [{ email: 'lin@example.com', name: '林岚' }],
+    localCheckAssignee: { email: 'assignee@example.com', name: '初检经办人' },
+  };
+  const review: MekaReviewOpenTarget = { runId: updateTarget.runId, revision: 7, pipelineStage: 'local_check_failed',
+    targetType: 'local_p4', repoKey: local.repoKey, updatedAt: 100, authorizedPaths: ['auth/login.ts'], changelist: 42 };
+  const scopedRepo = { ...local, openReviews: [{ ...review, runId: 'another-run' }, review] };
+
+  function renderUpdate(deviceId?: string) {
+    const user = userEvent.setup();
+    render(<MekaReviewSubmitDialogHost />);
+    act(() => openMekaReviewDialog({ sessionId: 'session-1', deviceId, updateTarget }));
+    return user;
+  }
+
+  it('locks Jira and the original review, isolates the saved draft, and submits newly selected files in the same repository', async () => {
+    const scope = JSON.stringify(['self@example.com', 'session-1', 'local']);
+    saveReviewSubmitSessionDraft(scope, { jira: otherJira, analysisHint: '旧草稿' });
+    await waitFor(() => expect(localStorage.getItem(REVIEW_SUBMIT_SESSION_DRAFT_KEY)).toContain('旧草稿'));
+    const original = localStorage.getItem(REVIEW_SUBMIT_SESSION_DRAFT_KEY);
+    const storageRead = vi.spyOn(Storage.prototype, 'getItem');
+    const storageWrite = vi.spyOn(Storage.prototype, 'setItem');
+    bridge.listCandidates.mockResolvedValue({ ...candidates, candidates: [
+      { ...scopedRepo, targetKey: 'other-p4-client', displayName: 'Other P4 client' }, scopedRepo, root,
+    ] });
+    const user = renderUpdate();
+    expect(await screen.findByRole('dialog', { name: '更新提审 · CL #42（SAGA2-101）' })).toBeTruthy();
+    await screen.findByText('GameDepot');
+    expect(screen.getByText('更新原评审 · CL #42')).toBeTruthy();
+    expect(screen.getByText('修复权限检查')).toBeTruthy();
+    expect(screen.getByText('初检经办人')).toBeTruthy();
+    expect(screen.getByText('林岚')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /^(更换|添加仓库|新建评审)$/ })).toBeNull();
+    expect(screen.queryByText('Other P4 client')).toBeNull();
+    expect(screen.queryByText('App')).toBeNull();
+    expect(bridge.listAddableRepos).not.toHaveBeenCalled();
+    const hint = screen.getByRole('textbox', { name: 'AI 分析提示' });
+    expect(hint).toHaveProperty('value', '修复本次初检指出的问题：修复权限检查');
+    await user.type(hint, '，增加回归用例');
+    await user.click(screen.getByRole('button', { name: /AI 自动分析关联文件/ }));
+    expect(bridge.analyzeScope).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      priorAuthorizedPaths: ['auth/login.ts'], analysisHint: '修复本次初检指出的问题：修复权限检查，增加回归用例',
+      candidates: [scopedRepo], jira: expect.objectContaining({ key: jira.key }),
+    }));
+    await user.click(screen.getByRole('button', { name: '选择文件' }));
+    expect(screen.getByRole('checkbox', { name: 'auth/login.ts' })).toHaveProperty('checked', true);
+    await user.click(screen.getByRole('checkbox', { name: 'auth/login.ts' }));
+    await user.click(screen.getByRole('checkbox', { name: 'assets/map.bin' }));
+    await user.click(screen.getByRole('button', { name: '确认选择（1 / 2）' }));
+    await user.click(screen.getByRole('button', { name: '更新提审' }));
+    expect(bridge.submitBatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ jiraKey: jira.key,
+      reviewers: ['lin@example.com'], items: [expect.objectContaining({ submissionMode: 'update', updateRunId: 'scoped-run',
+        expectedRevision: 7, selectedPaths: ['assets/map.bin'], localCheckAssignee: updateTarget.localCheckAssignee })] }));
+    expect(storageRead.mock.calls.some(([key]) => key === REVIEW_SUBMIT_SESSION_DRAFT_KEY)).toBe(false);
+    expect(storageWrite.mock.calls.some(([key]) => key === REVIEW_SUBMIT_SESSION_DRAFT_KEY)).toBe(false);
+    expect(localStorage.getItem(REVIEW_SUBMIT_SESSION_DRAFT_KEY)).toBe(original);
+  });
+
+  it('blocks updates when the original run is closed even when another review is open', async () => {
+    bridge.listCandidates.mockResolvedValue({ ...candidates, candidates: [{ ...scopedRepo,
+      targetKey: 'current-client-key', openReviews: [{ ...review, runId: 'different-run' }],
+    }] });
+    renderUpdate();
+    expect(await screen.findByText('GameDepot')).toBeTruthy();
+    expect(screen.getByText('原提审单已关闭或状态已变更，无法直接更新。')).toBeTruthy();
+    expect(screen.getByRole('button', { name: '更新提审' })).toHaveProperty('disabled', true);
+    expect(bridge.submitBatch).not.toHaveBeenCalled();
+  });
+
+  it('keeps an empty target visible, restores its shelf, and refreshes the selectable files', async () => {
+    bridge.listCandidates.mockResolvedValue({ ...candidates, candidates: [{ ...scopedRepo, changedFiles: [], hasChanges: false }] });
+    const openedFiles = [{ ...local.changedFiles[0], changelist: '42', shelved: true }, local.changedFiles[1]];
+    bridge.scanRepo.mockResolvedValue({ candidate: { ...scopedRepo, changedFiles: openedFiles } });
+    const pending = Promise.withResolvers<MekaReviewUnshelveResult>();
+    bridge.unshelveReview.mockReturnValue(pending.promise);
+    const user = renderUpdate();
+    const restore = await screen.findByRole('button', { name: '恢复搁置改动到本机' });
+    expect(screen.queryByRole('button', { name: /无修改的仓库/ })).toBeNull();
+    expect(screen.getByText(/如无需保留改动，可回看板中止提审/)).toBeTruthy();
+    await user.click(restore);
+    expect(restore.getAttribute('aria-busy')).toBe('true');
+    expect(bridge.unshelveReview).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionId: 'session-1',
+      runId: updateTarget.runId, clNumber: 42, expectedRevision: 7, targetKey: local.targetKey }));
+    await act(() => pending.resolve({ ok: true, changelist: 42, shelvedCount: 1, restoredFiles: ['auth/login.ts'] }));
+    expect(bridge.scanRepo).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ targetKey: local.targetKey }));
+    expect(toast.success).toHaveBeenLastCalledWith('已将 CL #42 的搁置改动恢复到工作区。');
+    await user.click(screen.getByRole('button', { name: '选择文件' }));
+    expect(screen.getByRole('checkbox', { name: 'auth/login.ts' })).toHaveProperty('checked', true);
+    expect(screen.getByRole('checkbox', { name: 'auth/login.ts' })).toHaveProperty('disabled', false);
+  });
+
+  it('requests shared owner approval and surfaces conflicts without refreshing as if the restore succeeded', async () => {
+    const deviceId = sharedTaskHostPeer('task-1', 'host-device');
+    bridge.listCandidates.mockResolvedValue({ ...candidates, candidates: [{ ...scopedRepo, changedFiles: [] }] });
+    bridge.unshelveReview.mockResolvedValue({ ok: false, errorCode: 'MEKA_REVIEW_P4_UNSHELVE_CONFLICT', conflictPaths: ['auth/conflict.ts'] });
+    const user = renderUpdate(deviceId);
+    await user.click(await screen.findByRole('button', { name: '恢复搁置改动到本机' }));
+    expect(bridge.unshelveReview).not.toHaveBeenCalled();
+    await user.click(screen.getByRole('button', { name: '发送请求' }));
+    expect(bridge.unshelveReview).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ deviceId, ownerApprovalRequested: true }));
+    expect(await screen.findByText('auth/conflict.ts')).toBeTruthy();
+    expect(toast.error).toHaveBeenLastCalledWith('有文件与本机改动冲突。请先处理冲突再重试。');
+    expect(bridge.scanRepo).not.toHaveBeenCalled();
+  });
+
+  it('shows the owner which changelist will be restored before approval', async () => {
+    render(<MekaReviewSubmitDialogHost />);
+    const receive = bridge.onOwnerApprovalRequested.mock.lastCall![0];
+    act(() => receive({ requesterName: '林岚', sessionId: 'session-1', approvalId: 'restore-approval', action: 'unshelve-review',
+      summary: 'Restore CL #42', expiresAtMs: Date.now() + 60_000 }));
+    const dialog = screen.getByRole('alertdialog', { name: '林岚 请求恢复搁置改动' });
+    expect(within(dialog).getByText('恢复 CL #42 的搁置改动到本机。')).toBeTruthy();
+    await userEvent.click(within(dialog).getByRole('button', { name: '允许' }));
+    expect(bridge.respondOwnerApproval).toHaveBeenCalledExactlyOnceWith({ approvalId: 'restore-approval', approved: true });
+  });
+});
 
 describe('MekaReviewSubmitDialog', () => {
   it.each(['retry', 'create'] as const)('recovers from an unverified existing review by choosing %s', async (action) => {

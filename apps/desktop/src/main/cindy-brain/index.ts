@@ -3698,10 +3698,10 @@ function routeMekaP4PluginRequest(id: string, payload: unknown, senderCurrent: (
     return windows.find(window => sessionId != null && ghostSessionFocusByWebContents.get(window.webContents.id) === sessionId)
       ?? windows.find(window => window.isFocused()) ?? windows[0];
   };
-  const openDialog = (channel: string, sessionId: string | null) => {
+  const openDialog = (channel: string, sessionId: string | null, updateTarget?: import('../../shared/meka-review-submit.js').MekaReviewUpdateTarget) => {
     const target = dialogWindow(sessionId);
     if (!target || !current()) return false;
-    target.webContents.send(channel, { sessionId, source: 'plugin_panel' });
+    target.webContents.send(channel, { sessionId, source: 'plugin_panel', ...(updateTarget && { updateTarget }) });
     return true;
   };
   const collectDiagnostics = mekaReviewDiagnosticsCollector;
@@ -3724,7 +3724,7 @@ function routeMekaP4PluginRequest(id: string, payload: unknown, senderCurrent: (
     reviewCallSession: (instance, callId, revision) =>
       dispatcherSingleton?.pendingCallSessionIdFor(instance, callId, revision) ?? null,
     focusedSession: () => ghostSessionFocusTracker.current(),
-    openReviewDialog: sessionId => openDialog('meka-review-submit:open-requested', sessionId),
+    openReviewDialog: (sessionId, updateTarget) => openDialog('meka-review-submit:open-requested', sessionId, updateTarget),
     pickPerson: (input, signal) => {
       const contents = dialogWindow(input.sessionId)?.webContents;
       if (!contents || contents.isDestroyed() || !current()) return Promise.resolve(cancelledMekaPersonPicker());

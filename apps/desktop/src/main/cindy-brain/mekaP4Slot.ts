@@ -3,7 +3,7 @@ import { z } from 'zod';
 import type { GhostPsbWorkspaceBinding } from '@cindy/plugin-protocol';
 import { MEKA_REVIEW_CONFIRM_ACTIONS, MEKA_REVIEW_CONFIRM_REASON_MAX_LENGTH, MEKA_REVIEW_MERGE_ACTIONS, MEKA_REVIEW_TOAST_VARIANTS,
   type MekaPersonPickerOptions, type MekaPersonPickerResult, type MekaReviewActionConfirmOptions,
-  type MekaReviewActionConfirmResult, type MekaReviewChangedFile, type MekaReviewToast } from '../../shared/meka-review-submit.js';
+  type MekaReviewActionConfirmResult, type MekaReviewChangedFile, type MekaReviewToast, type MekaReviewUpdateTarget } from '../../shared/meka-review-submit.js';
 import type { MekaReviewDiagnosticsReport, MekaReviewDiagnosticsRequest } from '../../shared/meka-review-diagnostics.js';
 import { MEKA_MANAGED_AUTOMATION_ACTIONS, type MekaLocalCheckExecutionRequest, type MekaManagedAutomationRequest } from '../../shared/meka-managed-automation.js';
 import { MekaManagedAutomationError, runMekaManagedAutomation } from './mekaManagedAutomation.js';
@@ -60,7 +60,7 @@ export interface MekaP4SlotDeps {
   checkGitReview?(input: Extract<MekaP4HostRequest, { action: 'local_check' }>): Promise<LocalCheckResult | null>;
   collectCandidateWorkspaces?(sessionId: string): Promise<MekaP4CandidateWorkspaces | null>;
   scanCandidateChanges?(sessionId: string, directories: string[]): Promise<MekaP4CandidateChanges | null>;
-  openReviewDialog?(sessionId?: string): Promise<boolean>;
+  openReviewDialog?(sessionId?: string, updateTarget?: MekaReviewUpdateTarget): Promise<boolean>;
   pickPerson?(input: MekaPersonPickerOptions): Promise<MekaPersonPickerResult | null>;
   confirmReviewAction?(input: MekaReviewActionConfirmOptions): Promise<MekaReviewActionConfirmResult | null>;
   diagnoseReview?(input: MekaReviewDiagnosticsRequest, pluginSnapshot?: MekaReviewPluginSnapshot): Promise<MekaReviewAgentDiagnostics | null>;
@@ -138,6 +138,17 @@ const dialogLabel = z.string().trim().min(1).max(160).regex(/^[^\p{Cc}]+$/u);
 const pickerLabel = dialogLabel.optional();
 const reviewTitle = z.string().trim().min(1).max(512);
 const diagnosticText = z.string().max(512).nullish();
+const updateLabel = (length: number) => z.string().trim().min(1).max(length).regex(/^[^\p{Cc}\p{Cf}]+$/u);
+const updatePerson = z.strictObject({ email: z.email().max(254), name: updateLabel(256).optional() });
+const updateTargetSchema = z.strictObject({
+  runId: z.string().regex(/^[A-Za-z0-9_:-]{1,128}$/u),
+  expectedRevision: z.int().positive().optional(), jiraKey: z.string().max(80).regex(/^[A-Z][A-Z0-9_]*-[1-9]\d*$/u),
+  jiraTitle: updateLabel(512).optional(), repoKey: updateLabel(512), targetKey: updateLabel(4096).optional(),
+  targetType: z.enum(['local_p4', 'psb_remote_git', 'mcpr_remote_git']), clNumber: z.int().positive().optional(), reviewRef: updateLabel(256).optional(),
+  failureSummary: z.string().max(4000).regex(/^[^\p{Cc}\p{Cf}\r\n\t]*(?:[\r\n\t][^\p{Cc}\p{Cf}\r\n\t]*)*$/u).optional(),
+  authorizedPaths: z.array(file).max(4096).optional(), reviewers: z.array(updatePerson).max(20).optional(),
+  localCheckAssignee: updatePerson.nullable().optional(), workspaceReverted: z.boolean().optional(),
+});
 const pluginSnapshot = z.object({
   collectedAt: diagnosticText, pluginVersion: diagnosticText, endpoint: diagnosticText,
   polling: z.object({ active: z.boolean().optional(), lastTickAt: diagnosticText, lastError: diagnosticText,
@@ -174,7 +185,7 @@ const requestSchema = z.discriminatedUnion('action', [
     message: z.string().trim().min(1).max(4096).optional(), description: z.string().max(1000).optional() }),
   z.strictObject({ action: z.literal('session_binding'), sessionId, callId }),
   z.strictObject({ action: z.literal('collect_candidate_workspaces'), sessionId }),
-  z.strictObject({ action: z.literal('open_review_dialog'), sessionId: sessionId.optional() }),
+  z.strictObject({ action: z.literal('open_review_dialog'), sessionId: sessionId.optional(), updateTarget: updateTargetSchema.optional() }),
   z.strictObject({ action: z.literal('pick_person'), mode: z.enum(['single', 'multiple']).optional(),
     title: pickerLabel, searchPlaceholder: pickerLabel, confirmLabel: pickerLabel,
     currentEmail: z.email().max(254).nullish(), sessionId: sessionId.optional() }),
@@ -394,7 +405,7 @@ export async function handleMekaP4HostRequest(deps: MekaP4SlotDeps, ghostId: str
   if (request.action === 'open_review_dialog') {
     if (!deps.openReviewDialog) return failure('PERMISSION_DENIED', 'Plugin is not authorized to open the review dialog');
     try {
-      return await deps.openReviewDialog(request.sessionId)
+      return await deps.openReviewDialog(request.sessionId, ...(request.updateTarget ? [request.updateTarget] as const : []))
         ? { ok: true as const, result: { opened: true as const } }
         : failure('PERMISSION_DENIED', 'Review origin is outside the authorized scope');
     } catch (error) {

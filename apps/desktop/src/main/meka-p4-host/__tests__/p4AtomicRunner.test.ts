@@ -138,7 +138,7 @@ async function fixture(names = ['a.txt'], workspace = directory, reviewId = 'rev
         return [];
       }
       case 'describe': {
-        if (flag !== '-S') return last === '20' ? [{ change: last, status: 'submitted' }] : [];
+        if (!args.includes('-S')) return last === '20' ? [{ change: last, status: 'submitted' }] : [];
         const files = shelves.get(Number(last));
         if (!files) return [];
         return [{ change: last, status: 'pending', user: who.userName, client: who.clientName,
@@ -203,6 +203,82 @@ async function setRevertActions(f: Awaited<ReturnType<typeof fixture>>, actions:
     if (action.startsWith('move/')) row.movedFile = action === 'move/add' ? '//depot/from.txt' : '//depot/to.txt';
   }
 }
+
+describe('restore review shelf', () => {
+  async function setup() {
+    const f = await fixture();
+    await setRevertActions(f, { 'a.txt': 'edit' });
+    const input = await prepareRevert(f);
+    await expect(f.runner.revertAfterShelve(input)).resolves.toMatchObject({ status: 'reverted' });
+    f.calls.length = 0;
+    const exec = vi.fn<ExecP4>(async (args, context) => {
+      if (args[0] !== 'unshelve') return f.exec(args, context);
+      f.calls.push(args);
+      if (args.includes('-n')) return [];
+      const entry = f.shelves.get(input.changelist)![0];
+      f.states.set(entry.depotFile, { ...entry });
+      await writeFile(entry.clientFile, f.base.get(entry.depotFile + '@=' + input.changelist) ?? f.base.get(entry.depotFile)!);
+      return [];
+    });
+    return { ...f, input, exec, restore: (authorizedPaths = ['a.txt']) => createP4AtomicRunner({ review: f.review, execP4: exec, authorizedRoot: directory })
+      .unshelveReviewChangelist({ ...input, authorizedPaths }) };
+  }
+
+  it('restores to the same pending changelist, verifies opened files, clears the receipt and retains the shelf', async () => {
+    const f = await setup();
+    expect((await f.readJournal()).postShelveRevert).toBeDefined();
+    await expect(f.restore()).resolves.toEqual({ ok: true, changelist: f.input.changelist, restoredFiles: ['a.txt'], shelvedCount: 1 });
+    expect(f.calls.filter(([command]) => command === 'unshelve')).toEqual([
+      ['unshelve', '-n', '-s', String(f.input.changelist), '-c', String(f.input.changelist), '-Af', '//depot/a.txt'],
+      ['unshelve', '-s', String(f.input.changelist), '-c', String(f.input.changelist), '-Af', '//depot/a.txt'],
+    ]);
+    expect(f.calls.some(args => args.includes('-f') || args[0] === 'shelve')).toBe(false);
+    expect(f.shelves.get(f.input.changelist)).toHaveLength(1);
+    expect(await readFile(path.join(directory, 'a.txt'), 'utf8')).toBe('review');
+    expect((await f.readJournal()).postShelveRevert).toBeUndefined();
+  });
+
+  it.each(['opened', 'dirty', 'preview', 'preview-exit', 'changed-after-preview', 'remapped-after-preview'] as const)('stops before writing on %s', async mode => {
+    const f = await setup();
+    const live = f.states.get('//depot/a.txt')!;
+    if (mode === 'opened') Object.assign(live, { action: 'edit', change: '7' });
+    if (mode === 'dirty') {
+      await writeFile(live.clientFile, 'my edits');
+      f.unopened.set('a.txt', { localFile: 'a.txt', depotFile: live.depotFile, action: 'edit' });
+    }
+    const original = f.exec.getMockImplementation()!;
+    let previewed = false;
+    f.exec.mockImplementation(async (args, ctx) => {
+      if (args[0] === 'unshelve' && args.includes('-n')) {
+        previewed = true;
+        if (mode === 'preview') return [{ data: live.depotFile + ' - must resolve' }];
+        if (mode === 'preview-exit') throw new P4CliDiagnostic('cannot clobber');
+        if (mode === 'changed-after-preview') await writeFile(live.clientFile, 'my edits');
+      }
+      if (mode === 'remapped-after-preview' && previewed && args[0] === 'where') {
+        return [{ depotFile: live.depotFile, path: path.join(root, 'outside.txt') }];
+      }
+      return original(args, ctx);
+    });
+    await expect(f.restore()).resolves.toEqual({ ok: false, errorCode: 'MEKA_REVIEW_P4_UNSHELVE_CONFLICT', conflictPaths: ['a.txt'] });
+    expect(f.exec.mock.calls.some(([args]) => args[0] === 'unshelve' && !args.includes('-n'))).toBe(false);
+    expect((await f.readJournal()).postShelveRevert).toBeDefined();
+    expect(await readFile(live.clientFile, 'utf8')).toBe(mode === 'dirty' || mode === 'changed-after-preview' ? 'my edits' : 'base a.txt');
+  });
+
+  it.each(['owner', 'missing', 'scope'] as const)('rejects a mismatched %s before restoring', async mode => {
+    const f = await setup();
+    const original = f.exec.getMockImplementation()!;
+    f.exec.mockImplementation(async (args, ctx) => {
+      if (mode === 'owner' && args[0] === 'change' && args[1] === '-o') return [{ Change: String(f.input.changelist), User: 'other', Client: 'dev', Status: 'pending' }];
+      if (mode === 'missing' && args[0] === 'describe') return [];
+      return original(args, ctx);
+    });
+    if (mode === 'scope') await expect(f.restore(['other.txt'])).rejects.toMatchObject({ code: 'P4_WORKSPACE_PATH_INVALID' });
+    else await expect(f.restore()).resolves.toMatchObject({ ok: false, errorCode: mode === 'owner' ? 'MEKA_REVIEW_P4_CL_NOT_OWNED' : 'MEKA_REVIEW_P4_SHELF_NOT_FOUND' });
+    expect(f.exec.mock.calls.some(([args]) => args[0] === 'unshelve')).toBe(false);
+  });
+});
 
 describe('post-shelf local revert', () => {
   it.each([false, true])('checks shelf bytes even if deleted files reappear or the entire workspace was reverted (%s)', async reverted => {

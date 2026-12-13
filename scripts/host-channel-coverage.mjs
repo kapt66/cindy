@@ -34,6 +34,7 @@ export const OWNERSHIP_RULES = [
   { owner: 'B', reason: '读取当前可信桌面窗口待确认文件的改动', channel: /^meka-review-submit:fetch-file-diff$/ },
   { owner: 'B', reason: '在可信桌面窗口展示 Meka 工作区插件触发的全局提示', channel: /^meka-review-submit:toast$/ },
   { owner: 'C', sub: 'device-link', reason: '桌面发起添加仓库，共享任务通过既有设备互联通道由房主审批和执行', channel: /^meka-review-submit:add-repo$/ },
+  { owner: 'C', sub: 'device-link', reason: '恢复提审搁置改动，共享任务由房主逐次审批并在原工作区执行', channel: /^meka-review-submit:unshelve-review$/ },
   { owner: 'A', reason: '会话讨论状态、消息与输入队列', channel: /^maker:discussion:/ },
   { owner: 'A', reason: 'Meka 会话协作、邀请与共享任务访问', channel: /^meka-collab:/ },
   { owner: 'A', reason: 'Meka 提审的仓库扫描、诊断、范围分析与批量提交', channel: /^meka-review-submit:/ },

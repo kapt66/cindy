@@ -603,6 +603,7 @@ it('loads diffs while the session summary is pending and still analyzes if evide
 it('uses the one-shot JSON path when no auxiliary model supports native tools', async () => {
   const { input, deps } = fixture();
   input.analysisHint = '  Only cover refresh after expiration.  ';
+  input.priorAuthorizedPaths = ['src/auth.ts', 'src/removed.ts', 'src/auth.ts'];
   const resolveToolTurn = vi.fn(async () => null);
   deps.requestAuxiliaryText.mockResolvedValue({ text: JSON.stringify({ suggestedSummary: 'Fix refresh', repos: [
     { targetKey: 'checkout', selectedPaths: ['src/auth.ts'], suggestedDetail: 'Refresh the session.\r\nHandle expired tokens.\u0001' },
@@ -621,6 +622,10 @@ it('uses the one-shot JSON path when no auxiliary model supports native tools', 
   expect(systemPrompt).toContain('Use userAnalysisHint');
   expect(systemPrompt).not.toContain('Only cover refresh after expiration.');
   expect(readPrompt(userPrompt)).not.toHaveProperty('userAnalysisHint');
+  expect(readPrompt(userPrompt)).toHaveProperty('priorAuthorizedPaths', {
+    guidance: '原提审已包含文件，优先纳入参考，允许按本次修复增删。仅从本轮候选改动中选文件。',
+    paths: ['src/auth.ts', 'src/removed.ts'],
+  });
   expect(readHint(userPrompt)).toBe('Only cover refresh after expiration.');
 });
 

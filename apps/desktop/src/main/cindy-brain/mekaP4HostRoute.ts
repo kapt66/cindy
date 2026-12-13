@@ -15,7 +15,7 @@ import type { MarketInstallationLookup } from './connectionAudienceResolver.js';
 import type { GhostInstallReceipt } from './ghostInstallReceipt.js';
 import { cancelledMekaPersonPicker, isMekaReviewRemoteHostId, type MekaPersonPickerOptions, type MekaPersonPickerResult,
   type MekaReviewActionConfirmOptions, type MekaReviewActionConfirmResult,
-  type MekaReviewExternalP4Review, type MekaReviewLocalRevertReceipt } from '../../shared/meka-review-submit.js';
+  type MekaReviewExternalP4Review, type MekaReviewLocalRevertReceipt, type MekaReviewUnshelveResult, type MekaReviewUpdateTarget } from '../../shared/meka-review-submit.js';
 import { snapshotWritableRoots, withReviewJournal, type ReviewReceipt, type WritableRoots } from '../meka-p4-host/p4ReviewJournal.js';
 import { createIpcError } from '../../shared/ipc-errors.js';
 import { readPsbSessionProjectId } from '../../shared/psb-remote-project.js';
@@ -172,7 +172,7 @@ export interface MekaP4HostRouteDeps {
   callSession(instance: string, callId: string): string | undefined;
   reviewCallSession?(instance: string, callId: string, approvalRevision: string): string | null;
   focusedSession(): string | null;
-  openReviewDialog?(sessionId: string): boolean;
+  openReviewDialog?(sessionId: string, updateTarget?: MekaReviewUpdateTarget): boolean;
   pickPerson?(input: MekaPersonPickerOptions, signal: AbortSignal): Promise<MekaPersonPickerResult>;
   confirmReviewAction?(input: MekaReviewActionConfirmOptions, signal: AbortSignal): Promise<MekaReviewActionConfirmResult>;
   diagnoseReview?: MekaP4SlotDeps['diagnoseReview'];
@@ -522,6 +522,48 @@ async function resolveRunReviewKey(directory: string, roots: WritableRoots, id: 
   });
 }
 
+export async function unshelveNativeP4Review(deps: NativeReviewDeps & Pick<MekaP4HostRouteDeps, 'current'>, originSessionId: string,
+  run: Pick<MekaP4Run, 'id' | 'sessionId' | 'projectKey' | 'targetKey' | 'sourceDeviceId'> &
+    { clNumber: number; authorizedPaths: string[]; sourceKind?: string | null }, ctx: PublishContext,
+  revalidateRun: () => Promise<void>): Promise<MekaReviewUnshelveResult> {
+  const unavailable = () => createIpcError('MEKA_REVIEW_UNAVAILABLE', '原提审的本机工作区已不可用。');
+  const revalidateWorkspace = async () => {
+    ctx.beforeDispatch();
+    if (!deps.current() || !path.isAbsolute(run.targetKey) ||
+        (run.sourceDeviceId && run.sourceDeviceId !== deps.deviceId())) throw unavailable();
+    const group = await collectCandidateWorkspaces(deps, originSessionId, ctx.beforeDispatch, false, true);
+    const source = group?.localCandidates.find(item => item.sessionId === run.sessionId &&
+      directoryKey(item.canonicalDir) === directoryKey(run.targetKey));
+    if (group?.originScope.kind !== 'local_session' || !source ||
+        (originSessionId !== run.sessionId && run.sourceKind !== 'orca_worker')) throw unavailable();
+    ctx.beforeDispatch();
+    return source.canonicalDir;
+  };
+  const directory = await revalidateWorkspace();
+  const workspace = await bindWorkspace(directory, directory);
+  const cli = typeof deps.cli === 'function' ? await deps.cli() : deps.cli;
+  const roots = await snapshotWritableRoots([workspace.root, ...(cli?.writableRoots ?? [])]);
+  const firstId = await resolveRunReviewKey(deps.journalDirectory, roots, reviewKey(run), workspace.root);
+  const runnerFor = (id: string) => createP4AtomicRunner({
+    cli, workspace, execP4: deps.execP4, authorizedRoot: directory, signal: ctx.signal,
+    review: { id, journalDirectory: deps.journalDirectory },
+    isCurrent: () => { ctx.beforeDispatch(); return deps.current(); },
+    revalidateWrite: async () => { await revalidateRun(); await revalidateWorkspace(); },
+  });
+  let runner = runnerFor(firstId);
+  const visited = new Set<number>();
+  for (let attempt = 0; attempt < 32; attempt++) {
+    const generation = await runner.readReviewGeneration({ directory });
+    if (!generation.changelist || generation.changelist === run.clNumber) {
+      return runner.unshelveReviewChangelist({ directory, changelist: run.clNumber, authorizedPaths: run.authorizedPaths });
+    }
+    if (visited.has(generation.changelist)) break;
+    visited.add(generation.changelist);
+    runner = runnerFor(reviewKey(run, generation.changelist));
+  }
+  return { ok: false, errorCode: 'MEKA_REVIEW_P4_CL_NOT_OWNED' };
+}
+
 export async function publishNativeP4Review(deps: NativeReviewDeps, input: NativeP4ReviewInput,
   ctx: PublishContext, assertCanSubmit?: () => Promise<void>): Promise<NativeP4ReviewResult> {
   const { originSessionId, sessionId, directory, reuseChangelist, reuseMode, existingReviewId } = input;
@@ -769,10 +811,10 @@ export async function dispatchMekaP4HostRequest(deps: MekaP4HostRouteDeps, insta
     } : undefined,
     acceptDiagnosticsSnapshot: approved.id === 'meka-workspace' ? (requestId, snapshot) =>
       candidateCurrent() && deps.acceptDiagnosticsSnapshot?.(requestId, snapshot) === true : undefined,
-    openReviewDialog: approved.id === 'meka-workspace' ? async requestedSessionId => {
+    openReviewDialog: approved.id === 'meka-workspace' ? async (requestedSessionId, updateTarget) => {
       const sessionId = requestedSessionId ?? deps.authorizedReviewSessionId ?? deps.focusedSession();
       return !!sessionId && await readReviewOrigin(sessionId, undefined, true) !== null &&
-        reviewScopeCurrent(sessionId) && deps.openReviewDialog?.(sessionId) === true;
+        reviewScopeCurrent(sessionId) && deps.openReviewDialog?.(sessionId, ...(updateTarget ? [updateTarget] as const : [])) === true;
     } : undefined,
     pickPerson: approved.id === 'meka-workspace' && deps.pickPerson ? async input => {
       const sessionId = targetDiagnosticsSession(input.sessionId);

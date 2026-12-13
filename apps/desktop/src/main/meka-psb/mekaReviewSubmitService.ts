@@ -12,6 +12,7 @@ import {
   type MekaReviewListAddableReposRequest, type MekaReviewListAddableReposResult, type MekaReviewLocalRevertReceipt,
   type MekaReviewScopeAnalyzeRequest, type MekaReviewScopeAnalyzeResult, type MekaReviewSubmitBatchRunReceipt, type MekaReviewSubmitBridge,
   type MekaReviewScanRepoRequest, type MekaReviewSubmitBatchResponse,
+  type MekaReviewUnshelveRequest, type MekaReviewUnshelveResult,
 } from '../../shared/meka-review-submit.js';
 import { isPsbProjectId, PSB_REMOTE_PROJECT_ROUTES } from '../../shared/psb-remote-project.js';
 import { DEFAULT_REMOTE_PROJECT_BACKEND, type RemoteProjectBackend } from '../../shared/remoteProjectBackend.js';
@@ -20,7 +21,7 @@ import type { NativeP4ReviewInput, NativeP4ReviewResult } from '../cindy-brain/m
 import { swarmReviewerLookup } from '../meka-p4-host/p4SwarmClient.js';
 import { mapWithConcurrency } from '../git-review/cappedDiff.js';
 import { createLogger } from '../logger.js';
-import { SHARED_MEKA_REVIEW_LOG_APPROVAL_TIMEOUT_MS, type MekaReviewAction, type SharedMekaReviewContext } from '../mcp-apps/sharedMekaReview.js';
+import { SHARED_MEKA_REVIEW_LOG_APPROVAL_TIMEOUT_MS, SHARED_MEKA_REVIEW_UNSHELVE_TIMEOUT_MS, type MekaReviewAction, type SharedMekaReviewContext } from '../mcp-apps/sharedMekaReview.js';
 import { P4_SCAN_TIMEOUT_MS, type P4ScanOptions } from '../meka-p4-host/p4AtomicRunner.js';
 import { P4CliDiagnostic, type P4DiagnosticCode } from '../meka-p4-host/p4CliDiscovery.js';
 import { readMcprMergeRequestUrl, readMekaReviewSubmittedReview, resolveMcprPublishBranches, type McprReviewPublishItem } from './mcprReviewProvider.js';
@@ -40,6 +41,7 @@ type McprProvider = Omit<RemoteProjectReviewProvider<'mcpr_remote_git'>, 'publis
 };
 type McprBindings = NonNullable<MekaP4CandidateWorkspaces['linkedMcprProjects']>;
 type ReviewOperations = Omit<MekaReviewSubmitBridge, 'onOpenRequested' | 'analyzeScope'> & {
+  unshelveReview(input: MekaReviewUnshelveRequest): Promise<MekaReviewUnshelveResult>;
   analyzeScope(input: Omit<MekaReviewScopeAnalyzeRequest, 'candidates'> & { candidates: RepoIdentity[] }): Promise<MekaReviewScopeAnalyzeResult>;
   listAddableRepos(input: MekaReviewListAddableReposRequest): Promise<MekaReviewListAddableReposResult>;
   addRepo(input: MekaReviewAddRepoRequest): Promise<MekaReviewAddRepoResponse>;
@@ -173,6 +175,8 @@ export interface MekaReviewSubmitServiceDeps {
   mcprProvider?(context: RequestContext, submoduleGitlinks?: Readonly<Record<string, string>>): McprProvider;
   snapshotLocalFiles?(candidate: MekaReviewCandidateRepo, paths: string[], context: RequestContext): Promise<unknown>;
   assertCanSubmit?(): Promise<void>;
+  unshelveLocalP4Review?(sessionId: string, run: P4UnshelveRun, context: RequestContext, revalidateRun: () => Promise<void>): Promise<MekaReviewUnshelveResult>;
+  localReviewOwner?(): { email?: string | null; deviceId?: string | null };
 }
 
 const responseList = z.array(z.unknown());
@@ -275,6 +279,15 @@ const candidateMetadata = z.object({
 });
 const changedFilePath = z.string().min(1).max(4096).refine(value => !/^[A-Za-z]:|[\\\p{Cc}]/u.test(value) &&
   value.split('/').every(part => part && part !== '.' && part !== '..'));
+const unshelveRunSchema = z.object({ run: z.object({
+  id: responseId.max(128), sessionId: responseId.max(200), originSessionId: responseId.max(200).nullish(),
+  sourceKind: responseId.max(64).nullish(), sourceDeviceId: responseId.max(200).nullish(),
+  ownerEmail: z.email().max(254), targetType: z.literal('local_p4'), targetKey: responseId.max(4096),
+  repoKey: responseId.max(512), projectKey: responseId.max(80), clNumber: z.int().positive(),
+  revision: z.int().positive(), pipelineStage: z.enum(MEKA_REVIEW_OPEN_STAGES), activeLease: z.unknown().nullish(),
+  authorizedPaths: z.array(changedFilePath).min(1).max(4096),
+}) });
+type P4UnshelveRun = z.infer<typeof unshelveRunSchema>['run'];
 const changedFileSchema = z.object({ path: changedFilePath }).loose();
 const changedFileAction = z.enum(['add', 'edit', 'delete']);
 const changedFileMetadata = z.object({
@@ -521,7 +534,7 @@ function localRevertFailure(error: unknown) {
   return { receipt, timedOut };
 }
 
-type ServiceAction = MekaReviewAction | 'list-addable-repos' | 'add-repo' | 'diagnose';
+type ServiceAction = MekaReviewAction | 'list-addable-repos' | 'add-repo' | 'diagnose' | 'unshelve-review';
 const reviewTimeouts = {
   'list-candidates': 20_000,
   'list-addable-repos': 12_000,
@@ -534,6 +547,7 @@ const reviewTimeouts = {
   'submit-batch': 115_000,
   availability: 12_000,
   diagnose: 15_000,
+  'unshelve-review': 45_000,
   cancel: 12_000,
 } satisfies Record<ServiceAction, number>;
 
@@ -1182,6 +1196,44 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
   }
 
   return {
+    async unshelveReview(input: MekaReviewUnshelveRequest): Promise<MekaReviewUnshelveResult> {
+      const { sessionId, runId, expectedRevision, repoKey, targetKey, requestId, clNumber } = input;
+      const unshelve = deps.unshelveLocalP4Review;
+      if (options?.shared) requireApprovalIntent(input);
+      if (!unshelve) throw createIpcError('MEKA_REVIEW_UNAVAILABLE', '当前设备无法恢复搁置改动。');
+      const notOwned = { ok: false, errorCode: 'MEKA_REVIEW_P4_CL_NOT_OWNED' } as const;
+      return withRequest('unshelve-review', requestId, async ctx => {
+        const { originScope } = await deps.readOrigin(sessionId, ctx);
+        if (originScope.kind !== 'local_session') return notOwned;
+        const readRun = async () => {
+          ctx.beforeDispatch();
+          const raw = await deps.request('/api/auto-review/runs/' + encodeURIComponent(runId), ctx);
+          ctx.beforeDispatch();
+          const run = unshelveRunSchema.safeParse(raw).data?.run;
+          const owner = deps.localReviewOwner?.();
+          if (!run || !owner?.email || run.id !== runId || run.ownerEmail.toLowerCase() !== owner.email.trim().toLowerCase() ||
+              (run.sourceDeviceId && run.sourceDeviceId !== owner.deviceId) || (run.originSessionId ?? run.sessionId) !== sessionId ||
+              (expectedRevision !== undefined && run.revision !== expectedRevision) ||
+              run.clNumber !== clNumber || (repoKey && repoKey !== run.repoKey) ||
+              (targetKey && directoryKey(targetKey) !== directoryKey(visibleTarget(run))) || run.activeLease ||
+              ['collecting', 'organizing_cl', 'local_checking', 'local_fixing', 'remote_fixing'].includes(run.pipelineStage)) return null;
+          return run;
+        };
+        const original = await readRun();
+        if (!original) return notOwned;
+        if (options?.shared) await requestOwnerApproval('unshelve-review', sessionId,
+          '恢复 CL #' + original.clNumber + ' 的搁置改动到本机', ctx);
+        const revalidateRun = async () => {
+          const latest = await readRun();
+          if (!latest || JSON.stringify(latest) !== JSON.stringify(original)) {
+            throw createIpcError('MEKA_REVIEW_SELECTION_CHANGED', '原提审单已更新，请刷新后再恢复搁置改动。');
+          }
+          await deps.assertCanSubmit?.();
+          ctx.beforeDispatch();
+        };
+        return unshelve(sessionId, original, ctx, revalidateRun);
+      }, undefined, options?.shared ? SHARED_MEKA_REVIEW_UNSHELVE_TIMEOUT_MS : undefined);
+    },
     diagnose: options?.collectDiagnostics && (async (input = {}) => {
       if (!options.shared || input.includeLogs !== true) return options.collectDiagnostics!(input);
       requireApprovalIntent(input);
@@ -1359,13 +1411,13 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
             const changed = new Set(candidate.changedFiles.map(file => file.path));
             return [{ ...lock, targetKey: candidate.targetKey, selectedPaths: lock.selectedPaths.filter(path => changed.has(path)) }];
           });
-          const { sessionId, jira, analysisHint } = params;
+          const { sessionId, jira, analysisHint, priorAuthorizedPaths } = params;
           if (lockedRepos.length) {
             const textOnly = lockedRepos.filter(lock => lock.selectedPaths.length && !lock.preserveText).length;
             recordMekaReviewEvent({ ts: new Date().toISOString(), source: 'ipc', action: 'analyze-scope-locks', sessionId, ok: true,
               message: JSON.stringify({ textOnly, skipped: lockedRepos.length - textOnly }) });
           }
-          const result = await analyzeMekaReviewScope({ sessionId, jira, analysisHint, candidates, lockedRepos }, {
+          const result = await analyzeMekaReviewScope({ sessionId, jira, analysisHint, priorAuthorizedPaths, candidates, lockedRepos }, {
             ...deps.scopeAnalyzerDeps(params.sessionId, ctx),
             readCandidateFileDiff: (candidate, filePath, signal) => readAnalysisDiff(params.sessionId, candidate, filePath, {
               signal,

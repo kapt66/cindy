@@ -13,9 +13,9 @@ export function numberedChangelist(file: MekaReviewChangedFile): string | undefi
   return id && /^[1-9]\d*$/.test(id) ? id : undefined;
 }
 
-export function shelvedChangelists(repo: MekaReviewCandidateRepo): ReadonlySet<string> {
+export function shelvedChangelists(repo: MekaReviewCandidateRepo, allowedShelfCl?: string): ReadonlySet<string> {
   return new Set(repo.repoKind === 'p4' ? repo.changedFiles.flatMap((file) =>
-    file.shelved ? numberedChangelist(file) ?? [] : []) : []);
+    file.shelved && numberedChangelist(file) !== allowedShelfCl ? numberedChangelist(file) ?? [] : []) : []);
 }
 
 export function isShelvedChangelistBlocked(file: MekaReviewChangedFile, shelvedClIds: ReadonlySet<string>): boolean {
@@ -40,22 +40,22 @@ function fileSelectionSlot(repo: MekaReviewCandidateRepo, file: MekaReviewChange
   return changelist || reviewKey ? JSON.stringify([changelist, reviewKey]) : null;
 }
 
-export function captureFileSelection(repo: MekaReviewCandidateRepo, paths: ReadonlySet<string>) {
-  const shelved = shelvedChangelists(repo);
+export function captureFileSelection(repo: MekaReviewCandidateRepo, paths: ReadonlySet<string>, allowedShelfCl?: string) {
+  const shelved = shelvedChangelists(repo, allowedShelfCl);
   return new Map(repo.changedFiles.filter((file) => paths.has(file.path) && !isFileBlocked(file, shelved)).map((file) => [
     file.path, fileSelectionSlot(repo, file),
   ]));
 }
 
-export function resolveFileSelection(repo: MekaReviewCandidateRepo, selection?: ReadonlyMap<string, string | null>): string[] {
+export function resolveFileSelection(repo: MekaReviewCandidateRepo, selection?: ReadonlyMap<string, string | null>, allowedShelfCl?: string): string[] {
   if (!selection) return defaultSelectedPaths(repo);
-  const shelved = shelvedChangelists(repo);
+  const shelved = shelvedChangelists(repo, allowedShelfCl);
   return repo.changedFiles.filter((file) => !isFileBlocked(file, shelved) && selection.get(file.path) === fileSelectionSlot(repo, file)).map(({ path }) => path);
 }
 
-export function retainFileSelection(repo: MekaReviewCandidateRepo, selection: ReadonlyMap<string, string | null>) {
-  const paths = resolveFileSelection(repo, selection);
-  return paths.length === selection.size ? selection : captureFileSelection(repo, new Set(paths));
+export function retainFileSelection(repo: MekaReviewCandidateRepo, selection: ReadonlyMap<string, string | null>, allowedShelfCl?: string) {
+  const paths = resolveFileSelection(repo, selection, allowedShelfCl);
+  return paths.length === selection.size ? selection : captureFileSelection(repo, new Set(paths), allowedShelfCl);
 }
 
 export function defaultSelectedPaths(_repo: MekaReviewCandidateRepo): string[] {
@@ -75,14 +75,14 @@ export function groupRepoFilesByChangelist(files: readonly MekaReviewChangedFile
   }));
 }
 
-export function selectedReopenChangelists(repo: MekaReviewCandidateRepo, paths: ReadonlySet<string>): number[] {
+export function selectedReopenChangelists(repo: MekaReviewCandidateRepo, paths: ReadonlySet<string>, allowedShelfCl?: string): number[] {
   if (repo.repoKind !== 'p4') return [];
-  const shelved = shelvedChangelists(repo);
+  const shelved = shelvedChangelists(repo, allowedShelfCl);
   const ids = new Set<number>();
   for (const file of repo.changedFiles) {
     if (!paths.has(file.path) || isFileBlocked(file, shelved)) continue;
     const id = Number(numberedChangelist(file));
-    if (Number.isSafeInteger(id)) ids.add(id);
+    if (Number.isSafeInteger(id) && String(id) !== allowedShelfCl) ids.add(id);
   }
   return [...ids].sort((left, right) => left - right);
 }

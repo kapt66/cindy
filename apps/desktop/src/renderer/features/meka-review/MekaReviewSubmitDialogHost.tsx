@@ -47,6 +47,8 @@ function OwnerApprovalDialog({ request, onDismiss }: { request: MekaReviewOwnerA
     }
   };
   const sharingLogs = request.action === 'share-diagnostic-logs';
+  const restoringShelf = request.action === 'unshelve-review';
+  const changelist = /\bCL\s*#?\s*(\d+)\b/i.exec(request.summary)?.[1];
   const action = request.action === 'list-addable-repos'
     ? t('mekaReviewSubmit.approvalActionList', '查看可添加的远程项目')
     : request.action === 'add-repo'
@@ -55,10 +57,11 @@ function OwnerApprovalDialog({ request, onDismiss }: { request: MekaReviewOwnerA
   return <ConfirmDialog
     open
     onOpenChange={(open) => { if (!open) void respond(false); }}
-    title={sharingLogs
+    title={restoringShelf ? t('mekaReviewSubmit.unshelveOwnerTitle', '{{requesterName}} 请求恢复搁置改动', { requesterName: request.requesterName }) : sharingLogs
       ? t('mekaReviewSubmit.approvalLogsTitle', { requesterName: request.requesterName })
       : t('mekaReviewSubmit.approvalOwnerTitle', '{{requesterName}} 在提审窗口请求{{action}}，是否允许？', { requesterName: request.requesterName, action })}
-    description={sharingLogs ? t('mekaReviewSubmit.approvalLogsScope')
+    description={restoringShelf && changelist ? t('mekaReviewSubmit.unshelveOwnerScope', '恢复 CL #{{cl}} 的搁置改动到本机。', { cl: changelist })
+      : sharingLogs ? t('mekaReviewSubmit.approvalLogsScope')
       : request.action === 'list-addable-repos' ? action : request.summary}
     descriptionClassName="whitespace-pre-wrap break-words"
     content={<span className="text-12 tabular-nums text-[var(--text-secondary)]">{t('mekaReviewSubmit.approvalCountdown', '剩余 {{seconds}} 秒', { seconds })}</span>}
@@ -181,9 +184,9 @@ export function MekaReviewSubmitDialogHost({ navigation }: { navigation?: MekaRe
   }, [dismissApproval]);
 
   useLayoutEffect(() => {
-    const open = ({ sessionId, deviceId }: OpenMekaReviewDialogPayload) => {
+    const open = ({ sessionId, ...payload }: OpenMekaReviewDialogPayload) => {
       const id = sessionId?.trim();
-      if (id) setTarget({ sessionId: id, deviceId });
+      if (id) setTarget({ ...payload, sessionId: id });
       else toast.warning(t('mekaReviewSubmit.needEligibleSession', '请先切换到可提审的 Meka 任务'));
     };
     const offLocal = subscribeOpenMekaReviewDialog(open);
@@ -210,6 +213,7 @@ export function MekaReviewSubmitDialogHost({ navigation }: { navigation?: MekaRe
       open={target !== null}
       sessionId={target?.sessionId ?? null}
       deviceId={target?.deviceId}
+      updateTarget={target?.updateTarget}
       onClose={() => setTarget(null)}
       onOpenDiagnostics={() => { if (target) setDiagnosticsTarget({ ...target, nested: true }); }}
     />

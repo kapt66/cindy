@@ -52,6 +52,8 @@ function timeoutText(t: TFunction, slot: TaskSlot): string {
     case 'approveListAddableRepos':
     case 'approveAddRepo':
     case 'approveSubmit': return t('mekaReviewSubmit.approvalTimeout', '等待房主确认超时');
+    case 'unshelve':
+    case 'approveUnshelve': return t('mekaReviewSubmit.unshelveTimeout', '恢复搁置改动超时，请刷新仓库确认结果。');
     case 'listAddableRepos':
     case 'addRepo': return t('mekaReviewSubmit.remoteScanTimeout', '远程子仓同步超时');
     case 'submit': return t('mekaReviewSubmit.submitTimeout', '提审请求超时，请确认看板状态后重试');
@@ -112,5 +114,6 @@ export function formatMekaReviewError(t: TFunction, task: TaskSlot | 'repos', fa
     const key = mapIpcErrorToI18nKey(normalized);
     return t(key, t('ipcError.INTERNAL'));
   }
-  return stageDetail ?? (formatMekaReviewDetail(message) || t('ipcError.INTERNAL'));
+  return stageDetail ?? (formatMekaReviewDetail(message) || (slot === 'unshelve' || slot === 'approveUnshelve'
+    ? t('mekaReviewSubmit.unshelveFailed', '无法恢复搁置改动，请刷新仓库后重试。') : t('ipcError.INTERNAL')));
 }

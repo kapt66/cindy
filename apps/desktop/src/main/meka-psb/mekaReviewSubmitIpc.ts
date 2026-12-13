@@ -29,10 +29,12 @@ import { readHostMainLogTail, readPluginRuntimeDiagnostics, type HostDiagnostics
 import { readSessionCollabAccessMode } from '../discussion/discussionIpc.js';
 import { getCurrentMainLogPath, getLogDir, getLogStreamHealth } from '../logger.js';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
-import { mekaReviewActions, mekaReviewActionSessionId, SHARED_MEKA_REVIEW_LOG_APPROVAL_TIMEOUT_MS, SHARED_MEKA_REVIEW_PROXY_OP, setSharedMekaReviewServicePorts, type MekaReviewAction, type SharedMekaReviewContext, type SharedMekaReviewProxyAction } from '../mcp-apps/sharedMekaReview.js';
+import { mekaReviewActions, mekaReviewActionSessionId, SHARED_MEKA_REVIEW_LOG_APPROVAL_TIMEOUT_MS, SHARED_MEKA_REVIEW_PROXY_OP,
+  SHARED_MEKA_REVIEW_UNSHELVE_TIMEOUT_MS, setSharedMekaReviewServicePorts, type MekaReviewAction, type SharedMekaReviewContext,
+  type SharedMekaReviewProxyAction } from '../mcp-apps/sharedMekaReview.js';
 import { getMekaP4SettingsService, getMekaRouterService } from '../meka-settings/ipc.js';
 import { collectCandidateWorkspaces, invalidateMekaP4SubmittedReview, publishNativeP4Review, readCandidateP4FileDiff,
-  readMekaP4SwarmReviewState, scanCandidateChanges } from '../cindy-brain/mekaP4HostRoute.js';
+  readMekaP4SwarmReviewState, scanCandidateChanges, unshelveNativeP4Review } from '../cindy-brain/mekaP4HostRoute.js';
 import { mekaReviewP4ErrorCode, type MekaReviewPluginSnapshot } from '../cindy-brain/mekaP4Slot.js';
 import { MekaManagedAutomationError } from '../cindy-brain/mekaManagedAutomation.js';
 import { P4CliDiagnostic } from '../meka-p4-host/p4CliDiscovery.js';
@@ -128,6 +130,10 @@ const ownerApprovalRequested = z.boolean().optional();
 const addableRepos = z.strictObject({ sessionId: id, jiraKey: key.optional(), requestId, extraRemoteProjectIds, ownerApprovalRequested });
 const addRepo = addableRepos.extend({ remoteProjectId });
 const approvalDecision = z.strictObject({ approvalId: z.uuid(), approved: z.boolean() });
+const unshelve = z.strictObject({ sessionId: id, runId: mergeRunIdSchema, expectedRevision: z.int().positive().optional(),
+  clNumber: z.int().positive(), repoKey: repository.repoKey.optional(),
+  targetKey: repository.targetKey.optional(), requestId, ownerApprovalRequested,
+});
 const scanRepo = z.strictObject({ ...repository, sessionId: id, canonicalDir: z.string().max(4096).nullish(), requestId,
   mode: z.enum(['default', 'reconcile']).optional() });
 const diff = z.strictObject({ ...repository, sessionId: id, filePath, canonicalDir: z.string().max(4096).nullish(), requestId });
@@ -136,7 +142,7 @@ const lockedRepos = z.preprocess(value => typeof value === 'string' && !value.tr
   selectedPaths: z.array(filePath.refine(value => Boolean(value.trim()))).max(512),
   preserveText: z.boolean().optional(),
 })).max(256).refine(rows => new Set(rows.map(row => row.targetKey)).size === rows.length).optional());
-const analyze = z.strictObject({ requestId, sessionId: id, lockedRepos,
+const analyze = z.strictObject({ requestId, sessionId: id, lockedRepos, priorAuthorizedPaths: z.array(filePath).max(4096).optional(),
   analysisHint: z.string().max(MEKA_REVIEW_ANALYSIS_HINT_MAX_LENGTH).transform(value => value.trim() || undefined).optional(), jira: z.object({
   key, summary: z.string().max(4096), status: z.string().max(512), issueType: z.string().max(512).nullish(),
   description: z.string().max(65_536).nullish(),
@@ -385,6 +391,8 @@ export function createReviewService(sharedCurrent?: () => boolean, assertCanSubm
       return !!origin && (!sharedCurrent || origin.originScope.kind !== 'remote_project');
     },
     publishLocalP4Review: (_candidate, input, ctx) => publishNativeP4Review(host(ctx), input, ctx, assertCanSubmit),
+    localReviewOwner: () => ({ email: getAuthState().user?.email, deviceId: scopedP4Host().deviceId() }),
+    unshelveLocalP4Review: (sessionId, run, ctx, revalidateRun) => unshelveNativeP4Review(host(ctx), sessionId, run, ctx, revalidateRun),
     invalidateLocalP4SubmittedReview: input => invalidateMekaP4SubmittedReview(scopedP4Host(), input),
     readLocalP4SwarmReviewState: (input, ctx) => readMekaP4SwarmReviewState(scopedP4Host(), input, ctx),
     async readOrigin(sessionId, ctx) {
@@ -742,6 +750,7 @@ const operations = {
   'list-candidates': operation(candidates, (service, input) => service.listCandidates(input)),
   'list-addable-repos': operation(addableRepos, (service, input) => service.listAddableRepos(input)),
   'add-repo': operation(addRepo, (service, input) => service.addRepo(input)),
+  'unshelve-review': operation(unshelve, (service, input) => service.unshelveReview(input)),
   'scan-repo': operation(scanRepo, (service, input) => service.scanRepo(input)),
   'read-file-diff': operation(diff, (service, input) => service.readFileDiff(input)),
   'analyze-scope': operation(analyze, (service, input) => service.analyzeScope(input)),
@@ -926,7 +935,7 @@ export function registerMekaReviewSubmitIpc(): void {
     const sessionId = mekaReviewActionSessionId(action, input);
     if (typeof sessionId !== 'string') throwReviewError('MEKA_REVIEW_INVALID_INPUT', '共享提审需要指定任务。');
     const requestingHostLogs = action === 'diagnose' && input.includeLogs === true;
-    if (requestingHostLogs && input.ownerApprovalRequested !== true) {
+    if ((requestingHostLogs || action === 'unshelve-review') && input.ownerApprovalRequested !== true) {
       throw createMekaReviewOwnerApprovalError('MEKA_REVIEW_APPROVAL_REQUIRED');
     }
     if (action === 'diagnose' && !requestingHostLogs) {
@@ -979,10 +988,11 @@ export function registerMekaReviewSubmitIpc(): void {
         return report;
       }
       const args = action === 'availability' ? input : { ...input, requestId };
-      const timeout = action === 'list-addable-repos' || action === 'add-repo' ||
+      const timeout = action === 'unshelve-review' ? SHARED_MEKA_REVIEW_UNSHELVE_TIMEOUT_MS : action === 'list-addable-repos' || action === 'add-repo' ||
         action === 'submit-batch'
         ? resolveRemoteInvokeTimeoutMs(MCP_APPS_INVOKE, [sessionId, { op: SHARED_MEKA_REVIEW_PROXY_OP, action }]) : undefined;
-      return await runMekaReviewRequest(action, controller, controller.signal, () => send(action, sessionId, args, controller.signal),
+      return await runMekaReviewRequest(action, controller, controller.signal, () =>
+        send(action, sessionId, args, controller.signal, action === 'unshelve-review' ? timeout : undefined),
         action === 'scan-repo' && input.mode === 'reconcile' ? 'reconcile' : undefined, timeout);
     } catch (error) {
       if (controller.signal.aborted && action !== 'availability') {
@@ -1075,6 +1085,7 @@ export function registerMekaReviewSubmitIpc(): void {
   for (const action of [...mekaReviewActions, 'diagnose'] as const) registerAction('meka-review-submit:' + action, action);
   registerAction('meka-review-submit:list-addable-repos', 'list-addable-repos');
   registerAction('meka-review-submit:add-repo', 'add-repo');
+  registerAction('meka-review-submit:unshelve-review', 'unshelve-review');
   ipcMain.handle('meka-review-submit:fetch-merge-preview', async (event, raw: unknown) => {
     assertTrustedAppRendererEvent(event);
     const input = z.strictObject({ requestId: z.uuid(), refresh: z.boolean().optional() }).safeParse(raw);

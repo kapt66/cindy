@@ -27,6 +27,18 @@ function activeSearchService(current: () => boolean, started: () => void, aborte
 }
 
 describe('shared native workspace review', () => {
+  it.each(['free', 'exclusive'] as const)('requires explicit restore approval intent in %s mode', async mode => {
+    const create = vi.fn(async (current: () => boolean) => activeSearchService(current, () => {}));
+    const invoke = vi.fn(async () => ({}));
+    const review = createSharedMekaReview({ create, invoke, authorize: async (_, current) => current, audit: vi.fn() });
+    const scope = { ...first, isCurrent: () => true, collabAccessMode: () => mode };
+    const input = { sessionId: first.sessionId, runId: 'run-1', clNumber: 42 };
+    await expect(review(scope, request('unshelve-review', input))).rejects.toMatchObject({ code: 'MEKA_REVIEW_APPROVAL_REQUIRED' });
+    expect(create).not.toHaveBeenCalled();
+    await review(scope, request('unshelve-review', { ...input, ownerApprovalRequested: true }));
+    expect(invoke).toHaveBeenCalledExactlyOnceWith(expect.anything(), 'unshelve-review', { ...input, ownerApprovalRequested: true });
+    disposeSharedMekaReviewServices({ peer: first.peer });
+  });
   it('requires explicit guest intent before a host-log request reaches the service', async () => {
     const create = vi.fn(async (current: () => boolean) => activeSearchService(current, () => {}));
     const invoke = vi.fn(async () => ({}));

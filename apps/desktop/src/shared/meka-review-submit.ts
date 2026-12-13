@@ -456,6 +456,7 @@ export interface MekaReviewScopeAnalyzeRequest {
   sessionId: string;
   jira: Pick<MekaReviewJiraIssue, 'key' | 'summary' | 'status' | 'issueType' | 'description'>;
   analysisHint?: string;
+  priorAuthorizedPaths?: string[];
   lockedRepos?: MekaReviewScopeLockedRepo[];
   candidates: MekaReviewCandidateRepo[];
   extraRemoteProjectIds?: string[];
@@ -580,7 +581,25 @@ export interface MekaReviewSubmitBatchResponse {
   runs: MekaReviewSubmitBatchRunReceipt[];
 }
 
+export interface MekaReviewUpdateTarget {
+  runId: string;
+  expectedRevision?: number;
+  jiraKey: string;
+  jiraTitle?: string;
+  repoKey: string;
+  targetKey?: string;
+  targetType: MekaReviewTargetType;
+  clNumber?: number;
+  reviewRef?: string;
+  failureSummary?: string;
+  authorizedPaths?: string[];
+  reviewers?: Array<{ email: string; name?: string }>;
+  localCheckAssignee?: { email: string; name?: string } | null;
+  workspaceReverted?: boolean;
+}
+
 export interface MekaReviewOpenRequestedPayload {
+  updateTarget?: MekaReviewUpdateTarget;
   sessionId?: string | null;
   source?: 'plugin_panel' | 'header' | string;
 }
@@ -620,7 +639,7 @@ export type MekaReviewRepoApprovalAction = 'list-addable-repos' | 'add-repo';
 export interface MekaReviewOwnerApprovalRequest {
   approvalId: string;
   requesterName: string;
-  action: MekaReviewRepoApprovalAction | 'submit-batch' | 'share-diagnostic-logs';
+  action: MekaReviewRepoApprovalAction | 'submit-batch' | 'share-diagnostic-logs' | 'unshelve-review';
   sessionId: string;
   summary: string;
   expiresAtMs: number;
@@ -653,6 +672,24 @@ export interface MekaReviewScanRepoResponse {
   candidate: MekaReviewCandidateRepo;
 }
 
+export interface MekaReviewUnshelveRequest {
+  sessionId: string;
+  runId: string;
+  expectedRevision?: number;
+  clNumber: number;
+  repoKey?: string;
+  targetKey?: string;
+  requestId?: string;
+  deviceId?: string | null;
+  ownerApprovalRequested?: boolean;
+}
+
+export type MekaReviewUnshelveErrorCode = 'MEKA_REVIEW_P4_UNSHELVE_CONFLICT' | 'MEKA_REVIEW_P4_SHELF_NOT_FOUND' | 'MEKA_REVIEW_P4_CL_NOT_OWNED';
+
+export type MekaReviewUnshelveResult =
+  | { ok: true; changelist: number; restoredFiles: string[]; shelvedCount: number }
+  | { ok: false; errorCode: MekaReviewUnshelveErrorCode; conflictPaths?: string[] };
+
 export interface MekaReviewSubmitBridge {
   availability: (params: { sessionId: string; deviceId?: string | null }) => Promise<MekaReviewAvailabilityResult>;
   searchJira: (params: { query?: string; projectKey?: string; requestId?: string; deviceId?: string | null; sessionId?: string | null }) => Promise<MekaReviewJiraSearchResponse>;
@@ -681,6 +718,7 @@ export const MEKA_REVIEW_TOAST_VARIANTS = ['info', 'success', 'warning', 'error'
 export type MekaReviewToast = { message: string; variant: typeof MEKA_REVIEW_TOAST_VARIANTS[number] };
 
 export type MekaReviewDesktopSubmitBridge = MekaReviewSubmitBridge & Required<Pick<MekaReviewSubmitBridge, DesktopReviewMethods>> & {
+  unshelveReview: (request: MekaReviewUnshelveRequest) => Promise<MekaReviewUnshelveResult>;
   onToast?: (callback: (payload: MekaReviewToast, ownerStamp?: unknown) => void) => () => void;
   onPersonPickerRequested?: (callback: (request: MekaPersonPickerRequest, ownerStamp?: unknown) => void) => () => void;
   onPersonPickerDismissed?: (callback: (payload: Pick<MekaPersonPickerRequest, 'requestId'>) => void) => () => void;

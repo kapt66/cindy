@@ -21,7 +21,7 @@ const mocks = vi.hoisted(() => ({
   invalidateP4Review: vi.fn(), swarmReviewState: vi.fn(),
   backend: vi.fn(), routerCapability: vi.fn(), ghosts: vi.fn(), receipt: vi.fn(), available: vi.fn(), config: vi.fn(),
   querySessions: vi.fn(), sessionSummary: vi.fn(), explicit: vi.fn(), utility: vi.fn(), ownerSnapshot: vi.fn(),
-  requestApproval: vi.fn(), respondApproval: vi.fn(),
+  requestApproval: vi.fn(), respondApproval: vi.fn(), unshelveP4: vi.fn(),
   runLocalCheckAutomation: vi.fn(), notifyAutomationChanged: vi.fn(), gitlabHosts: vi.fn(), gitlabToken: vi.fn(), mcprStatus: vi.fn(),
   invalidate: () => {},
 }));
@@ -42,7 +42,7 @@ vi.mock('../../appSessionState.js', () => ({ getActiveAppSession: () => ({ dataO
 vi.mock('../../cindy-brain/index.js', () => ({
   beginMekaReviewMergePreview: vi.fn(() => null),
   getMekaReviewFileDiffTarget: vi.fn(() => null),
-  createMekaReviewWorkspaceHost: (current: () => boolean) => ({ current, cli: async () => undefined, readOrigin: mocks.readOrigin }),
+  createMekaReviewWorkspaceHost: (current: () => boolean) => ({ current, cli: async () => undefined, readOrigin: mocks.readOrigin, deviceId: () => 'host-device' }),
   getGhostManager: () => ({ list: mocks.ghosts, readApprovedInstallReceipt: mocks.receipt }),
   isGhostAvailableForActiveSession: mocks.available, getGhostNodeRuntimeBroker: () => ({ getDiagnosticsSnapshot: () => null }),
   getGhostRuntimeStates: () => ({}), getConnectionTokenProvider: () => ({ getToken: async () => 'test-token' }),
@@ -60,7 +60,8 @@ vi.mock('../../git-context/glabCliTokenSource.js', () => ({ glabCliTokenSource: 
 } }));
 vi.mock('../../cindy-brain/mekaP4HostRoute.js', () => ({ collectCandidateWorkspaces: mocks.workspaces,
   scanCandidateChanges: mocks.scan, readCandidateP4FileDiff: vi.fn(), publishNativeP4Review: mocks.publishP4,
-  invalidateMekaP4SubmittedReview: mocks.invalidateP4Review, readMekaP4SwarmReviewState: mocks.swarmReviewState }));
+  invalidateMekaP4SubmittedReview: mocks.invalidateP4Review, readMekaP4SwarmReviewState: mocks.swarmReviewState,
+  unshelveNativeP4Review: mocks.unshelveP4 }));
 vi.mock('../../device-link/index.js', () => ({ getRemoteLinkCloseEpoch: () => 1, remoteInvoke: mocks.remoteInvoke,
   getDeviceLinkStatus: () => 'online', getPeerControlState: () => ({ online: true, available: true, disabled: false }) }));
 vi.mock('../../diagnostics/hostDiagnosticsCore.js', () => ({ readHostMainLogTail: mocks.getLogTail,
@@ -883,6 +884,62 @@ it('collects shared diagnostics in exclusive mode without approval and rejects r
     status: 'ok', data: { connected: true, deviceLinkStatus: 'online', diagnosticLines: ['<redacted:authorization>'] },
   } } });
   expect(JSON.stringify(result)).not.toContain('fixture-secret');
+});
+
+it('accepts prior authorized paths for a shared scope analysis and rejects traversal before dispatch', async () => {
+  const input = { deviceId, sessionId: 'review-session', jira: { key: 'GAME-42', summary: 'Fix map', status: 'Open' }, candidates: [] };
+  const priorAuthorizedPaths = ['maps/山 谷.txt', 'docs/removed.md'];
+  await expect(invoke('analyze-scope', { ...input, priorAuthorizedPaths: ['../outside'] })).rejects.toMatchObject({ code: 'MEKA_REVIEW_INVALID_INPUT' });
+  expect(mocks.remoteInvoke).not.toHaveBeenCalled();
+  mocks.remoteInvoke.mockResolvedValueOnce({ ok: true, result: { ok: true, repos: [] } });
+  await expect(invoke('analyze-scope', { ...input, priorAuthorizedPaths })).resolves.toMatchObject({ ok: true });
+  expect(mocks.remoteInvoke).toHaveBeenCalledOnce();
+  expect(mocks.remoteInvoke).toHaveBeenCalledWith(deviceId, MCP_APPS_INVOKE, [input.sessionId, expect.objectContaining({
+    action: 'analyze-scope', input: expect.objectContaining({ priorAuthorizedPaths }),
+  })], expect.anything());
+});
+
+it('restores a server-bound shelf only after each guest request is approved and revalidated', async () => {
+  const sessionId = 'shared-restore';
+  const request = { sessionId, runId: 'review-1', clNumber: 42, expectedRevision: 5 };
+  const context = { peer: deviceId, sessionId, requesterName: 'Guest', collabAccessMode: () => 'free' as const,
+    signal: new AbortController().signal };
+  const assertCurrent = vi.fn(async () => {});
+  const review = createReviewService(() => true, assertCurrent, undefined, undefined, { context, gate: { request: mocks.requestApproval } });
+  const run = { id: request.runId, sessionId, ownerEmail: 'host@example.test', sourceDeviceId: 'host-device',
+    targetType: 'local_p4', targetKey: path.resolve('p4-client'), projectKey: 'GAME', repoKey: '//game',
+    clNumber: 42, revision: 5, pipelineStage: 'local_check_failed', authorizedPaths: ['a.txt'] };
+  mocks.auth.mockReturnValue({ isAuthenticated: true, dataOwnerId: 'owner',
+    user: { id: 'member', membershipKind: 'org', orgSlug: 'test-org', email: run.ownerEmail } });
+  mocks.readOrigin.mockResolvedValue({ originScope: { kind: 'local_session' } });
+  const fetch = vi.fn(async () => Response.json({ data: { run } }));
+  vi.stubGlobal('fetch', fetch);
+  await expect(invokeMekaReviewService(review, 'unshelve-review', request)).rejects.toMatchObject({ code: 'MEKA_REVIEW_APPROVAL_REQUIRED' });
+  expect(fetch).not.toHaveBeenCalled();
+  const accepted = Promise.withResolvers<void>();
+  mocks.requestApproval.mockReturnValueOnce(accepted.promise);
+  mocks.unshelveP4.mockImplementation(async (_host, origin, _run, _ctx, revalidate) => {
+    expect(origin).toBe(sessionId);
+    await revalidate();
+    return { ok: true, changelist: 42, restoredFiles: ['a.txt'], shelvedCount: 1 };
+  });
+  const result = invokeMekaReviewService(review, 'unshelve-review', { ...request, ownerApprovalRequested: true });
+  await vi.waitFor(() => expect(mocks.requestApproval).toHaveBeenCalledOnce());
+  expect(mocks.requestApproval).toHaveBeenCalledWith(expect.objectContaining({ action: 'unshelve-review', sessionId, summary: '恢复 CL #42 的搁置改动到本机' }));
+  expect(mocks.unshelveP4).not.toHaveBeenCalled();
+  accepted.resolve();
+  await expect(result).resolves.toEqual({ ok: true, changelist: 42, restoredFiles: ['a.txt'], shelvedCount: 1 });
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(assertCurrent).toHaveBeenCalledOnce();
+  mocks.requestApproval.mockRejectedValueOnce(Object.assign(new Error('Denied'), { code: 'MEKA_REVIEW_APPROVAL_DENIED' }));
+  await expect(invokeMekaReviewService(review, 'unshelve-review', { ...request, ownerApprovalRequested: true }))
+    .rejects.toMatchObject({ code: 'MEKA_REVIEW_APPROVAL_DENIED' });
+  expect(mocks.unshelveP4).toHaveBeenCalledOnce();
+  run.sessionId = 'unrelated-session';
+  await expect(invokeMekaReviewService(review, 'unshelve-review', { ...request, ownerApprovalRequested: true }))
+    .resolves.toEqual({ ok: false, errorCode: 'MEKA_REVIEW_P4_CL_NOT_OWNED' });
+  expect(mocks.requestApproval).toHaveBeenCalledTimes(2);
+  review.dispose();
 });
 
 it('waits for fresh approval on each host-log request and propagates denial and cancellation', async () => {

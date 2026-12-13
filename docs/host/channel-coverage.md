@@ -85,6 +85,7 @@
 | B | 读取当前可信桌面窗口待确认文件的改动 | `^meka-review-submit:fetch-file-diff$` | — |
 | B | 在可信桌面窗口展示 Meka 工作区插件触发的全局提示 | `^meka-review-submit:toast$` | — |
 | C-设备互联（两半已接通） | 桌面发起添加仓库，共享任务通过既有设备互联通道由房主审批和执行 | `^meka-review-submit:add-repo$` | — |
+| C-设备互联（两半已接通） | 恢复提审搁置改动，共享任务由房主逐次审批并在原工作区执行 | `^meka-review-submit:unshelve-review$` | — |
 | A | 会话讨论状态、消息与输入队列 | `^maker:discussion:` | — |
 | A | Meka 会话协作、邀请与共享任务访问 | `^meka-collab:` | — |
 | A | Meka 提审的仓库扫描、诊断、范围分析与批量提交 | `^meka-review-submit:` | — |
@@ -1462,6 +1463,7 @@
 | `meka-review-submit:search-jira` | invoke | A（Meka 提审的仓库扫描、诊断、范围分析与批量提交） | — | 0 | `meka-psb/mekaReviewSubmitIpc.ts` |
 | `meka-review-submit:submit-batch` | invoke | A（Meka 提审的仓库扫描、诊断、范围分析与批量提交） | — | 0 | `meka-psb/mekaReviewSubmitIpc.ts` |
 | `meka-review-submit:submit-review-action` | invoke | B（受理当前可信桌面窗口确认的提审操作） | 两次快照都未注册（按需注册或未走到） | 0 | `meka-psb/mekaReviewSubmitIpc.ts` |
+| `meka-review-submit:unshelve-review` | invoke | C-设备互联（两半已接通）（恢复提审搁置改动，共享任务由房主逐次审批并在原工作区执行） | — | 0 | `meka-psb/mekaReviewSubmitIpc.ts` |
 | `meka-role:create` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `localDb/ipc/mekaRoles.ts` |
 | `meka-role:delete` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `localDb/ipc/mekaRoles.ts` |
 | `meka-role:list` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `localDb/ipc/mekaRoles.ts` |
