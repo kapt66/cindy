@@ -79,10 +79,88 @@ export const MEKA_REVIEW_CONFIRM_ACTIONS = [
   'cancel', 'escalate_to_program_intervention', 'force_merge', 'approve_high_risk', 'reject_high_risk', 'retry_merge',
 ] as const;
 export const MEKA_REVIEW_CONFIRM_REASON_DEFAULT_LENGTH = 512;
-export const MEKA_REVIEW_CONFIRM_REASON_MAX_LENGTH = 4096;
+export const MEKA_REVIEW_CONFIRM_REASON_MAX_LENGTH = 512;
 export const MEKA_REVIEW_MERGE_DESCRIPTION_MAX_LENGTH = 16_384;
 export const MEKA_REVIEW_MERGE_JOBS_MAX_COUNT = 20;
-export const MEKA_REVIEW_MERGE_FIELD_MAX_LENGTH = 64;
+export const MEKA_REVIEW_MERGE_JOB_MAX_LENGTH = 128;
+export const MEKA_REVIEW_MERGE_FIX_STATUS_MAX_LENGTH = 64;
+export const MEKA_REVIEW_MERGE_RUN_MAX_COUNT = 64;
+
+export const MEKA_REVIEW_MERGE_ACTIONS = ['approve_high_risk', 'force_merge', 'retry_merge'] as const;
+export type MekaReviewMergeAction = typeof MEKA_REVIEW_MERGE_ACTIONS[number];
+export type MekaReviewMergeScope = 'group' | 'single';
+
+export interface MekaReviewMergePreviewTarget {
+  runId: string;
+  expectedRevision: number;
+  psbOrigin?: string;
+}
+
+export interface MekaReviewMergePreviewRun {
+  runId: string;
+  revision: number;
+  jiraKey: string;
+  displayTitle: string;
+  repoKey: string;
+  repoDisplayName: string;
+  remoteRepoAddress: string | null;
+  targetType: 'local_p4' | 'psb_remote_git' | 'mcpr_remote_git';
+  provider: 'p4' | 'gitlab';
+  clNumber: number | null;
+  reviewId: string | null;
+  sourceBranch: string | null;
+  targetBranch: string | null;
+  reviewUrl: string | null;
+  pipelineStage: string;
+  stageLabel: string;
+  alreadyLanded: boolean;
+  landedRef: string | null;
+  localCheckPassed: boolean;
+  unreviewedWarning: string | null;
+  currentAssignee: MekaPickedPerson | null;
+  isDifferentAssignee: boolean;
+  files: Array<{ path: string; action: 'add' | 'edit' | 'delete' | 'rename' | 'unknown'; protectedPath: boolean }>;
+  totalFileCount: number;
+  truncated: boolean;
+  mergeOptionDefaults: {
+    provider: 'p4'; defaultDescription: string; defaultCleanupPendingChangelist: boolean; defaultJobs: string[]; defaultFixStatus?: string;
+  } | {
+    provider: 'gitlab'; defaultCommitMessage: string; defaultSquash: boolean; defaultRemoveSourceBranch: boolean;
+  };
+  preflightWarnings: string[];
+  preflightBlockers: string[];
+  canApprove: boolean;
+  canForceMerge: boolean;
+  canRetryMerge: boolean;
+}
+
+export interface MekaReviewMergePreview {
+  action: MekaReviewMergeAction;
+  requestedRunId: string;
+  scopeDefault: MekaReviewMergeScope;
+  isJointGroup: boolean;
+  groupId: string | null;
+  canDetachSingle: boolean;
+  summary: { totalCount: number; actionableCount: number; alreadyLandedCount: number; blockedCount: number;
+    unreviewedCount: number; differentAssigneeCount: number };
+  runs: MekaReviewMergePreviewRun[];
+}
+
+export function selectedMekaMergeRuns(preview: MekaReviewMergePreview, scope: MekaReviewMergeScope) {
+  return preview.runs.filter(run => !run.alreadyLanded && (scope === 'group' || run.runId === preview.requestedRunId));
+}
+
+export function canDetachMekaMergePreview(preview: MekaReviewMergePreview) {
+  return preview.isJointGroup && preview.canDetachSingle && preview.action === 'force_merge';
+}
+
+export function canConfirmMekaMergePreview(preview: MekaReviewMergePreview, target: MekaReviewMergePreviewTarget, scope: MekaReviewMergeScope) {
+  const requested = preview.runs.find(run => run.runId === target.runId);
+  if (!requested || requested.revision !== target.expectedRevision || requested.alreadyLanded ||
+      (scope !== preview.scopeDefault && !(scope === 'single' && canDetachMekaMergePreview(preview)))) return false;
+  const allowed = { approve_high_risk: requested.canApprove, force_merge: requested.canForceMerge, retry_merge: requested.canRetryMerge };
+  return allowed[preview.action] && selectedMekaMergeRuns(preview, scope).every(run => !run.preflightBlockers.length);
+}
 
 export interface MekaReviewMergeOptionsEditor {
   provider: 'p4' | 'gitlab';
@@ -123,6 +201,7 @@ export interface MekaReviewActionConfirmOptions {
   affectedRunsHeading?: string;
   detachConfirm?: { required: boolean; label: string };
   mergeOptionsEditor?: MekaReviewMergeOptionsEditor;
+  mergePreviewTarget?: MekaReviewMergePreviewTarget;
   sessionId?: string;
 }
 
@@ -136,6 +215,9 @@ export type MekaReviewActionConfirmResult = { cancelled: true } | {
   assignee?: MekaPickedPerson | null;
   confirmDetachGroup?: boolean;
   mergeOptions?: MekaReviewMergeOptions;
+  scope?: MekaReviewMergeScope;
+  expectedRevisions?: Record<string, number>;
+  perRunMergeOptions?: Record<string, MekaReviewMergeOptions>;
 };
 
 export type MekaReviewActionConfirmResponse = { requestId: string } & MekaReviewActionConfirmResult;
@@ -561,6 +643,7 @@ export type MekaReviewDesktopSubmitBridge = MekaReviewSubmitBridge & Required<Pi
   onReviewActionConfirmRequested?: (callback: (request: MekaReviewActionConfirmRequest, ownerStamp?: unknown) => void) => () => void;
   onReviewActionConfirmDismissed?: (callback: (payload: Pick<MekaReviewActionConfirmRequest, 'requestId'>) => void) => () => void;
   respondReviewActionConfirm?: (response: MekaReviewActionConfirmResponse) => Promise<{ handled: boolean }>;
+  fetchMergePreview?: (request: { requestId: string }) => Promise<MekaReviewMergePreview>;
 };
 
 export function resolveMekaReviewRepoKind(

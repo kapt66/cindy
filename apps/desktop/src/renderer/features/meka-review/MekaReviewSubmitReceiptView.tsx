@@ -31,7 +31,7 @@ function normalizeTitle(title: string): string {
   return title.normalize('NFKC').replace(/[\s·•・|:—–-]+/gu, ' ').trim();
 }
 
-function safeExternalHttpUrl(raw?: string | null): string | null {
+export function safeExternalHttpUrl(raw?: string | null): string | null {
   if (!raw) return null;
   try {
     const parsed = new URL(raw);
@@ -42,7 +42,7 @@ function safeExternalHttpUrl(raw?: string | null): string | null {
   }
 }
 
-function ReceiptLink({ url, label }: { url: string | null; label: string }) {
+export function ReceiptLink({ url, label }: { url: string | null; label: string }) {
   const { t } = useTranslation();
   if (!url) return null;
   const open = async () => {

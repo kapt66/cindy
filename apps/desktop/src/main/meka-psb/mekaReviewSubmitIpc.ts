@@ -16,7 +16,7 @@ import { getAppCapabilities } from '../appCapabilities.js';
 import { getAuthState } from '../authManager.js';
 import { getActiveAppSession, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../appSessionState.js';
 import {
-  createMekaReviewWorkspaceHost, getConnectionTokenProvider, getGhostManager, getGhostNodeRuntimeBroker, getGhostRuntimeStates,
+  beginMekaReviewMergePreview, createMekaReviewWorkspaceHost, getConnectionTokenProvider, getGhostManager, getGhostNodeRuntimeBroker, getGhostRuntimeStates,
   isGhostAvailableForActiveSession, notifyMekaWorkspaceManagedAutomationChanged, notifyMekaWorkspaceReviewSubmitted, requestMekaWorkspaceDiagnosticsSnapshot,
   listMekaGitlabCredentialHosts, resolveMekaGitlabToken, runLocalCheckAutomation, setLocalCheckAutomationRuntime, setMekaReviewDiagnosticsCollector,
 } from '../cindy-brain/index.js';
@@ -55,6 +55,7 @@ import {
   invalidateMekaPsbModelToken, mekaBearerHttpFailure, mekaCancelResponse, mekaObject, mekaReadJson, mekaToken,
   readMekaPsbModelScope, readMekaPsbModelToken, requestMekaBearerJson, type MekaPsbModelAccessDeps,
 } from './mekaPsbModelAccess.js';
+import { fetchMekaReviewMergePreview } from './mekaPsbMergePreview.js';
 import { createMekaReviewSubmitService, readPsbReviewResponse, runMekaReviewRequest, type MekaReviewSubmitServiceDeps } from './mekaReviewSubmitService.js';
 import { createMcprReviewProvider } from './mcprReviewProvider.js';
 import { createMekaReviewDiagnosticsService } from './mekaReviewDiagnosticsService.js';
@@ -1056,6 +1057,16 @@ export function registerMekaReviewSubmitIpc(): void {
   for (const action of [...mekaReviewActions, 'diagnose'] as const) registerAction('meka-review-submit:' + action, action);
   registerAction('meka-review-submit:list-addable-repos', 'list-addable-repos');
   registerAction('meka-review-submit:add-repo', 'add-repo');
+  ipcMain.handle('meka-review-submit:fetch-merge-preview', async (event, raw: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    const input = z.strictObject({ requestId: z.uuid() }).safeParse(raw);
+    if (!input.success) throwReviewError('MEKA_REVIEW_INVALID_INPUT');
+    const pending = beginMekaReviewMergePreview(event.sender.id, input.data.requestId);
+    if (!pending) throwReviewError('MEKA_REVIEW_UNAVAILABLE');
+    const preview = await fetchMekaReviewMergePreview(reviewPsbAccess(), pending.input, pending.signal);
+    if (!pending.accept(preview)) throwReviewError('MEKA_REVIEW_UNAVAILABLE');
+    return preview;
+  });
   ipcMain.handle('meka-review-submit:owner-approval-respond', async (event, raw: unknown) => {
     assertTrustedAppRendererEvent(event);
     if (quitting) throwReviewError('MEKA_REVIEW_UNAVAILABLE');

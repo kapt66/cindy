@@ -3461,6 +3461,10 @@ export async function readMekaWorkspaceReviewCapability(sessionId: string, isCur
 const mekaPersonPicker = new MekaPersonPickerBridge();
 const mekaReviewActionConfirm = new MekaReviewActionConfirmBridge();
 
+export function beginMekaReviewMergePreview(senderId: number, requestId: string) {
+  return mekaReviewActionConfirm.beginPreview(senderId, requestId);
+}
+
 function canManageLocalCheckAutomation(instance: string) {
   const ghost = findGhostForInstanceId(instance);
   return !!ghost?.enabled && installedGhostStoragePart(ghost) === instance &&

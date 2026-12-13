@@ -1,13 +1,13 @@
 import path from 'node:path';
 import { z } from 'zod';
 import type { GhostPsbWorkspaceBinding } from '@cindy/plugin-protocol';
-import { MEKA_REVIEW_CONFIRM_ACTIONS, MEKA_REVIEW_CONFIRM_REASON_MAX_LENGTH, MEKA_REVIEW_TOAST_VARIANTS,
+import { MEKA_REVIEW_CONFIRM_ACTIONS, MEKA_REVIEW_CONFIRM_REASON_MAX_LENGTH, MEKA_REVIEW_MERGE_ACTIONS, MEKA_REVIEW_TOAST_VARIANTS,
   type MekaPersonPickerOptions, type MekaPersonPickerResult, type MekaReviewActionConfirmOptions,
   type MekaReviewActionConfirmResult, type MekaReviewChangedFile, type MekaReviewToast } from '../../shared/meka-review-submit.js';
 import type { MekaReviewDiagnosticsReport, MekaReviewDiagnosticsRequest } from '../../shared/meka-review-diagnostics.js';
 import { MEKA_MANAGED_AUTOMATION_ACTIONS, type MekaManagedAutomationRequest } from '../../shared/meka-managed-automation.js';
 import { MekaManagedAutomationError, runMekaManagedAutomation } from './mekaManagedAutomation.js';
-import { mekaReviewMergeOptionsEditorSchema } from './mekaReviewActionConfirmBridge.js';
+import { mekaReviewMergeOptionsEditorSchema, mekaReviewMergePreviewTargetSchema } from './mekaReviewActionConfirmBridge.js';
 import { isIpcError, type MekaReviewErrorCode } from '../../shared/ipc-errors.js';
 import type { McprReviewSnapshot } from '../meka-psb/mcprReviewProvider.js';
 import { createLogger } from '../logger.js';
@@ -187,7 +187,9 @@ const requestSchema = z.discriminatedUnion('action', [
     affectedRunsHeading: pickerLabel,
     detachConfirm: z.strictObject({ required: z.boolean(), label: z.string().trim().min(1).max(512) }).optional(),
     mergeOptionsEditor: mekaReviewMergeOptionsEditorSchema.optional(),
-    sessionId: sessionId.optional(), callId }),
+    mergePreviewTarget: mekaReviewMergePreviewTargetSchema.optional(),
+    sessionId: sessionId.optional(), callId }).refine(input => !input.mergePreviewTarget ||
+      MEKA_REVIEW_MERGE_ACTIONS.some(action => action === input.reviewAction)),
   z.strictObject({ action: z.literal('diagnose_review'), sessionId: sessionId.optional(),
     runId: z.string().max(128).regex(/^[A-Za-z0-9_:-]+$/u).optional(),
     jiraKey: z.string().max(80).regex(/^[A-Z][A-Z0-9_]*-[1-9]\d*$/iu).optional(), includeLogs: z.boolean().optional(), pluginSnapshot: pluginSnapshot.optional() }),

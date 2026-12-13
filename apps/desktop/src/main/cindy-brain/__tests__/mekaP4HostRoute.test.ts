@@ -86,7 +86,7 @@ describe('Meka review action confirmation', () => {
     { provider: 'other' },
     { defaultDescription: 'x'.repeat(16_385) },
     { defaultFixStatus: 'x'.repeat(65) },
-    { defaultJobs: ['x'.repeat(65)] },
+    { defaultJobs: ['x'.repeat(129)] },
     { defaultJobs: Array.from({ length: 21 }, (_, index) => 'JOB-' + index) },
     { defaultRemoveSourceBranch: 'false' },
     { defaultSquash: 0 },
@@ -97,6 +97,19 @@ describe('Meka review action confirmation', () => {
     await expect(bridge.request({ ...request, mergeOptionsEditor: { provider: 'gitlab', ...fields } }))
       .resolves.toMatchObject({ ok: false, code: 'INVALID_REQUEST' });
     expect(confirmReviewAction).not.toHaveBeenCalled();
+  });
+
+  it('validates the merge preview target and bounds the reason at 512 characters', async () => {
+    const confirmReviewAction = vi.fn(async () => ({ cancelled: true as const }));
+    const { bridge } = fixture({ confirmReviewAction });
+    const mergePreviewTarget = { runId: 'run-42', expectedRevision: 2, psbOrigin: 'https://psb.example.invalid' };
+    const reason = { visible: true, required: false, maxLength: 512 };
+    await expect(bridge.request({ ...request, mergePreviewTarget, reason })).resolves.toMatchObject({ ok: true });
+    for (const invalid of [{ reviewAction: 'cancel' }, { reason: { ...reason, maxLength: 513 } },
+      { mergePreviewTarget: { ...mergePreviewTarget, expectedRevision: 0 } }]) {
+      await expect(bridge.request({ ...request, mergePreviewTarget, reason, ...invalid })).resolves.toMatchObject({ code: 'INVALID_REQUEST' });
+    }
+    expect(confirmReviewAction).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ mergePreviewTarget, reason }), expect.any(AbortSignal));
   });
 
   it('rejects LLM, mismatched task, foreign plugin, shared relay, and unexpected fields', async () => {

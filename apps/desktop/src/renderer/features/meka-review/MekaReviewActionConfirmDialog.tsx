@@ -1,6 +1,6 @@
 import * as Dialog from '@radix-ui/react-dialog';
 import { ChevronRight, CircleAlert, ClipboardCheck, TriangleAlert, UserRound, X } from 'lucide-react';
-import { useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
@@ -10,9 +10,12 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Input, Textarea } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
 
-import { MEKA_REVIEW_CONFIRM_REASON_DEFAULT_LENGTH, MEKA_REVIEW_MERGE_DESCRIPTION_MAX_LENGTH,
-  MEKA_REVIEW_MERGE_FIELD_MAX_LENGTH, MEKA_REVIEW_MERGE_JOBS_MAX_COUNT, type MekaPickedPerson, type MekaReviewActionConfirmRequest,
-  type MekaReviewActionConfirmResult, type MekaReviewSubmitBridge } from '../../../shared/meka-review-submit';
+import { canConfirmMekaMergePreview, canDetachMekaMergePreview, MEKA_REVIEW_CONFIRM_REASON_DEFAULT_LENGTH,
+  MEKA_REVIEW_MERGE_DESCRIPTION_MAX_LENGTH, MEKA_REVIEW_MERGE_FIX_STATUS_MAX_LENGTH, MEKA_REVIEW_MERGE_JOB_MAX_LENGTH,
+  MEKA_REVIEW_MERGE_JOBS_MAX_COUNT, selectedMekaMergeRuns, type MekaPickedPerson, type MekaReviewActionConfirmRequest,
+  type MekaReviewActionConfirmResult, type MekaReviewDesktopSubmitBridge, type MekaReviewMergeOptionsEditor,
+  type MekaReviewMergePreview as Preview, type MekaReviewMergeOptions } from '../../../shared/meka-review-submit';
+import { MekaReviewMergePreview } from './MekaReviewMergePreview';
 import { MekaProjectPersonPickerDialog } from './MekaReviewReviewerPickerDialog';
 import { PICKER_FOOTER, PICKER_TITLE } from './types';
 
@@ -31,6 +34,66 @@ interface MergeDraft {
   fixStatus: string;
   squash: boolean;
   removeSourceBranch: boolean;
+}
+
+function initialMergeDraft(editor: MekaReviewMergeOptionsEditor): MergeDraft {
+  return {
+    provider: editor.provider, description: editor.defaultDescription ?? '',
+    cleanupPendingChangelist: editor.defaultCleanupPendingChangelist ?? true,
+    jobs: editor.defaultJobs?.join(', ') ?? '', fixStatus: editor.defaultFixStatus ?? '',
+    squash: editor.defaultSquash ?? false, removeSourceBranch: editor.defaultRemoveSourceBranch ?? true,
+  };
+}
+
+function draftJobs(draft: MergeDraft) {
+  return draft.provider === 'p4' ? draft.jobs.split(/[\s,，]+/u).filter(Boolean) : [];
+}
+
+function jobsInvalid(draft: MergeDraft) {
+  const jobs = draftJobs(draft);
+  return jobs.length > MEKA_REVIEW_MERGE_JOBS_MAX_COUNT || jobs.some(job => job.length > MEKA_REVIEW_MERGE_JOB_MAX_LENGTH);
+}
+
+function mergeOptionsFor(draft: MergeDraft): MekaReviewMergeOptions {
+  if (draft.provider === 'gitlab') return { gitlab: {
+    commitMessage: draft.description, squash: draft.squash, removeSourceBranch: draft.removeSourceBranch,
+  } };
+  const fixStatus = draft.fixStatus.trim();
+  return { p4: { cleanupPendingChangelist: draft.cleanupPendingChangelist, commitDescription: draft.description,
+    jobs: draftJobs(draft), ...(fixStatus && { fixStatus }) } };
+}
+
+function useMergePreview(requestId: string, enabled: boolean, fetch: MekaReviewDesktopSubmitBridge['fetchMergePreview']) {
+  const [attempt, setAttempt] = useState(0);
+  const [state, setState] = useState<{ attempt: number; preview?: Preview; drafts: Record<string, MergeDraft>; failed?: boolean }>({
+    attempt: -1, drafts: {},
+  });
+  useEffect(() => {
+    if (!enabled) return;
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (!active) return;
+      if (!fetch) throw new Error('Preview unavailable');
+      return fetch({ requestId });
+    }).then(preview => {
+      if (!active || !preview) return;
+      setState(previous => {
+        const drafts = Object.fromEntries(preview.runs.map(run => {
+          const old = previous.preview?.runs.find(item => item.runId === run.runId);
+          const defaults = run.mergeOptionDefaults;
+          return [run.runId, old?.revision === run.revision && old.provider === run.provider && previous.drafts[run.runId] ||
+            initialMergeDraft(defaults.provider === 'p4' ? defaults : { ...defaults, defaultDescription: defaults.defaultCommitMessage })];
+        }));
+        return { attempt, preview, drafts };
+      });
+    }, () => { if (active) setState(previous => ({ ...previous, attempt, failed: true })); });
+    return () => { active = false; };
+  }, [attempt, enabled, fetch, requestId]);
+  return {
+    ...state, loading: state.attempt !== attempt, failed: state.attempt === attempt && state.failed === true,
+    refresh: () => setAttempt(value => value + 1),
+    change: (runId: string, draft: MergeDraft) => setState(previous => ({ ...previous, drafts: { ...previous.drafts, [runId]: draft } })),
+  };
 }
 
 function MergeOptionsFields({ draft, onChange, invalidJobs }: {
@@ -72,11 +135,11 @@ function MergeOptionsFields({ draft, onChange, invalidJobs }: {
             aria-invalid={invalidJobs || undefined} aria-describedby={id + '-jobs-hint'} />
         </label>
         <p id={id + '-jobs-hint'} className={cn('text-12', invalidJobs ? 'text-[var(--text-danger)]' : 'text-[var(--text-secondary)]')}>
-          {t('mekaReviewSubmit.mergeJobsHint', { count: MEKA_REVIEW_MERGE_JOBS_MAX_COUNT, length: MEKA_REVIEW_MERGE_FIELD_MAX_LENGTH })}
+          {t('mekaReviewSubmit.mergeJobsHint', { count: MEKA_REVIEW_MERGE_JOBS_MAX_COUNT, length: MEKA_REVIEW_MERGE_JOB_MAX_LENGTH })}
         </p>
         <label className="block space-y-1.5 text-13">
           <span>{t('mekaReviewSubmit.mergeFixStatus')}</span>
-          <Input value={draft.fixStatus} onChange={fixStatus => onChange({ ...draft, fixStatus })} maxLength={MEKA_REVIEW_MERGE_FIELD_MAX_LENGTH} />
+          <Input value={draft.fixStatus} onChange={fixStatus => onChange({ ...draft, fixStatus })} maxLength={MEKA_REVIEW_MERGE_FIX_STATUS_MAX_LENGTH} />
         </label>
       </div>
     </details> : <>
@@ -94,7 +157,7 @@ function MergeOptionsFields({ draft, onChange, invalidJobs }: {
 
 export function MekaReviewActionConfirmDialog({ request, bridge, onFinish }: {
   request: MekaReviewActionConfirmRequest;
-  bridge: Pick<MekaReviewSubmitBridge, 'listReviewers' | 'cancel'>;
+  bridge: Pick<MekaReviewDesktopSubmitBridge, 'listReviewers' | 'cancel' | 'fetchMergePreview'>;
   onFinish: (result: MekaReviewActionConfirmResult) => void;
 }) {
   const { t } = useTranslation();
@@ -102,20 +165,20 @@ export function MekaReviewActionConfirmDialog({ request, bridge, onFinish }: {
   const pickerButton = useRef<HTMLButtonElement>(null);
   const cancelButton = useRef<HTMLButtonElement>(null);
   const [picking, setPicking] = useState(false);
-  const { assigneePicker: picker, reason, detachConfirm, mergeOptionsEditor: editor, tone = 'primary' } = request;
+  const { assigneePicker: picker, reason, mergePreviewTarget, mergeOptionsEditor: editor, tone = 'primary' } = request;
+  const detachConfirm = mergePreviewTarget ? undefined : request.detachConfirm;
   const [assignee, setAssignee] = useState<MekaPickedPerson | null>(() => picker?.currentEmail
     ? { email: picker.currentEmail, name: picker.currentName || picker.currentEmail } : null);
   const [note, setNote] = useState('');
   const [detach, setDetach] = useState(false);
-  const [merge, setMerge] = useState<MergeDraft | undefined>(() => editor && ({
-    provider: editor.provider,
-    description: editor.defaultDescription ?? '',
-    cleanupPendingChangelist: editor.defaultCleanupPendingChangelist ?? true,
-    jobs: editor.defaultJobs?.join(', ') ?? '',
-    fixStatus: editor.defaultFixStatus ?? '',
-    squash: editor.defaultSquash ?? false,
-    removeSourceBranch: editor.defaultRemoveSourceBranch ?? true,
-  }));
+  const [merge, setMerge] = useState<MergeDraft | undefined>(() => !mergePreviewTarget && editor ? initialMergeDraft(editor) : undefined);
+  const [single, setSingle] = useState(false);
+  const mergePreview = useMergePreview(request.requestId, !!mergePreviewTarget, bridge.fetchMergePreview);
+  const { preview, loading, failed, drafts } = mergePreview;
+  const detachSingle = preview && single && canDetachMekaMergePreview(preview);
+  const scope = detachSingle ? 'single' : preview?.scopeDefault;
+  const selected = preview && scope ? selectedMekaMergeRuns(preview, scope) : [];
+  const stale = !!preview && preview.runs.find(run => run.runId === preview.requestedRunId)?.revision !== mergePreviewTarget?.expectedRevision;
   const reasonId = useId();
   const requiredLabel = t('mekaReviewSubmit.actionRequired');
   const optionalLabel = t('mekaReviewSubmit.actionOptional');
@@ -123,17 +186,23 @@ export function MekaReviewActionConfirmDialog({ request, bridge, onFinish }: {
   const maxLength = reason?.maxLength ?? MEKA_REVIEW_CONFIRM_REASON_DEFAULT_LENGTH;
   const { Icon, badge } = toneStyles[tone];
   const trimmed = note.trim();
-  const jobs = merge?.provider === 'p4' ? merge.jobs.split(/[\s,，]+/u).filter(Boolean) : [];
-  const invalidJobs = jobs.length > MEKA_REVIEW_MERGE_JOBS_MAX_COUNT || jobs.some(job => job.length > MEKA_REVIEW_MERGE_FIELD_MAX_LENGTH);
+  const invalidJobs = !!merge && jobsInvalid(merge);
+  const previewReady = preview && scope && mergePreviewTarget && !loading && !failed && (!detachSingle || detach) &&
+    canConfirmMekaMergePreview(preview, mergePreviewTarget, scope) && selected.every(run => !jobsInvalid(drafts[run.runId]));
   const canConfirm = !picking && (!picker?.required || assignee !== null) && (!reason?.required || !!trimmed)
-    && (!detachConfirm?.required || detach) && !invalidJobs;
+    && (!detachConfirm?.required || detach) && !invalidJobs && (!mergePreviewTarget || !!previewReady);
   const confirm = () => {
-    const mergeOptions = merge && (merge.provider === 'p4' ? { p4: {
-      cleanupPendingChangelist: merge.cleanupPendingChangelist, commitDescription: merge.description, jobs, fixStatus: merge.fixStatus,
-    } } : { gitlab: {
-      commitMessage: merge.description, squash: merge.squash, removeSourceBranch: merge.removeSourceBranch,
-    } });
-    onFinish({ cancelled: false, ...(trimmed && { reason: trimmed }), ...(picker && { assignee }),
+    const result = { cancelled: false as const, ...(trimmed && { reason: trimmed }), ...(picker && { assignee }) };
+    if (mergePreviewTarget && scope && previewReady) {
+      const expectedRevisions = Object.fromEntries(selected.map(run => [run.runId, run.revision]));
+      const perRunMergeOptions = Object.fromEntries(selected.map(run => [run.runId, mergeOptionsFor(drafts[run.runId])]));
+      onFinish({ ...result, scope, expectedRevisions, perRunMergeOptions, confirmDetachGroup: !!detachSingle,
+        ...(selected.length === 1 && { mergeOptions: perRunMergeOptions[selected[0].runId] }) });
+      return;
+    }
+    if (mergePreviewTarget) return;
+    const mergeOptions = merge && mergeOptionsFor(merge);
+    onFinish({ ...result,
       ...(detachConfirm && { confirmDetachGroup: detach }), ...(mergeOptions && { mergeOptions }) });
   };
 
@@ -142,7 +211,8 @@ export function MekaReviewActionConfirmDialog({ request, bridge, onFinish }: {
       <Dialog.Portal>
         <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal-nested" />
         <Dialog.Content
-          className="modal-panel fixed inset-0 z-modal-nested m-auto flex h-fit max-h-[calc(100vh-32px)] w-[calc(100vw-32px)] max-w-md flex-col overflow-hidden focus:outline-none"
+          className={cn('modal-panel fixed inset-0 z-modal-nested m-auto flex h-fit max-h-[calc(100vh-32px)] w-[calc(100vw-32px)] flex-col overflow-hidden focus:outline-none',
+            mergePreviewTarget ? 'max-w-2xl' : 'max-w-md')}
           style={WINDOW_NO_DRAG_STYLE}
           onOpenAutoFocus={event => {
             event.preventDefault();
@@ -223,6 +293,11 @@ export function MekaReviewActionConfirmDialog({ request, bridge, onFinish }: {
               <p id={reasonId + '-count'} className="text-right text-12 tabular-nums text-[var(--text-secondary)]">{note.length} / {maxLength}</p>
             </div>}
             {merge && <MergeOptionsFields draft={merge} onChange={setMerge} invalidJobs={invalidJobs} />}
+            {mergePreviewTarget && <MekaReviewMergePreview preview={preview} loading={loading} failed={failed}
+              stale={stale} single={!!detachSingle} detachConfirmed={detach} onRefresh={() => { setDetach(false); mergePreview.refresh(); }}
+              onSingle={value => { setSingle(value); setDetach(false); }} onDetachConfirmed={setDetach}
+              renderOptions={run => <MergeOptionsFields draft={drafts[run.runId]} invalidJobs={jobsInvalid(drafts[run.runId])}
+                onChange={draft => mergePreview.change(run.runId, draft)} />} />}
           </div>
           <footer className={PICKER_FOOTER}>
             <Dialog.Close asChild>

@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 
-import type { MekaReviewActionConfirmOptions, MekaReviewActionConfirmRequest } from '../../../shared/meka-review-submit.js';
+import type { MekaReviewActionConfirmOptions, MekaReviewActionConfirmRequest, MekaReviewMergePreview } from '../../../shared/meka-review-submit.js';
 import { MekaReviewActionConfirmBridge } from '../mekaReviewActionConfirmBridge.js';
 
 const person = { email: 'ada@example.test', name: 'Ada' };
@@ -47,12 +47,32 @@ it.each([
 });
 
 it.each([
-  { provider: 'p4', mergeOptions: { p4: { cleanupPendingChangelist: false, commitDescription: 'New description\n', jobs: [], fixStatus: '' } } },
+  { provider: 'p4', mergeOptions: { p4: { cleanupPendingChangelist: false, commitDescription: 'New description\n', jobs: [] } } },
   { provider: 'gitlab', mergeOptions: { gitlab: { commitMessage: '', squash: true, removeSourceBranch: false } } },
 ] as const)('preserves explicit merge choices for the hosted provider $provider', async ({ provider, mergeOptions }) => {
   const { bridge, requestId, result } = fixture({ ...input, mergeOptionsEditor: { provider } });
-  expect(bridge.respond(41, { requestId, cancelled: false, reason: 'Reviewed', assignee: person, confirmDetachGroup: true, mergeOptions })).toBe(true);
+  const submitted = provider === 'p4' ? { p4: { ...mergeOptions.p4, fixStatus: '   ' } } : mergeOptions;
+  expect(bridge.respond(41, { requestId, cancelled: false, reason: 'Reviewed', assignee: person, confirmDetachGroup: true, mergeOptions: submitted })).toBe(true);
   await expect(result).resolves.toStrictEqual({ cancelled: false, reason: 'Reviewed', assignee: person, confirmDetachGroup: true, mergeOptions });
+});
+
+it('binds preview loads to the waiting window and rejects confirmation against a replaced preview', async () => {
+  const { bridge, requestId, result } = fixture({ ...input, mergePreviewTarget: { runId: 'one', expectedRevision: 2 } });
+  expect(bridge.beginPreview(42, requestId)).toBeNull();
+  const old = bridge.beginPreview(41, requestId)!;
+  const latest = bridge.beginPreview(41, requestId)!;
+  expect(old.signal.aborted).toBe(true);
+  const preview = {
+    action: 'force_merge', requestedRunId: 'one', scopeDefault: 'group', isJointGroup: true,
+    runs: [{ runId: 'one', revision: 2, provider: 'p4', canForceMerge: true, alreadyLanded: false, preflightBlockers: [] }],
+  } as MekaReviewMergePreview;
+  expect(old.accept(preview)).toBe(false);
+  expect(latest.accept(preview)).toBe(true);
+  expect(bridge.respond(41, { requestId, cancelled: false, reason: 'Reviewed', assignee: person, scope: 'group',
+    expectedRevisions: { one: 3 }, perRunMergeOptions: { one: { p4: {} } },
+  })).toBe(true);
+  await expect(result).resolves.toStrictEqual({ cancelled: true });
+  expect(latest.signal.aborted).toBe(true);
 });
 
 it('cancels when the submitted options do not match the hosted provider', async () => {

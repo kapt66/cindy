@@ -40,6 +40,7 @@ vi.mock('../../appSessionState.js', () => ({ getActiveAppSession: () => ({ dataO
   onAppSessionInvalidated: (listener: () => void) => { mocks.invalidate = listener; },
   isAppSessionBoundaryPending: () => false, ownerScopedUserDataPath: () => '/owner', activeOwnerScopeKey: () => 'owner:1' }));
 vi.mock('../../cindy-brain/index.js', () => ({
+  beginMekaReviewMergePreview: vi.fn(() => null),
   createMekaReviewWorkspaceHost: (current: () => boolean) => ({ current, cli: async () => undefined, readOrigin: mocks.readOrigin }),
   getGhostManager: () => ({ list: mocks.ghosts, readApprovedInstallReceipt: mocks.receipt }),
   isGhostAvailableForActiveSession: mocks.available, getGhostNodeRuntimeBroker: () => ({ getDiagnosticsSnapshot: () => null }),
@@ -91,6 +92,14 @@ const deviceId = sharedTaskHostPeer('shared-task-1', 'host-device');
 const sender = Object.assign(new EventEmitter(), { id: 42, isDestroyed: vi.fn(() => false) });
 const event = { sender } as unknown as IpcMainInvokeEvent;
 const invoke = (action: string, data?: unknown) => mocks.handlers.get('meka-review-submit:' + action)!(event, data);
+
+it('only reads a merge preview for an outstanding request in the trusted window', async () => {
+  const requestId = '37c963f8-450b-4264-8e4a-82493f0de2fc';
+  await expect(invoke('fetch-merge-preview', { requestId, runId: 'another-run' }))
+    .rejects.toMatchObject({ code: 'MEKA_REVIEW_INVALID_INPUT' });
+  await expect(invoke('fetch-merge-preview', { requestId })).rejects.toMatchObject({ code: 'MEKA_REVIEW_UNAVAILABLE' });
+  expect(mocks.assertTrusted).toHaveBeenCalledWith(event);
+});
 
 beforeEach(() => {
   mocks.invalidate();

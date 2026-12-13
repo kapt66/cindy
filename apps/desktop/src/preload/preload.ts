@@ -4686,6 +4686,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     respondOwnerApproval: (decision) => ipcRenderer.invoke('meka-review-submit:owner-approval-respond', decision),
     respondPersonPicker: (response) => ipcRenderer.invoke('meka-review-submit:person-picker-respond', response),
     respondReviewActionConfirm: (response) => ipcRenderer.invoke('meka-review-submit:action-confirm-respond', response),
+    fetchMergePreview: (request) => ipcRenderer.invoke('meka-review-submit:fetch-merge-preview', request),
     onReviewActionConfirmRequested: (callback) => {
       const receive = (_event: Electron.IpcRendererEvent, request: MekaReviewActionConfirmRequest, ownerStamp?: unknown) => callback(request, ownerStamp);
       ipcRenderer.on('meka-review-submit:action-confirm-requested', receive);

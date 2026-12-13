@@ -5,7 +5,8 @@ import { afterEach, expect, it, vi } from 'vitest';
 
 import { __testing, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 
-import type { MekaReviewActionConfirmRequest, MekaReviewDesktopSubmitBridge } from '../../../../shared/meka-review-submit';
+import type { MekaReviewActionConfirmRequest, MekaReviewDesktopSubmitBridge, MekaReviewMergePreview,
+  MekaReviewMergePreviewRun } from '../../../../shared/meka-review-submit';
 import { MekaReviewActionConfirmDialog } from '../MekaReviewActionConfirmDialog';
 import { MekaReviewSubmitDialogHost } from '../MekaReviewSubmitDialogHost';
 
@@ -21,8 +22,8 @@ const request: MekaReviewActionConfirmRequest = {
 };
 const ada = { id: 'member-1', email: 'ada@example.test', name: 'Ada', disciplines: ['program'] };
 
-function setup(overrides: Partial<MekaReviewActionConfirmRequest> = {}) {
-  const bridge = { listReviewers: vi.fn(async () => ({ items: [ada] })), cancel: vi.fn(async () => ({ cancelled: true })) };
+function setup(overrides: Partial<MekaReviewActionConfirmRequest> = {}, fetchMergePreview?: MekaReviewDesktopSubmitBridge['fetchMergePreview']) {
+  const bridge = { listReviewers: vi.fn(async () => ({ items: [ada] })), cancel: vi.fn(async () => ({ cancelled: true })), fetchMergePreview };
   const onFinish = vi.fn();
   render(<MekaReviewActionConfirmDialog request={{ ...request, ...overrides }} bridge={bridge} onFinish={onFinish} />);
   return { bridge, onFinish };
@@ -97,14 +98,14 @@ it('shows P4 defaults, keeps more options collapsed, and returns every edited P4
   await user.type(description, '新说明');
   expect(screen.getByText('3 / 16384')).toBeDefined();
   await user.click(cleanup);
-  fireEvent.change(jobs, { target: { value: 'x'.repeat(65) } });
+  fireEvent.change(jobs, { target: { value: 'x'.repeat(129) } });
   const confirm = screen.getByRole<HTMLButtonElement>('button', { name: request.confirmLabel });
   expect(confirm.disabled).toBe(true);
   fireEvent.change(jobs, { target: { value: 'JOB-2，JOB-3' } });
   await user.clear(status);
   await user.click(confirm);
   expect(onFinish).toHaveBeenCalledExactlyOnceWith({ cancelled: false, mergeOptions: {
-    p4: { cleanupPendingChangelist: false, commitDescription: '新说明', jobs: ['JOB-2', 'JOB-3'], fixStatus: '' },
+    p4: { cleanupPendingChangelist: false, commitDescription: '新说明', jobs: ['JOB-2', 'JOB-3'] },
   } });
 });
 
@@ -123,6 +124,73 @@ it.each([
   expect(onFinish).toHaveBeenCalledExactlyOnceWith({ cancelled: false, mergeOptions: {
     gitlab: { commitMessage: '原合并说明', squash, removeSourceBranch },
   } });
+});
+
+const p4: MekaReviewMergePreviewRun = {
+  runId: 'run-p4', revision: 2, jiraKey: 'APP-42', displayTitle: '地图', repoKey: 'p4', repoDisplayName: '地图资源',
+  remoteRepoAddress: null, targetType: 'local_p4', provider: 'p4', clNumber: 22, reviewId: '22', sourceBranch: null, targetBranch: null,
+  reviewUrl: 'https://swarm.example.invalid/reviews/22', pipelineStage: 'merge_failed', stageLabel: '待合并', alreadyLanded: false,
+  landedRef: null, localCheckPassed: true, unreviewedWarning: null, currentAssignee: null, isDifferentAssignee: false,
+  files: Array.from({ length: 9 }, (_, index) => ({ path: 'map-' + index + '.txt', action: 'edit', protectedPath: index === 0 })),
+  totalFileCount: 9, truncated: false, preflightWarnings: [], preflightBlockers: [],
+  mergeOptionDefaults: { provider: 'p4', defaultDescription: '地图说明', defaultCleanupPendingChangelist: true, defaultJobs: [] },
+  canApprove: true, canForceMerge: true, canRetryMerge: true,
+};
+const git: MekaReviewMergePreviewRun = { ...p4, runId: 'run-git', revision: 3, repoKey: 'git', repoDisplayName: '引擎',
+  targetType: 'psb_remote_git', provider: 'gitlab', clNumber: null, reviewUrl: 'javascript:alert(1)', sourceBranch: 'fix/map',
+  currentAssignee: ada, isDifferentAssignee: true, files: [], totalFileCount: 0,
+  mergeOptionDefaults: { provider: 'gitlab', defaultCommitMessage: '引擎说明', defaultSquash: false, defaultRemoveSourceBranch: false },
+};
+const preview: MekaReviewMergePreview = {
+  action: 'force_merge', requestedRunId: p4.runId, scopeDefault: 'group', isJointGroup: true, groupId: 'group-1', canDetachSingle: true,
+  summary: { totalCount: 3, actionableCount: 2, alreadyLandedCount: 1, blockedCount: 0, unreviewedCount: 0, differentAssigneeCount: 1 },
+  runs: [p4, git, { ...p4, runId: 'run-done', repoDisplayName: '已提交资源', alreadyLanded: true }],
+};
+const target = { mergePreviewTarget: { runId: p4.runId, expectedRevision: p4.revision } };
+const p4Options = { p4: { cleanupPendingChangelist: true, commitDescription: '地图说明', jobs: [] } };
+
+it('shows the group, expands additional files and returns only the outstanding repositories', async () => {
+  const fetch = vi.fn(async () => preview);
+  const { onFinish } = setup(target, fetch);
+  const user = userEvent.setup();
+  const confirm = screen.getByRole<HTMLButtonElement>('button', { name: request.confirmLabel });
+  expect(confirm.disabled).toBe(true);
+  const repository = within((await screen.findByText('地图资源')).closest('details')!);
+  expect(fetch).toHaveBeenCalledExactlyOnceWith({ requestId: request.requestId });
+  expect(screen.getByText('mekaReviewSubmit.mergeLandedSkipped')).toBeDefined();
+  expect(screen.queryByText('map-8.txt')).toBeNull();
+  await user.click(repository.getByRole('button', { name: 'mekaReviewSubmit.mergeExpandFiles' }));
+  expect(screen.getByText('map-8.txt')).toBeDefined();
+  await user.click(screen.getByText('引擎'));
+  expect(screen.queryByRole('button', { name: 'mekaReviewSubmit.mergeOpenGitLab' })).toBeNull();
+  await user.click(confirm);
+  expect(onFinish).toHaveBeenCalledExactlyOnceWith({ cancelled: false, scope: 'group', confirmDetachGroup: false,
+    expectedRevisions: { 'run-p4': 2, 'run-git': 3 }, perRunMergeOptions: { 'run-p4': p4Options,
+      'run-git': { gitlab: { commitMessage: '引擎说明', removeSourceBranch: false, squash: false } } } });
+});
+
+it('requires acknowledgement to remove one member and returns only that member', async () => {
+  const { onFinish } = setup(target, async () => preview);
+  const user = userEvent.setup();
+  await user.click(await screen.findByText('mekaReviewSubmit.mergeDetachHeading'));
+  await user.click(screen.getByRole('checkbox', { name: 'mekaReviewSubmit.mergeDetachSingle' }));
+  const confirm = screen.getByRole<HTMLButtonElement>('button', { name: request.confirmLabel });
+  expect(confirm.disabled).toBe(true);
+  await user.click(screen.getByRole('checkbox', { name: 'mekaReviewSubmit.mergeDetachRisk' }));
+  await user.click(confirm);
+  expect(onFinish).toHaveBeenCalledExactlyOnceWith({ cancelled: false, scope: 'single', confirmDetachGroup: true,
+    expectedRevisions: { 'run-p4': 2 }, perRunMergeOptions: { 'run-p4': p4Options }, mergeOptions: p4Options });
+});
+
+it('allows a retry after a failed preview and blocks confirmation when the review changed', async () => {
+  const fetch = vi.fn<NonNullable<MekaReviewDesktopSubmitBridge['fetchMergePreview']>>()
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValueOnce({ ...preview, runs: [{ ...p4, revision: 3 }, git] });
+  setup(target, fetch);
+  await screen.findByText('mekaReviewSubmit.mergePreviewFailed');
+  await userEvent.click(screen.getByRole('button', { name: '重试' }));
+  await screen.findByText('mekaReviewSubmit.mergePreviewStale');
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: request.confirmLabel }).disabled).toBe(true);
 });
 
 it.each(['escape', 'close', 'cancel', 'dismissed', 'owner changed', 'unmounted'] as const)('closes the hosted native dialog on %s', async (ending) => {
