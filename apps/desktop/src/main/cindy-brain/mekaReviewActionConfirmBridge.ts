@@ -50,6 +50,7 @@ const responseSchema = z.strictObject({
   reason: z.string().max(MEKA_REVIEW_CONFIRM_REASON_MAX_LENGTH).trim().optional(),
   assignee: z.strictObject({ email: z.email().max(254), name: z.string().trim().min(1).max(512).regex(/^[^\p{Cc}]+$/u) }).nullish(),
   confirmDetachGroup: z.boolean().optional(),
+  closeUpstreamReview: z.boolean().optional(),
   mergeOptions: mergeOptionsSchema.optional(),
   scope: z.enum(['group', 'single']).optional(),
   expectedRevisions: z.record(mergeRunIdSchema, revision).refine(boundedRunCount).optional(),
@@ -66,7 +67,9 @@ function resultFor(input: MekaReviewActionConfirmOptions, reply: Response, previ
   if (reply.cancelled || (input.reason?.required && !reason) ||
       (reason && reason.length > (input.reason?.maxLength ?? MEKA_REVIEW_CONFIRM_REASON_DEFAULT_LENGTH)) ||
       (input.assigneePicker?.required && !assignee)) return cancelled;
-  const base = { cancelled: false as const, ...(reason && { reason }), ...(input.assigneePicker && { assignee: assignee ?? null }) };
+  const closeUpstreamReview = input.reviewAction === 'cancel' && input.upstreamCloseOption ? reply.closeUpstreamReview : undefined;
+  const base = { cancelled: false as const, ...(reason && { reason }), ...(input.assigneePicker && { assignee: assignee ?? null }),
+    ...(closeUpstreamReview !== undefined && { closeUpstreamReview }) };
   if (input.mergePreviewTarget) {
     const { scope, expectedRevisions, perRunMergeOptions } = reply;
     if (!preview || !scope || !expectedRevisions || (!input.submitTarget && !perRunMergeOptions) ||

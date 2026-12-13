@@ -233,6 +233,7 @@ export interface MekaReviewActionConfirmOptions {
   affectedRuns?: Array<{ runId: string; jiraKey?: string; displayTitle: string; stageLabel: string; effectLabel?: string }>;
   affectedRunsHeading?: string;
   detachConfirm?: { required: boolean; label: string };
+  upstreamCloseOption?: { defaultChecked: boolean; targetType?: MekaReviewTargetType; reviewRef?: string };
   mergeOptionsEditor?: MekaReviewMergeOptionsEditor;
   mergePreviewTarget?: MekaReviewMergePreviewTarget;
   submitTarget?: Pick<MekaReviewMergePreviewTarget, 'runId' | 'expectedRevision'>;
@@ -251,6 +252,7 @@ export type MekaReviewActionConfirmResult = { cancelled: true; timedOut?: true }
   reason?: string;
   assignee?: MekaPickedPerson | null;
   confirmDetachGroup?: boolean;
+  closeUpstreamReview?: boolean;
   mergeOptions?: MekaReviewMergeOptions;
   scope?: MekaReviewMergeScope;
   expectedRevisions?: Record<string, number>;

@@ -167,6 +167,9 @@ export function MekaReviewActionConfirmDialog({ request, bridge, onFinish, onRel
   const [diffCache] = useState(() => new Map<string, Promise<MekaReviewFileDiffResponse>>());
   const { assigneePicker: picker, reason, mergePreviewTarget, mergeOptionsEditor: editor, tone = 'primary' } = request;
   const detachConfirm = mergePreviewTarget ? undefined : request.detachConfirm;
+  const upstreamClose = request.reviewAction === 'cancel' ? request.upstreamCloseOption : undefined;
+  const [closeUpstreamReview, setCloseUpstreamReview] = useState(() => upstreamClose?.defaultChecked ?? false);
+  const upstreamCloseHintId = useId();
   const [assignee, setAssignee] = useState<MekaPickedPerson | null>(() => picker?.currentEmail
     ? { email: picker.currentEmail, name: picker.currentName || picker.currentEmail } : null);
   const [note, setNote] = useState('');
@@ -228,7 +231,8 @@ export function MekaReviewActionConfirmDialog({ request, bridge, onFinish, onRel
   };
   const confirm = () => {
     if (!canConfirm) return;
-    const result = { cancelled: false as const, ...(trimmed && { reason: trimmed }), ...(picker && { assignee }) };
+    const result = { cancelled: false as const, ...(trimmed && { reason: trimmed }), ...(picker && { assignee }),
+      ...(upstreamClose && { closeUpstreamReview }) };
     if (mergePreviewTarget && scope && previewReady) {
       const expectedRevisions = Object.fromEntries(selected.map(run => [run.runId, run.revision]));
       const perRunMergeOptions = Object.fromEntries(selected.flatMap(run => {
@@ -294,6 +298,23 @@ export function MekaReviewActionConfirmDialog({ request, bridge, onFinish, onRel
             <Dialog.Description className="whitespace-pre-wrap break-words text-13 text-[var(--text-secondary)]">
               {request.description}
             </Dialog.Description>
+            {upstreamClose && <div className="space-y-1">
+              <label className="flex items-start gap-2 text-13 font-medium">
+                <Checkbox className="mt-0.5 shrink-0" checked={closeUpstreamReview} aria-describedby={upstreamCloseHintId}
+                  onChange={event => setCloseUpstreamReview(event.currentTarget.checked)} />
+                <span className="min-w-0 break-words">
+                  {upstreamClose.targetType === 'local_p4'
+                    ? t('mekaReviewSubmit.actionCloseUpstreamSwarm', '同时关闭对应的 Swarm Review')
+                    : upstreamClose.targetType
+                      ? t('mekaReviewSubmit.actionCloseUpstreamGitLab', '同时关闭对应的 GitLab MR')
+                      : t('mekaReviewSubmit.actionCloseUpstreamReview', '同时关闭对应的外部评审')}
+                  {upstreamClose.reviewRef && <span className="font-normal text-[var(--text-secondary)]"> · {upstreamClose.reviewRef}</span>}
+                </span>
+              </label>
+              <p id={upstreamCloseHintId} className="ms-6 text-12 text-[var(--text-secondary)]">
+                {t('mekaReviewSubmit.actionCloseUpstreamHint', 'Swarm 将归档评审，GitLab 将关闭 MR。本地改动、挂起的 CL 和源分支都会保留。')}
+              </p>
+            </div>}
             {picker && <div className="space-y-1.5">
               <div id={reasonId + '-assignee'} className="flex items-center gap-2 text-13 font-medium">
                 {assigneeLabel}<span className={picker.label ? 'sr-only' : 'text-12 font-normal text-[var(--text-secondary)]'}>{picker.required ? requiredLabel : optionalLabel}</span>

@@ -38,6 +38,39 @@ it('locks one request per window and binds the reply to the renderer and request
   expect(unsubscribe).toHaveBeenCalledOnce();
 });
 
+const cancelInput: MekaReviewActionConfirmOptions = {
+  reviewAction: 'cancel', reviewTitle: 'World update', title: 'Cancel review', description: 'Review the impact.',
+  confirmLabel: 'Cancel review', upstreamCloseOption: { defaultChecked: true, targetType: 'psb_remote_git', reviewRef: '!42' },
+};
+
+it.each([true, false, undefined])('accepts the explicit choice %s from a cancel dialog and preserves omission', async closeUpstreamReview => {
+  const { bridge, result, requestId, target } = fixture(cancelInput);
+  expect(target.open).toHaveBeenCalledExactlyOnceWith({ ...cancelInput, requestId });
+  expect(bridge.respond(41, { requestId, cancelled: false, closeUpstreamReview: 'true' })).toBe(false);
+  expect(bridge.respond(41, { requestId, cancelled: false, closeUpstreamReview })).toBe(true);
+  await expect(result).resolves.toStrictEqual({ cancelled: false, ...(closeUpstreamReview !== undefined && { closeUpstreamReview }) });
+});
+
+it.each([
+  { ...cancelInput, upstreamCloseOption: undefined },
+  { ...cancelInput, reviewAction: 'retry_merge' as const },
+])('ignores a value outside the offered cancel option', async options => {
+  const { bridge, result, requestId } = fixture(options);
+  expect(bridge.respond(41, { requestId, cancelled: false, closeUpstreamReview: true })).toBe(true);
+  await expect(result).resolves.toStrictEqual({ cancelled: false });
+});
+
+it('forwards an unchecked choice to the authorized submit target and finishes with the accepted run', async () => {
+  const submitTarget = { runId: 'one', expectedRevision: 2 };
+  const { bridge, requestId, result } = fixture({ ...cancelInput, submitTarget });
+  const run = { id: 'one', revision: 3, pipelineStage: 'cancelled' };
+  const send = vi.fn<Parameters<typeof bridge.submit>[2]>().mockResolvedValue({ ok: true, run });
+  await expect(bridge.submit(41, { requestId, cancelled: false, closeUpstreamReview: false }, send)).resolves.toEqual({ ok: true, run });
+  expect(send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(submitTarget), 'cancel',
+    { cancelled: false, closeUpstreamReview: false }, expect.any(AbortSignal), expect.any(Number));
+  await expect(result).resolves.toStrictEqual({ cancelled: false, closeUpstreamReview: false, executed: true, run });
+});
+
 it.each([
   { reason: '   ' }, { reason: 'a'.repeat(25) }, { assignee: null }, { confirmDetachGroup: false },
 ])('fails closed for a reply with unmet requirements (%s)', async (changes) => {

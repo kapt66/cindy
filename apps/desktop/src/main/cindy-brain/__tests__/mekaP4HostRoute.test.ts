@@ -82,6 +82,31 @@ describe('Meka review action confirmation', () => {
     }, expect.any(AbortSignal));
   });
 
+  it.each([true, false])('forwards the offered upstream close option and explicit confirmation %s', async closeUpstreamReview => {
+    const upstreamCloseOption = { defaultChecked: true, targetType: 'local_p4', reviewRef: '#42' };
+    const result = { cancelled: false as const, closeUpstreamReview };
+    const confirmReviewAction = vi.fn(async () => result);
+    const { bridge } = fixture({ confirmReviewAction });
+    await expect(bridge.request({ ...request, reviewAction: 'cancel', upstreamCloseOption })).resolves.toEqual({ ok: true, result });
+    expect(confirmReviewAction).toHaveBeenCalledExactlyOnceWith({
+      ...options, reviewAction: 'cancel', upstreamCloseOption, sessionId: 'focused',
+    }, expect.any(AbortSignal));
+  });
+
+  it('rejects malformed upstream close options and options offered for a non-cancel action', async () => {
+    const confirmReviewAction = vi.fn(async () => ({ cancelled: true as const }));
+    const { bridge } = fixture({ confirmReviewAction });
+    const option = { defaultChecked: true };
+    for (const input of [
+      { ...request, upstreamCloseOption: option },
+      ...[{ defaultChecked: 'true' }, { targetType: 'unknown' }, { reviewRef: 'a'.repeat(257) },
+        { reviewRef: 'bad\nref' }, { unknown: true }].map(fields => ({
+        ...request, reviewAction: 'cancel', upstreamCloseOption: { ...option, ...fields },
+      })),
+    ]) await expect(bridge.request(input)).resolves.toMatchObject({ ok: false, code: 'INVALID_REQUEST' });
+    expect(confirmReviewAction).not.toHaveBeenCalled();
+  });
+
   it.each([
     { provider: 'other' },
     { defaultDescription: 'x'.repeat(16_385) },

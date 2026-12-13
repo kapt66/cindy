@@ -4617,6 +4617,10 @@ PSB 工作区 → Codex → Cindy Meka 型号 → 发送」，确认真实 Conne
 `assigneePicker.discipline` 缺省时使用程序成员列表，`all` 使用完整成员列表。现有经办人由
 `currentEmail` 和 `currentName` 回显，用户可在同一原生选人弹窗更换。
 
+`cancel` 可传 `upstreamCloseOption`，按 `defaultChecked` 预选同时关闭关联的 Swarm Review 或 GitLab MR。
+确认结果中的 `closeUpstreamReview` 保留显式 `true` 或 `false`。宿主代提交时只在中止动作中转发该字段。
+旧插件省略选项时沿用中止本单的原有行为；关闭上游依赖支持该字段的 PSB 版本。
+
 成功回包为 `{ ok: true, result }`。确认时 `result.cancelled` 为 false，按所展示的选项返回
 `reason?`、`assignee?: { email, name } | null`、`confirmDetachGroup?`。宿主校验必填项及原因长度，
 缺省上限为 512 字符。拒绝 LLM 的 `callId` 及共享转接调用。每个窗口保留一个请求。

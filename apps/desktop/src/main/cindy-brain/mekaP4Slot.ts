@@ -140,11 +140,12 @@ const reviewTitle = z.string().trim().min(1).max(512);
 const diagnosticText = z.string().max(512).nullish();
 const updateLabel = (length: number) => z.string().trim().min(1).max(length).regex(/^[^\p{Cc}\p{Cf}]+$/u);
 const updatePerson = z.strictObject({ email: z.email().max(254), name: updateLabel(256).optional() });
+const reviewTargetType = z.enum(['local_p4', 'psb_remote_git', 'mcpr_remote_git']);
 const updateTargetSchema = z.strictObject({
   runId: z.string().regex(/^[A-Za-z0-9_:-]{1,128}$/u),
   expectedRevision: z.int().positive().optional(), jiraKey: z.string().max(80).regex(/^[A-Z][A-Z0-9_]*-[1-9]\d*$/u),
   jiraTitle: updateLabel(512).optional(), repoKey: updateLabel(512), targetKey: updateLabel(4096).optional(),
-  targetType: z.enum(['local_p4', 'psb_remote_git', 'mcpr_remote_git']), clNumber: z.int().positive().optional(), reviewRef: updateLabel(256).optional(),
+  targetType: reviewTargetType, clNumber: z.int().positive().optional(), reviewRef: updateLabel(256).optional(),
   failureSummary: z.string().max(4000).regex(/^[^\p{Cc}\p{Cf}\r\n\t]*(?:[\r\n\t][^\p{Cc}\p{Cf}\r\n\t]*)*$/u).optional(),
   authorizedPaths: z.array(file).max(4096).optional(), reviewers: z.array(updatePerson).max(20).optional(),
   localCheckAssignee: updatePerson.nullable().optional(), workspaceReverted: z.boolean().optional(),
@@ -203,11 +204,13 @@ const requestSchema = z.discriminatedUnion('action', [
       effectLabel: pickerLabel })).max(256).optional(),
     affectedRunsHeading: pickerLabel,
     detachConfirm: z.strictObject({ required: z.boolean(), label: z.string().trim().min(1).max(512) }).optional(),
+    upstreamCloseOption: z.strictObject({ defaultChecked: z.boolean(), targetType: reviewTargetType.optional(), reviewRef: updateLabel(256).optional() }).optional(),
     mergeOptionsEditor: mekaReviewMergeOptionsEditorSchema.optional(),
     mergePreviewTarget: mekaReviewMergePreviewTargetSchema.optional(),
     submitTarget: mekaReviewSubmitTargetSchema.optional(),
     deadlineAt: z.int().positive().optional(),
-    sessionId: sessionId.optional(), callId }).refine(input => !input.mergePreviewTarget ||
+    sessionId: sessionId.optional(), callId }).refine(input => !input.upstreamCloseOption || input.reviewAction === 'cancel')
+    .refine(input => !input.mergePreviewTarget ||
       (MEKA_REVIEW_MERGE_ACTIONS.some(action => action === input.reviewAction) &&
         (!input.submitTarget || (input.submitTarget.runId === input.mergePreviewTarget.runId &&
           input.submitTarget.expectedRevision === input.mergePreviewTarget.expectedRevision)))),

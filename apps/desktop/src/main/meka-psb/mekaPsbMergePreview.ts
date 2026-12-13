@@ -128,9 +128,10 @@ export async function submitMekaReviewAction(deps: MekaPsbModelAccessDeps,
   if (!('key' in scope) || (target.psbOrigin !== undefined && target.psbOrigin !== scope.origin)) return { ok: false, reason: 'forbidden' };
   if (deadlineAt <= Date.now() || cancelSignal.aborted) return { ok: false, reason: 'timeout' };
   const signal = AbortSignal.any([cancelSignal, AbortSignal.timeout(Math.max(1, Math.min(20_000, deadlineAt - Date.now())))]);
-  const { reason, assignee, scope: mergeScope, confirmDetachGroup, mergeOptions, expectedRevisions, perRunMergeOptions } = confirmation;
+  const { reason, assignee, scope: mergeScope, confirmDetachGroup, mergeOptions, expectedRevisions, perRunMergeOptions, closeUpstreamReview } = confirmation;
   const body = JSON.stringify({ action, expectedRevision: target.expectedRevision, reason, assignee: assignee ?? undefined,
-    scope: mergeScope, confirmDetachGroup, mergeOptions, expectedRevisions, perRunMergeOptions });
+    scope: mergeScope, confirmDetachGroup, mergeOptions, expectedRevisions, perRunMergeOptions,
+    ...(action === 'cancel' && closeUpstreamReview !== undefined && { closeUpstreamReview }) });
   if (Buffer.byteLength(body) > MEKA_REVIEW_ACTION_BODY_MAX_BYTES) return { ok: false, reason: 'too_large' };
   const url = new URL('/api/auto-review/runs/' + encodeURIComponent(mergeRunIdSchema.parse(target.runId)) + '/actions', scope.origin);
   try {

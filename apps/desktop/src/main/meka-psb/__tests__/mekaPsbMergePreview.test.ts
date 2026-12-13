@@ -169,3 +169,17 @@ it('submits the confirmed operation with the workspace audience and retries only
   await expect(submit()).resolves.toEqual({ ok: false, reason: 'conflict' });
   expect(fetch).toHaveBeenCalledTimes(3);
 });
+
+it.each([
+  ['cancel', true, { closeUpstreamReview: true }],
+  ['cancel', false, { closeUpstreamReview: false }],
+  ['cancel', undefined, {}],
+  ['force_merge', true, {}],
+] as const)('only sends the upstream close choice for cancel (%s, %s)', async (action, closeUpstreamReview, fields) => {
+  const { deps, fetch, controller } = fixture();
+  const run = { id: input.runId, revision: 3, pipelineStage: 'cancelled' };
+  fetch.mockResolvedValueOnce(Response.json({ data: { run, accepted: true } }));
+  await expect(submitMekaReviewAction(deps, { runId: input.runId, expectedRevision: 2 }, action,
+    { cancelled: false, closeUpstreamReview }, controller.signal, Date.now() + 10_000)).resolves.toEqual({ ok: true, run });
+  expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toEqual({ action, expectedRevision: 2, ...fields });
+});
