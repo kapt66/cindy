@@ -27101,6 +27101,7 @@
     "autoMerge": "Automatisch zusammenführen",
     "autoMergeHint": "Ist die Option aktiviert, werden risikoarme Änderungen nach erfolgreicher lokaler und entfernter Prüfung automatisch zusammengeführt. Ist sie deaktiviert, werden Änderungen manuell geprüft.",
     "title": "Review anfordern",
+    "reviewBoard": "Übersicht der Reviews",
     "brandLabel": "Meka-Arbeitsbereich",
     "fieldJira": "Jira-Vorgang",
     "fieldRepos": "Repositorys",

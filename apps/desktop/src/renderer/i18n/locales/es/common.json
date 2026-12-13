@@ -27116,6 +27116,7 @@
     "autoMerge": "Fusionar automáticamente",
     "autoMergeHint": "Si activas esta opción, los cambios de bajo riesgo se fusionan automáticamente cuando superan las revisiones local y remota. Si la desactivas, pasan a revisión manual.",
     "title": "Solicitar revisión",
+    "reviewBoard": "Tablero de revisiones",
     "brandLabel": "Espacio de trabajo de Meka",
     "fieldJira": "Incidencia de Jira",
     "fieldRepos": "Repositorios",

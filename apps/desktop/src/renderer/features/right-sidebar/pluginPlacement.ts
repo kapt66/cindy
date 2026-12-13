@@ -21,7 +21,7 @@ import {
   useGlobalTabs,
 } from './globalTabs';
 import { requestRightSidebarVisibility } from './lib/sidebarCommands';
-import { getTabGroup } from './tabGroups';
+import { getTabGroup, type TabGroupId } from './tabGroups';
 
 const log = createLogger('rightSidebar.pluginPlacement');
 
@@ -55,9 +55,10 @@ async function returnPluginTabFromWindow(tabId: string): Promise<void> {
 export async function openPluginInSidebar(
   ghost: InstalledGhost,
   view: PluginViewKind = 'main',
+  groupId?: TabGroupId,
 ): Promise<void> {
   const instanceId = installedGhostStoragePart(ghost);
-  const tab = addGlobalPluginTab(instanceId, { ghost, view });
+  const tab = addGlobalPluginTab(instanceId, { ghost, view, groupId });
   if (!tab) return;
   const activation = capturePluginViewIntent(instanceId, 'panel');
   await returnPluginTabFromWindow(tab.id);

@@ -27101,6 +27101,7 @@
     "autoMerge": "Auto-merge",
     "autoMergeHint": "When enabled, low-risk changes merge automatically after local and remote reviews pass. Otherwise, changes go to manual review.",
     "title": "Submit for review",
+    "reviewBoard": "Review Board",
     "brandLabel": "Meka Workspace",
     "fieldJira": "Jira issue",
     "fieldRepos": "Repositories",

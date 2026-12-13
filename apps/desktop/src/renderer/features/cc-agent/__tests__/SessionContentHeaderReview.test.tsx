@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { sharedTaskHostPeer } from '@cindy/device-link';
@@ -9,9 +9,13 @@ import { PluginUiProvider, PluginUiSlot } from '@/cindy-brain/PluginUiContributi
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { MekaReviewSubmitDialogHost } from '@/features/meka-review/MekaReviewSubmitDialogHost';
+import {
+  __resetGlobalTabsForTest, addGlobalPluginTab, findGlobalTabByInstance, getActiveGlobalTabId, getGlobalTabs,
+} from '@/features/right-sidebar/globalTabs';
+import { __resetTabGroupsForTest, getTabGroup } from '@/features/right-sidebar/tabGroups';
 import type { Session } from '@/lib/ccAgent.types';
 import { declaredSessionHeaderActions, type InstalledGhost } from '../../../../shared/ghost';
-import { isMekaWorkspaceGhostId } from '../../../../shared/pluginIdentity';
+import { installedGhostStoragePart, isMekaWorkspaceGhostId } from '../../../../shared/pluginIdentity';
 import { SessionContentHeader } from '../SessionContentHeader';
 
 const installed = vi.hoisted(() => ({ ghosts: [] as InstalledGhost[] }));
@@ -67,6 +71,9 @@ afterEach(() => {
   openMekaReviewDialog.mockClear();
   installed.ghosts = [];
   collab.access = { accessMode: 'off', available: false };
+  __resetGlobalTabsForTest();
+  __resetTabGroupsForTest();
+  window.localStorage.clear();
   setDataOwnerGeneration(null);
 });
 
@@ -107,6 +114,68 @@ const scene = (session: Session, readOnly = false) => <MemoryRouter><ConfirmDial
 
 const localMeka = () => ({ ...ordinarySession(), id: 'meka', mekaProjectId: 'fixture-project', mekaRoleId: 'fixture-role' });
 const reviewButtonName = { name: 'mekaReviewSubmit.title' };
+const boardButtonName = { name: 'mekaReviewSubmit.reviewBoard' };
+
+function boardPlugin(id: string): InstalledGhost {
+  const ghost = plugin(id, 'Meka Workspace');
+  return { ...ghost, manifest: { ...ghost.manifest, panel: { position: 'left', html: 'panel.html' } } };
+}
+
+it.each(['meka-workspace', 'meka-dev-meka-workspace-bd4f8b50'])('opens %s in the left tabs from the button preceding review', async id => {
+  const ghost = boardPlugin(id);
+  const instanceId = installedGhostStoragePart(ghost);
+  installed.ghosts = [ghost];
+  const availability = vi.fn().mockResolvedValue({ available: true });
+  vi.stubGlobal('electronAPI', { mekaReviewSubmit: { availability, onOpenRequested: () => () => {} } });
+  render(scene(localMeka()));
+  const board = await screen.findByRole('button', boardButtonName);
+  expect(board.nextElementSibling).toBe(screen.getByRole('button', reviewButtonName));
+
+  fireEvent.click(board);
+  const tab = findGlobalTabByInstance(instanceId)!;
+  expect(tab.state).toEqual({ instanceId, view: 'panel' });
+  expect(getTabGroup(tab.id)).toBe('left');
+  await waitFor(() => expect(getActiveGlobalTabId()).toBe(tab.id));
+  expect(openMekaReviewDialog).not.toHaveBeenCalled();
+});
+
+it('selects the approved release board when both versions exist and reuses its tab', async () => {
+  const release = boardPlugin('meka-workspace');
+  const local = boardPlugin('meka-dev-meka-workspace-bd4f8b50');
+  installed.ghosts = [local, release];
+  const instanceId = installedGhostStoragePart(release);
+  const existing = addGlobalPluginTab(instanceId, { ghost: release, view: 'panel', groupId: 'right' })!;
+  const availability = vi.fn().mockResolvedValue({ available: true });
+  vi.stubGlobal('electronAPI', { mekaReviewSubmit: { availability, onOpenRequested: () => () => {} } });
+  render(scene(localMeka()));
+  fireEvent.click(await screen.findByRole('button', boardButtonName));
+  await waitFor(() => expect(getActiveGlobalTabId()).toBe(existing.id));
+  expect(getGlobalTabs()).toEqual([existing]);
+  expect(getTabGroup(existing.id)).toBe('left');
+});
+
+it('keeps shared review available without offering the local board', async () => {
+  installed.ghosts = [boardPlugin('meka-workspace')];
+  collab.access = { accessMode: 'free', available: true };
+  const availability = vi.fn().mockResolvedValue({ available: true });
+  vi.stubGlobal('electronAPI', { mekaReviewSubmit: { availability, onOpenRequested: () => () => {} } });
+  render(scene(guestSession()));
+  await screen.findByRole('button', reviewButtonName);
+  expect(screen.queryByRole('button', boardButtonName)).toBeNull();
+});
+
+it('hides the shortcut for disabled, unapproved, or panel-less workspace plugins', async () => {
+  installed.ghosts = [
+    { ...boardPlugin('meka-workspace'), enabled: false },
+    { ...boardPlugin('meka-dev-meka-workspace-bd4f8b50'), approval: { state: 'legacy-unapproved' } },
+    plugin('meka-dev-meka-workspace-ba123456', 'Workspace without a board'),
+  ];
+  const availability = vi.fn().mockResolvedValue({ available: true });
+  vi.stubGlobal('electronAPI', { mekaReviewSubmit: { availability, onOpenRequested: () => () => {} } });
+  render(scene(localMeka()));
+  await screen.findByRole('button', reviewButtonName);
+  expect(screen.queryByRole('button', boardButtonName)).toBeNull();
+});
 
 it.each([['Meka', localMeka], ['shared guest', guestSession]] as const)(
   'opens standalone diagnostics from the %s session menu when review is unavailable', async (_kind, makeSession) => {
@@ -151,6 +220,7 @@ it.each([
   render(scene(session));
   const buttons = await screen.findAllByRole('button', reviewButtonName);
   expect(buttons).toHaveLength(1);
+  expect(screen.queryByRole('button', boardButtonName)).toBeNull();
   expect(availability).toHaveBeenCalledExactlyOnceWith(target);
   fireEvent.click(buttons[0]);
   expect(openMekaReviewDialog).toHaveBeenCalledExactlyOnceWith(target);

@@ -27090,6 +27090,7 @@
     "autoMerge": "Gabungkan otomatis",
     "autoMergeHint": "Jika diaktifkan, perubahan berisiko rendah otomatis digabungkan setelah lolos peninjauan lokal dan jarak jauh. Jika dinonaktifkan, perubahan masuk ke peninjauan manual.",
     "title": "Ajukan peninjauan",
+    "reviewBoard": "Papan tinjauan",
     "brandLabel": "Ruang Kerja Meka",
     "fieldJira": "Isu Jira",
     "fieldRepos": "Repositori",

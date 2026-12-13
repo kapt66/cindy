@@ -1,5 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
-import { Workflow } from 'lucide-react';
+import { ClipboardList, Workflow } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { parseSharedTaskPeer } from '@cindy/device-link';
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
@@ -8,8 +8,11 @@ import {
   getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushCurrent, subscribeDataOwnerGeneration, type DataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import type { OpenMekaReviewDialogPayload } from '@/features/meka-review/openMekaReviewDialog';
+import { openPluginInSidebar } from '@/features/right-sidebar/pluginPlacement';
 import { useSessionCollabAccess } from '@/features/session-collab/SessionCollabHostProvider';
 import type { Session } from '@/lib/ccAgent.types';
+import { isMekaWorkspaceGhostId } from '../../shared/pluginIdentity';
+import { useInstalledGhosts } from './useInstalledGhosts';
 
 const HOST_RECHECK_MS = 15_000;
 const STARTUP_RETRY_DELAYS_MS = [250, 1_000, 3_000] as const;
@@ -41,6 +44,7 @@ function HostReviewButton({ sessionId, deviceId, owner, summaryAvailable, connec
 }) {
   const { t } = useTranslation();
   const [reviewAvailable, setReviewAvailable] = useState(false);
+  const ghosts = useInstalledGhosts(reviewAvailable && !deviceId);
 
   useEffect(() => {
     const bridge = window.electronAPI?.mekaReviewSubmit;
@@ -97,10 +101,22 @@ function HostReviewButton({ sessionId, deviceId, owner, summaryAvailable, connec
   }, [connectionStatus, deviceId, owner, remoteSyncing, sessionId, summaryAvailable]);
 
   if (!reviewAvailable) return null;
-  return <Button variant="secondary" tone="quiet" size="sm" compact className="shrink-0 gap-1.5"
-    style={WINDOW_NO_DRAG_STYLE} onClick={() => {
-      if (isDataOwnerGenerationCurrent(owner)) onOpen({ sessionId, ...(deviceId && { deviceId }) });
-    }}>
-    <Workflow size={13} aria-hidden />{t('mekaReviewSubmit.title')}
-  </Button>;
+  const boards = ghosts.filter(ghost => isMekaWorkspaceGhostId(ghost.manifest.id) &&
+    ghost.enabled && ghost.approval.state === 'approved' &&
+    ghost.manifest.panel?.position === 'left' && Boolean(ghost.manifest.panel.html));
+  const board = boards.find(ghost => ghost.manifest.id === 'meka-workspace') ?? boards[0];
+  return <>
+    {!deviceId && board && <Button type="button" variant="secondary" tone="quiet" size="sm" compact
+      className="shrink-0 gap-1.5" style={WINDOW_NO_DRAG_STYLE} onClick={() => {
+        if (isDataOwnerGenerationCurrent(owner)) void openPluginInSidebar(board, 'panel', 'left');
+      }}>
+      <ClipboardList size={13} aria-hidden />{t('mekaReviewSubmit.reviewBoard')}
+    </Button>}
+    <Button type="button" variant="secondary" tone="quiet" size="sm" compact className="shrink-0 gap-1.5"
+      style={WINDOW_NO_DRAG_STYLE} onClick={() => {
+        if (isDataOwnerGenerationCurrent(owner)) onOpen({ sessionId, ...(deviceId && { deviceId }) });
+      }}>
+      <Workflow size={13} aria-hidden />{t('mekaReviewSubmit.title')}
+    </Button>
+  </>;
 }

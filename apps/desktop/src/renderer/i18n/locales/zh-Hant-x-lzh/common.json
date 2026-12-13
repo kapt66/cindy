@@ -28948,6 +28948,7 @@
     "autoMerge": "自動合併",
     "autoMergeHint": "勾選後，變更風險低且通過本機與遠端審查，即自動合併。未勾選，則交由人工審查。",
     "title": "送審",
+    "reviewBoard": "呈審榜",
     "brandLabel": "Meka 工作區",
     "fieldJira": "Jira 單",
     "fieldRepos": "儲存庫",

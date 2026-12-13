@@ -27093,6 +27093,7 @@
     "autoMerge": "自動合併",
     "autoMergeHint": "勾選後，低風險的變更通過本機與遠端審查時會自動合併。未勾選時，變更會進入人工審查。",
     "title": "送審",
+    "reviewBoard": "提審看板",
     "brandLabel": "Meka 工作區",
     "fieldJira": "Jira 單",
     "fieldRepos": "儲存庫",

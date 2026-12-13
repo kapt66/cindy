@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
 import { inferBottlenecks } from '../../../../main/meka-psb/mekaReviewDiagnosticsService';
+import { SUPPORTED_LOCALES } from '../../../../shared/locale';
 import type { MekaReviewDiagnosticsReport, MekaReviewDiagnosticSection } from '../../../../shared/meka-review-diagnostics';
 import type { MekaManagedAutomationHealth } from '../../../../shared/meka-managed-automation';
 import { formatMekaReviewDetail } from '../errorFormatting';
@@ -10,6 +11,12 @@ const codeIdentifiers = /\b(?:[a-z]+[A-Z][a-zA-Z0-9]*|[A-Z][a-z]+[A-Z][a-zA-Z0-9
 const machineValues = /\b(?:OR|AND|pending|low|high|null|undefined|true|false)\b/u;
 const chineseJargon = /消费待办|分离消费|消费端|递增|租约|幂等|快照|回执|状态机|原子事务|同一事务|投影|槽位|指纹|基线|漂移|越界|执行器|终态|审结|回流|拆组|合单|失配|唯一数据源|分离架构|宿主|棚架|占位评审|扩权|上游评审|上游合并|逃生通道|全流程拓扑|门禁配置|分离 HEAD|待 Resolve/u;
 const englishJargon = /\b(?:leases?|idempoten\w*|snapshots?|receipts?|OIDC|CLI|IPC|hosts?|MCPR|JSON|SHA-256|Reconcile|Detached HEAD|Changelist ID|Merge Request ID|Review ID|Commit SHA|Swarm API)\b/iu;
+const commons = import.meta.glob<{ mekaReviewSubmit: { reviewBoard: string } }>('../../../i18n/locales/*/common.json', { import: 'default' });
+
+it.each(SUPPORTED_LOCALES)('translates the review board shortcut in %s', async locale => {
+  const copy = await commons[`../../../i18n/locales/${locale}/common.json`]?.();
+  expect(copy?.mekaReviewSubmit.reviewBoard).toMatch(/\S/u);
+});
 
 function checkCopy(label: string, text: string, locale: 'zh-CN' | 'en') {
   const terms = text.replace(/\{\{[^}]+\}\}|\{[^}]+\}|\b[A-Z]{2,10}-\d+\b/gu, '').replace(productNames, '');
