@@ -55,6 +55,7 @@ export interface MekaManagedAutomationDeps {
   pendingEventCount?(scheduleId: string): number | undefined;
   recoverEventSource?(): Promise<void>;
   summarizeRunError?(error: string): string;
+  reportReconcileFailure?(warning: string): void;
   broadcast(id: string): void;
   openRuns(id: string): boolean;
 }
@@ -142,7 +143,8 @@ async function inspect(deps: MekaManagedAutomationDeps, selected: Awaited<Return
   const recentRuns = history.toSorted((a, b) => b.firedAt - a.firedAt).slice(0, 3).map(
     ({ id, status, firedAt, finishedAt, errorMsg, sessionId }) => ({
       id, status, firedAt, finishedAt, sessionId,
-      ...(errorMsg ? { errorMsg: deps.summarizeRunError?.(errorMsg) || 'Scheduled run failed' } : {}),
+      ...(errorMsg || status === 'failed' ? { errorMsg: (errorMsg && deps.summarizeRunError?.(errorMsg)) ||
+        '本次执行失败，未记录详细原因。请查看运行记录。' } : {}),
     }),
   );
   const firstNonFailure = recentRuns.findIndex(run => run.status !== 'failed');
@@ -209,10 +211,94 @@ async function syncEventSource(deps: MekaManagedAutomationDeps, enabled: boolean
 
 const writes = new Map<string, Promise<unknown>>();
 
-export async function runMekaManagedAutomation(deps: MekaManagedAutomationDeps, request: MekaManagedAutomationRequest) {
-  if (request.action === 'inspect_managed_automation') return inspect(deps, await chooseSchedule(deps));
-  const key = JSON.stringify([deps.ownerScopeKey, request.managedKey]);
-  const pending = (writes.get(key) ?? Promise.resolve()).catch(() => undefined).then(async () => {
+async function serializeWrite<T>(ownerScopeKey: string, work: () => Promise<T>): Promise<T> {
+  const key = JSON.stringify([ownerScopeKey, 'local_check']);
+  const pending = (writes.get(key) ?? Promise.resolve()).catch(() => undefined).then(work);
+  writes.set(key, pending);
+  try { return await pending; }
+  finally { if (writes.get(key) === pending) writes.delete(key); }
+}
+
+const reconcileDelays = [60_000, 300_000, 900_000] as const;
+const reconcileFailures = new Map<string, { attempt: number; retryAt: number; warning?: string }>();
+const canReconcile = ({ status, issues }: MekaManagedAutomationHealth) =>
+  status === 'unhealthy' && issues.some(issue => issue !== 'RECENT_RUN_FAILURES');
+
+export async function reconcileActiveManagedAutomation(deps: MekaManagedAutomationDeps): Promise<MekaManagedAutomationHealth> {
+  return serializeWrite(deps.ownerScopeKey, async () => {
+    const key = deps.ownerScopeKey;
+    const previous = reconcileFailures.get(key);
+    let snapshot: MekaManagedAutomationHealth | undefined;
+    const postpone = (warning?: string) => {
+      const attempt = Math.min((previous?.attempt ?? -1) + 1, reconcileDelays.length - 1);
+      reconcileFailures.set(key, { attempt, retryAt: Date.now() + reconcileDelays[attempt]!, warning });
+      if (warning) deps.reportReconcileFailure?.(warning);
+    };
+    try {
+      const { schedule, record } = await chooseSchedule(deps);
+      snapshot = await inspect(deps, { schedule, record });
+      if (!schedule || schedule.status !== 'active' || !isManagedTarget(deps, schedule, record) || !canReconcile(snapshot)) {
+        reconcileFailures.delete(key);
+        return snapshot;
+      }
+      if (previous && previous.retryAt > Date.now()) return { ...snapshot, reconcileWarning: previous.warning };
+
+      const needsPreset = snapshot.issues.includes('PRESET_OUTDATED') || snapshot.issues.includes('TRIGGER_MISMATCH');
+      const route = snapshot.issues.includes('MODEL_UNAVAILABLE') ? await defaultModel(deps).catch(error => {
+        if (!(error instanceof MekaManagedAutomationError) || error.code !== 'NO_AVAILABLE_MODEL') throw error;
+        return null;
+      }) : null;
+      let updated = schedule;
+      let nextRecord = record;
+      if (needsPreset || route) {
+        const config = preset(deps);
+        deps.assertCurrent();
+        updated = await deps.scheduler.updateFromCurrent(schedule.id, async current => {
+          deps.assertCurrent();
+          assertManagedTarget(deps, current, record);
+          if (current.status !== 'active') throw new MekaManagedAutomationError('MANAGED_AUTOMATION_UNAVAILABLE');
+          return { ...(needsPreset ? { ...config, name: current.name, timezone: current.timezone } : {}),
+            ...(route && { ...route, modelAgentKind: undefined, modelAgentDeviceId: undefined, modelGroup: undefined,
+              effort: undefined, fastMode: false }) };
+        }, schedule);
+        deps.assertCurrent();
+        if (needsPreset) {
+          nextRecord = { scheduleId: updated.id, presetVersion: PRESET_VERSION, pluginId: deps.pluginId, promptSha256: sha256(config.prompt!) };
+          deps.writeRecord(nextRecord);
+        }
+        deps.broadcast(updated.id);
+      }
+      if (needsPreset || route || snapshot.issues.includes('EVENT_SOURCE_ERROR')) await syncEventSource(deps, true);
+      snapshot = await inspect(deps, { schedule: updated, record: nextRecord });
+      if (canReconcile(snapshot)) {
+        const warning = snapshot.issues.includes('EVENT_SOURCE_ERROR') ? '自动初检未能恢复事件监听。请在诊断中重试。'
+          : snapshot.issues.includes('PRESET_OUTDATED') || snapshot.issues.includes('TRIGGER_MISMATCH')
+            ? '自动初检配置更新后仍未生效。请在诊断中重试。' : undefined;
+        postpone(warning);
+        return { ...snapshot, reconcileWarning: warning };
+      }
+      reconcileFailures.delete(key);
+      return snapshot;
+    } catch (error) {
+      deps.assertCurrent();
+      const detail = error instanceof Error && deps.summarizeRunError?.(error.message);
+      const warning = error instanceof MekaManagedAutomationError && error.code === 'MANAGED_AUTOMATION_AMBIGUOUS'
+        ? '检测到多条自动初检任务，无法确定要修复哪一条。'
+        : ['自动初检未能更新任务配置。', detail, '请在诊断中重试。'].filter(Boolean).join(' ');
+      if (!previous || previous.retryAt <= Date.now()) postpone(warning);
+      if (!snapshot) throw error;
+      return { ...snapshot, reconcileWarning: warning };
+    }
+  });
+}
+
+export async function runMekaManagedAutomation(deps: MekaManagedAutomationDeps, request: MekaManagedAutomationRequest,
+  readOnly = false) {
+  if (request.action === 'inspect_managed_automation') {
+    if (readOnly) return inspect(deps, await chooseSchedule(deps));
+    return reconcileActiveManagedAutomation(deps);
+  }
+  return serializeWrite(deps.ownerScopeKey, async () => {
     const { record, schedule } = await chooseSchedule(deps);
     deps.assertCurrent();
     if (schedule) assertManagedTarget(deps, schedule, record);
@@ -230,6 +316,7 @@ export async function runMekaManagedAutomation(deps: MekaManagedAutomationDeps, 
       deps.assertCurrent();
       deps.broadcast(updated.id);
       await syncEventSource(deps, request.enabled);
+      reconcileFailures.delete(deps.ownerScopeKey);
       return inspect(deps, { schedule: updated, record });
     }
     const config = preset(deps);
@@ -258,9 +345,7 @@ export async function runMekaManagedAutomation(deps: MekaManagedAutomationDeps, 
     deps.assertCurrent();
     deps.broadcast(updated.id);
     await syncEventSource(deps, true);
+    reconcileFailures.delete(deps.ownerScopeKey);
     return inspect(deps, { schedule: updated, record: nextRecord });
   });
-  writes.set(key, pending);
-  try { return await pending; }
-  finally { if (writes.get(key) === pending) writes.delete(key); }
 }

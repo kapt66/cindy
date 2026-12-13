@@ -3492,6 +3492,7 @@ function approvedLocalCheckPlugin(instance: string) {
 type LocalCheckAutomationRuntime = Pick<MekaManagedAutomationDeps,
   'resolveDefault' | 'modelVerdict' | 'broadcast' | 'syncSubscriptions' | 'pendingEventCount'> & {
   getScheduler(): Scheduler | null;
+  readyForReconcile?(): boolean;
   getPreferredAgent(): string | undefined;
 };
 
@@ -3549,9 +3550,18 @@ onPluginScheduleDelivery(delivery => {
 
 export function setLocalCheckAutomationRuntime(runtime: LocalCheckAutomationRuntime): void {
   localCheckAutomationRuntime = runtime;
+  reconcileLocalCheckAutomationAtStartup();
 }
 
-export async function runLocalCheckAutomation(request: MekaManagedAutomationRequest, authorized: () => boolean, instance?: string) {
+export function reconcileLocalCheckAutomationAtStartup(): void {
+  const runtime = localCheckAutomationRuntime;
+  if (!runtime?.getScheduler() || !runtime.readyForReconcile?.() || isAppSessionBoundaryPending()) return;
+  void runLocalCheckAutomation({ action: 'inspect_managed_automation', managedKey: 'local_check' },
+    () => localCheckAutomationRuntime === runtime).catch(() => {});
+}
+
+export async function runLocalCheckAutomation(request: MekaManagedAutomationRequest, authorized: () => boolean, instance?: string,
+  readOnly = false) {
   const owner = ghostOwnerScope.capture();
   const ownerScopeKey = activeOwnerScopeKey();
   const account = getActiveAppSession();
@@ -3568,7 +3578,7 @@ export async function runLocalCheckAutomation(request: MekaManagedAutomationRequ
   if (!pluginId || !revision || !ghost) throw unavailable();
   const assertCurrent = () => {
     if (!authorized() || isAppSessionBoundaryPending() || !ghostOwnerScope.isStable(owner) ||
-        getCurrentDbClientSnapshot() !== db || runtime.getScheduler() !== scheduler ||
+        getCurrentDbClientSnapshot() !== db || localCheckAutomationRuntime !== runtime || runtime.getScheduler() !== scheduler ||
         approvedLocalCheckPlugin(pluginId)?.revision !== revision) throw unavailable();
   };
   const file = ownerScopedUserDataPath('meka-managed-automation', 'local_check.json');
@@ -3602,6 +3612,7 @@ export async function runLocalCheckAutomation(request: MekaManagedAutomationRequ
       }
     },
     summarizeRunError: error => redactMekaReviewDiagnosticText(error, undefined, 300),
+    reportReconcileFailure: warning => log.warn('Meka 自动初检静默修复失败', warning),
     broadcast: runtime.broadcast,
     openRuns: scheduleId => {
       assertCurrent();
@@ -3609,7 +3620,7 @@ export async function runLocalCheckAutomation(request: MekaManagedAutomationRequ
       focusMainWindow();
       return true;
     },
-  }, request);
+  }, request, readOnly);
 }
 
 async function runLocalCheckExecutionRequest(pluginId: string, request: MekaLocalCheckExecutionRequest, current: () => boolean) {

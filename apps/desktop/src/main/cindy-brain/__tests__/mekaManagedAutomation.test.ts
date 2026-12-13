@@ -1,6 +1,6 @@
 import { Scheduler, type Schedule, type ScheduleRun, type ScheduleStorage } from '@cindy/maker-scheduler';
 import { describe, expect, it, vi } from 'vitest';
-import { LOCAL_CHECK_EVENT, runMekaManagedAutomation, type MekaManagedAutomationDeps } from '../mekaManagedAutomation.js';
+import { LOCAL_CHECK_EVENT, reconcileActiveManagedAutomation, runMekaManagedAutomation, type MekaManagedAutomationDeps } from '../mekaManagedAutomation.js';
 import type { MekaManagedAutomationRequest } from '../../../shared/meka-managed-automation.js';
 
 const inspect = { action: 'inspect_managed_automation', managedKey: 'local_check' } as const;
@@ -72,8 +72,9 @@ describe('Meka managed local check automation', () => {
     h.schedules.set(scheduleId, { ...selected, webhookTrigger: { ...trigger, source: { ...source, sources: [
       { ...source.sources[0], filters: [{ field: 'jiraKey', operator: 'equals', value: 'GAME-42' }] },
     ] } } });
-    expect(await h.run(inspect)).toMatchObject({ status: 'unhealthy', scheduleId, issues: ['TRIGGER_MISMATCH'] });
-    expect(await h.run(ensure)).toMatchObject({ status: 'healthy', scheduleId, issues: [] });
+    expect(await runMekaManagedAutomation(h.deps, inspect, true)).toMatchObject({ status: 'unhealthy', scheduleId, issues: ['TRIGGER_MISMATCH'] });
+    expect(h.scheduler.updateFromCurrent).not.toHaveBeenCalled();
+    expect(await h.run(inspect)).toMatchObject({ status: 'healthy', scheduleId, issues: [] });
     expect(h.scheduler.create).toHaveBeenCalledTimes(1);
   });
 
@@ -149,8 +150,7 @@ describe('Meka managed local check automation', () => {
     await expect(h.run({ ...toggle, enabled: true })).resolves.toMatchObject({ status: 'healthy' });
     expect((await scheduler.get(schedule.id))?.nextFireAt).toBeUndefined();
     await scheduler.update(schedule.id, { prompt: 'Outdated prompt', manual: false });
-    await expect(h.run()).resolves.toMatchObject({ status: 'unhealthy', issues: ['PRESET_OUTDATED'] });
-    await expect(h.run(ensure)).resolves.toMatchObject({ status: 'healthy', scheduleId: schedule.id });
+    await expect(h.run()).resolves.toMatchObject({ status: 'healthy', scheduleId: schedule.id });
     const repaired = await scheduler.get(schedule.id);
     expect(repaired).toMatchObject({ prompt: schedule.prompt, manual: true });
     expect(repaired?.nextFireAt).toBeUndefined();
@@ -195,8 +195,7 @@ describe('Meka managed local check automation', () => {
     await h.run(ensure);
     h.deps.pluginId = 'meka-dev-workspace';
     h.deps.ghostId = 'meka-dev-workspace';
-    await expect(h.run()).resolves.toMatchObject({ status: 'unhealthy', issues: ['TRIGGER_MISMATCH', 'PRESET_OUTDATED'] });
-    await expect(h.run(ensure)).resolves.toMatchObject({ status: 'healthy', scheduleId: 'schedule-1' });
+    await expect(h.run()).resolves.toMatchObject({ status: 'healthy', scheduleId: 'schedule-1' });
     expect(h.schedules.get('schedule-1')?.webhookTrigger?.source).toEqual({
       preset: 'plugin', sources: [{ plugin: 'meka-dev-workspace', events: [LOCAL_CHECK_EVENT] }],
     });
@@ -204,9 +203,8 @@ describe('Meka managed local check automation', () => {
     h.eventSource.mockReturnValue({ plugin: h.deps.pluginId, state: 'error', subscribed: true });
     h.setRuns([1, 2, 3, 4].map(firedAt => ({ id: String(firedAt), scheduleId: 'schedule-1', status: 'failed', firedAt, errorMsg: 'private' })));
     await expect(h.run()).resolves.toMatchObject({ status: 'unhealthy', issues: ['EVENT_SOURCE_ERROR', 'RECENT_RUN_FAILURES'],
-      consecutiveFailures: 3, recentRuns: [expect.objectContaining({ id: '4', errorMsg: 'Scheduled run failed' }),
+      consecutiveFailures: 3, recentRuns: [expect.objectContaining({ id: '4', errorMsg: '本次执行失败，未记录详细原因。请查看运行记录。' }),
         expect.objectContaining({ id: '3' }), expect.objectContaining({ id: '2' })] });
-    await h.run(ensure);
     expect(h.deps.recoverEventSource).toHaveBeenCalledOnce();
   });
 
@@ -256,5 +254,74 @@ describe('Meka managed local check automation', () => {
     h.schedules.set('another', { ...legacy, id: 'another' });
     await expect(h.run(ensure)).rejects.toMatchObject({ code: 'MANAGED_AUTOMATION_AMBIGUOUS' });
     expect(h.deps.readRecord()).toBeNull();
+  });
+
+  it('adopts and upgrades an active task once across concurrent inspections while keeping its name, timezone and usable model', async () => {
+    const h = fixture('active-adopt');
+    const legacy = { ...legacySchedule(), status: 'active' as const, timezone: 'Asia/Shanghai' };
+    h.schedules.set(legacy.id, legacy);
+    const result = await Promise.all([reconcileActiveManagedAutomation(h.deps), h.run(), h.run()]);
+    expect(result).toEqual(Array(3).fill(expect.objectContaining({ status: 'healthy', scheduleId: legacy.id })));
+    expect(h.scheduler.updateFromCurrent).toHaveBeenCalledOnce();
+    expect(h.schedules.get(legacy.id)).toMatchObject({ name: legacy.name, timezone: legacy.timezone, model: legacy.model });
+    expect(h.deps.readRecord()).toMatchObject({ scheduleId: legacy.id });
+    expect(h.scheduler.create).not.toHaveBeenCalled();
+    expect(h.scheduler.resume).not.toHaveBeenCalled();
+    expect(h.defaults).not.toHaveBeenCalled();
+  });
+
+  it('offers a valid fallback model without overwriting a paused task or masking a missing route', async () => {
+    const h = fixture('fallback-model');
+    const legacy = legacySchedule();
+    h.schedules.set(legacy.id, legacy);
+    h.verdict.mockImplementation(async (_, model) => model === 'default-model'
+      ? { kind: 'pass' } : { kind: 'reject', reason: 'model-disabled' });
+    await expect(h.run()).resolves.toMatchObject({ status: 'disabled' });
+    expect(h.scheduler.updateFromCurrent).not.toHaveBeenCalled();
+    h.schedules.set(legacy.id, { ...legacy, status: 'active' });
+    h.defaults.mockResolvedValue(null);
+    await expect(h.run()).resolves.toMatchObject({ status: 'unhealthy', issues: ['MODEL_UNAVAILABLE'] });
+    expect(h.scheduler.updateFromCurrent).toHaveBeenCalledOnce();
+    expect(h.schedules.get(legacy.id)?.model).toBe('custom-model');
+    h.defaults.mockResolvedValue({ model: 'default-model', providerId: 'default-provider' });
+    await expect(h.run(ensure)).resolves.toMatchObject({ status: 'healthy', model: { model: 'default-model' } });
+    h.schedules.set(legacy.id, { ...h.schedules.get(legacy.id)!, model: 'custom-model' });
+    await expect(h.run()).resolves.toMatchObject({ status: 'healthy', model: { model: 'default-model' } });
+    expect(h.scheduler.resume).not.toHaveBeenCalled();
+  });
+
+  it('backs off failed reconciliation at 60 seconds, 5 minutes and 15 minutes per account', async () => {
+    const time = vi.spyOn(Date, 'now').mockReturnValue(0);
+    try {
+      const h = fixture('reconcile-backoff');
+      const other = fixture('other-account');
+      const legacy = { ...legacySchedule(), status: 'active' as const };
+      h.schedules.set(legacy.id, legacy);
+      other.schedules.set(legacy.id, legacy);
+      h.scheduler.updateFromCurrent.mockRejectedValue(new Error('sensitive failure'));
+      const report = vi.fn();
+      h.deps.reportReconcileFailure = report;
+      for (const [now, attempts] of [[0, 1], [59_999, 1], [60_000, 2], [359_999, 2], [360_000, 3], [1_259_999, 3], [1_260_000, 4]]) {
+        time.mockReturnValue(now);
+        const snapshot = await h.run();
+        expect(snapshot).toMatchObject({ status: 'unhealthy', reconcileWarning: expect.any(String) });
+        expect(JSON.stringify(snapshot)).not.toContain('sensitive failure');
+        expect(h.scheduler.updateFromCurrent).toHaveBeenCalledTimes(attempts);
+        expect(report).toHaveBeenCalledTimes(attempts);
+      }
+      await expect(other.run()).resolves.toMatchObject({ status: 'healthy' });
+    } finally { time.mockRestore(); }
+  });
+
+  it('returns healthy after resubscribing an active listener without writing the schedule', async () => {
+    const h = fixture('active-listener');
+    await h.run(ensure);
+    h.eventSource.mockReturnValue({ plugin: h.deps.pluginId, state: 'disconnected', subscribed: false });
+    h.deps.recoverEventSource = vi.fn(async () => {
+      h.eventSource.mockReturnValue({ plugin: h.deps.pluginId, state: 'listening', subscribed: true });
+    });
+    await expect(h.run()).resolves.toMatchObject({ status: 'healthy', eventSource: { subscribed: true } });
+    expect(h.deps.recoverEventSource).toHaveBeenCalledOnce();
+    expect(h.scheduler.updateFromCurrent).not.toHaveBeenCalled();
   });
 });

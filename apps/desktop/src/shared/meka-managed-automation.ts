@@ -44,6 +44,7 @@ export interface MekaManagedAutomationHealth {
   recentRuns: Array<{ id: string; status: string; firedAt: number; finishedAt?: number; errorMsg?: string; sessionId?: string }>;
   consecutiveFailures: number;
   pendingEvents?: number;
+  reconcileWarning?: string;
 }
 
 export type MekaManagedAutomationErrorCode = 'NO_AVAILABLE_MODEL' | 'MANAGED_AUTOMATION_AMBIGUOUS' | 'MANAGED_AUTOMATION_UNAVAILABLE' | 'PERMISSION_DENIED';
