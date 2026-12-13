@@ -4695,7 +4695,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       return () => { ipcRenderer.removeListener('meka-review-submit:action-confirm-requested', receive); };
     },
     onReviewActionConfirmDismissed: (callback) => {
-      const receive = (_event: Electron.IpcRendererEvent, payload: Pick<MekaReviewActionConfirmRequest, 'requestId'>) => callback(payload);
+      const receive = (_event: Electron.IpcRendererEvent, payload: Parameters<typeof callback>[0]) => callback(payload);
       ipcRenderer.on('meka-review-submit:action-confirm-dismissed', receive);
       return () => { ipcRenderer.removeListener('meka-review-submit:action-confirm-dismissed', receive); };
     },

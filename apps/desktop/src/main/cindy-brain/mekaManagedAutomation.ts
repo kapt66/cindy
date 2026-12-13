@@ -193,6 +193,15 @@ function assertManagedTarget(deps: MekaManagedAutomationDeps, schedule: Schedule
   if (!isManagedTarget(deps, schedule, record)) throw new MekaManagedAutomationError('MANAGED_AUTOMATION_UNAVAILABLE');
 }
 
+async function syncEventSource(deps: MekaManagedAutomationDeps, enabled: boolean) {
+  await deps.syncSubscriptions?.();
+  deps.assertCurrent();
+  if (!enabled) return;
+  const { state, subscribed } = deps.eventSource();
+  if (state !== 'listening' || !subscribed) await deps.recoverEventSource?.();
+  deps.assertCurrent();
+}
+
 const writes = new Map<string, Promise<unknown>>();
 
 export async function runMekaManagedAutomation(deps: MekaManagedAutomationDeps, request: MekaManagedAutomationRequest) {
@@ -215,8 +224,7 @@ export async function runMekaManagedAutomation(deps: MekaManagedAutomationDeps, 
         await deps.scheduler.pause(schedule.id, { expectedSchedule: schedule });
       deps.assertCurrent();
       deps.broadcast(updated.id);
-      await deps.syncSubscriptions?.();
-      deps.assertCurrent();
+      await syncEventSource(deps, request.enabled);
       return inspect(deps, { schedule: updated, record });
     }
     const config = preset(deps);
@@ -244,10 +252,7 @@ export async function runMekaManagedAutomation(deps: MekaManagedAutomationDeps, 
     if (updated.status !== 'active') updated = await deps.scheduler.resume(updated.id, updated);
     deps.assertCurrent();
     deps.broadcast(updated.id);
-    await deps.syncSubscriptions?.();
-    deps.assertCurrent();
-    if (deps.eventSource().state !== 'listening') await deps.recoverEventSource?.();
-    deps.assertCurrent();
+    await syncEventSource(deps, true);
     return inspect(deps, { schedule: updated, record: nextRecord });
   });
   writes.set(key, pending);

@@ -4609,8 +4609,9 @@ PSB 工作区 → Codex → Cindy Meka 型号 → 发送」，确认真实 Conne
 成功回包为 `{ ok: true, result }`。确认时 `result.cancelled` 为 false，按所展示的选项返回
 `reason?`、`assignee?: { email, name } | null`、`confirmDetachGroup?`。宿主校验必填项及原因长度，
 缺省上限为 512 字符。拒绝 LLM 的 `callId` 及共享转接调用。每个窗口保留一个请求。
-重复请求、用户退出、180 秒超时、主框架导航、窗口关闭、渲染进程重置或账号域变更返回
-`{ ok: true, result: { cancelled: true } }`。监听器随请求结束回收。
+重复请求、用户退出、主框架导航、窗口关闭、渲染进程重置或账号域变更返回
+`{ ok: true, result: { cancelled: true } }`。180 秒超时或达到请求截止时间时，回包额外包含
+`timedOut: true`，原生窗口关闭时提示重新打开核对。监听器随请求结束回收。
 
 可选的 `mergeOptionsEditor` 提供 P4 或 GitLab 的项目默认选项。原生弹窗预填说明，确认后在
 `result.mergeOptions` 返回所选提供方的完整选项，包括关闭的开关和清空的字段。说明上限为 16384 字符，

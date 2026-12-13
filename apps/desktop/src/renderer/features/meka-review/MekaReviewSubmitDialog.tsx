@@ -294,6 +294,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
   const task = useMekaReviewTaskStates(tasks);
   const sharedHost = parseSharedTaskPeer(deviceId)?.role === 'host';
   const [availability, setAvailability] = useState<MekaReviewAvailabilityResult>();
+  const [availabilityAttempt, setAvailabilityAttempt] = useState(0);
   useEffect(() => {
     if (!sharedHost || !bridge || !sessionId) return;
     let active = true;
@@ -303,7 +304,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
       if (active) setAvailability({ available: false });
     });
     return () => { active = false; };
-  }, [bridge, deviceId, sessionId, sharedHost]);
+  }, [availabilityAttempt, bridge, deviceId, sessionId, sharedHost]);
   const permissionsReady = !sharedHost || availability?.available === true;
   const addNeedsApproval = sharedHost && availability?.addRepoRequiresApproval === true;
   const submitNeedsApproval = sharedHost && (availability?.submitRequiresApproval ?? availability?.collabAccessMode === 'exclusive');
@@ -447,7 +448,8 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
       const discovery = previous[scope];
       if (!discovery) return previous;
       return { ...previous, [scope]: { ...discovery,
-        candidates: discovery.candidates.map((repo) => repoIdentity(repo) === key ? { ...candidate, openReviews: repo.openReviews } : repo),
+        candidates: discovery.candidates.map((repo) => repoIdentity(repo) === key
+          ? { ...candidate, openReviews: repo.openReviews, openReviewsUnavailable: repo.openReviewsUnavailable } : repo),
       } };
     });
     setFileSelection((previous) => retainRepoSelections(previous, [candidate]));
@@ -503,15 +505,15 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
 
   useEffect(() => { for (const scope of SCOPES) void loadRepos(scope); }, [loadRepos]);
 
-  const refreshRepos = async () => {
+  const refreshRepos = async (rescan = true) => {
     if (!bridge || !sessionId || hasAnyLoading || tasks.hasAnyLoading()) return;
     const scopeAtRefresh = jiraScope.current;
     const targets = new Map(rows.flatMap(({ key, reviewTarget }) => reviewTarget ? [[key, reviewTarget.runId] as const] : []));
     const closed = new Map<string, boolean>();
     setRefreshingRepos(true);
     try {
-      if (!addable && permissionsReady && !addNeedsApproval) loadAddableRepos(jira?.key, extraRemoteProjectIds);
-      await Promise.all(SCOPES.map((scope) => loadRepos(scope, true, extraRemoteProjectIds, (candidates) => {
+      if (rescan && !addable && permissionsReady && !addNeedsApproval) loadAddableRepos(jira?.key, extraRemoteProjectIds);
+      await Promise.all(SCOPES.map((scope) => loadRepos(scope, rescan, extraRemoteProjectIds, (candidates) => {
         for (const repo of candidates) {
           const key = repoIdentity(repo);
           const previousRunId = targets.get(key);
@@ -771,9 +773,9 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
   const includesLocalP4 = included.some(({ localP4 }) => localP4);
   const selectedRepoCount = included.length;
   const selectedFileCount = included.reduce((total, { paths }) => total + paths.length, 0);
+  const unverifiedReviewRows = included.filter(({ repo, key }) => repo.openReviewsUnavailable && reviewChoices.get(key) !== null);
   const canSubmit = Boolean(permissionsReady && bridge && sessionId && jira && reviewers.length > 0 && selectedRepoCount > 0 &&
-    selectedFileCount > 0 && !hasAnyLoading && !rows.some(({ waitingForScan }) => waitingForScan) &&
-    !included.some(({ repo, key }) => repo.openReviewsUnavailable && reviewChoices.get(key) !== null));
+    selectedFileCount > 0 && !hasAnyLoading && !rows.some(({ waitingForScan }) => waitingForScan) && unverifiedReviewRows.length === 0);
   const submit = (ownerApprovalRequested = false) => {
     if (!canSubmit || !bridge || !sessionId || !jira || tasks.hasAnyLoading()) return;
     if (submitNeedsApproval && !ownerApprovalRequested) {
@@ -920,8 +922,27 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
   const detailFilled = t('mekaReviewSubmit.repoDetailFilled', '已填');
   const detailPlaceholder = t('mekaReviewSubmit.repoDetailPlaceholder', '等待 AI 自动生成，或补充改动详情');
 
-  const renderRepoRow = ({ key, index, repo, paths, error, failed, confirmedEmpty, pending, conflicts, changelists, localP4, pendingCount, submittedCount,
-    reviewTarget, shelvedClIds }: typeof rows[number]) => {
+  const renderOpenReviewLookupWarning = (blocked: typeof rows) => (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg bg-[var(--warning-bg-soft)] px-3 py-2">
+      <p role="alert" className="min-w-0 flex-[1_1_15rem] text-12 text-[var(--warning-fg)]">{t('mekaReviewSubmit.openReviewLookupFailed')}</p>
+      <div className="flex flex-wrap gap-2">
+        <Button variant="secondary" tone="quiet" size="sm" compact disabled={hasAnyLoading}
+          onClick={() => void refreshRepos(false)}>{t('mekaReviewSubmit.retryOpenReviewLookup')}</Button>
+        <Button variant="secondary" tone="quiet" size="sm" compact disabled={hasAnyLoading} onClick={() => {
+          if (blocked.some(({ reviewTarget }) => reviewTarget)) setAssigneeSelection(undefined);
+          setReviewChoices(previous => {
+            const next = new Map(previous);
+            for (const { key } of blocked) next.set(key, null);
+            return next;
+          });
+        }}>{t('mekaReviewSubmit.createNewReview')}</Button>
+      </div>
+    </div>
+  );
+
+  const renderRepoRow = (row: typeof rows[number]) => {
+    const { key, index, repo, paths, error, failed, confirmedEmpty, pending, conflicts, changelists, localP4, pendingCount, submittedCount,
+      reviewTarget, shelvedClIds } = row;
     const missingFiles = highlightFileSelection && !failed && pendingCount > 0;
     const summary = repoDrafts.get(key)?.summary ?? '';
     const missingSummary = paths.length > 0 && !summary.trim();
@@ -977,6 +998,8 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
               if (runId !== (reviewTarget?.runId ?? null)) setAssigneeSelection(undefined);
               setReviewChoices((previous) => new Map(previous).set(key, runId));
             }} />}
+          {jira && repo.openReviewsUnavailable && reviewChoices.get(key) === null && !repo.openReviews?.length &&
+            <Badge tone="outline">{t('mekaReviewSubmit.reviewTargetCreate', '新建评审')}</Badge>}
           <Button variant="secondary" tone="quiet" size="sm" compact
             className={cn(missingFiles && WARNING_TEXT, missingFiles && '[--button-face-bg:color-mix(in_srgb,var(--warning-fg)_7%,transparent)] [--button-face-border:color-mix(in_srgb,var(--warning-fg)_30%,transparent)]')}
             disabled={failed || pending || refreshingRepos || (!localP4 && !repo.changedFiles.length) || analyzing || submitting}
@@ -1002,6 +1025,8 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
           )}
         </div>
       </div>
+      {jira && paths.length > 0 && repo.openReviewsUnavailable && reviewChoices.get(key) !== null &&
+        <div className="px-3.5 pb-2">{renderOpenReviewLookupWarning([row])}</div>}
       {paths.length > 0 && (
         <div className="border-t border-[color-mix(in_srgb,var(--border-default)_50%,transparent)] bg-[color-mix(in_srgb,var(--surface-elevated)_40%,transparent)] px-3.5 py-2 focus-within:bg-[color-mix(in_srgb,var(--surface-elevated)_80%,transparent)]">
           <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -1085,6 +1110,13 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
             )}
           </header>
           {receipt ? <MekaReviewSubmitReceiptView receipt={receipt} onClose={onClose} /> : <>
+          {sharedHost && availability?.available === false && <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-[var(--border-default)] bg-[var(--warning-bg-soft)] px-4 py-2 sm:px-5">
+            <p role="alert" className="min-w-0 flex-1 text-13 text-[var(--warning-fg)]">{t('mekaReviewSubmit.sharedAvailabilityFailed')}</p>
+            <Button variant="secondary" tone="quiet" size="sm" compact onClick={() => {
+              setAvailability(undefined);
+              setAvailabilityAttempt(value => value + 1);
+            }}>{t('mekaReviewSubmit.retry', '重试')}</Button>
+          </div>}
           <div className="min-h-0 space-y-4 overflow-y-auto px-4 py-4 sm:space-y-5 sm:px-5" aria-busy={submitting}>
             <section aria-labelledby={jiraHintId + '-label'} className={cn(FIELD_ROW, !jira && MISSING_FIELD)}>
               <div className="min-w-0 space-y-0.5">
@@ -1247,6 +1279,9 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
               </label>
             )}
           </div>
+          {jira && unverifiedReviewRows.length > 0 && <div className="shrink-0 px-4 pb-2 sm:px-5">
+            {renderOpenReviewLookupWarning(unverifiedReviewRows)}
+          </div>}
           <footer className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--border-default)] px-4 py-3 sm:px-5">
             <div role="status" title={footerStatus || undefined} className="min-w-0 min-h-4 flex-[1_1_8rem] truncate text-12 leading-4 tabular-nums text-[var(--text-secondary)]">
               {footerStatus}

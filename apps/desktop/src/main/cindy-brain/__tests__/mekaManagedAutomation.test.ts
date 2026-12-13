@@ -210,6 +210,26 @@ describe('Meka managed local check automation', () => {
     expect(h.deps.recoverEventSource).toHaveBeenCalledOnce();
   });
 
+  it('waits for event source recovery before returning a resumed schedule', async () => {
+    const h = fixture('resume-listener');
+    const toggle = { action: 'toggle_managed_automation', managedKey: 'local_check' } as const;
+    await h.run(ensure);
+    h.eventSource.mockReturnValue({ plugin: h.deps.pluginId, state: 'error', subscribed: false });
+    const recovered = Promise.withResolvers<void>();
+    const recovering = Promise.withResolvers<void>();
+    h.deps.recoverEventSource = vi.fn(async () => {
+      recovering.resolve();
+      await recovered.promise;
+      h.eventSource.mockReturnValue({ plugin: h.deps.pluginId, state: 'listening', subscribed: true });
+    });
+    await expect(h.run({ ...toggle, enabled: false })).resolves.toMatchObject({ status: 'disabled' });
+    expect(h.deps.recoverEventSource).not.toHaveBeenCalled();
+    const result = h.run({ ...toggle, enabled: true });
+    await recovering.promise;
+    recovered.resolve();
+    await expect(result).resolves.toMatchObject({ status: 'healthy', issues: [], eventSource: { subscribed: true, state: 'listening' } });
+  });
+
   it('refuses to modify or expose the history of a schedule repurposed for a different plugin', async () => {
     const h = fixture('foreign');
     await h.run(ensure);

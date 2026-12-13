@@ -301,14 +301,33 @@ describe('MekaReviewDiagnosticsDialog', () => {
     expect(screen.queryByText('未发现明显问题')).toBeNull();
   });
 
-  it('cancels manually without a second cancel on unmount', async () => {
+  it('cancels manually and can run diagnostics again in the same dialog', async () => {
     const bridge = setup();
     bridge.diagnose.mockImplementationOnce(() => new Promise(() => undefined));
     const user = userEvent.setup();
     const { unmount } = render(<MekaReviewDiagnosticsDialog nested={false} sessionId="task-1" onClose={vi.fn()} />);
     await user.click(screen.getByRole('button', { name: '取消收集' }));
     expect(screen.getByRole('status').textContent).toBe('诊断已取消');
+    await user.click(screen.getByRole('button', { name: '重新诊断' }));
+    expect(await screen.findByText('远程设备离线')).toBeDefined();
     unmount();
     expect(bridge.cancel).toHaveBeenCalledExactlyOnceWith({ requestId: bridge.diagnose.mock.calls[0][0]?.requestId });
+  });
+
+  it.each([
+    ['open_model_settings', 'diagAutomationModelSettings', '/settings?tab=providers'],
+    ['open_plugin_settings', 'diagPluginSettings', '/plugins'],
+    ['relogin', 'diagRelogin', '/add-account'],
+  ] as const)('navigates for %s even when there is no current page to return to', async (kind, label, route) => {
+    const bridge = setup();
+    bridge.diagnose.mockResolvedValueOnce({ ...report, scope: 'local', bottlenecks: [
+      { ...report.bottlenecks[0], recoveryAction: { kind, label } },
+    ] });
+    const navigation = { subscribe: vi.fn(() => () => undefined), getPage: () => null, goTo: vi.fn() };
+    const onClose = vi.fn();
+    render(<MekaReviewDiagnosticsDialog nested={false} sessionId={null} onClose={onClose} navigation={navigation} />);
+    await userEvent.click(await screen.findByRole('button', { name: 'mekaReviewSubmit.' + label }));
+    expect(navigation.goTo).toHaveBeenCalledExactlyOnceWith(route, undefined);
+    expect(onClose).toHaveBeenCalledOnce();
   });
 });

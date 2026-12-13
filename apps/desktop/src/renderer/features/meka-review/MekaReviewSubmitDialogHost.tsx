@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { isDataOwnerPushCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { useStableCallback } from '@/hooks/useStableCallback';
 import { toast } from '@/lib/toast';
 
 import type { MekaPersonPickerRequest, MekaPickedPerson, MekaReviewActionConfirmRequest,
@@ -130,6 +131,7 @@ export function MekaReviewSubmitDialogHost({ navigation }: { navigation?: MekaRe
 
   const pendingActionConfirm = useRef<string | null>(null);
   const [actionConfirm, setActionConfirm] = useState<MekaReviewActionConfirmRequest | null>(null);
+  const notifyActionConfirmExpired = useStableCallback(() => toast.warning(t('mekaReviewSubmit.actionConfirmExpired')));
   const dismissActionConfirm = useCallback((requestId: string) => {
     if (pendingActionConfirm.current !== requestId) return false;
     pendingActionConfirm.current = null;
@@ -148,13 +150,15 @@ export function MekaReviewSubmitDialogHost({ navigation }: { navigation?: MekaRe
       pendingActionConfirm.current = request.requestId;
       setActionConfirm(request);
     });
-    const offDismissed = bridge?.onReviewActionConfirmDismissed?.(({ requestId }) => dismissActionConfirm(requestId));
+    const offDismissed = bridge?.onReviewActionConfirmDismissed?.(({ requestId, timedOut }) => {
+      if (dismissActionConfirm(requestId) && timedOut) notifyActionConfirmExpired();
+    });
     const cancel = () => {
       if (pendingActionConfirm.current) finishActionConfirm(pendingActionConfirm.current, { cancelled: true });
     };
     const offOwner = subscribeDataOwnerGeneration(cancel);
     return () => { offRequested?.(); offDismissed?.(); offOwner(); cancel(); };
-  }, [bridge, dismissActionConfirm, finishActionConfirm]);
+  }, [bridge, dismissActionConfirm, finishActionConfirm, notifyActionConfirmExpired]);
 
   const [approval, setApproval] = useState<MekaReviewOwnerApprovalRequest | null>(null);
   const dismissApproval = useCallback((approvalId: string) => {
@@ -210,6 +214,10 @@ export function MekaReviewSubmitDialogHost({ navigation }: { navigation?: MekaRe
     {approval && <OwnerApprovalDialog key={approval.approvalId} request={approval} onDismiss={dismissApproval} />}
     {bridge && personPicker && <PersonPickerRequestDialog key={personPicker.requestId} request={personPicker} bridge={bridge} onFinish={finishPersonPicker} />}
     {bridge && actionConfirm && <MekaReviewActionConfirmDialog key={actionConfirm.requestId} request={actionConfirm}
-      bridge={bridge} onFinish={result => finishActionConfirm(actionConfirm.requestId, result)} />}
+      bridge={bridge} onFinish={result => finishActionConfirm(actionConfirm.requestId, result)}
+      onRelogin={navigation && (() => {
+        const page = navigation.getPage();
+        navigation.goTo('/add-account', page ? { returnTo: page } : undefined);
+      })} />}
   </>;
 }

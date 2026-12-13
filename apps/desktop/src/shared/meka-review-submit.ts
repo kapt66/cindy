@@ -244,7 +244,9 @@ export interface MekaReviewActionConfirmRequest extends MekaReviewActionConfirmO
   requestId: string;
 }
 
-export type MekaReviewActionConfirmResult = { cancelled: true } | {
+export type MekaReviewActionConfirmDismissal = { requestId: string; timedOut?: true };
+
+export type MekaReviewActionConfirmResult = { cancelled: true; timedOut?: true } | {
   cancelled: false;
   reason?: string;
   assignee?: MekaPickedPerson | null;
@@ -684,7 +686,7 @@ export type MekaReviewDesktopSubmitBridge = MekaReviewSubmitBridge & Required<Pi
   onPersonPickerDismissed?: (callback: (payload: Pick<MekaPersonPickerRequest, 'requestId'>) => void) => () => void;
   respondPersonPicker?: (response: MekaPersonPickerResponse) => Promise<{ handled: boolean }>;
   onReviewActionConfirmRequested?: (callback: (request: MekaReviewActionConfirmRequest, ownerStamp?: unknown) => void) => () => void;
-  onReviewActionConfirmDismissed?: (callback: (payload: Pick<MekaReviewActionConfirmRequest, 'requestId'>) => void) => () => void;
+  onReviewActionConfirmDismissed?: (callback: (payload: MekaReviewActionConfirmDismissal) => void) => () => void;
   respondReviewActionConfirm?: (response: MekaReviewActionConfirmResponse) => Promise<{ handled: boolean }>;
   fetchMergePreview?: (request: { requestId: string; refresh?: boolean }) => Promise<MekaReviewMergePreview>;
   submitReviewAction?: (request: MekaReviewActionConfirmResponse) => Promise<MekaReviewActionSubmissionReply>;

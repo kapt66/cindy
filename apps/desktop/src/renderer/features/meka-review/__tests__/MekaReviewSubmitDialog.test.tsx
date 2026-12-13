@@ -211,6 +211,58 @@ function localCheckAssigneeField() {
 }
 
 describe('MekaReviewSubmitDialog', () => {
+  it.each(['retry', 'create'] as const)('recovers from an unverified existing review by choosing %s', async (action) => {
+    let unavailable = true;
+    bridge.listCandidates.mockImplementation(async ({ scope, jiraKey }) => ({ ...candidates,
+      candidates: scope === 'local' ? [local] : [{ ...root, ...(jiraKey && (unavailable
+        ? { openReviewsUnavailable: true } : { openReviews: [newestReview] })) }],
+    }));
+    const { user } = renderDialog();
+    await selectJira(user);
+    await selectReviewer(user);
+    await selectGitFile(user);
+    const row = within(repoRow(root.displayName));
+    expect(row.getByRole('alert').textContent).toContain('mekaReviewSubmit.openReviewLookupFailed');
+    expect(screen.getAllByRole('alert').filter(alert => alert.textContent?.includes('mekaReviewSubmit.openReviewLookupFailed'))).toHaveLength(2);
+    const submit = screen.getByRole<HTMLButtonElement>('button', { name: '发起提审' });
+    expect(submit.disabled).toBe(true);
+    await user.click(row.getByRole('button', { name: '刷新该仓库修改文件' }));
+    expect(submit.disabled).toBe(true);
+    expect(within(repoRow(root.displayName)).getByRole('alert')).toBeDefined();
+    if (action === 'retry') {
+      unavailable = false;
+      await user.click(row.getByRole('button', { name: 'mekaReviewSubmit.retryOpenReviewLookup' }));
+      await screen.findByRole('button', { name: '更新 !42' });
+    } else {
+      await user.click(row.getByRole('button', { name: 'mekaReviewSubmit.createNewReview' }));
+    }
+    expect(submit.disabled).toBe(false);
+    await user.click(submit);
+    expect(bridge.submitBatch.mock.calls[0][0].items[0]).toMatchObject(action === 'retry'
+      ? { submissionMode: 'update', updateRunId: newestReview.runId }
+      : { submissionMode: 'create' });
+    if (action === 'create') expect(bridge.submitBatch.mock.calls[0][0].items[0]).not.toHaveProperty('updateRunId');
+  });
+
+  it('rechecks shared review permission and restores submission and repository controls in place', async () => {
+    const deviceId = sharedTaskHostPeer('task-1', 'host-device');
+    Object.assign(bridge, { addRepo: vi.fn() });
+    bridge.availability.mockRejectedValueOnce(new Error('disconnected'))
+      .mockResolvedValueOnce({ available: true, addRepoRequiresApproval: true });
+    const { user } = renderDialog(deviceId);
+    expect((await screen.findByRole('alert')).textContent).toBe('mekaReviewSubmit.sharedAvailabilityFailed');
+    await selectJira(user);
+    await selectReviewer(user);
+    await selectLocalFile(user);
+    const submit = screen.getByRole<HTMLButtonElement>('button', { name: '发起提审' });
+    expect(submit.disabled).toBe(true);
+    expect(screen.queryByRole('button', { name: '添加仓库' })).toBeNull();
+    await user.click(screen.getByRole('button', { name: '重试' }));
+    expect(await screen.findByRole('button', { name: '添加仓库' })).toBeDefined();
+    expect(submit.disabled).toBe(false);
+    expect(bridge.availability).toHaveBeenNthCalledWith(2, { sessionId: 'session-1', deviceId });
+  });
+
   it('creates a review without rendering a target switcher when there are no open reviews', async () => {
     collab.email = 'design@example.com';
     collab.name = '丁宁';

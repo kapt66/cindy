@@ -9,6 +9,7 @@ import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Textarea } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
+import { extractIpcError } from '@/utils/ipcError';
 
 import { canConfirmMekaMergePreview, canDetachMekaMergePreview, MEKA_REVIEW_ACTION_BODY_MAX_BYTES, MEKA_REVIEW_CONFIRM_REASON_DEFAULT_LENGTH,
   MEKA_REVIEW_MERGE_DESCRIPTION_MAX_LENGTH, safeMekaReviewJiraUrl, selectedMekaMergeRuns, type MekaPickedPerson, type MekaReviewActionConfirmRequest,
@@ -74,7 +75,7 @@ function changedOptions(draft: MergeDraft, run: MekaReviewMergePreviewRun): Meka
 
 function useMergePreview(requestId: string, enabled: boolean, direct: boolean, fetch: MekaReviewDesktopSubmitBridge['fetchMergePreview']) {
   const [attempt, setAttempt] = useState(0);
-  const [state, setState] = useState<{ attempt: number; preview?: Preview; drafts: Record<string, MergeDraft>; failed?: boolean }>({
+  const [state, setState] = useState<{ attempt: number; preview?: Preview; drafts: Record<string, MergeDraft>; failure?: 'auth' | 'unavailable' }>({
     attempt: -1, drafts: {},
   });
   useEffect(() => {
@@ -96,11 +97,15 @@ function useMergePreview(requestId: string, enabled: boolean, direct: boolean, f
         }));
         return { attempt, preview, drafts };
       });
-    }, () => { if (active) setState(previous => ({ ...previous, attempt, failed: true })); });
+    }, (error: unknown) => {
+      if (active) setState(previous => ({ ...previous, attempt,
+        failure: extractIpcError(error)?.code === 'MEKA_REVIEW_AUTH_REQUIRED' ? 'auth' : 'unavailable' }));
+    });
     return () => { active = false; };
   }, [attempt, direct, enabled, fetch, requestId]);
   return {
-    ...state, refreshed: state.attempt > 0 && !state.failed, loading: state.attempt !== attempt, failed: state.attempt === attempt && state.failed === true,
+    ...state, refreshed: state.attempt > 0 && !state.failure, loading: state.attempt !== attempt,
+    failure: state.attempt === attempt ? state.failure : undefined,
     refresh: () => setAttempt(value => value + 1),
     change: (runId: string, draft: MergeDraft) => setState(previous => ({ ...previous, drafts: { ...previous.drafts, [runId]: draft } })),
   };
@@ -146,10 +151,11 @@ function MergeOptionsFields({ draft, onChange, flat = false }: {
   </fieldset>;
 }
 
-export function MekaReviewActionConfirmDialog({ request, bridge, onFinish }: {
+export function MekaReviewActionConfirmDialog({ request, bridge, onFinish, onRelogin }: {
   request: MekaReviewActionConfirmRequest;
   bridge: Pick<MekaReviewDesktopSubmitBridge, 'listReviewers' | 'cancel' | 'fetchMergePreview' | 'fetchFileDiff' | 'submitReviewAction'>;
   onFinish: (result: MekaReviewActionConfirmResult) => void;
+  onRelogin?: () => void;
 }) {
   const { t } = useTranslation();
   const [opener] = useState(() => document.activeElement instanceof HTMLElement ? document.activeElement : null);
@@ -172,7 +178,7 @@ export function MekaReviewActionConfirmDialog({ request, bridge, onFinish }: {
   const [submissionError, setSubmissionError] = useState<Extract<MekaReviewActionSubmissionReply, { ok: false }>['reason']>();
   const direct = !!request.submitTarget;
   const mergePreview = useMergePreview(request.requestId, !!mergePreviewTarget, direct, bridge.fetchMergePreview);
-  const { preview, loading, failed, drafts } = mergePreview;
+  const { preview, loading, failure, drafts } = mergePreview;
   const detachSingle = preview && single && canDetachMekaMergePreview(preview);
   const scope = detachSingle ? 'single' : preview?.scopeDefault;
   const selected = preview && scope ? selectedMekaMergeRuns(preview, scope) : [];
@@ -193,7 +199,7 @@ export function MekaReviewActionConfirmDialog({ request, bridge, onFinish }: {
   const hasJiraPrefix = jiraKey && reviewTitle.toUpperCase().startsWith(jiraKey.toUpperCase()) &&
     !/^\d/u.test(reviewTitle.slice(jiraKey.length));
   const trimmed = note.trim();
-  const previewReady = preview && scope && currentTarget && !loading && !failed && (!detachSingle || detach) &&
+  const previewReady = preview && scope && currentTarget && !loading && !failure && (!detachSingle || detach) &&
     canConfirmMekaMergePreview(preview, currentTarget, scope);
   const canConfirm = !submitting && submissionError !== 'conflict' && !picking && !filesRun && (!picker?.required || assignee !== null) && (!reason?.required || !!trimmed)
     && (!detachConfirm?.required || detach) && (!mergePreviewTarget || !!previewReady);
@@ -237,6 +243,12 @@ export function MekaReviewActionConfirmDialog({ request, bridge, onFinish }: {
     const mergeOptions = merge && mergeOptionsFor(merge);
     submit({ ...result,
       ...(detachConfirm && { confirmDetachGroup: detach }), ...(mergeOptions && { mergeOptions }) });
+  };
+  const refreshPreview = () => {
+    setSubmissionError(undefined);
+    setDetach(false);
+    diffCache.clear();
+    mergePreview.refresh();
   };
 
   return <>
@@ -330,15 +342,25 @@ export function MekaReviewActionConfirmDialog({ request, bridge, onFinish }: {
               <p id={reasonId + '-count'} className="text-right text-12 tabular-nums text-[var(--text-secondary)]">{note.length} / {maxLength}</p>
             </div>}
             {merge && <MergeOptionsFields draft={merge} onChange={setMerge} />}
-            {mergePreviewTarget && <MekaReviewMergePreview preview={preview} loading={loading} failed={failed}
+            {mergePreviewTarget && <MekaReviewMergePreview preview={preview} loading={loading} failed={!!failure}
               stale={stale} single={!!detachSingle} detachConfirmed={detach}
-              onRefresh={() => { setSubmissionError(undefined); setDetach(false); diffCache.clear(); mergePreview.refresh(); }}
+              onRefresh={refreshPreview}
               onFiles={(run, opener) => { filesOpener.current = opener; setFilesRun(run); }}
               onSingle={value => { setSingle(value); setDetach(false); }} onDetachConfirmed={setDetach}
               renderOptions={run => <MergeOptionsFields flat draft={drafts[run.runId]}
                 onChange={draft => mergePreview.change(run.runId, draft)} />} />}
             </fieldset>
           </div>
+          {failure && <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 px-5 py-2">
+            <p role="alert" className="min-w-0 flex-[1_1_15rem] break-words text-13 text-[var(--text-danger)]">
+              {t(failure === 'auth' ? 'mekaReviewSubmit.mergePreviewAuthRequired' : 'mekaReviewSubmit.mergePreviewFailed')}
+            </p>
+            {failure === 'auth' && onRelogin && <Button variant="secondary" size="sm" compact onClick={() => {
+              onFinish({ cancelled: true });
+              onRelogin();
+            }}>{t('mekaReviewSubmit.diagRelogin')}</Button>}
+            <Button variant="secondary" size="sm" compact onClick={refreshPreview}>{t('mekaReviewSubmit.retry', '重试')}</Button>
+          </div>}
           {submissionError && <p role="alert" className="shrink-0 px-5 py-2 text-13 text-[var(--text-danger)]">
             {submissionError === 'conflict' ? t(mergePreviewTarget ? 'mekaReviewSubmit.actionConflict' : 'mekaReviewSubmit.actionConflictReopen') :
               submissionError === 'timeout' ? t('mekaReviewSubmit.actionTimedOut') :

@@ -269,11 +269,11 @@ export function MekaReviewDiagnosticsDialog({ sessionId, deviceId, nested, onClo
     if (kind === 'ensure_managed_automation') return ensureAutomation();
     if (kind === 'open_automation_runs') return openRuns();
     if (kind === 'retry_diagnostics') return rerun();
-    if (!currentPage) return;
     const destination = recoveryRoutes[kind];
     if (destination === currentPage) return rerun();
-    setRecoveryVisit({ returnPage: currentPage, departed: false });
-    navigation.goTo(destination, kind === 'relogin' ? { returnTo: currentPage } : undefined);
+    if (currentPage) setRecoveryVisit({ returnPage: currentPage, departed: false });
+    else onClose();
+    navigation.goTo(destination, kind === 'relogin' && currentPage ? { returnTo: currentPage } : undefined);
   };
   const ipcError = collection.status === 'error' ? extractIpcError(collection.cause) : null;
   const timedOut = collection.status === 'timeout' || ipcError?.code === 'MEKA_REVIEW_TIMEOUT' || ipcError?.code === 'DEVICE_LINK_TIMEOUT';
@@ -328,7 +328,9 @@ export function MekaReviewDiagnosticsDialog({ sessionId, deviceId, nested, onClo
                           <dt>{t('mekaReviewSubmit.diagEvidence', '检查结果')}</dt><dd>{item.evidence}</dd>
                           <dt>{t('mekaReviewSubmit.diagSuggestion', '建议')}</dt><dd>{item.suggestion}</dd>
                         </dl>
-                        {item.recoveryAction && !deviceId && <Button variant="secondary" size="sm" disabled={loading}
+                        {item.recoveryAction && !deviceId &&
+                          (navigation !== noNavigation || !(item.recoveryAction.kind in recoveryRoutes)) &&
+                          <Button variant="secondary" size="sm" disabled={loading}
                           onClick={() => item.recoveryAction && runRecovery(item.recoveryAction.kind)}>
                           {recoveryLabels[item.recoveryAction.kind]}
                         </Button>}
@@ -441,7 +443,7 @@ export function MekaReviewDiagnosticsDialog({ sessionId, deviceId, nested, onClo
             <div className="ml-auto flex flex-wrap gap-2">
               {loading ? <Button variant="secondary" size="sm" onClick={() => abortCollection.current?.()}>
                 {t('mekaReviewSubmit.diagCancel', '取消收集')}
-              </Button> : <Button variant="secondary" size="sm" disabled={exporting} onClick={() => rerun()}>
+              </Button> : <Button variant={collection.status === 'cancelled' ? 'cta' : 'secondary'} size="sm" disabled={exporting} onClick={() => rerun()}>
                 <RotateCw size={14} aria-hidden="true" />{t('mekaReviewSubmit.diagRerun', '重新诊断')}
               </Button>}
               <Dialog.Close asChild>

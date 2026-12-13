@@ -4,7 +4,9 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, expect, it, vi } from 'vitest';
 
 import { __testing, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { toast } from '@/lib/toast';
 
+import { createIpcError } from '../../../../shared/ipc-errors';
 import type { MekaReviewActionConfirmRequest, MekaReviewDesktopSubmitBridge, MekaReviewMergePreview,
   MekaReviewMergePreviewRun } from '../../../../shared/meka-review-submit';
 import { MekaReviewActionConfirmDialog } from '../MekaReviewActionConfirmDialog';
@@ -14,6 +16,7 @@ vi.mock('react-i18next', async importOriginal => ({
   ...await importOriginal<typeof import('react-i18next')>(),
   useTranslation: () => ({ t: (key: string, fallback?: unknown) => typeof fallback === 'string' ? fallback : key }),
 }));
+vi.mock('@/lib/toast', () => ({ toast: { warning: vi.fn() } }));
 
 const request: MekaReviewActionConfirmRequest = {
   requestId: 'review-confirm-request', reviewAction: 'force_merge', reviewTitle: '引擎变更',
@@ -23,11 +26,12 @@ const request: MekaReviewActionConfirmRequest = {
 const ada = { id: 'member-1', email: 'ada@example.test', name: 'Ada', disciplines: ['program'] };
 
 function setup(overrides: Partial<MekaReviewActionConfirmRequest> = {}, fetchMergePreview?: MekaReviewDesktopSubmitBridge['fetchMergePreview'],
-  fetchFileDiff?: MekaReviewDesktopSubmitBridge['fetchFileDiff'], submitReviewAction?: MekaReviewDesktopSubmitBridge['submitReviewAction']) {
+  fetchFileDiff?: MekaReviewDesktopSubmitBridge['fetchFileDiff'], submitReviewAction?: MekaReviewDesktopSubmitBridge['submitReviewAction'],
+  onRelogin?: () => void) {
   const bridge = { listReviewers: vi.fn(async () => ({ items: [ada] })), cancel: vi.fn(async () => ({ cancelled: true })),
     fetchMergePreview, fetchFileDiff, submitReviewAction };
   const onFinish = vi.fn();
-  render(<MekaReviewActionConfirmDialog request={{ ...request, ...overrides }} bridge={bridge} onFinish={onFinish} />);
+  render(<MekaReviewActionConfirmDialog request={{ ...request, ...overrides }} bridge={bridge} onFinish={onFinish} onRelogin={onRelogin} />);
   return { bridge, onFinish };
 }
 
@@ -270,7 +274,40 @@ it('allows a retry after a failed preview and blocks confirmation when the revie
   expect(screen.getByRole<HTMLButtonElement>('button', { name: request.confirmLabel }).disabled).toBe(true);
 });
 
-it.each(['escape', 'close', 'cancel', 'dismissed', 'owner changed', 'unmounted'] as const)('closes the hosted native dialog on %s', async (ending) => {
+it('offers sign-in from a preview authentication error instead of showing a generic failure', async () => {
+  const onRelogin = vi.fn();
+  const { onFinish } = setup(target, async () => {
+    throw createIpcError('MEKA_REVIEW_AUTH_REQUIRED', 'Sign-in needed');
+  }, undefined, undefined, onRelogin);
+  const alert = await screen.findByRole('alert');
+  expect(alert.textContent).toBe('mekaReviewSubmit.mergePreviewAuthRequired');
+  expect(alert.parentElement?.nextElementSibling?.tagName).toBe('FOOTER');
+  await userEvent.click(screen.getByRole('button', { name: 'mekaReviewSubmit.diagRelogin' }));
+  expect(onRelogin).toHaveBeenCalledOnce();
+  expect(onFinish).toHaveBeenCalledExactlyOnceWith({ cancelled: true });
+});
+
+it('keeps the edited draft and places refresh failure and retry next to confirmation', async () => {
+  const fetch = vi.fn<NonNullable<MekaReviewDesktopSubmitBridge['fetchMergePreview']>>()
+    .mockResolvedValueOnce(preview).mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(preview);
+  setup(target, fetch);
+  const editor = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: 'mekaReviewSubmit.mergeCommitDescription' });
+  const user = userEvent.setup();
+  await user.clear(editor);
+  await user.type(editor, 'Edited description');
+  await user.click(screen.getByRole('button', { name: 'mekaReviewSubmit.mergeRefresh' }));
+  const alert = await screen.findByRole('alert');
+  expect(alert.textContent).toBe('mekaReviewSubmit.mergePreviewFailed');
+  const confirm = screen.getByRole<HTMLButtonElement>('button', { name: request.confirmLabel });
+  expect(alert.parentElement?.nextElementSibling).toBe(confirm.closest('footer'));
+  expect(confirm.disabled).toBe(true);
+  expect(editor.value).toBe('Edited description');
+  await user.click(within(alert.parentElement!).getByRole('button', { name: '重试' }));
+  expect(confirm.disabled).toBe(false);
+  expect(editor.value).toBe('Edited description');
+});
+
+it.each(['escape', 'close', 'cancel', 'dismissed', 'timeout', 'owner changed', 'unmounted'] as const)('closes the hosted native dialog on %s', async (ending) => {
   const unsubscribe = vi.fn();
   const onRequested = vi.fn<NonNullable<MekaReviewDesktopSubmitBridge['onReviewActionConfirmRequested']>>(() => unsubscribe);
   const onDismissed = vi.fn<NonNullable<MekaReviewDesktopSubmitBridge['onReviewActionConfirmDismissed']>>(() => unsubscribe);
@@ -285,10 +322,16 @@ it.each(['escape', 'close', 'cancel', 'dismissed', 'owner changed', 'unmounted']
   if (ending === 'close') await user.click(screen.getByRole('button', { name: 'mekaReviewSubmit.actionClose' }));
   if (ending === 'cancel') await user.click(screen.getByRole('button', { name: '取消' }));
   if (ending === 'dismissed') act(() => onDismissed.mock.calls[0][0]({ requestId: request.requestId }));
+  if (ending === 'timeout') {
+    act(() => onDismissed.mock.calls[0][0]({ requestId: 'old-request', timedOut: true }));
+    expect(toast.warning).not.toHaveBeenCalled();
+    act(() => onDismissed.mock.calls[0][0]({ requestId: request.requestId, timedOut: true }));
+    expect(toast.warning).toHaveBeenCalledExactlyOnceWith('mekaReviewSubmit.actionConfirmExpired');
+  }
   if (ending === 'owner changed') act(() => setDataOwnerGeneration('other'));
   if (ending === 'unmounted') mounted.unmount();
   expect(screen.queryByRole('dialog', { name: request.title })).toBeNull();
-  if (ending === 'dismissed') expect(respond).not.toHaveBeenCalled();
+  if (ending === 'dismissed' || ending === 'timeout') expect(respond).not.toHaveBeenCalled();
   else expect(respond).toHaveBeenCalledExactlyOnceWith({ requestId: request.requestId, cancelled: true });
   if (ending === 'unmounted') expect(unsubscribe).toHaveBeenCalledTimes(2);
 });

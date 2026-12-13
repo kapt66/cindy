@@ -109,7 +109,7 @@ it('binds a native write to the latest confirmed revision and settles only after
   expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ runId: 'one', expectedRevision: 3 }), 'force_merge',
     expect.objectContaining({ scope: 'single', expectedRevisions: { one: 3 } }), expect.any(AbortSignal), expect.any(Number));
   await expect(result).resolves.toMatchObject({ cancelled: false, executed: true, run });
-  expect(target.dismiss).toHaveBeenCalledExactlyOnceWith(requestId);
+  expect(target.dismiss).toHaveBeenCalledExactlyOnceWith({ requestId });
 });
 
 it('blocks dispatch after the panel deadline even before its timer fires', async () => {
@@ -136,8 +136,9 @@ it.each(['cancel', 'window closed', 'account changed', 'timeout'] as const)('set
     expect(target.dismiss).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
   }
-  await expect(result).resolves.toEqual({ cancelled: true });
-  expect(target.dismiss.mock.calls).toEqual(ending === 'cancel' ? [] : [[requestId]]);
+  const timeoutResult = ending === 'timeout' ? { timedOut: true } : {};
+  await expect(result).resolves.toEqual({ cancelled: true, ...timeoutResult });
+  expect(target.dismiss.mock.calls).toEqual(ending === 'cancel' ? [] : [[{ requestId, ...timeoutResult }]]);
   expect(unsubscribe).toHaveBeenCalledOnce();
   expect(vi.getTimerCount()).toBe(0);
   expect(bridge.respond(41, { requestId, cancelled: true })).toBe(false);

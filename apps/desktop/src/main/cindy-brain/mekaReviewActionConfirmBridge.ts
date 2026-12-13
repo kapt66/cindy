@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { canConfirmMekaMergePreview, MEKA_REVIEW_CONFIRM_REASON_DEFAULT_LENGTH, MEKA_REVIEW_CONFIRM_REASON_MAX_LENGTH,
   MEKA_REVIEW_MERGE_ACTIONS, MEKA_REVIEW_MERGE_DESCRIPTION_MAX_LENGTH, MEKA_REVIEW_MERGE_FIX_STATUS_MAX_LENGTH,
   MEKA_REVIEW_MERGE_JOB_MAX_LENGTH, MEKA_REVIEW_MERGE_JOBS_MAX_COUNT, MEKA_REVIEW_MERGE_RUN_MAX_COUNT, selectedMekaMergeRuns,
-  type MekaReviewActionConfirmOptions, type MekaReviewActionConfirmRequest,
+  type MekaReviewActionConfirmDismissal, type MekaReviewActionConfirmOptions, type MekaReviewActionConfirmRequest,
   type MekaReviewActionConfirmResult, type MekaReviewActionSubmissionReply, type MekaReviewMergePreview,
   type MekaReviewMergePreviewTarget } from '../../shared/meka-review-submit.js';
 import { mergeRunIdSchema } from '../meka-psb/mekaPsbMergePreview.js';
@@ -12,11 +12,12 @@ import { mergeRunIdSchema } from '../meka-psb/mekaPsbMergePreview.js';
 export interface MekaReviewActionConfirmWindow {
   id: number;
   open(request: MekaReviewActionConfirmRequest): void;
-  dismiss(requestId: string): void;
+  dismiss(payload: MekaReviewActionConfirmDismissal): void;
   onClosed(callback: () => void): () => void;
 }
 
 const cancelled = { cancelled: true } as const;
+const timedOut = { cancelled: true, timedOut: true } as const;
 const mergeDescription = z.string().max(MEKA_REVIEW_MERGE_DESCRIPTION_MAX_LENGTH);
 const mergeFixStatus = z.string().max(MEKA_REVIEW_MERGE_FIX_STATUS_MAX_LENGTH);
 const mergeJobs = z.array(z.string().min(1).max(MEKA_REVIEW_MERGE_JOB_MAX_LENGTH)).max(MEKA_REVIEW_MERGE_JOBS_MAX_COUNT);
@@ -98,7 +99,7 @@ export class MekaReviewActionConfirmBridge {
   request(target: MekaReviewActionConfirmWindow, input: MekaReviewActionConfirmOptions, signal: AbortSignal): Promise<MekaReviewActionConfirmResult> {
     if (signal.aborted || this.pending.has(target.id)) return Promise.resolve(cancelled);
     const deadlineAt = Math.min(Date.now() + this.timeoutMs, input.deadlineAt ?? Infinity);
-    if (deadlineAt <= Date.now()) return Promise.resolve(cancelled);
+    if (deadlineAt <= Date.now()) return Promise.resolve(timedOut);
     const requestId = randomUUID();
     return new Promise(resolve => {
       let stopWatching: (() => void) | undefined;
@@ -111,12 +112,12 @@ export class MekaReviewActionConfirmBridge {
         signal.removeEventListener('abort', cancel);
         stopWatching?.();
         if (dismiss) {
-          try { target.dismiss(requestId); } catch {}
+          try { target.dismiss({ requestId, ...(result.cancelled && result.timedOut && { timedOut: true }) }); } catch {}
         }
         resolve(result);
       };
       const cancel = () => finish(cancelled, true);
-      const timer = setTimeout(cancel, Math.max(0, deadlineAt - Date.now()));
+      const timer = setTimeout(() => finish(timedOut, true), Math.max(0, deadlineAt - Date.now()));
       timer.unref();
       const entry: NonNullable<ReturnType<typeof this.pending.get>> = {
         requestId, input, finish, deadlineAt, lifecycle: new AbortController(),

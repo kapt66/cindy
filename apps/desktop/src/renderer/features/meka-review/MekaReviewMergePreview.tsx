@@ -108,7 +108,7 @@ export function MekaReviewMergePreview({ preview, loading, failed, stale, single
     <div className="flex items-center justify-between gap-2">
       <h3 className="text-14 font-medium">{t('mekaReviewSubmit.mergePreviewHeading')}</h3>
       <Button size="sm" variant="secondary" compact onClick={onRefresh} loading={loading}>
-        <RotateCw size={13} aria-hidden />{failed ? t('mekaReviewSubmit.retry', '重试') : t('mekaReviewSubmit.mergeRefresh')}
+        <RotateCw size={13} aria-hidden />{t('mekaReviewSubmit.mergeRefresh')}
       </Button>
     </div>
     {loading && !preview && <div role="status" className="space-y-2">
@@ -116,7 +116,6 @@ export function MekaReviewMergePreview({ preview, loading, failed, stale, single
       <div aria-hidden className="h-10 rounded-lg bg-[var(--surface-chip)]" />
       <div aria-hidden className="h-20 rounded-lg bg-[var(--surface-chip)]" />
     </div>}
-    {failed && <p role="alert" className="text-13 text-[var(--text-danger)]">{t('mekaReviewSubmit.mergePreviewFailed')}</p>}
     {stale && <p role="alert" className="text-13 text-[var(--text-danger)]">{t('mekaReviewSubmit.mergePreviewStale')}</p>}
     {preview && summary && <>
       <div className="flex flex-wrap gap-x-4 gap-y-1 rounded-lg bg-[var(--surface-chip)] px-3 py-2 text-13 tabular-nums">

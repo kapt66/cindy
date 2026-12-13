@@ -3649,8 +3649,8 @@ function routeMekaP4PluginRequest(id: string, payload: unknown, senderCurrent: (
       return mekaReviewActionConfirm.request({
         id: contents.id,
         open: request => sendGhostContentsPush(contents, 'meka-review-submit:action-confirm-requested', request, ownerStamp),
-        dismiss: requestId => {
-          if (!contents.isDestroyed()) contents.send('meka-review-submit:action-confirm-dismissed', { requestId });
+        dismiss: dismissal => {
+          if (!contents.isDestroyed()) contents.send('meka-review-submit:action-confirm-dismissed', dismissal);
         },
         onClosed: callback => {
           const offWindow = watchGhostConfirmWindow(contents, callback);
