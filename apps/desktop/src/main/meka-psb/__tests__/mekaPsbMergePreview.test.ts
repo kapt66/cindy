@@ -64,6 +64,18 @@ it('projects HTTPS Jira links on the preview and its runs', async () => {
   await expect(read()).resolves.toStrictEqual(withLinks);
 });
 
+it('accepts a 2000-file changelist whose preview exceeds the old response budget', async () => {
+  const { read, fetch } = fixture();
+  const files = Array.from({ length: 2000 }, (_, index) => ({
+    path: `//world/${'terrain/environment/'.repeat(12)}map-${index}.json`, action: 'edit', protectedPath: false,
+  }));
+  const largePreview = { ...preview, runs: [{ ...preview.runs[0], files, totalFileCount: files.length }] };
+  const body = JSON.stringify({ data: largePreview });
+  expect(Buffer.byteLength(body)).toBeGreaterThan(512_000);
+  fetch.mockResolvedValueOnce(new Response(body));
+  await expect(read()).resolves.toStrictEqual(largePreview);
+});
+
 it.each(['http://jira.example.invalid/browse/GAME-42', 'javascript:alert(1)',
   'https://jira.example.invalid@other.invalid/browse/GAME-42', 'https:///jira.example.invalid', 42])(
   'drops an invalid Jira link without losing the preview (%s)', async jiraUrl => {
@@ -74,7 +86,7 @@ it.each(['http://jira.example.invalid/browse/GAME-42', 'javascript:alert(1)',
 
 it.each([
   () => Response.redirect('https://other.invalid'),
-  () => new Response(' '.repeat(512_001)),
+  () => new Response(JSON.stringify({ data: preview }).padEnd(2 * 1024 * 1024 + 1, ' ')),
   () => Response.json({ data: { ...preview, requestedRunId: 'other' } }),
 ])('fails closed on redirects, oversized responses, and a mismatched run', async response => {
   const { read, fetch } = fixture();

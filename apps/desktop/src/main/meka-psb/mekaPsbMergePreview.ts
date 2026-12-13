@@ -30,7 +30,7 @@ const mergePreviewSchema = z.object({
     localCheckPassed: z.boolean(), unreviewedWarning: detail.nullable(), isDifferentAssignee: z.boolean(),
     currentAssignee: z.object({ email: z.string().max(254), name: label }).nullable(),
     files: z.array(z.object({ path: detail, action: z.enum(['add', 'edit', 'delete', 'rename', 'unknown']),
-      protectedPath: z.boolean() })).max(200),
+      protectedPath: z.boolean() })).max(2000),
     totalFileCount: count, truncated: z.boolean(),
     mergeOptionDefaults: z.discriminatedUnion('provider', [
       z.object({ provider: z.literal('p4'), defaultDescription: z.string().max(MEKA_REVIEW_MERGE_DESCRIPTION_MAX_LENGTH),
@@ -93,7 +93,7 @@ async function readRunReviewData(deps: MekaPsbModelAccessDeps, input: RunTarget,
 
 export async function fetchMekaReviewMergePreview(deps: MekaPsbModelAccessDeps,
   input: RunTarget & { action: MekaReviewMergeAction }, signal: AbortSignal): Promise<MekaReviewMergePreview> {
-  const raw = await readRunReviewData(deps, input, 'merge-preview', { action: input.action }, 512_000, signal);
+  const raw = await readRunReviewData(deps, input, 'merge-preview', { action: input.action }, 2 * 1024 * 1024, signal);
   const parsed = z.object({ data: mergePreviewSchema }).safeParse(raw);
   if (!parsed.success) throw unavailable();
   const preview = parsed.data.data;
