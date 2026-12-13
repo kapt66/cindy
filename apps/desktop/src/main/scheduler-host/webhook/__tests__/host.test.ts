@@ -337,6 +337,43 @@ describe('ScheduleWebhookHost', () => {
     expect(await publishPluginEvent('public/chat', { ...message, id: 'm4' })).toEqual({ accepted: 0, duplicate: false });
   });
 
+  it('waits for queued refreshes and reports only pending work for the requested schedule', async () => {
+    await host.start();
+    const schedule = { ...withTrigger, webhookTrigger: { endpointId: 'plugin-pending', source: {
+      preset: 'plugin' as const, sources: [{ plugin: 'meka-workspace', events: ['local_check.pending'] }],
+    } } };
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    vi.spyOn(scheduler, 'list').mockImplementationOnce(async () => {
+      entered.resolve();
+      await release.promise;
+      return [schedule];
+    });
+    scheduler.change([schedule]);
+    await entered.promise;
+    const synced = vi.fn();
+    const refresh = host.syncNow().then(synced);
+    try {
+      await Promise.resolve();
+      expect(synced).not.toHaveBeenCalled();
+      expect(subscribedEventPluginIds().has('meka-workspace')).toBe(false);
+    } finally {
+      release.resolve();
+      await refresh;
+    }
+    expect(subscribedEventPluginIds().has('meka-workspace')).toBe(true);
+    expect(host.pendingEventCount(schedule.id)).toBe(0);
+    const event = { id: 'run-1', type: 'local_check.pending', occurredAt: Date.now(), data: {} };
+    await expect(publishPluginEvent('meka-workspace', event)).resolves.toEqual({ accepted: 1, duplicate: false });
+    await expect(publishPluginEvent('meka-workspace', event)).resolves.toEqual({ accepted: 0, duplicate: true });
+    expect(host.pendingEventCount(schedule.id)).toBe(1);
+    expect(host.pendingEventCount('other-schedule')).toBe(0);
+    await scheduler.pause(schedule.id);
+    await host.syncNow();
+    expect(host.pendingEventCount(schedule.id)).toBe(0);
+    expect(subscribedEventPluginIds().has('meka-workspace')).toBe(false);
+  });
+
   it('fires a webhook without the tool-call authorization that opened the receiver', async () => {
     const stateDir = path.join(dirs.root, 'schedule-webhooks');
     fs.mkdirSync(stateDir, { recursive: true });

@@ -141,6 +141,10 @@ export class ScheduleWebhookQueue {
     return { lastReceivedAt, received, ignored, dispatched, ...(limitReachedAt !== undefined ? { limitReachedAt } : {}) };
   }
 
+  pendingEventCount(id: string): number {
+    return this.state.endpoints[id]?.pending.length ?? 0;
+  }
+
   touch(id: string): void {
     (this.state.endpoints[id] ??= emptyEndpoint()).lastReceivedAt = this.deps.now();
   }

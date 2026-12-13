@@ -61,6 +61,40 @@ function fixture(scope: string) {
 }
 
 describe('Meka managed local check automation', () => {
+  it('waits for subscriptions to refresh before returning ensure and resume health', async () => {
+    const h = fixture('subscription-refresh');
+    let subscribed = false;
+    const pendingEventCount = vi.fn(() => 2);
+    h.eventSource.mockImplementation(() => ({ plugin: h.deps.pluginId, state: 'listening', subscribed }));
+    h.deps.pendingEventCount = pendingEventCount;
+    const toggle = { action: 'toggle_managed_automation', managedKey: 'local_check' } as const;
+    for (const request of [ensure, { ...toggle, enabled: true }] as const) {
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      h.deps.syncSubscriptions = async () => {
+        entered.resolve();
+        await release.promise;
+        subscribed = true;
+      };
+      const settled = vi.fn();
+      const pending = h.run(request).then(result => { settled(); return result; });
+      await entered.promise;
+      try {
+        await Promise.resolve();
+        expect(settled).not.toHaveBeenCalled();
+        expect(subscribed).toBe(false);
+      } finally {
+        release.resolve();
+      }
+      await expect(pending).resolves.toMatchObject({
+        status: 'healthy', scheduleId: 'schedule-1', issues: [], eventSource: { subscribed: true }, pendingEvents: 2,
+      });
+      h.deps.syncSubscriptions = async () => { subscribed = false; };
+      await h.run({ ...toggle, enabled: false });
+    }
+    expect(pendingEventCount).toHaveBeenCalledWith('schedule-1');
+  });
+
   it('creates, inspects, pauses, resumes and repairs an event-only task through the real scheduler', async () => {
     const h = fixture('real-scheduler');
     const saved = new Map<string, Schedule>();

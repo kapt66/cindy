@@ -49,6 +49,8 @@ export interface MekaManagedAutomationDeps {
   resolveDefault(agent: AgentKind): Promise<{ model: string; providerId: string | null } | null>;
   modelVerdict(agent: AgentKind, model: string, providerId: string | null): Promise<ModelRouteVerdict>;
   eventSource(): MekaManagedAutomationHealth['eventSource'];
+  syncSubscriptions?(): Promise<void>;
+  pendingEventCount?(scheduleId: string): number | undefined;
   recoverEventSource?(): Promise<void>;
   summarizeRunError?(error: string): string;
   broadcast(id: string): void;
@@ -139,8 +141,9 @@ async function inspect(deps: MekaManagedAutomationDeps, selected: Awaited<Return
   if (schedule.status === 'active' && matchesTrigger(schedule, deps.pluginId) &&
     (base.eventSource.state !== 'listening' || !base.eventSource.subscribed)) issues.push('EVENT_SOURCE_ERROR');
   if (consecutiveFailures >= 2) issues.push('RECENT_RUN_FAILURES');
+  const pendingEvents = deps.pendingEventCount?.(schedule.id);
   return { ...base, status: schedule.status !== 'active' ? 'disabled' : issues.length ? 'unhealthy' : 'healthy',
-    issues, model, recentRuns, consecutiveFailures };
+    issues, model, recentRuns, consecutiveFailures, ...(pendingEvents !== undefined && { pendingEvents }) };
 }
 
 async function defaultModel(deps: MekaManagedAutomationDeps) {
@@ -200,6 +203,8 @@ export async function runMekaManagedAutomation(deps: MekaManagedAutomationDeps, 
         await deps.scheduler.pause(schedule.id, { expectedSchedule: schedule });
       deps.assertCurrent();
       deps.broadcast(updated.id);
+      await deps.syncSubscriptions?.();
+      deps.assertCurrent();
       return inspect(deps, { schedule: updated, record });
     }
     const config = preset(deps);
@@ -227,6 +232,8 @@ export async function runMekaManagedAutomation(deps: MekaManagedAutomationDeps, 
     if (updated.status !== 'active') updated = await deps.scheduler.resume(updated.id, updated);
     deps.assertCurrent();
     deps.broadcast(updated.id);
+    await deps.syncSubscriptions?.();
+    deps.assertCurrent();
     if (deps.eventSource().state !== 'listening') await deps.recoverEventSource?.();
     deps.assertCurrent();
     return inspect(deps, { schedule: updated, record: nextRecord });

@@ -3465,7 +3465,8 @@ function canManageLocalCheckAutomation(instance: string) {
     ghost.manifest.routineEvents?.events.some(({ type }) => type === LOCAL_CHECK_EVENT) === true;
 }
 
-type LocalCheckAutomationRuntime = Pick<MekaManagedAutomationDeps, 'resolveDefault' | 'modelVerdict' | 'broadcast'> & {
+type LocalCheckAutomationRuntime = Pick<MekaManagedAutomationDeps,
+  'resolveDefault' | 'modelVerdict' | 'broadcast' | 'syncSubscriptions' | 'pendingEventCount'> & {
   getScheduler(): MekaManagedAutomationDeps['scheduler'] | null;
   getPreferredAgent(): string | undefined;
 };
@@ -3510,6 +3511,8 @@ export async function runLocalCheckAutomation(request: MekaManagedAutomationRequ
     writeRecord: record => { assertCurrent(); writeManagedAutomationRecord(file, record); },
     resolveDefault: runtime.resolveDefault,
     modelVerdict: runtime.modelVerdict,
+    syncSubscriptions: runtime.syncSubscriptions,
+    pendingEventCount: runtime.pendingEventCount,
     eventSource: () => ({ ...pluginEventSourceStatus(pluginId),
       subscribed: pluginEventSubscriptionsFor(pluginId).some(item => item.events?.includes(LOCAL_CHECK_EVENT)) }),
     recoverEventSource: async () => {
@@ -3814,6 +3817,18 @@ export function notifyMekaWorkspaceReviewSubmitted(isCurrent: () => boolean) {
         sendToGhostLogic(instance, notification);
       }
     }).catch(() => {});
+  }
+}
+
+export function notifyMekaWorkspaceManagedAutomationChanged(isCurrent: () => boolean): void {
+  if (!isCurrent()) return;
+  for (const ghost of getGhostManager().list()) {
+    if (!isCurrent()) return;
+    const instance = installedGhostStoragePart(ghost);
+    if (readMekaP4InstalledApproval(instance)?.id !== 'meka-workspace' || !isGhostAvailableForActiveSession(instance)) continue;
+    try {
+      sendToGhostLogic(instance, { type: 'meka-managed-automation-changed' });
+    } catch {}
   }
 }
 

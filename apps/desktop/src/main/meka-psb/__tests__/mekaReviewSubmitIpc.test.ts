@@ -22,7 +22,7 @@ const mocks = vi.hoisted(() => ({
   backend: vi.fn(), routerCapability: vi.fn(), ghosts: vi.fn(), receipt: vi.fn(), available: vi.fn(), config: vi.fn(),
   querySessions: vi.fn(), sessionSummary: vi.fn(), explicit: vi.fn(), utility: vi.fn(), ownerSnapshot: vi.fn(),
   requestApproval: vi.fn(), respondApproval: vi.fn(),
-  runLocalCheckAutomation: vi.fn(), gitlabHosts: vi.fn(), gitlabToken: vi.fn(), mcprStatus: vi.fn(),
+  runLocalCheckAutomation: vi.fn(), notifyAutomationChanged: vi.fn(), gitlabHosts: vi.fn(), gitlabToken: vi.fn(), mcprStatus: vi.fn(),
   invalidate: () => {},
 }));
 
@@ -45,6 +45,7 @@ vi.mock('../../cindy-brain/index.js', () => ({
   isGhostAvailableForActiveSession: mocks.available, getGhostNodeRuntimeBroker: () => ({ getDiagnosticsSnapshot: () => null }),
   getGhostRuntimeStates: () => ({}), getConnectionTokenProvider: () => ({ getToken: async () => 'test-token' }),
   notifyMekaWorkspaceReviewSubmitted: vi.fn(), readMekaWorkspaceReviewCapability: mocks.capability,
+  notifyMekaWorkspaceManagedAutomationChanged: mocks.notifyAutomationChanged,
   requestMekaWorkspaceDiagnosticsSnapshot: mocks.requestSnapshot,
   setMekaReviewDiagnosticsCollector: mocks.setDiagnosticsCollector,
   runLocalCheckAutomation: mocks.runLocalCheckAutomation,
@@ -72,6 +73,7 @@ vi.mock('../../maker-host/model-route-guard-live.js', () => ({ resolveDefaultSch
 vi.mock('../../maker-host/newMakerDefaultsCache.js', () => ({ getRemoteNewMakerDefaults: vi.fn() }));
 vi.mock('../../maker-ipc/schedule.js', () => ({ broadcastSchedulerChanged: vi.fn() }));
 vi.mock('../../scheduler-host/index.desktop.js', () => ({ getSchedulerIfInitialized: vi.fn() }));
+vi.mock('../../scheduler-host/webhook/runtime.js', () => ({ getScheduleWebhookHost: vi.fn() }));
 vi.mock('../../maker-host/session-provider-store.js', () => ({ hasSessionProvider: () => false, getSessionProvider: () => null }));
 vi.mock('../../localDb/ipc/mekaProjects.js', () => ({ getMekaProjectById: vi.fn() }));
 vi.mock('../../meka-settings/ipc.js', () => ({ getMekaP4SettingsService: () => ({ getRemoteProjectBackend: mocks.backend }),
@@ -746,6 +748,7 @@ it('registers trusted diagnostics, validates run identifiers, and collects with 
     environment: { status: 'ok', data: { psb: { reachable: true } } },
   } });
   expect(mocks.requestSnapshot).toHaveBeenCalledOnce();
+  expect(mocks.notifyAutomationChanged).not.toHaveBeenCalled();
 });
 
 it('executes repair before reinspection only from local diagnostics and probes GitLab at its configured host', async () => {
@@ -769,11 +772,24 @@ it('executes repair before reinspection only from local diagnostics and probes G
   expect(mocks.runLocalCheckAutomation).toHaveBeenNthCalledWith(1, command, expect.any(Function));
   expect(mocks.runLocalCheckAutomation).toHaveBeenNthCalledWith(2,
     { action: 'inspect_managed_automation', managedKey: 'local_check' }, expect.any(Function), undefined);
+  expect(mocks.notifyAutomationChanged).toHaveBeenCalledExactlyOnceWith(expect.any(Function));
+  expect(mocks.notifyAutomationChanged.mock.invocationCallOrder[0]).toBeLessThan(mocks.runLocalCheckAutomation.mock.invocationCallOrder[1]);
   expect(mocks.gitlabToken).toHaveBeenCalledExactlyOnceWith('gitlab.example.test');
   expect(fetch.mock.calls.filter(([url]) => url.pathname === '/api/v4/user')).toEqual([[
     new URL('https://gitlab.example.test/api/v4/user'), expect.objectContaining({ redirect: 'manual', credentials: 'omit' }),
   ]]);
   expect(JSON.stringify(report)).not.toContain('gitlab-fixture-credential');
+});
+
+it.each([
+  [{ action: 'toggle_managed_automation', enabled: false }, true, true],
+  [{ action: 'open_managed_automation_runs' }, true, false],
+  [{ action: 'toggle_managed_automation', enabled: true }, false, false],
+] as const)('notifies the workspace only after a completed automation write (%s)', async (command, succeeds, notifies) => {
+  if (!succeeds) mocks.runLocalCheckAutomation.mockRejectedValueOnce(new Error('failed'));
+  const report = await invoke('diagnose', { managedAutomation: { managedKey: 'local_check', ...command } });
+  expect(mocks.notifyAutomationChanged).toHaveBeenCalledTimes(Number(notifies));
+  if (!succeeds) expect(report).toMatchObject({ managedAutomationError: 'MANAGED_AUTOMATION_UNAVAILABLE' });
 });
 
 it('uses the bound remote project for diagnostics and skips the local CLI', async () => {

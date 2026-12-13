@@ -156,11 +156,7 @@ export class ScheduleWebhookHost {
   private releasePluginEvents: (() => void) | null = null;
   private refreshing: Promise<void> = Promise.resolve();
   private readonly onChanged = () => {
-    runDetached(() => {
-      this.refreshing = this.refreshing.then(() => this.refresh()).catch((error) => {
-        this.logger.warn?.('[schedule-webhook] refresh failed', { error: String(error) });
-      });
-    });
+    void this.syncNow().catch(() => undefined);
   };
 
   constructor(
@@ -263,6 +259,18 @@ export class ScheduleWebhookHost {
       }
       if (!this.stopped) await this.sweepOrphans();
     });
+  }
+
+  async syncNow(): Promise<void> {
+    const refresh = runDetached(() => this.refreshing.then(() => this.refresh()));
+    this.refreshing = refresh.catch(error => {
+      this.logger.warn?.('[schedule-webhook] refresh failed', { error: String(error) });
+    });
+    await refresh;
+  }
+
+  pendingEventCount(scheduleId: string): number {
+    return this.queue.pendingEventCount(scheduleId);
   }
 
   private async sweepOrphans(): Promise<void> {
@@ -503,6 +511,7 @@ export class ScheduleWebhookHost {
   }
 
   private async refresh(): Promise<void> {
+    if (this.stopped) return;
     const schedules = await this.scheduler.list();
     if (this.stopped) return;
     const next = new Map<string, Schedule>();
@@ -530,6 +539,7 @@ export class ScheduleWebhookHost {
         await this.queue.resetDispatched(schedule.id);
       }
     }
+    if (this.stopped) return;
     this.byEndpoint = next;
     const trackedPrs = new Set<string>();
     for (const schedule of schedules) {

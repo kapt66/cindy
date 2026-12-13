@@ -17,7 +17,7 @@ import { getAuthState } from '../authManager.js';
 import { getActiveAppSession, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../appSessionState.js';
 import {
   createMekaReviewWorkspaceHost, getConnectionTokenProvider, getGhostManager, getGhostNodeRuntimeBroker, getGhostRuntimeStates,
-  isGhostAvailableForActiveSession, notifyMekaWorkspaceReviewSubmitted, requestMekaWorkspaceDiagnosticsSnapshot,
+  isGhostAvailableForActiveSession, notifyMekaWorkspaceManagedAutomationChanged, notifyMekaWorkspaceReviewSubmitted, requestMekaWorkspaceDiagnosticsSnapshot,
   listMekaGitlabCredentialHosts, resolveMekaGitlabToken, runLocalCheckAutomation, setLocalCheckAutomationRuntime, setMekaReviewDiagnosticsCollector,
 } from '../cindy-brain/index.js';
 import { getDeviceLinkStatus, getPeerControlState, getRemoteLinkCloseEpoch, remoteInvoke } from '../device-link/index.js';
@@ -49,6 +49,7 @@ import { broadcastSchedulerChanged } from '../maker-ipc/schedule.js';
 import { getPsbRemoteService } from '../remote-workspace/index.js';
 import { resolvePsbEndpoint } from '../remote-workspace/psbEndpoint.js';
 import { getSchedulerIfInitialized } from '../scheduler-host/index.desktop.js';
+import { getScheduleWebhookHost } from '../scheduler-host/webhook/runtime.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import {
   invalidateMekaPsbModelToken, mekaBearerHttpFailure, mekaCancelResponse, mekaObject, mekaReadJson, mekaToken,
@@ -818,6 +819,8 @@ export function registerMekaReviewSubmitIpc(): void {
     resolveDefault: (...args) => resolveDefaultScheduleRoute(...args),
     modelVerdict: (...args) => verdictForModelRoute(...args),
     broadcast: scheduleId => broadcastSchedulerChanged(scheduleId),
+    syncSubscriptions: async () => { await getScheduleWebhookHost()?.syncNow(); },
+    pendingEventCount: scheduleId => getScheduleWebhookHost()?.pendingEventCount(scheduleId),
   });
   setMekaReviewDiagnosticsCollector(collectMekaReviewDiagnostics);
   const sharedServices = new Set<ReviewService>();
@@ -1011,11 +1014,19 @@ export function registerMekaReviewSubmitIpc(): void {
             if (key) diagnosticRequests.set(key, controller);
             const unwatch = watchSender(event.sender, () => controller.abort());
             const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(17_000)]);
-            const current = () => !signal.aborted && !event.sender.isDestroyed();
+            const account = getActiveAppSession();
+            const current = () => {
+              const active = getActiveAppSession();
+              return !signal.aborted && !event.sender.isDestroyed() && !isAppSessionBoundaryPending() &&
+                active.dataOwnerId === account.dataOwnerId && active.generation === account.generation;
+            };
             try {
               let managedAutomationError: MekaReviewDiagnosticsReport['managedAutomationError'];
               if (managedAutomation) {
-                try { await runLocalCheckAutomation(managedAutomation, current); }
+                try {
+                  await runLocalCheckAutomation(managedAutomation, current);
+                  if (managedAutomation.action !== 'open_managed_automation_runs') notifyMekaWorkspaceManagedAutomationChanged(current);
+                }
                 catch (error) {
                   managedAutomationError = error instanceof MekaManagedAutomationError ? error.code : 'MANAGED_AUTOMATION_UNAVAILABLE';
                 }

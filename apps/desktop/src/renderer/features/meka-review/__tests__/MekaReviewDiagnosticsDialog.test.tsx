@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { toast } from '@/lib/toast';
 
+import type { MekaManagedAutomationHealth } from '../../../../shared/meka-managed-automation';
 import { renderMekaReviewDiagnosticsMarkdown, type MekaReviewDiagnosticsReport } from '../../../../shared/meka-review-diagnostics';
 import type { MekaReviewSubmitBridge } from '../../../../shared/meka-review-submit';
 import { MekaReviewDiagnosticsDialog } from '../MekaReviewDiagnosticsDialog';
@@ -16,7 +17,7 @@ vi.mock('react-i18next', () => ({
   }),
 }));
 
-vi.mock('@/lib/toast', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+vi.mock('@/lib/toast', () => ({ toast: { success: vi.fn(), warning: vi.fn(), error: vi.fn() } }));
 
 const healthy = { status: 'ok', durationMs: 2, data: null } as const;
 const report: MekaReviewDiagnosticsReport = {
@@ -52,6 +53,16 @@ function setup() {
   return bridge;
 }
 
+function withAutomation(data: Partial<MekaManagedAutomationHealth>): MekaReviewDiagnosticsReport {
+  return { ...report, scope: 'local', bottlenecks: [], sections: {
+    ...report.sections, managedAutomation: { ...healthy, data: {
+      status: 'healthy', scheduleId: 'schedule-1', name: 'Local check', presetVersion: 1, expectedPresetVersion: 1,
+      issues: [], model: null, eventSource: { plugin: 'meka-workspace', state: 'listening', subscribed: true },
+      recentRuns: [], consecutiveFailures: 0, ...data,
+    } },
+  } };
+}
+
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
@@ -61,6 +72,82 @@ afterEach(() => {
 });
 
 describe('MekaReviewDiagnosticsDialog', () => {
+  it.each([
+    ['mekaReviewSubmit.diagAutomationRepair', { action: 'ensure_managed_automation' }],
+    ['mekaReviewSubmit.diagAutomationSyncModel', { action: 'ensure_managed_automation', syncDefaultModel: true }],
+    ['mekaReviewSubmit.diagAutomationPause', { action: 'toggle_managed_automation', enabled: false }],
+    ['mekaReviewSubmit.diagAutomationRuns', { action: 'open_managed_automation_runs' }],
+  ])('keeps pending checks visible and disables all controls while %s runs', async (label, command) => {
+    const bridge = setup();
+    const pending = Promise.withResolvers<MekaReviewDiagnosticsReport>();
+    const automation = {
+      status: 'unhealthy' as const, scheduleId: 'schedule-1', name: '自动初检', presetVersion: 1, expectedPresetVersion: 1,
+      issues: [], model: null, eventSource: { plugin: 'meka-workspace', state: 'listening' as const, subscribed: true },
+      recentRuns: [], consecutiveFailures: 0, pendingEvents: 3,
+    };
+    const initial: MekaReviewDiagnosticsReport = { ...report, scope: 'local', bottlenecks: [], sections: {
+      ...report.sections, managedAutomation: { ...healthy, data: automation },
+    } };
+    bridge.diagnose.mockResolvedValueOnce(initial).mockReturnValueOnce(pending.promise);
+    render(<MekaReviewDiagnosticsDialog nested={false} sessionId={null} onClose={vi.fn()} />);
+    const queued = await screen.findByText('已排队 3 条待初检，通常在 15 秒内启动。');
+    const card = within(queued.closest('section')!);
+    expect(card.getByText('mekaReviewSubmit.diagAutomationNoRuns')).toBeDefined();
+    await userEvent.click(card.getByRole('button', { name: label }));
+    expect(card.getByRole('button', { name: label }).getAttribute('aria-busy')).toBe('true');
+    expect(card.getAllByRole('button')).toHaveLength(4);
+    expect(card.getAllByRole('button').every(button => (button as HTMLButtonElement).disabled)).toBe(true);
+    expect(bridge.diagnose).toHaveBeenNthCalledWith(2, expect.objectContaining({ managedAutomation: { managedKey: 'local_check', ...command } }));
+    await act(() => pending.resolve({ ...initial, sections: {
+      ...initial.sections, managedAutomation: { ...healthy, data: { ...automation, pendingEvents: 0 } },
+    } }));
+    expect(screen.queryByText('已排队 3 条待初检，通常在 15 秒内启动。')).toBeNull();
+    expect(card.getAllByRole('button').every(button => !(button as HTMLButtonElement).disabled)).toBe(true);
+    if (command.action !== 'open_managed_automation_runs') {
+      expect(toast.warning).toHaveBeenCalledExactlyOnceWith('mekaReviewSubmit.diagAutomationNeedsAttention');
+      expect(toast.success).not.toHaveBeenCalled();
+    }
+  });
+
+  it('shows localized automation findings and model warnings with no run history', async () => {
+    const bridge = setup();
+    bridge.diagnose.mockResolvedValueOnce(withAutomation({
+      status: 'unhealthy',
+      issues: ['MODEL_UNAVAILABLE', 'TRIGGER_MISMATCH', 'PRESET_OUTDATED', 'EVENT_SOURCE_ERROR', 'RECENT_RUN_FAILURES'],
+      model: { agentKind: 'codex', model: 'example-model', providerId: 'provider', valid: false, warning: 'payment-required' },
+    }));
+    render(<MekaReviewDiagnosticsDialog nested={false} sessionId={null} onClose={vi.fn()} />);
+    const card = within((await screen.findByRole('heading', { name: 'mekaReviewSubmit.diagAutomationTitle' })).closest('section')!);
+    expect(card.getAllByRole('listitem').map(item => item.textContent)).toEqual([
+      'mekaReviewSubmit.diagAutomationIssueModel', 'mekaReviewSubmit.diagAutomationIssueTrigger',
+      'mekaReviewSubmit.diagAutomationIssueSettings', 'mekaReviewSubmit.diagAutomationIssueNotifications',
+      'mekaReviewSubmit.diagAutomationIssueRuns',
+    ]);
+    expect(card.getByText('settings.auxiliaryModels.health.issues.payment_required')).toBeDefined();
+    expect(card.queryByText('payment-required')).toBeNull();
+    expect(card.getByText('mekaReviewSubmit.diagAutomationNoRuns')).toBeDefined();
+  });
+
+  it.each([
+    [{ status: 'missing', scheduleId: null }, 'Enable', { action: 'ensure_managed_automation' }, 'healthy', 'Ready'],
+    [{ status: 'disabled' }, 'Resume', { action: 'toggle_managed_automation', enabled: true }, 'healthy', 'Ready'],
+    [{ status: 'disabled', issues: ['TRIGGER_MISMATCH'] }, 'Resume', { action: 'ensure_managed_automation' }, 'healthy', 'Ready'],
+    [{ status: 'healthy' }, 'Pause', { action: 'toggle_managed_automation', enabled: false }, 'disabled', 'Paused'],
+  ] as const)('dispatches the %s control and confirms the resulting state', async (initial, label, command, status, feedback) => {
+    const bridge = setup();
+    const pending = Promise.withResolvers<MekaReviewDiagnosticsReport>();
+    bridge.diagnose.mockResolvedValueOnce(withAutomation({ ...initial, issues: 'issues' in initial ? [...initial.issues] : [] }))
+      .mockReturnValueOnce(pending.promise);
+    render(<MekaReviewDiagnosticsDialog nested={false} sessionId={null} onClose={vi.fn()} />);
+    const control = await screen.findByRole('button', { name: 'mekaReviewSubmit.diagAutomation' + label });
+    await userEvent.click(control);
+    expect(control.getAttribute('aria-busy')).toBe('true');
+    expect(bridge.diagnose).toHaveBeenNthCalledWith(2, expect.objectContaining({ managedAutomation: { managedKey: 'local_check', ...command } }));
+    await act(() => pending.resolve(withAutomation({ status })));
+    expect(toast.success).toHaveBeenCalledExactlyOnceWith('mekaReviewSubmit.diagAutomation' + feedback);
+    expect(toast.warning).not.toHaveBeenCalled();
+  });
+
   it('runs a managed recovery command and displays the freshly collected automation health', async () => {
     const bridge = setup();
     const initial: MekaReviewDiagnosticsReport = { ...report, scope: 'local', bottlenecks: [{
@@ -80,6 +167,7 @@ describe('MekaReviewDiagnosticsDialog', () => {
       managedAutomation: { action: 'ensure_managed_automation', managedKey: 'local_check' },
     }));
     expect(screen.queryByText('Automation missing')).toBeNull();
+    expect(toast.success).toHaveBeenCalledExactlyOnceWith('mekaReviewSubmit.diagAutomationReady');
   });
 
   it('collects the report on open and shows severity, status, duration and optional guest details', async () => {
