@@ -367,8 +367,11 @@ export function MekaReviewDiagnosticsDialog({ sessionId, deviceId, nested, onClo
                   {automation.recentRuns.map(run => <li key={run.id} className="break-words">
                     <time dateTime={new Date(run.firedAt).toISOString()}>{new Date(run.firedAt).toLocaleString()}</time>
                     {' · '}{Object.hasOwn(runStatusLabels, run.status) ? runStatusLabels[run.status] : statusLabels.unavailable}
-                    {run.errorMsg && <details className="mt-1">
-                      <summary className="cursor-pointer">{t('mekaReviewSubmit.diagTechnicalDetails', '查看技术详情')}</summary>
+                    {run.errorMsg && <details className="group/technical mt-1">
+                      <summary className="inline-flex cursor-pointer list-none items-center gap-1">
+                        <ChevronRight size={12} aria-hidden className="shrink-0 group-open/technical:rotate-90" />
+                        {t('mekaReviewSubmit.diagTechnicalDetails', '查看技术详情')}
+                      </summary>
                       <p className="break-words">{run.errorMsg}</p>
                     </details>}
                   </li>)}
@@ -408,8 +411,11 @@ export function MekaReviewDiagnosticsDialog({ sessionId, deviceId, nested, onClo
                       </span>
                     </summary>
                     {errorCopy && <p className="mb-2 break-words text-12 text-[var(--text-secondary)]">{errorCopy}</p>}
-                    {data !== null || technicalError ? <details className="mb-2">
-                      <summary className="cursor-pointer text-12 text-[var(--text-secondary)]">{t('mekaReviewSubmit.diagTechnicalDetails', '查看技术详情')}</summary>
+                    {data !== null || technicalError ? <details className="group/technical mb-2">
+                      <summary className="inline-flex cursor-pointer list-none items-center gap-1 text-12 text-[var(--text-secondary)]">
+                        <ChevronRight size={12} aria-hidden className="shrink-0 group-open/technical:rotate-90" />
+                        {t('mekaReviewSubmit.diagTechnicalDetails', '查看技术详情')}
+                      </summary>
                       <pre className="mt-1 max-h-56 overflow-auto whitespace-pre-wrap break-all rounded-md bg-[var(--surface)] p-2 font-mono text-12 text-[var(--text-primary)]">
                         {[technicalError, data === null ? null : key === 'hostLogs' ? report.sections.hostLogs.data?.lines.join('\n') : JSON.stringify(data, null, 2)]
                           .filter(Boolean).join('\n')}

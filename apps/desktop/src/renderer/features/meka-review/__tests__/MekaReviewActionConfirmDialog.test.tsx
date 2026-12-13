@@ -1,5 +1,5 @@
 /** @vitest-environment jsdom */
-import { act, cleanup, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, expect, it, vi } from 'vitest';
 
@@ -11,7 +11,7 @@ import { MekaReviewSubmitDialogHost } from '../MekaReviewSubmitDialogHost';
 
 vi.mock('react-i18next', async importOriginal => ({
   ...await importOriginal<typeof import('react-i18next')>(),
-  useTranslation: () => ({ t: (key: string, fallback?: string) => fallback ?? key }),
+  useTranslation: () => ({ t: (key: string, fallback?: unknown) => typeof fallback === 'string' ? fallback : key }),
 }));
 
 const request: MekaReviewActionConfirmRequest = {
@@ -75,6 +75,54 @@ it.each([['program', undefined], ['all', 'local_check_assignee']] as const)('reu
   expect(screen.getByRole('button', { name: /Ada.*ada@example.test/ })).toBeDefined();
   await user.click(screen.getByRole('button', { name: '申请介入' }));
   expect(onFinish).toHaveBeenCalledExactlyOnceWith({ cancelled: false, assignee: { name: ada.name, email: ada.email } });
+});
+
+it('shows P4 defaults, keeps more options collapsed, and returns every edited P4 option', async () => {
+  const { onFinish } = setup({ mergeOptionsEditor: {
+    provider: 'p4', defaultDescription: '原说明', defaultJobs: ['JOB-1'], defaultFixStatus: 'open',
+  } });
+  const user = userEvent.setup();
+  const description = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'mekaReviewSubmit.mergeCommitDescription' });
+  const cleanup = screen.getByRole<HTMLInputElement>('checkbox', { name: 'mekaReviewSubmit.mergeCleanupPending' });
+  expect(description.value).toBe('原说明');
+  expect(cleanup.checked).toBe(true);
+  const more = screen.getByText('mekaReviewSubmit.mergeMoreOptions');
+  expect(more.closest('details')?.open).toBe(false);
+  await user.click(more);
+  const jobs = screen.getByRole<HTMLInputElement>('textbox', { name: 'mekaReviewSubmit.mergeJobs' });
+  const status = screen.getByRole<HTMLInputElement>('textbox', { name: 'mekaReviewSubmit.mergeFixStatus' });
+  expect(jobs.value).toBe('JOB-1');
+  expect(status.value).toBe('open');
+  await user.clear(description);
+  await user.type(description, '新说明');
+  expect(screen.getByText('3 / 16384')).toBeDefined();
+  await user.click(cleanup);
+  fireEvent.change(jobs, { target: { value: 'x'.repeat(65) } });
+  const confirm = screen.getByRole<HTMLButtonElement>('button', { name: request.confirmLabel });
+  expect(confirm.disabled).toBe(true);
+  fireEvent.change(jobs, { target: { value: 'JOB-2，JOB-3' } });
+  await user.clear(status);
+  await user.click(confirm);
+  expect(onFinish).toHaveBeenCalledExactlyOnceWith({ cancelled: false, mergeOptions: {
+    p4: { cleanupPendingChangelist: false, commitDescription: '新说明', jobs: ['JOB-2', 'JOB-3'], fixStatus: '' },
+  } });
+});
+
+it.each([
+  [{}, false, true],
+  [{ defaultSquash: true, defaultRemoveSourceBranch: false }, true, false],
+] as const)('returns GitLab defaults explicitly and preserves the original description (%s)', async (defaults, squash, removeSourceBranch) => {
+  const { onFinish } = setup({ reviewAction: 'retry_merge',
+    mergeOptionsEditor: { provider: 'gitlab', defaultDescription: '原合并说明', ...defaults } });
+  const description = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'mekaReviewSubmit.mergeCommitMessage' });
+  expect(description.value).toBe('原合并说明');
+  expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'mekaReviewSubmit.mergeSquash' }).checked).toBe(squash);
+  expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'mekaReviewSubmit.mergeRemoveSourceBranch' }).checked).toBe(removeSourceBranch);
+  expect(screen.queryByText('mekaReviewSubmit.mergeMoreOptions')).toBeNull();
+  await userEvent.click(screen.getByRole('button', { name: request.confirmLabel }));
+  expect(onFinish).toHaveBeenCalledExactlyOnceWith({ cancelled: false, mergeOptions: {
+    gitlab: { commitMessage: '原合并说明', squash, removeSourceBranch },
+  } });
 });
 
 it.each(['escape', 'close', 'cancel', 'dismissed', 'owner changed', 'unmounted'] as const)('closes the hosted native dialog on %s', async (ending) => {

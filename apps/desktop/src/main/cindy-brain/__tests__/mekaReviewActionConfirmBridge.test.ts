@@ -10,7 +10,7 @@ const input: MekaReviewActionConfirmOptions = {
   detachConfirm: { required: true, label: 'Merge separately' }, assigneePicker: { required: true },
 };
 
-function fixture() {
+function fixture(options = input) {
   const controller = new AbortController();
   let close: (() => void) | undefined;
   const unsubscribe = vi.fn();
@@ -19,7 +19,7 @@ function fixture() {
     onClosed(callback: () => void) { close = callback; return unsubscribe; },
   };
   const bridge = new MekaReviewActionConfirmBridge();
-  const result = bridge.request(target, input, controller.signal);
+  const result = bridge.request(target, options, controller.signal);
   const [{ requestId }] = target.open.mock.calls[0];
   return { bridge, controller, result, requestId, target, close: () => close?.(), unsubscribe };
 }
@@ -44,6 +44,22 @@ it.each([
   const { bridge, result, requestId } = fixture();
   expect(bridge.respond(41, { requestId, cancelled: false, reason: 'Reviewed', assignee: person, confirmDetachGroup: true, ...changes })).toBe(true);
   await expect(result).resolves.toEqual({ cancelled: true });
+});
+
+it.each([
+  { provider: 'p4', mergeOptions: { p4: { cleanupPendingChangelist: false, commitDescription: 'New description\n', jobs: [], fixStatus: '' } } },
+  { provider: 'gitlab', mergeOptions: { gitlab: { commitMessage: '', squash: true, removeSourceBranch: false } } },
+] as const)('preserves explicit merge choices for the hosted provider $provider', async ({ provider, mergeOptions }) => {
+  const { bridge, requestId, result } = fixture({ ...input, mergeOptionsEditor: { provider } });
+  expect(bridge.respond(41, { requestId, cancelled: false, reason: 'Reviewed', assignee: person, confirmDetachGroup: true, mergeOptions })).toBe(true);
+  await expect(result).resolves.toStrictEqual({ cancelled: false, reason: 'Reviewed', assignee: person, confirmDetachGroup: true, mergeOptions });
+});
+
+it('cancels when the submitted options do not match the hosted provider', async () => {
+  const { bridge, requestId, result } = fixture({ ...input, mergeOptionsEditor: { provider: 'p4' } });
+  expect(bridge.respond(41, { requestId, cancelled: false, reason: 'Reviewed', assignee: person, confirmDetachGroup: true,
+    mergeOptions: { gitlab: { squash: true } } })).toBe(true);
+  await expect(result).resolves.toStrictEqual({ cancelled: true });
 });
 
 it.each(['cancel', 'window closed', 'account changed', 'timeout'] as const)('settles and removes listeners on %s', async (ending) => {

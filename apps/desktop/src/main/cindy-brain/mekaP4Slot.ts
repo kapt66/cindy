@@ -7,6 +7,7 @@ import { MEKA_REVIEW_CONFIRM_ACTIONS, MEKA_REVIEW_CONFIRM_REASON_MAX_LENGTH, MEK
 import type { MekaReviewDiagnosticsReport, MekaReviewDiagnosticsRequest } from '../../shared/meka-review-diagnostics.js';
 import { MEKA_MANAGED_AUTOMATION_ACTIONS, type MekaManagedAutomationRequest } from '../../shared/meka-managed-automation.js';
 import { MekaManagedAutomationError, runMekaManagedAutomation } from './mekaManagedAutomation.js';
+import { mekaReviewMergeOptionsEditorSchema } from './mekaReviewActionConfirmBridge.js';
 import { isIpcError, type MekaReviewErrorCode } from '../../shared/ipc-errors.js';
 import type { McprReviewSnapshot } from '../meka-psb/mcprReviewProvider.js';
 import { createLogger } from '../logger.js';
@@ -185,6 +186,7 @@ const requestSchema = z.discriminatedUnion('action', [
       effectLabel: pickerLabel })).max(256).optional(),
     affectedRunsHeading: pickerLabel,
     detachConfirm: z.strictObject({ required: z.boolean(), label: z.string().trim().min(1).max(512) }).optional(),
+    mergeOptionsEditor: mekaReviewMergeOptionsEditorSchema.optional(),
     sessionId: sessionId.optional(), callId }),
   z.strictObject({ action: z.literal('diagnose_review'), sessionId: sessionId.optional(),
     runId: z.string().max(128).regex(/^[A-Za-z0-9_:-]+$/u).optional(),

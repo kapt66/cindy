@@ -1025,7 +1025,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
           <div id={`${repoFieldId}-detail-${index}`} className="mt-2 border-t border-[color-mix(in_srgb,var(--border-default)_50%,transparent)] pt-2" hidden={!expandedDetails.has(key)}>
             {expandedDetails.has(key) && (
               <textarea aria-label={detailLabel} rows={3} maxLength={REPO_DETAIL_MAX_LENGTH}
-                className="block w-full resize-y border-0 bg-transparent text-13 text-[var(--text-primary)] placeholder:text-[var(--text-placeholder)] focus:outline-none disabled:text-[var(--text-disabled)]"
+                className="block w-full resize-none border-0 bg-transparent text-13 text-[var(--text-primary)] placeholder:text-[var(--text-placeholder)] focus:outline-none disabled:text-[var(--text-disabled)]"
                 value={repoDrafts.get(key)?.detail ?? ''} onChange={(event) => updateRepoDraft(key, { detail: event.currentTarget.value })}
                 placeholder={detailPlaceholder} disabled={analyzing || submitting} />
             )}

@@ -4601,7 +4601,7 @@ PSB 工作区 → Codex → Cindy Meka 型号 → 发送」，确认真实 Conne
 获批的本机 `meka-workspace` 面板从 `meka-p4` 的 `capabilities.result.actions` 检查
 `confirm_review_action`。本动作只收集用户决定，后续由插件和 PSB 重新核对提审状态、权限与关联影响。
 允许的 `reviewAction` 为 `cancel`、`escalate_to_program_intervention`、`force_merge`、
-`approve_high_risk`、`reject_high_risk`。请求必须提供 `reviewTitle`、`title`、`description`、`confirmLabel`。
+`approve_high_risk`、`reject_high_risk`、`retry_merge`。请求必须提供 `reviewTitle`、`title`、`description`、`confirmLabel`。
 可选字段包括 Jira 单号、语义色、返回文案、原因、经办人、受影响的提审及单独合并确认。
 `assigneePicker.discipline` 缺省时使用程序成员列表，`all` 使用完整成员列表。现有经办人由
 `currentEmail` 和 `currentName` 回显，用户可在同一原生选人弹窗更换。
@@ -4612,4 +4612,8 @@ PSB 工作区 → Codex → Cindy Meka 型号 → 发送」，确认真实 Conne
 重复请求、用户退出、180 秒超时、主框架导航、窗口关闭、渲染进程重置或账号域变更返回
 `{ ok: true, result: { cancelled: true } }`。监听器随请求结束回收。
 
-定向测试覆盖五种动作、权限、必填项、选人、取消及回收。验证真实提交时使用测试提审单，并核对确认后由 PSB 执行相应动作。
+可选的 `mergeOptionsEditor` 提供 P4 或 GitLab 的项目默认选项。原生弹窗预填说明，确认后在
+`result.mergeOptions` 返回所选提供方的完整选项，包括关闭的开关和清空的字段。说明上限为 16384 字符，
+关联任务最多 20 项，每项与解决状态上限均为 64 字符。旧调用省略编辑区时沿用原回包。
+
+定向测试覆盖六种动作、权限、必填项、选人、合并选项、取消及回收。验证真实提交时使用测试提审单，并核对确认后由 PSB 执行相应动作。

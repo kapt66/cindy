@@ -76,10 +76,28 @@ export function cancelledMekaPersonPicker(): MekaPersonPickerResult {
 }
 
 export const MEKA_REVIEW_CONFIRM_ACTIONS = [
-  'cancel', 'escalate_to_program_intervention', 'force_merge', 'approve_high_risk', 'reject_high_risk',
+  'cancel', 'escalate_to_program_intervention', 'force_merge', 'approve_high_risk', 'reject_high_risk', 'retry_merge',
 ] as const;
 export const MEKA_REVIEW_CONFIRM_REASON_DEFAULT_LENGTH = 512;
 export const MEKA_REVIEW_CONFIRM_REASON_MAX_LENGTH = 4096;
+export const MEKA_REVIEW_MERGE_DESCRIPTION_MAX_LENGTH = 16_384;
+export const MEKA_REVIEW_MERGE_JOBS_MAX_COUNT = 20;
+export const MEKA_REVIEW_MERGE_FIELD_MAX_LENGTH = 64;
+
+export interface MekaReviewMergeOptionsEditor {
+  provider: 'p4' | 'gitlab';
+  defaultDescription?: string;
+  defaultCleanupPendingChangelist?: boolean;
+  defaultJobs?: string[];
+  defaultFixStatus?: string;
+  defaultSquash?: boolean;
+  defaultRemoveSourceBranch?: boolean;
+}
+
+export interface MekaReviewMergeOptions {
+  p4?: { cleanupPendingChangelist?: boolean; commitDescription?: string; jobs?: string[]; fixStatus?: string };
+  gitlab?: { commitMessage?: string; squash?: boolean; removeSourceBranch?: boolean };
+}
 
 export interface MekaReviewActionConfirmOptions {
   reviewAction: typeof MEKA_REVIEW_CONFIRM_ACTIONS[number];
@@ -104,6 +122,7 @@ export interface MekaReviewActionConfirmOptions {
   affectedRuns?: Array<{ runId: string; jiraKey?: string; displayTitle: string; stageLabel: string; effectLabel?: string }>;
   affectedRunsHeading?: string;
   detachConfirm?: { required: boolean; label: string };
+  mergeOptionsEditor?: MekaReviewMergeOptionsEditor;
   sessionId?: string;
 }
 
@@ -116,6 +135,7 @@ export type MekaReviewActionConfirmResult = { cancelled: true } | {
   reason?: string;
   assignee?: MekaPickedPerson | null;
   confirmDetachGroup?: boolean;
+  mergeOptions?: MekaReviewMergeOptions;
 };
 
 export type MekaReviewActionConfirmResponse = { requestId: string } & MekaReviewActionConfirmResult;

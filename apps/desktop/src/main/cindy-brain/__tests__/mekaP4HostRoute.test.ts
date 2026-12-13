@@ -56,7 +56,7 @@ describe('Meka review action confirmation', () => {
     confirmLabel: 'Merge now', jiraKey: 'APP-42' };
   const request = { kind: 'meka-p4', action: 'confirm_review_action', reviewAction: 'force_merge', ...options };
 
-  it.each(['cancel', 'escalate_to_program_intervention', 'force_merge', 'approve_high_risk', 'reject_high_risk'])(
+  it.each(['cancel', 'escalate_to_program_intervention', 'force_merge', 'approve_high_risk', 'reject_high_risk', 'retry_merge'])(
     'advertises and forwards the approved workspace action %s', async reviewAction => {
       const result = { cancelled: false as const, reason: 'Reviewed', confirmDetachGroup: true };
       const confirmReviewAction = vi.fn(async () => result);
@@ -67,6 +67,37 @@ describe('Meka review action confirmation', () => {
       await expect(bridge.request({ ...request, reviewAction })).resolves.toEqual({ ok: true, result });
       expect(confirmReviewAction).toHaveBeenCalledExactlyOnceWith({ ...options, reviewAction, sessionId: 'focused' }, expect.any(AbortSignal));
     });
+
+  it('forwards merge defaults and the selected merge options without collapsing false or empty values', async () => {
+    const mergeOptionsEditor = { provider: 'p4', defaultDescription: 'Original', defaultCleanupPendingChangelist: false,
+      defaultJobs: ['JOB-10'], defaultFixStatus: 'closed' };
+    const result = { cancelled: false as const, mergeOptions: {
+      p4: { cleanupPendingChangelist: false, commitDescription: '', jobs: [], fixStatus: '' },
+    } };
+    const confirmReviewAction = vi.fn(async () => result);
+    const { bridge } = fixture({ confirmReviewAction });
+    await expect(bridge.request({ ...request, mergeOptionsEditor })).resolves.toEqual({ ok: true, result });
+    expect(confirmReviewAction).toHaveBeenCalledExactlyOnceWith({
+      ...options, reviewAction: 'force_merge', mergeOptionsEditor, sessionId: 'focused',
+    }, expect.any(AbortSignal));
+  });
+
+  it.each([
+    { provider: 'other' },
+    { defaultDescription: 'x'.repeat(16_385) },
+    { defaultFixStatus: 'x'.repeat(65) },
+    { defaultJobs: ['x'.repeat(65)] },
+    { defaultJobs: Array.from({ length: 21 }, (_, index) => 'JOB-' + index) },
+    { defaultRemoveSourceBranch: 'false' },
+    { defaultSquash: 0 },
+    { unexpected: true },
+  ])('rejects malformed merge editor settings before opening the dialog', async fields => {
+    const confirmReviewAction = vi.fn(async () => ({ cancelled: true as const }));
+    const { bridge } = fixture({ confirmReviewAction });
+    await expect(bridge.request({ ...request, mergeOptionsEditor: { provider: 'gitlab', ...fields } }))
+      .resolves.toMatchObject({ ok: false, code: 'INVALID_REQUEST' });
+    expect(confirmReviewAction).not.toHaveBeenCalled();
+  });
 
   it('rejects LLM, mismatched task, foreign plugin, shared relay, and unexpected fields', async () => {
     const confirmReviewAction = vi.fn(async () => ({ cancelled: true as const }));
