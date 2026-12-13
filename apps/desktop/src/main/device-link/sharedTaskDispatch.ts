@@ -40,6 +40,7 @@ let host: SharedTaskHost | null = null;
 let readQueueItem: ((sessionId: string, clientId: string) => (SharedTaskQueueItem & { attachments?: unknown }) | undefined) | null = null;
 let readInteractionSession: ((requestId: string) => SharedTaskInteractionCapture | undefined) | null = null;
 let readSessionCollabAccessMode: ((sessionId: string) => CollabAccessMode | undefined) | undefined;
+let clearSharedMekaReviewInvokeResults: ((sessionId: string) => void) | undefined;
 const accessGenerations = new Map<string, symbol>();
 const exclusiveDenials = new WeakSet<SharedTaskPeerCapture>();
 const agentWritePermissions = new Set(['input.send', 'input.edit', 'input.withdraw', 'agent.stop', 'approval.resolve', 'discussion.set-mode']);
@@ -53,8 +54,12 @@ export function setSharedTaskDispatchHost(value: SharedTaskHost | null): void {
 export function setSharedTaskCollabAccessModeReader(reader?: typeof readSessionCollabAccessMode): void {
   readSessionCollabAccessMode = reader;
 }
+export function setSharedMekaReviewInvokeResultInvalidator(invalidate: (sessionId: string) => void): void {
+  clearSharedMekaReviewInvokeResults = invalidate;
+}
 export function invalidateSharedTaskCollabAccess(sessionId: string): void {
   accessGenerations.set(sessionId, Symbol());
+  clearSharedMekaReviewInvokeResults?.(sessionId);
   disposeSharedMekaReviewServices({ sessionId });
 }
 function collabAccessMode(sessionId: string): CollabAccessMode | undefined {

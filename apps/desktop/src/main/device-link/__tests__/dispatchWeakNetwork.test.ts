@@ -1,6 +1,7 @@
 import { providerShareHostPeer, sharedTaskGuestPeer } from '@cindy/device-link';
 import { AgentNetSessionLinks, SessionPeer, agentNetSessionLane, routeSessionPeers, type SessionLane } from '@cindy/agent-net';
 import { projectScheduleEvent, type NormalizedSchedulerEvent } from '@cindy/maker-shared/schedule-events';
+import { MCP_APPS_INVOKE } from '@cindy/maker-shared/mcp-apps';
 import { LatestStatePushStage } from '../latestStatePushStage';
 import { ScheduleEventPushStage } from '../scheduleEventPushStage';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -107,6 +108,9 @@ import {
 } from '../dispatch.desktop';
 import { __testing as invokeRegistry } from '../invoke-registry';
 import { setRemoteBotSessionLookup } from '../remoteBotSessionBoundary';
+import { invalidateSharedTaskCollabAccess, setSharedTaskCollabAccessModeReader, setSharedTaskDispatchHost } from '../sharedTaskDispatch.js';
+import type { SharedTaskHost } from '../sharedTaskHost.js';
+import { SHARED_MEKA_REVIEW_PROXY_OP } from '../../mcp-apps/sharedMekaReview.js';
 import { registerRemoteResourceHandlers } from '../remoteResourcesCore.js';
 import { remoteResourceRegistry } from '../remoteResourceRegistry.js';
 import * as subscriptions from '../subscriptions';
@@ -875,6 +879,69 @@ describe('[4] 多控制端隔离:两个控制端共享同一被控端,一个静�
 });
 
 describe('[2] outbox 离线不自旋,上线事件驱动投递', () => {
+  it('invalidates completed and queued shared review replies when collaboration is revoked', async () => {
+    const dispatch = await vi.importActual<typeof import('../sharedTaskDispatch.js')>('../sharedTaskDispatch.js');
+    const sessionId = 'session-a';
+    const otherSessionId = 'session-b';
+    const guest = sharedTaskGuestPeer('shared-a', 'guest', 'guest-device');
+    const otherGuest = sharedTaskGuestPeer('shared-b', 'guest', 'guest-device');
+    const sessionFor = (id: string) => id === 'shared-a' || id === guest ? sessionId : otherSessionId;
+    let access: 'free' | 'off' = 'free';
+    setSharedTaskDispatchHost({
+      capturePeer: (peer: string) => ({
+        author: { sessionId: sessionFor(peer), sharedTaskId: 'shared-fixture', memberId: 'guest', accountId: 'guest', displayName: 'Guest' },
+        authorize: () => true,
+        isCurrent: () => true,
+      }),
+      detail: (id: string) => ({ sessionId: sessionFor(id) }),
+      peerStatus: () => 'allowed',
+    } as unknown as SharedTaskHost);
+    setSharedTaskCollabAccessModeReader(id => id === sessionId ? access : 'free');
+    sharedTask.capture.mockImplementation(dispatch.captureSharedTaskPeer);
+    const sendInvokeResult = vi.fn();
+    const client = mkClient({ sendInvokeResult });
+    __testing.setActiveClient(client as never);
+    const handler = vi.fn(async () => ({ ok: true, status: 'ready' }));
+    invokeRegistry.register(MCP_APPS_INVOKE, handler);
+    const availability = (id: string) => ({ channel: MCP_APPS_INVOKE, args: [
+      id, { op: SHARED_MEKA_REVIEW_PROXY_OP, action: 'availability', input: { sessionId: id } },
+    ] });
+    const diagnostics = { channel: MCP_APPS_INVOKE, args: [sessionId, {
+      op: SHARED_MEKA_REVIEW_PROXY_OP, action: 'diagnose', input: { sessionId, includeLogs: true, ownerApprovalRequested: true },
+    }] };
+    try {
+      await __testing.handleInvoke(client as never, guest, 'delivered', availability(sessionId));
+      expect(sendInvokeResult.mock.calls[0]?.[2]).toEqual({ ok: true, result: { ok: true, status: 'ready' } });
+      expect(__testing.completedRemoteInvokeResultSnapshot(guest, 'delivered')).toBeUndefined();
+      sendInvokeResult.mockImplementation(() => { throw backpressure(); });
+      await __testing.handleInvoke(client as never, guest, 'queued', availability(sessionId));
+      await __testing.handleInvoke(client as never, guest, 'logs', diagnostics);
+      await __testing.handleInvoke(client as never, otherGuest, 'other', availability(otherSessionId));
+      expect(__testing.remoteInvokeResultOutboxSize()).toBe(3);
+
+      access = 'off';
+      invalidateSharedTaskCollabAccess(sessionId);
+      expect(__testing.remoteInvokeResultOutboxSnapshot(guest, 'queued')).toBeUndefined();
+      expect(__testing.remoteInvokeResultOutboxSnapshot(guest, 'logs')).toBeUndefined();
+      expect(__testing.remoteInvokeResultOutboxSnapshot(otherGuest, 'other')?.result.ok).toBe(true);
+      expect(sendInvokeResult.mock.calls[0]?.[3]?.isAuthorized()).toBe(false);
+      sendInvokeResult.mockImplementation(() => {});
+      sendInvokeResult.mockClear();
+      await __testing.handleInvoke(client as never, guest, 'delivered', availability(sessionId));
+      await __testing.handleInvoke(client as never, guest, 'queued', availability(sessionId));
+      await __testing.handleInvoke(client as never, guest, 'logs', diagnostics);
+      expect(sendInvokeResult.mock.calls.map(([, id, result]) => [id, result.error?.code])).toEqual([
+        ['delivered', 'ACCESS_REVOKED'], ['queued', 'ACCESS_REVOKED'], ['logs', 'ACCESS_REVOKED'],
+      ]);
+      expect(handler).toHaveBeenCalledTimes(4);
+    } finally {
+      invokeRegistry.reset();
+      sharedTask.capture.mockReset();
+      setSharedTaskCollabAccessModeReader(undefined);
+      setSharedTaskDispatchHost(null);
+    }
+  });
+
   it('flushes the retained group path while another offline controller stays queued', () => {
     const sendInvokeResult = vi.fn().mockImplementation(() => { throw notConnected(); });
     const client = mkClient({ getStatus: vi.fn(() => 'connecting'), sendInvokeResult,

@@ -207,7 +207,7 @@ import {
 } from './sharedTaskMessageOrigin';
 import { isProviderSharePeer, isScopedPeer, isSharedTaskPeer, parseProviderSharePeer, PROVIDER_SHARE_RELAY_CAPABILITY, SHARED_TASK_CAPABILITY, SHARED_TASK_DISCUSSION_MODE_CAPABILITY } from '@cindy/device-link';
 import type { captureSharedTaskPeer, captureSharedTaskPush, assertSharedTaskInvoke, sharedTaskMetadataTopic, sharedTaskAccessFailure } from './sharedTaskDispatch.js';
-import { disposeSharedMekaReviewServices, sharedMekaReviewLogApprovalTimeout, sharedMekaReviewUnshelveTimeout } from '../mcp-apps/sharedMekaReview.js';
+import { disposeSharedMekaReviewServices, readSharedMekaReviewProxy, sharedMekaReviewLogApprovalTimeout, sharedMekaReviewUnshelveTimeout } from '../mcp-apps/sharedMekaReview.js';
 import { runAsBackgroundDbRpc } from '../localDb/client/rpcAdmission.js';
 import type { fetchLocalMediaToOss } from './mediaFetch';
 import type { MAX_SHARED_TASK_TOPICS, refreshSharedTaskPeer, releaseSharedTaskWatchesOnWorkdirChange } from './sharedTaskDispatch.js';
@@ -1440,6 +1440,20 @@ function invalidateHostRemoteListingFlights(
   }
 }
 const remoteInvokeResultOutbox = new Map<string, QueuedRemoteInvokeResult>();
+
+function isSharedMekaReviewInvoke(channel: string | undefined, args?: unknown[]): boolean {
+  return channel === MCP_APPS_INVOKE && readSharedMekaReviewProxy(args?.[1]) !== null;
+}
+
+function clearSharedMekaReviewInvokeResults(sessionId: string): void {
+  for (const [key, queued] of remoteInvokeResultOutbox) {
+    if (isSharedTaskPeer(queued.src) && queued.args?.[0] === sessionId &&
+        isSharedMekaReviewInvoke(queued.channel, queued.args)) {
+      removeRemoteInvokeResultOutboxEntry(key);
+    }
+  }
+}
+
 let remoteInvokeResultOutboxBytes = 0;
 let remoteInvokeResultOutboxCoalescedWaiterCount = 0;
 let remoteInvokeResultOutboxTimer: ReturnType<typeof setTimeout> | null = null;
@@ -4510,12 +4524,15 @@ async function sendAuthorizedInvokeResultSafe(
 ): Promise<boolean> {
   if (!hasRemoteBotSessionLookup()) return sendInvokeResultSafe(...args);
   const [client, src] = args;
+  const sharedReview = isSharedTaskPeer(src) && isSharedMekaReviewInvoke(args[4], args[5]);
+  const sharedTask = sharedReview ? captureSharedTaskPeer(src) : null;
   const epoch = remoteInvokeLinkEpoch.get(src) ?? 0;
   const owner = broadcastTap.captureDataOwnerBroadcastScope();
   args[3] = await authorizeRemoteBotResult(args[4], args[5], args[3]);
   if (activeClient !== client || (remoteInvokeLinkEpoch.get(src) ?? 0) !== epoch || !broadcastTap.isDataOwnerBroadcastScopeCurrent(owner)) return true;
   const admission = currentRemoteInvokeAdmissionFailure(src);
   if (admission) args[3] = admission;
+  else if (sharedReview && !sharedTask?.isCurrent()) args[3] = sharedTaskAccessFailure(src, sharedTask);
   return sendInvokeResultSafe(...args);
 }
 
@@ -4531,6 +4548,7 @@ function sendInvokeResultSafe(
   remoteTerminalAuthAtCapture?: RemoteTerminalAuthSnapshot,
 ): boolean {
   const key = `${src}\u0000${requestId}`;
+  const sharedReview = isSharedMekaReviewInvoke(channel, args);
   const sanitized = sanitizeMessageInvokeResult(
     normalizeInvokeResultForWire(result),
     channel,
@@ -4575,7 +4593,7 @@ function sendInvokeResultSafe(
     && channel !== REMOTE_AGENT_CHANNEL
     && channel !== PROVIDER_SHARE_INSIGHTS_CHANNEL
     && !isMcpAppPackageInvoke(channel, args)
-    && !(channel === MCP_APPS_INVOKE && sharedMekaReviewLogApprovalTimeout(args?.[1]))
+    && !sharedReview
     && !isFilePeerStreamTransfer({ channel, args })
     && !(
       channel === DL_REMOTE_TERMINAL_CHANNEL
@@ -4596,6 +4614,7 @@ function sendInvokeResultSafe(
     removeRemoteInvokeResultOutboxEntry(key, true);
     return true;
   }
+  if (sharedReview && isSharedTaskPeer(src) && !captureSharedTaskPeer(src)?.isCurrent()) return true;
   return enqueueRemoteInvokeResult({
     src,
     requestId,
@@ -4622,11 +4641,18 @@ function trySendInvokeResult(
   logFailure = true,
   remoteTerminalAuthAtCapture?: RemoteTerminalAuthSnapshot,
 ): { sent: true; result: InvokeResultPayload } | { sent: false; result: InvokeResultPayload } {
+  let sendGuard: OutboundSendGuard | undefined;
   if (isSharedTaskPeer(src)) {
     const sharedTask = captureSharedTaskPeer(src);
     try {
       if (!sharedTask || !channel) throw new Error('SharedTask unavailable');
       assertSharedTaskInvoke(sharedTask, { channel, args: args ?? [] }, undefined, 'result');
+      if (result.ok && isSharedMekaReviewInvoke(channel, args)) {
+        sendGuard = {
+          isAuthorized: () => sharedTask.isCurrent(),
+          revokedPayload: { ok: false, error: { code: 'ACCESS_REVOKED', message: 'Shared task access revoked' } },
+        };
+      }
     } catch {
       result = sharedTaskAccessFailure(src, sharedTask);
     }
@@ -4662,7 +4688,7 @@ function trySendInvokeResult(
     };
   }
   let candidate = result;
-  let sendGuard = terminalSendGuard;
+  sendGuard ??= terminalSendGuard;
   if (candidate.ok && isMcpAppPackageInvoke(channel, args)) {
     const packageGuard = viewPackageReplyGuard(candidate.result);
     const blockSignal = viewPackageBlocks.signalFor(src, requestId);
@@ -7213,6 +7239,7 @@ return {
   handleControllerOffline,
   forgetControllerInvokeState,
   purgeRevokedController,
+  clearSharedMekaReviewInvokeResults,
   wireInboundDispatch,
   hasRemoteInvokeWorkForPeer,
   remoteInvokeEpoch,

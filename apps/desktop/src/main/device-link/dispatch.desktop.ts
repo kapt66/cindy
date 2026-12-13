@@ -18,7 +18,7 @@ import {
   assertRemoteBotInvocationAllowed, projectRemoteSessionResult, projectRemoteBotPush,
   hasRemoteBotSessionLookup, setRemoteBotSessionLookup,
 } from './remoteBotSessionBoundary.js';
-import { captureSharedTaskPeer, captureSharedTaskPush, assertSharedTaskInvoke, sharedTaskMetadataTopic, sharedTaskAccessFailure } from './sharedTaskDispatch.js';
+import { captureSharedTaskPeer, captureSharedTaskPush, assertSharedTaskInvoke, sharedTaskMetadataTopic, sharedTaskAccessFailure, setSharedMekaReviewInvokeResultInvalidator } from './sharedTaskDispatch.js';
 import { fetchLocalMediaToOss } from './mediaFetch';
 import { MAX_SHARED_TASK_TOPICS, refreshSharedTaskPeer, releaseSharedTaskWatchesOnWorkdirChange } from './sharedTaskDispatch.js';
 import { admitSharedTaskFsWatchTopics } from './sharedTaskFileAccess.js';
@@ -108,6 +108,7 @@ export const {
   handleControllerOffline,
   forgetControllerInvokeState,
   purgeRevokedController,
+  clearSharedMekaReviewInvokeResults,
   wireInboundDispatch,
   hasRemoteInvokeWorkForPeer,
   remoteInvokeEpoch,
@@ -190,3 +191,5 @@ export const {
   remoteVoiceCall: () => getRemoteVoiceCallBridge(),
   remoteTerminal: () => getDesktopRemoteTerminalService(),
 });
+
+setSharedMekaReviewInvokeResultInvalidator(clearSharedMekaReviewInvokeResults);
