@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { z } from 'zod';
 import { createIpcError, isIpcError, isMekaReviewErrorCode, type MekaReviewErrorCode } from '../../shared/ipc-errors.js';
+import type { MekaReviewDiagnosticsReport, MekaReviewDiagnosticsRequest } from '../../shared/meka-review-diagnostics.js';
 import {
   createMekaReviewOwnerApprovalError, formatMekaReviewTitle, isP4SubmittedReview, MEKA_REVIEW_OPEN_STAGES, MEKA_REVIEW_VCS_STATES,
   resolveMekaReviewRepoKind,
@@ -19,7 +20,7 @@ import type { NativeP4ReviewInput, NativeP4ReviewResult } from '../cindy-brain/m
 import { swarmReviewerLookup } from '../meka-p4-host/p4SwarmClient.js';
 import { mapWithConcurrency } from '../git-review/cappedDiff.js';
 import { createLogger } from '../logger.js';
-import type { MekaReviewAction, SharedMekaReviewContext } from '../mcp-apps/sharedMekaReview.js';
+import { SHARED_MEKA_REVIEW_LOG_APPROVAL_TIMEOUT_MS, type MekaReviewAction, type SharedMekaReviewContext } from '../mcp-apps/sharedMekaReview.js';
 import { P4_SCAN_TIMEOUT_MS, type P4ScanOptions } from '../meka-p4-host/p4AtomicRunner.js';
 import { P4CliDiagnostic, type P4DiagnosticCode } from '../meka-p4-host/p4CliDiscovery.js';
 import { readMcprMergeRequestUrl, readMekaReviewSubmittedReview, resolveMcprPublishBranches, type McprReviewPublishItem } from './mcprReviewProvider.js';
@@ -520,7 +521,7 @@ function localRevertFailure(error: unknown) {
   return { receipt, timedOut };
 }
 
-type ServiceAction = MekaReviewAction | 'list-addable-repos' | 'add-repo';
+type ServiceAction = MekaReviewAction | 'list-addable-repos' | 'add-repo' | 'diagnose';
 const reviewTimeouts = {
   'list-candidates': 20_000,
   'list-addable-repos': 12_000,
@@ -532,6 +533,7 @@ const reviewTimeouts = {
   'analyze-scope': 85_000,
   'submit-batch': 115_000,
   availability: 12_000,
+  diagnose: 15_000,
   cancel: 12_000,
 } satisfies Record<ServiceAction, number>;
 
@@ -567,6 +569,8 @@ function boundedDiff(result: MekaReviewFileDiffResponse): MekaReviewFileDiffResp
 
 export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps, options?: {
   shared?: boolean; sharedContext?: SharedMekaReviewContext; ownerApprovalGate?: Pick<MekaReviewOwnerApprovalGate, 'request'>;
+  collectDiagnostics?: (input: MekaReviewDiagnosticsRequest, signal?: AbortSignal, allowGuestHostLogs?: true) =>
+    Promise<MekaReviewDiagnosticsReport>;
 }): ReviewOperations & { dispose(): void } {
   const requests = new Map<string, AbortController>();
   const lifecycle = new AbortController();
@@ -663,11 +667,11 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
     return { remoteProjectId: candidate.remoteProjectId, bindings };
   }
 
-  function context(controller?: AbortController) {
+  function context(controller?: AbortController, allowSignedOut = false) {
     const scope = deps.scopeKey();
-    if (!scope) throw createIpcError('MEKA_REVIEW_AUTH_REQUIRED', '请先登录并授权 Meka 提审。');
+    if (!scope && !allowSignedOut) throw createIpcError('MEKA_REVIEW_AUTH_REQUIRED', '请先登录并授权 Meka 提审。');
     const signal = AbortSignal.any([lifecycle.signal, ...(controller ? [controller.signal] : []), ...(sharedContext ? [sharedContext.signal] : [])]);
-    return { scope, signal, beforeDispatch() {
+    return { scope: scope ?? '', signal, beforeDispatch() {
       signal.throwIfAborted();
       if (deps.scopeKey() !== scope || (sharedContext && !sharedContext.collabAccessMode())) {
         throw new DOMException('Review access changed', 'AbortError');
@@ -692,7 +696,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
       requests.set(id, controller);
     }
     try {
-      const ctx = context(controller);
+      const ctx = context(controller, action === 'diagnose');
       return await runMekaReviewRequest(action, controller, ctx.signal, () => operation(ctx), mode, timeoutMs);
     } catch (error) {
       if (approvalCancellation && error instanceof Error && error.name === 'AbortError') {
@@ -1178,6 +1182,19 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
   }
 
   return {
+    diagnose: options?.collectDiagnostics && (async (input = {}) => {
+      if (!options.shared || input.includeLogs !== true) return options.collectDiagnostics!(input);
+      requireApprovalIntent(input);
+      if (!input.sessionId) throw createMekaReviewOwnerApprovalError('MEKA_REVIEW_APPROVAL_CANCELLED');
+      const sessionId = input.sessionId;
+      return withRequest('diagnose', input.requestId, async ctx => {
+        await requestOwnerApproval('share-diagnostic-logs', sessionId,
+          '仅发送本次诊断所需的近期 Meka 运行日志，最多 80 行。日志经过脱敏，不包含源码、路径或个人凭证。', ctx);
+        const report = await options.collectDiagnostics!(input, ctx.signal, true);
+        ctx.beforeDispatch();
+        return report;
+      }, undefined, SHARED_MEKA_REVIEW_LOG_APPROVAL_TIMEOUT_MS);
+    }),
     async availability({ sessionId }) {
       try {
         return await withRequest('availability', undefined, async ctx => {

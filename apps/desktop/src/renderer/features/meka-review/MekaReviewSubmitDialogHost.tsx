@@ -12,7 +12,8 @@ import { MekaReviewActionConfirmDialog } from './MekaReviewActionConfirmDialog';
 import { MekaReviewDiagnosticsDialog, type MekaReviewDiagnosticsNavigation } from './MekaReviewDiagnosticsDialog';
 import { MekaProjectPersonPickerDialog } from './MekaReviewReviewerPickerDialog';
 import { MekaReviewSubmitDialog } from './MekaReviewSubmitDialog';
-import { subscribeOpenMekaReviewDialog, type OpenMekaReviewDialogPayload } from './openMekaReviewDialog';
+import { subscribeOpenMekaReviewDiagnostics, subscribeOpenMekaReviewDialog,
+  type OpenMekaReviewDiagnosticsPayload, type OpenMekaReviewDialogPayload } from './openMekaReviewDialog';
 
 function OwnerApprovalDialog({ request, onDismiss }: { request: MekaReviewOwnerApprovalRequest; onDismiss: (approvalId: string) => void }) {
   const { t } = useTranslation();
@@ -45,6 +46,7 @@ function OwnerApprovalDialog({ request, onDismiss }: { request: MekaReviewOwnerA
       if (active.current) onDismiss(request.approvalId);
     }
   };
+  const sharingLogs = request.action === 'share-diagnostic-logs';
   const action = request.action === 'list-addable-repos'
     ? t('mekaReviewSubmit.approvalActionList', '查看可添加的远程项目')
     : request.action === 'add-repo'
@@ -53,11 +55,14 @@ function OwnerApprovalDialog({ request, onDismiss }: { request: MekaReviewOwnerA
   return <ConfirmDialog
     open
     onOpenChange={(open) => { if (!open) void respond(false); }}
-    title={t('mekaReviewSubmit.approvalOwnerTitle', '{{requesterName}} 在提审窗口请求{{action}}，是否允许？', { requesterName: request.requesterName, action })}
-    description={request.action === 'list-addable-repos' ? action : request.summary}
+    title={sharingLogs
+      ? t('mekaReviewSubmit.approvalLogsTitle', { requesterName: request.requesterName })
+      : t('mekaReviewSubmit.approvalOwnerTitle', '{{requesterName}} 在提审窗口请求{{action}}，是否允许？', { requesterName: request.requesterName, action })}
+    description={sharingLogs ? t('mekaReviewSubmit.approvalLogsScope')
+      : request.action === 'list-addable-repos' ? action : request.summary}
     descriptionClassName="whitespace-pre-wrap break-words"
     content={<span className="text-12 tabular-nums text-[var(--text-secondary)]">{t('mekaReviewSubmit.approvalCountdown', '剩余 {{seconds}} 秒', { seconds })}</span>}
-    confirmText={t('mekaReviewSubmit.approvalAllow', '允许')}
+    confirmText={sharingLogs ? t('mekaReviewSubmit.approvalLogsAllow') : t('mekaReviewSubmit.approvalAllow', '允许')}
     cancelText={t('mekaReviewSubmit.approvalDeny', '拒绝')}
     loading={loading}
     confirmDisabled={seconds === 0}
@@ -95,7 +100,7 @@ function PersonPickerRequestDialog({ request, bridge, onFinish }: {
 export function MekaReviewSubmitDialogHost({ navigation }: { navigation?: MekaReviewDiagnosticsNavigation }): JSX.Element {
   const { t } = useTranslation();
   const [target, setTarget] = useState<OpenMekaReviewDialogPayload | null>(null);
-  const [diagnosticsTarget, setDiagnosticsTarget] = useState<OpenMekaReviewDialogPayload | null>(null);
+  const [diagnosticsTarget, setDiagnosticsTarget] = useState<(OpenMekaReviewDiagnosticsPayload & { nested: boolean }) | null>(null);
   const bridge = window.electronAPI?.mekaReviewSubmit;
   useLayoutEffect(() => bridge?.onToast?.(({ message, variant }, ownerStamp) => {
     if (isDataOwnerPushCurrent(ownerStamp)) toast[variant](message);
@@ -185,14 +190,19 @@ export function MekaReviewSubmitDialogHost({ navigation }: { navigation?: MekaRe
     const offIpc = window.electronAPI?.mekaReviewSubmit?.onOpenRequested((payload) => {
       open({ ...payload, sessionId: payload.sessionId ?? null });
     });
+    const offLocalDiagnostics = subscribeOpenMekaReviewDiagnostics(payload => {
+      setTarget(null);
+      setDiagnosticsTarget({ ...payload, nested: false });
+    });
     const offDiagnostics = window.electronAPI?.mekaReviewSubmit?.onDiagnosticsRequested?.(({ sessionId, deviceId }) => {
-      setDiagnosticsTarget({ sessionId: sessionId ?? null, deviceId });
+      setTarget(null);
+      setDiagnosticsTarget({ sessionId: sessionId ?? null, deviceId, nested: false });
     });
     const offOwner = subscribeDataOwnerGeneration(() => {
       setTarget(null);
       setDiagnosticsTarget(null);
     });
-    return () => { offLocal(); offIpc?.(); offDiagnostics?.(); offOwner(); };
+    return () => { offLocal(); offIpc?.(); offLocalDiagnostics(); offDiagnostics?.(); offOwner(); };
   }, [t]);
 
   return <>
@@ -201,15 +211,19 @@ export function MekaReviewSubmitDialogHost({ navigation }: { navigation?: MekaRe
       sessionId={target?.sessionId ?? null}
       deviceId={target?.deviceId}
       onClose={() => setTarget(null)}
-      onOpenDiagnostics={() => { if (target) setDiagnosticsTarget(target); }}
+      onOpenDiagnostics={() => { if (target) setDiagnosticsTarget({ ...target, nested: true }); }}
     />
     {diagnosticsTarget && <MekaReviewDiagnosticsDialog
-      key={JSON.stringify([diagnosticsTarget.sessionId, diagnosticsTarget.deviceId ?? null])}
+      key={JSON.stringify([diagnosticsTarget.sessionId, diagnosticsTarget.deviceId ?? null, diagnosticsTarget.nested])}
       sessionId={diagnosticsTarget.sessionId}
       deviceId={diagnosticsTarget.deviceId}
       navigation={navigation}
-      nested={target !== null}
-      onClose={() => setDiagnosticsTarget(null)}
+      nested={diagnosticsTarget.nested}
+      returnFocus={diagnosticsTarget.returnFocus}
+      onClose={reason => {
+        setDiagnosticsTarget(null);
+        if (reason === 'draft' && diagnosticsTarget.nested) setTarget(null);
+      }}
     />}
     {approval && <OwnerApprovalDialog key={approval.approvalId} request={approval} onDismiss={dismissApproval} />}
     {bridge && personPicker && <PersonPickerRequestDialog key={personPicker.requestId} request={personPicker} bridge={bridge} onFinish={finishPersonPicker} />}

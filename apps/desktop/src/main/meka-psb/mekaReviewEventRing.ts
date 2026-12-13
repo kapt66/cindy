@@ -1,5 +1,5 @@
 import { homedir } from 'node:os';
-import type { MekaReviewDiagnosticEventEntry } from '../../shared/meka-review-diagnostics.js';
+import { isMekaTraceId, type MekaReviewDiagnosticEventEntry } from '../../shared/meka-review-diagnostics.js';
 import { maskEmail } from '../logger.js';
 import { redact } from '../log-upload/redact.js';
 
@@ -29,6 +29,7 @@ export function redactMekaReviewDiagnosticText(value: string, home = homedir(), 
     return '<redacted:content>';
   }
   const text = value.replace(/-----BEGIN[^\r\n]*PRIVATE KEY-----[\s\S]*?(?:-----END[^\r\n]*PRIVATE KEY-----|$)/giu, '<redacted:private-key>')
+    .replace(/\b(?:P4USER|P4CLIENT|P4PORT|P4IGNORE|P4CONFIG)["']?\s*[:=]\s*(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"',;]+)/giu, '<redacted:p4-env>')
     .replace(/\b([a-z][a-z0-9+.-]*):\/\/[^\s"<>]+/giu, (url, scheme: string) =>
       /^https?$/iu.test(scheme) ? redactHttpUrl(url) : '<redacted:url>')
     .replace(/\b(?:authorization|set-cookie|cookie|p4passwd|p4tickets|p4loginsso|lease[ _-]?token)[\\"'\s]*[:=][^\r\n]*/giu, '<redacted:credential>')
@@ -36,8 +37,12 @@ export function redactMekaReviewDiagnosticText(value: string, home = homedir(), 
     .replace(/\beyJ[A-Za-z0-9_=-]+(?:\.[A-Za-z0-9_=-]+){0,2}/gu, '<redacted:jwt>')
     .replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/giu, email => maskEmail(email))
     .replace(/(?:(?<![A-Za-z0-9_.:/-])[A-Z]:(?!\/{2})[\\/]|\\{2}|(?<![\w.:/])\/(?!\*))[^\r\n"'<>|,;}\])]+/giu, '<path>');
-  const clean = redact(text, home).replace(/[\p{Cc}\p{Cf}]+/gu, ' ').trim();
-  return clean.slice(0, (clean.codePointAt(limit - 1) ?? 0) > 0xffff ? limit - 1 : limit);
+  const user = home.replace(/[\\/]+$/u, '').split(/[\\/]/u).at(-1);
+  const clean = redact(text, home).replace(/[\p{Cc}\p{Cf}]+/gu, ' ');
+  const sanitized = user && user.length >= 3
+    ? clean.replace(new RegExp('(?<![\\p{L}\\p{N}-])' + RegExp.escape(user) + '(?![\\p{L}\\p{N}-])', 'giu'), '<redacted:user>').trim()
+    : clean.trim();
+  return sanitized.slice(0, (sanitized.codePointAt(limit - 1) ?? 0) > 0xffff ? limit - 1 : limit);
 }
 
 const eventSources = new Set<MekaReviewDiagnosticEventEntry['source']>(['ipc', 'meka-p4', 'shared-proxy', 'plugin']);
@@ -98,6 +103,7 @@ export function recordMekaReviewEvent(entry: MekaReviewDiagnosticEventEntry): vo
     ...(typeof entry.message === 'string' ? { message: redactMekaReviewDiagnosticText(entry.message) } : {}),
     ...(typeof entry.sessionId === 'string' && /^[a-z0-9_.:-]{1,128}$/iu.test(entry.sessionId) ? { sessionId: entry.sessionId } : {}),
     ...(typeof entry.reviewRunId === 'string' && /^[a-z0-9_.:-]{1,128}$/iu.test(entry.reviewRunId) ? { reviewRunId: entry.reviewRunId } : {}),
+    ...(isMekaTraceId(entry.traceId) ? { traceId: entry.traceId } : {}),
   };
   const bytes = Buffer.byteLength(JSON.stringify(event)) + 1;
   while (entries.length >= MAX_EVENTS || totalBytes + bytes + 2 > MAX_BYTES) totalBytes -= entries.shift()!.bytes;
@@ -110,4 +116,23 @@ export function listMekaReviewEvents({ sessionId, limit = MAX_EVENTS }: { sessio
   if (!count) return [];
   return entries.filter(({ event }) => sessionId == null || event.sessionId === sessionId)
     .slice(-count).reverse().map(({ event }) => ({ ...event }));
+}
+
+export async function observeMekaPsbRequest<T extends Response | null>(action: string, traceId: string, request: () => Promise<T>,
+  context?: Pick<MekaReviewDiagnosticEventEntry, 'sessionId' | 'reviewRunId'>): Promise<T> {
+  const start = performance.now();
+  let response: Response | null = null;
+  let timedOut = false;
+  try {
+    const result = await request();
+    response = result;
+    return result;
+  } catch (error) {
+    timedOut = error instanceof Error && error.name === 'TimeoutError';
+    throw error;
+  } finally {
+    recordMekaReviewEvent({ ...context, ts: new Date().toISOString(), source: 'ipc', action, traceId,
+      durationMs: Math.round(performance.now() - start), ok: response?.ok === true && !response.redirected, timedOut,
+      errorCode: response && !response.ok ? 'HTTP_' + response.status : undefined });
+  }
 }

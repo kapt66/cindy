@@ -848,6 +848,7 @@ export function SessionContentHeader({
             session={session}
             open={menuOpen}
             writeBlocked={remoteWritesBlocked}
+            showMekaReviewDiagnostics={isMekaSession || sharedGuest}
             snoozeAction={!isArchived && !sharedGuest && !isInboxWorking ? snoozeAction : undefined}
             allowSnoozeWhenWriteBlocked={canOfflineInboxQueue && !isInboxWorking}
             allowUnarchiveWhenWriteBlocked={canUndoOfflineComplete}

@@ -1,6 +1,7 @@
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import {
+  isMekaTraceId,
   renderMekaReviewDiagnosticsMarkdown,
   type MekaReviewDiagnosticBottleneck,
   type MekaReviewDiagnosticEventEntry,
@@ -12,6 +13,7 @@ import {
 } from '../../shared/meka-review-diagnostics.js';
 import type { MekaManagedAutomationHealth } from '../../shared/meka-managed-automation.js';
 import { MAIN_LOG_RECORD_HEAD_RE } from '../../shared/mainLogRecordFormat.js';
+import { isMekaWorkspaceGhostId } from '../../shared/pluginIdentity.js';
 import { readPluginRuntimeDiagnostics, type HostDiagnosticsCoreDeps } from '../diagnostics/hostDiagnosticsCore.js';
 import { startsWithFormatSentinel, type RandomAccessFile } from '../log-upload/mainLogReader.js';
 import { listMekaReviewEvents, MEKA_REVIEW_SCOPE_TRACE_MAX_LENGTH, redactMekaReviewDiagnosticText } from './mekaReviewEventRing.js';
@@ -38,7 +40,7 @@ export interface MekaReviewDiagnosticsDeps {
   homeDir?: string;
 }
 
-export interface MekaReviewDiagnosticsOptions { scope?: Scope; signal?: AbortSignal }
+export interface MekaReviewDiagnosticsOptions { scope?: Scope; signal?: AbortSignal; allowGuestHostLogs?: boolean }
 
 export const MEKA_REVIEW_DIAGNOSTICS_TIMEOUT_MS = 15_000;
 const sectionTimeouts = {
@@ -276,17 +278,30 @@ function projectRuns(value: unknown, sessionId: string | null | undefined, guest
     })) };
 }
 
+export function mekaDiagnosticPluginId(id: unknown) {
+  if (typeof id !== 'string') return;
+  if (isMekaWorkspaceGhostId(id)) return 'meka-workspace';
+  if (id === 'meka-p4' || id === 'mcpr-project-manager') return id;
+}
+
 function projectPlugin(value: unknown, guest: boolean, homeDir?: string) {
   const input = object(value);
   const snapshot = object(input.snapshot ?? input.pluginSnapshot ?? value);
   const polling = object(snapshot.polling);
   const plugins = rows(input.plugins ?? input.instances, 10);
+  const workspaces = plugins.filter(plugin => mekaDiagnosticPluginId(plugin.id) === 'meka-workspace');
   const installed = typeof input.installed === 'boolean' ? input.installed
-    : Array.isArray(input.plugins ?? input.instances) ? plugins.length > 0 : undefined;
+    : Array.isArray(input.plugins ?? input.instances) ? workspaces.length > 0 : undefined;
   return {
     ...fields(input, ['ready', 'installed', 'enabled', 'approved', 'brokerDestroyed', 'duplicateInstall', 'marketInstalled', 'devInstalled'], homeDir),
     ...(installed !== undefined ? { installed } : {}),
-    plugins: plugins.map(plugin => ({
+    plugins: guest ? plugins.flatMap(plugin => {
+      const id = mekaDiagnosticPluginId(plugin.id);
+      if (!id) return [];
+      const version = typeof plugin.version === 'string' && /^\d+\.\d+\.\d+(?:[-+][0-9a-z.-]{1,40})?$/iu.test(plugin.version)
+        ? safeText(plugin.version, homeDir) : undefined;
+      return [{ id, version, ...fields(plugin, ['enabled', 'approved'], homeDir) }];
+    }) : plugins.map(plugin => ({
       ...fields(plugin, ['id', 'instanceId', 'version', 'enabled', 'approved', 'hasNode', 'approvalState', 'pageState', 'source'], homeDir),
       runtime: fields(plugin.runtime, ['harnessProcessCount', 'harnessSpawnBlocked', 'stopped', 'liveProcessCount'], homeDir),
     })),
@@ -325,12 +340,31 @@ function projectEvents(value: unknown, sessionId: string | null | undefined, gue
     if (typeof durationMs === 'number' && Number.isFinite(durationMs) && durationMs >= 0) item.durationMs = durationMs;
     if (typeof timedOut === 'boolean') item.timedOut = timedOut;
     if (typeof errorCode === 'string' && /^[a-z0-9_.:-]{1,96}$/iu.test(errorCode)) item.errorCode = errorCode;
+    if (isMekaTraceId(event.traceId)) item.traceId = event.traceId;
     if (typeof event.sessionId === 'string' && /^[a-z0-9_.:-]{1,128}$/iu.test(event.sessionId)) item.sessionId = event.sessionId;
     if (!guest) item.message = safeText(event.message, homeDir,
       source === 'ipc' && action === 'analyze-scope-trace' ? MEKA_REVIEW_SCOPE_TRACE_MAX_LENGTH : undefined);
     if (!guest && typeof event.reviewRunId === 'string' && /^[a-z0-9_.:-]{1,128}$/iu.test(event.reviewRunId)) item.reviewRunId = event.reviewRunId;
     return [item];
   });
+}
+
+function projectAutomation(snapshot: MekaManagedAutomationHealth, guest: boolean, homeDir?: string): MekaManagedAutomationHealth {
+  const { model, eventSource, recentRuns } = snapshot;
+  if (!guest) return { ...snapshot, name: safeText(snapshot.name, homeDir) ?? '',
+    model: model && { ...model, warning: safeText(model.warning, homeDir) },
+    recentRuns: recentRuns.slice(0, 3).map(run => ({ ...run, errorMsg: safeText(run.errorMsg, homeDir) })) };
+  return {
+    status: snapshot.status, issues: snapshot.issues, presetVersion: snapshot.presetVersion,
+    expectedPresetVersion: snapshot.expectedPresetVersion, consecutiveFailures: snapshot.consecutiveFailures,
+    pendingEvents: snapshot.pendingEvents, name: '', scheduleId: null,
+    model: model && { agentKind: '', model: null, providerId: null, valid: model.valid, warning: safeText(model.warning, homeDir) },
+    eventSource: { plugin: '', state: eventSource.state, subscribed: eventSource.subscribed,
+      reportedAt: eventSource.reportedAt, lastEventAt: eventSource.lastEventAt },
+    recentRuns: recentRuns.slice(0, 3).map(({ status, firedAt, finishedAt, errorMsg }, index) => ({
+      id: String(index), status, firedAt, finishedAt, errorMsg: safeText(errorMsg, homeDir, 240),
+    })),
+  };
 }
 
 export function inferBottlenecks(input: Sections | Pick<MekaReviewDiagnosticsReport, 'sections' | 'scope'>): MekaReviewDiagnosticBottleneck[] {
@@ -348,7 +382,7 @@ export function inferBottlenecks(input: Sections | Pick<MekaReviewDiagnosticsRep
   const p4 = object(sections.p4Cli.data);
   const plugin = object(sections.pluginRuntime.data);
   const candidates = rows(session.candidates, 48);
-  const instances = rows(plugin.plugins, 10);
+  const instances = rows(plugin.plugins, 10).filter(row => mekaDiagnosticPluginId(row.id) === 'meka-workspace');
   const activeRuns = rows(runs.runs, 3);
   const psbAuthFailed = env.loggedIn === false || env.signedIn === false || env.oidcReady === false || health.authenticated === false ||
     runs.authenticated === false || [health.statusCode, health.status, env.psbStatus, runs.statusCode].includes(401);
@@ -482,7 +516,7 @@ function collectSection<T>(name: keyof Sections, collector: Collector | undefine
 }
 
 export async function collectMekaReviewDiagnostics(request: MekaReviewDiagnosticsRequest, deps: MekaReviewDiagnosticsDeps,
-  { scope = 'local', signal }: MekaReviewDiagnosticsOptions = {}): Promise<MekaReviewDiagnosticsReport> {
+  { scope = 'local', signal, allowGuestHostLogs = false }: MekaReviewDiagnosticsOptions = {}): Promise<MekaReviewDiagnosticsReport> {
   const started = Date.now();
   const overallTimeout = AbortSignal.timeout(MEKA_REVIEW_DIAGNOSTICS_TIMEOUT_MS);
   const overallSignal = signal ? AbortSignal.any([overallTimeout, signal]) : overallTimeout;
@@ -492,7 +526,9 @@ export async function collectMekaReviewDiagnostics(request: MekaReviewDiagnostic
   const collect = <T>(name: keyof Sections, collector: Collector | undefined, project: (value: unknown) => T) =>
     collectSection(name, collector, project, request, overallSignal, guest, homeDir);
   const skipped = { status: 'skipped' as const, durationMs: 0, data: null };
+  const environmentSnapshot = collect('environment', deps.environment, value => projectEnvironment(value, guest, homeDir));
   const sessionSnapshot = collect('sessionAndRepos', deps.sessionAndRepos, value => projectSession(value, request.sessionId, guest, homeDir));
+  const psbSnapshot = collect('psbRuns', deps.psbRuns, value => projectRuns(value, request.sessionId, guest, homeDir));
   const recentEventSnapshot = () => collect('recentEvents', deps.recentEvents ?? (() => listMekaReviewEvents({ sessionId: request.sessionId })),
     value => projectEvents(value, request.sessionId, guest, homeDir));
   const projectAnalysis = (value: unknown): MekaReviewScopeTranscript[] => {
@@ -502,30 +538,28 @@ export async function collectMekaReviewDiagnostics(request: MekaReviewDiagnostic
       typeof field === 'string' ? redactMekaReviewScopePaths(field, homeDir) : field)) as MekaReviewScopeTranscript[];
   };
   const [environment, sessionAndRepos, p4Cli, recentEvents, hostLogs, pluginRuntime, psbRuns, guestLocal, aiScopeAnalysis, managedAutomation, mcprAndGit] = await Promise.allSettled([
-    collect('environment', deps.environment, value => projectEnvironment(value, guest, homeDir)),
+    environmentSnapshot,
     sessionSnapshot,
     collect('p4Cli', deps.p4Cli, value => fields(value, [
-      'found', 'installed', 'configured', 'configValid', 'ok', 'errorCode',
-      ...(!guest ? ['executable', 'executablePath', 'source', 'version', 'P4PORT', 'P4CLIENT', 'P4USER', 'P4IGNORE', 'ignoreSource', 'error'] : []),
+      'found', 'installed', 'configured', 'configValid', 'ok', 'errorCode', 'version', 'error',
+      ...(!guest ? ['executable', 'executablePath', 'source', 'P4PORT', 'P4CLIENT', 'P4USER', 'P4IGNORE', 'ignoreSource'] : []),
     ], homeDir)),
-    deps.recentEvents ? recentEventSnapshot() : sessionSnapshot.then(recentEventSnapshot, recentEventSnapshot),
-    guest || !request.includeLogs ? Promise.resolve(skipped) : collect('hostLogs', deps.hostLogs ?? (host &&
+    deps.recentEvents ? recentEventSnapshot() : Promise.allSettled([environmentSnapshot, sessionSnapshot, psbSnapshot]).then(recentEventSnapshot),
+    (guest && !allowGuestHostLogs) || !request.includeLogs ? Promise.resolve(skipped) : collect('hostLogs', deps.hostLogs ?? (host &&
       ((_, sectionSignal) => collectHostLogs(host, sectionSignal, homeDir))),
       value => projectLogs(value, homeDir)),
     collect('pluginRuntime', deps.pluginRuntime ?? (host && (() => readPluginRuntimeDiagnostics(host, 'meka-workspace'))),
       value => projectPlugin(value, guest, homeDir)),
-    collect('psbRuns', deps.psbRuns, value => projectRuns(value, request.sessionId, guest, homeDir)),
+    psbSnapshot,
     guest && deps.guestLocal ? collect('guestLocal', deps.guestLocal, value => fields(value, ['appVersion', 'platform', 'connected', 'deviceLinkConnected', 'errorCode'], homeDir)) : Promise.resolve(skipped),
     collect('aiScopeAnalysis', deps.aiScopeAnalysis && (!guest || request.sessionId) ? deps.aiScopeAnalysis : undefined, projectAnalysis),
-    guest ? Promise.resolve(skipped) : collect('managedAutomation', deps.managedAutomation, value => {
-      const snapshot = value as MekaManagedAutomationHealth;
-      return { ...snapshot, name: safeText(snapshot.name, homeDir) ?? '',
-        model: snapshot.model && { ...snapshot.model, warning: safeText(snapshot.model.warning, homeDir) },
-        recentRuns: snapshot.recentRuns.slice(0, 3).map(run => ({ ...run, errorMsg: safeText(run.errorMsg, homeDir) })) };
-    }),
-    guest ? Promise.resolve(skipped) : collect('mcprAndGit', deps.mcprAndGit, value => {
+    collect('managedAutomation', deps.managedAutomation, value => projectAutomation(value as MekaManagedAutomationHealth, guest, homeDir)),
+    collect('mcprAndGit', deps.mcprAndGit, value => {
       const { mcpr, gitlab } = value as MekaReviewConnectivityHealth;
-      return { mcpr, gitlab };
+      return {
+        mcpr: mcpr === 'authenticated' || mcpr === 'unauthenticated' || mcpr === 'expired' ? mcpr : 'unavailable' as const,
+        gitlab: gitlab === 'authenticated' || gitlab === 'auth_required' ? gitlab : 'unverified' as const,
+      };
     }),
   ] as const);
   const settled = <T>(result: PromiseSettledResult<MekaReviewDiagnosticSection<T>>): MekaReviewDiagnosticSection<T> => result.status === 'fulfilled'
@@ -533,8 +567,8 @@ export async function collectMekaReviewDiagnostics(request: MekaReviewDiagnostic
   const sections: Sections = { environment: settled(environment), sessionAndRepos: settled(sessionAndRepos), p4Cli: settled(p4Cli),
     recentEvents: settled(recentEvents), hostLogs: settled(hostLogs), pluginRuntime: settled(pluginRuntime), psbRuns: settled(psbRuns),
     ...(deps.aiScopeAnalysis && (!guest || request.sessionId) ? { aiScopeAnalysis: settled(aiScopeAnalysis) } : {}),
-    ...(!guest && deps.managedAutomation ? { managedAutomation: settled(managedAutomation) } : {}),
-    ...(!guest && deps.mcprAndGit ? { mcprAndGit: settled(mcprAndGit) } : {}),
+    ...(deps.managedAutomation ? { managedAutomation: settled(managedAutomation) } : {}),
+    ...(deps.mcprAndGit ? { mcprAndGit: settled(mcprAndGit) } : {}),
     ...(guest && deps.guestLocal ? { guestLocal: settled(guestLocal) } : {}) };
   const report: MekaReviewDiagnosticsReport = { schemaVersion: 1, generatedAt: new Date().toISOString(), scope,
     totalDurationMs: Math.max(0, Date.now() - started), timedOut: overallTimeout.aborted || Object.values(sections).some(section => section?.status === 'timeout'),

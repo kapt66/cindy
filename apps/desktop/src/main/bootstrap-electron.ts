@@ -15,7 +15,7 @@ import { createHostRosterSync } from './host-roster-sync.js';
 import { registerHostGhostMirrors, selectHostGhostMirrors, type HostGhostMirrorsHandle } from './host-ghost-mirrors.js';
 import { applyMacWindowBackdrop, setMacSidebarWidth } from './macosDesktopBlur';
 import { createPersonalBuildMonitor, createPersonalRendererProbe, personalMonitorEnvironment } from './personalBuildMonitor.js';
-import { configureBrainPsbRemoteService, handoffFolders, bindPluginUsageForegroundInput, setPrPublishFallbackGoalActiveProvider, updatePersonalLocalPlugins } from './cindy-brain/index.js';
+import { configureBrainPsbRemoteService, handoffFolders, bindPluginUsageForegroundInput, reconcileLocalCheckAutomationAtStartup, setPrPublishFallbackGoalActiveProvider, updatePersonalLocalPlugins } from './cindy-brain/index.js';
 import { observeDesktopStartupResult } from './devStartupStatus.js';
 import { getClaudeSessionBackgroundActivity } from './maker-host/claude-session-background-activity';
 import { registerRuntimeSettingsSection } from './app-settings/runtime.js';
@@ -2623,6 +2623,7 @@ async function attemptStartSchedulerOnce(): Promise<void> {
         diagnoseScheduleHookPluginForActiveOwner(command, async (pluginId) =>
           (await getPluginMarketService().detail(pluginId, { usage: 'none' })).name || undefined),
       resolvePluginSkillProjection: getActiveOwnerPluginSkillProjection,
+      onWebhooksReady: reconcileLocalCheckAutomationAtStartup,
     });
     if (getGoalTeardownGeneration() !== goalGenBefore) {
       console.log(

@@ -58,6 +58,12 @@ export function registerPluginUiDraftEditor(sessionId: string, editor: Editor, l
   };
 }
 
+export function focusPluginUiDraftEditor(sessionId: string): boolean {
+  const entry = editors.get(key(sessionId));
+  if (!entry || entry.editor.isDestroyed || !entry.editor.isEditable || entry.locked()) return false;
+  return entry.editor.commands.focus('end');
+}
+
 function dispatchComposerEdit(editor: Editor, transaction: Transaction, isolated: boolean) {
   if (isolated && transaction.doc.eq(transaction.before)) return;
   editor.view.dispatch(isolated ? closeHistory(transaction) : transaction);

@@ -27,6 +27,20 @@ function activeSearchService(current: () => boolean, started: () => void, aborte
 }
 
 describe('shared native workspace review', () => {
+  it('requires explicit guest intent before a host-log request reaches the service', async () => {
+    const create = vi.fn(async (current: () => boolean) => activeSearchService(current, () => {}));
+    const invoke = vi.fn(async () => ({}));
+    const review = createSharedMekaReview({ create, invoke, authorize: async (_, current) => current, audit: vi.fn() });
+    const scope = { ...first, isCurrent: () => true, collabAccessMode: () => 'exclusive' as const };
+    const input = { sessionId: first.sessionId, includeLogs: true };
+    await expect(review(scope, request('diagnose', input))).rejects.toMatchObject({ code: 'MEKA_REVIEW_APPROVAL_REQUIRED' });
+    expect(create).not.toHaveBeenCalled();
+    expect(invoke).not.toHaveBeenCalled();
+    await review(scope, request('diagnose', { ...input, ownerApprovalRequested: true }));
+    expect(invoke).toHaveBeenCalledExactlyOnceWith(expect.anything(), 'diagnose', { ...input, ownerApprovalRequested: true });
+    disposeSharedMekaReviewServices({ peer: first.peer });
+  });
+
   it('isolates active requests by verified peer and invalidates the concurrent operation after approval changes', async () => {
     let started = Promise.withResolvers<void>();
     let revision = 1;

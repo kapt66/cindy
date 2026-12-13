@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setDataOwnerGeneration, __testing as dataOwnerTesting } from '@/contexts/dataOwnerGeneration';
 import type { CollabAccessMode, CollabPerson } from '@/features/session-collab/sessionCollab';
 import { toast } from '@/lib/toast';
+import zh from '@/i18n/locales/zh-CN/common.json';
 
 import { createIpcError } from '../../../../shared/ipc-errors';
 import type {
@@ -46,8 +47,13 @@ vi.mock('@/lib/toast', () => ({ toast: { success: vi.fn(), warning: vi.fn(), err
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
-    t: (key: string, fallback?: string, values?: Record<string, unknown>) =>
-      (fallback ?? key).replace(/\{\{(\w+)\}\}/g, (_, name: string) => String(values?.[name] ?? '')),
+    t: (key: string, fallback?: string | Record<string, unknown>, values?: Record<string, unknown>) => {
+      const logCopy = key.startsWith('mekaReviewSubmit.approvalLogs')
+        ? zh.mekaReviewSubmit[key.split('.')[1] as keyof typeof zh.mekaReviewSubmit] : undefined;
+      const template = typeof fallback === 'string' ? fallback : logCopy ?? key;
+      const variables = typeof fallback === 'object' ? fallback : values;
+      return template.replace(/\{\{(\w+)\}\}/g, (_, name: string) => String(variables?.[name] ?? ''));
+    },
   }),
 }));
 
@@ -2337,6 +2343,19 @@ describe('MekaReviewSubmitDialog', () => {
     expect(stop).toHaveBeenCalledOnce();
   });
 
+  it.each([[true, '允许本次发送'], [false, '拒绝']] as const)('shows the scope of log sharing and responds with %s', async (approved, label) => {
+    render(<MekaReviewSubmitDialogHost />);
+    const receive = bridge.onOwnerApprovalRequested.mock.lastCall![0];
+    act(() => receive({ requesterName: '林岚', sessionId: 'session-1', approvalId: 'log-approval',
+      action: 'share-diagnostic-logs', summary: 'Host summary', expiresAtMs: Date.now() + 60_000 }));
+    const dialog = screen.getByRole('alertdialog', { name: '林岚 请求你发送脱敏日志' });
+    expect(within(dialog).getByText(/最多 80 行，不含源码、路径或凭证/)).toBeTruthy();
+    expect(within(dialog).getByText(/仅授权本次请求，日志在对方关闭诊断窗口后清除/)).toBeTruthy();
+    await userEvent.click(within(dialog).getByRole('button', { name: label }));
+    expect(bridge.respondOwnerApproval).toHaveBeenCalledExactlyOnceWith({ approvalId: 'log-approval', approved });
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+  });
+
   it('opens diagnostics while repository scanning and closes only the top dialog on Escape', async () => {
     bridge.listCandidates.mockImplementation(() => new Promise(() => undefined));
     render(<MekaReviewSubmitDialogHost />);
@@ -2347,7 +2366,7 @@ describe('MekaReviewSubmitDialog', () => {
     expect(trigger.disabled).toBe(false);
     await user.click(trigger);
     expect(screen.getByRole('dialog', { name: '提审诊断' }).classList.contains('z-modal-nested')).toBe(true);
-    expect(bridge.diagnose).toHaveBeenCalledExactlyOnceWith({ sessionId: 'session-1', deviceId: 'device-1', requestId: expect.any(String), includeLogs: true });
+    expect(bridge.diagnose).toHaveBeenCalledExactlyOnceWith({ sessionId: 'session-1', deviceId: 'device-1', requestId: expect.any(String), includeLogs: false });
     await user.keyboard('{Escape}');
     expect(screen.queryByRole('dialog', { name: '提审诊断' })).toBeNull();
     expect(screen.getByRole('dialog', { name: '提审' })).toBeTruthy();

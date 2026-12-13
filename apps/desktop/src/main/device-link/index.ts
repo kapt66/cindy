@@ -3509,7 +3509,7 @@ async function remoteInvokeLive(
         return await invokeOutboundViaRemoteDaemon(
           deviceId,
           { channel, args },
-          resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'),
+          options?.requestTimeoutMs ?? resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'),
           options?.preSend || options?.onRequestWritten
           ? { ...(options?.preSend ? { preSend } : {}), ...(options?.onRequestWritten ? { onRequestWritten: options.onRequestWritten } : {}) } : undefined,
         );
@@ -3535,7 +3535,7 @@ async function remoteInvokeLive(
       () => openRemoteLink(deviceId, { observed: false, preSend }),
       preSend,
     );
-    return invokeClient.invoke(deviceId, { channel, args }, resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'), { ...options, diagnosticSource: options?.diagnosticSource ?? 'main', preSend });
+    return invokeClient.invoke(deviceId, { channel, args }, options?.requestTimeoutMs ?? resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'), { ...options, diagnosticSource: options?.diagnosticSource ?? 'main', preSend });
   };
   const run = (): Promise<InvokeResultPayload> =>
     invokeWithClosedLinkRecovery(

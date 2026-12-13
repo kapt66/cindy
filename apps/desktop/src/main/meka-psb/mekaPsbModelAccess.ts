@@ -1,4 +1,6 @@
+import { randomBytes } from 'node:crypto';
 import type { AuthState } from '../authManager.js';
+import { isMekaTraceId } from '../../shared/meka-review-diagnostics.js';
 import { MEKA_PSB_SUPPLY_KEY_PATH } from './mekaPsbSupplyRoute.js';
 import {
   buildPsbConnectionAudience, getPsbConnectionToken, PSB_REVIEW_CONNECTION_PLUGIN_SLUG, resolvePsbConnectionIdentity,
@@ -118,12 +120,16 @@ export function readMekaPsbModelScope(deps: MekaPsbModelAccessDeps): MekaPsbMode
   return { key, auth, origin: endpoint.origin, membershipId, orgSlug };
 }
 
+export const createMekaTraceId = () => 'mk-' + randomBytes(8).toString('hex');
+
 export function requestMekaBearerJson(
-  fetcher: typeof fetch, url: URL, method: 'GET' | 'POST', key: string, signal: AbortSignal, body?: string,
+  fetcher: typeof fetch, url: URL, method: 'GET' | 'POST', key: string, signal: AbortSignal, body?: string, traceId?: string,
 ): Promise<Response> {
   return fetcher(url, {
     method, signal, credentials: 'omit', redirect: 'manual', cache: 'no-store',
-    headers: { Accept: 'application/json', Authorization: 'Bearer ' + key, ...(body !== undefined && { 'Content-Type': 'application/json' }) },
+    headers: { Accept: 'application/json', Authorization: 'Bearer ' + key,
+      'X-Meka-Trace-Id': isMekaTraceId(traceId) ? traceId : createMekaTraceId(),
+      ...(body !== undefined && { 'Content-Type': 'application/json' }) },
     body,
   });
 }
@@ -148,8 +154,9 @@ export function invalidateMekaPsbModelToken(
 }
 
 export async function requestMekaPsbWithRefresh(deps: MekaPsbModelAccessDeps, scope: MekaPsbModelScope, url: URL,
-  signal: AbortSignal, beforeDispatch: () => void, body?: string) {
+  signal: AbortSignal, beforeDispatch: () => void, body?: string, traceId = createMekaTraceId()) {
   if (url.origin !== scope.origin) throw new Error('PSB origin changed');
+  const requestTraceId = isMekaTraceId(traceId) ? traceId : createMekaTraceId();
   const pluginSlug = url.pathname.startsWith('/api/auto-review/') ? PSB_REVIEW_CONNECTION_PLUGIN_SLUG : undefined;
   const assertCurrent = () => {
     signal.throwIfAborted();
@@ -162,7 +169,7 @@ export async function requestMekaPsbWithRefresh(deps: MekaPsbModelAccessDeps, sc
     const token = await readMekaPsbModelToken(deps, scope, pluginSlug);
     assertCurrent();
     if (!token.ok || !mekaToken(token.token)) return null;
-    const response = await requestMekaBearerJson(deps.fetch, url, body === undefined ? 'GET' : 'POST', token.token, signal, body);
+    const response = await requestMekaBearerJson(deps.fetch, url, body === undefined ? 'GET' : 'POST', token.token, signal, body, requestTraceId);
     try { assertCurrent(); } catch (error) { mekaCancelResponse(response); throw error; }
     if (mekaBearerHttpFailure(response, url) !== 'unauthorized') return response;
     invalidateMekaPsbModelToken(deps, scope, token.token, pluginSlug);

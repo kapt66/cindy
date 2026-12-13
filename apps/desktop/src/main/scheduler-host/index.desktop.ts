@@ -88,6 +88,7 @@ import { createSleepSchedulerGate } from '../sleepAware.js';
 export interface StartSchedulerDeps extends SchedulerHostStartDeps {
   getMainWindow: () => BrowserWindow | null;
   feishuIm: FeishuIM;
+  onWebhooksReady?(): void;
 }
 
 const quietRunLog = createLogger('scheduler-host');
@@ -243,8 +244,9 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
   beforeAutomaticTimers: (active, deps) => warnMissingHookNode(active, deps.getMainWindow(), companionHomes.snapshot().demotedBotIds),
   onStarted(scheduler, deps, passive) {
     startRewoundSchedulerPromptCleanup({ logger: deps.logger });
-    if (!passive) void runDesktopSchedulerInBackground(() => startScheduleWebhooks(scheduler, deps.logger)).catch(error =>
-      deps.logger.warn?.(`[scheduler-host] schedule webhooks failed to start (non-fatal): ${String(error)}`));
+    if (!passive) void runDesktopSchedulerInBackground(() => startScheduleWebhooks(scheduler, deps.logger))
+      .then(() => { if (getSchedulerIfInitialized() === scheduler) deps.onWebhooksReady?.(); })
+      .catch(error => deps.logger.warn?.(`[scheduler-host] schedule webhooks failed to start (non-fatal): ${String(error)}`));
   },
   async beforeReset() {
     stopRewoundSchedulerPromptCleanup();

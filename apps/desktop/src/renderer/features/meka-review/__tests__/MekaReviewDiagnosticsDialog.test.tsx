@@ -1,12 +1,18 @@
 /** @vitest-environment jsdom */
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import type { Editor } from '@tiptap/core';
+import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { registerPluginUiDraftEditor } from '@/cindy-brain/pluginUiContext';
+import { clearDraft, getDraft, plainTextToTiptapDoc, saveDraft } from '@/lib/composerDraftStore';
+import { composerDocumentToPlainText } from '@/lib/composerListDocument';
 import { toast } from '@/lib/toast';
 
 import type { MekaManagedAutomationHealth } from '../../../../shared/meka-managed-automation';
-import { renderMekaReviewDiagnosticsMarkdown, type MekaReviewDiagnosticsReport } from '../../../../shared/meka-review-diagnostics';
+import { createIpcError } from '../../../../shared/ipc-errors';
+import { formatMekaReviewDiagnosticsForChat, renderMekaReviewDiagnosticsMarkdown, type MekaReviewDiagnosticsReport } from '../../../../shared/meka-review-diagnostics';
 import type { MekaReviewSubmitBridge } from '../../../../shared/meka-review-submit';
 import { MekaReviewDiagnosticsDialog } from '../MekaReviewDiagnosticsDialog';
 
@@ -42,6 +48,17 @@ const report: MekaReviewDiagnosticsReport = {
   },
   markdown: '# 提审诊断\n\n远程设备离线',
 };
+
+const guestReport: MekaReviewDiagnosticsReport = { ...report, sections: {
+  ...report.sections, hostLogs: { ...healthy, status: 'skipped' },
+} };
+const guestLogProps = { nested: false, sessionId: 'guest-log-session', deviceId: 'host-device' };
+const requestLogsLabel = 'mekaReviewSubmit.diagLogRequest';
+
+function openHostLogs() {
+  fireEvent.click(screen.getByText('Cindy 运行日志'));
+  return screen.getByRole('button', { name: requestLogsLabel });
+}
 
 function setup() {
   const bridge = {
@@ -197,7 +214,109 @@ describe('MekaReviewDiagnosticsDialog', () => {
     await user.click(technical);
     expect(technical.closest('details')?.open).toBe(true);
     expect(within(hostLogs).getByText('[info] Repository scan started')).toBeTruthy();
-    expect(bridge.diagnose).toHaveBeenCalledExactlyOnceWith({ sessionId: 'task-1', deviceId: 'device-1', requestId: expect.any(String), includeLogs: true });
+    expect(bridge.diagnose).toHaveBeenCalledExactlyOnceWith({ sessionId: 'task-1', deviceId: 'device-1', requestId: expect.any(String), includeLogs: false });
+  });
+
+  it('requests guest logs once, updates only the log section, and starts fresh when reopened', async () => {
+    const bridge = setup();
+    const approval = Promise.withResolvers<MekaReviewDiagnosticsReport>();
+    bridge.diagnose.mockResolvedValue(guestReport).mockResolvedValueOnce(guestReport).mockReturnValueOnce(approval.promise);
+    const first = render(<MekaReviewDiagnosticsDialog {...guestLogProps} onClose={vi.fn()} />);
+    await screen.findByText('Cindy 运行日志');
+    const requestButton = openHostLogs();
+    expect(screen.getByText('mekaReviewSubmit.diagLogRequestDescription')).toBeTruthy();
+    await userEvent.click(requestButton);
+    expect(bridge.diagnose).toHaveBeenNthCalledWith(1, { sessionId: guestLogProps.sessionId, deviceId: guestLogProps.deviceId,
+      requestId: expect.any(String), includeLogs: false });
+    expect(bridge.diagnose).toHaveBeenNthCalledWith(2, { sessionId: guestLogProps.sessionId, deviceId: guestLogProps.deviceId,
+      requestId: expect.any(String), includeLogs: true, ownerApprovalRequested: true });
+    expect(screen.getByRole('button', { name: 'mekaReviewSubmit.approvalWaiting' })).toHaveProperty('disabled', true);
+    await act(() => approval.resolve({ ...report, bottlenecks: [] }));
+    expect(screen.getByText('[info] Repository scan started')).toBeTruthy();
+    expect(screen.getByText('远程设备离线')).toBeTruthy();
+    first.unmount();
+    render(<MekaReviewDiagnosticsDialog {...guestLogProps} onClose={vi.fn()} />);
+    await screen.findByText('Cindy 运行日志');
+    expect(openHostLogs()).toBeTruthy();
+    expect(screen.queryByText('[info] Repository scan started')).toBeNull();
+  });
+
+  it.each([
+    ['MEKA_REVIEW_APPROVAL_DENIED', 'diagLogRequestDenied'],
+    ['MEKA_REVIEW_APPROVAL_TIMEOUT', 'diagLogRequestTimeout'],
+    ['MEKA_REVIEW_APPROVAL_CANCELLED', 'diagLogRequestCancelled'],
+  ])('keeps the first report and reports %s through a toast', async (code, message) => {
+    const bridge = setup();
+    bridge.diagnose.mockResolvedValueOnce(guestReport).mockRejectedValueOnce(createIpcError('PRECONDITION_FAILED', code));
+    render(<MekaReviewDiagnosticsDialog {...guestLogProps} onClose={vi.fn()} />);
+    await screen.findByText('Cindy 运行日志');
+    await userEvent.click(openHostLogs());
+    expect(toast.warning).toHaveBeenCalledExactlyOnceWith('mekaReviewSubmit.' + message);
+    expect(screen.getByText('远程设备离线')).toBeTruthy();
+    expect(screen.getByRole('button', { name: requestLogsLabel })).toHaveProperty('disabled', false);
+  });
+
+  it.each(['cancel', 'timeout', 'close'] as const)('cancels the pending approval on %s and drops late logs', async (action) => {
+    vi.useFakeTimers();
+    const bridge = setup();
+    const pending = Promise.withResolvers<MekaReviewDiagnosticsReport>();
+    bridge.diagnose.mockResolvedValueOnce(guestReport).mockReturnValueOnce(pending.promise);
+    function Harness() {
+      const [open, setOpen] = useState(true);
+      return open && <MekaReviewDiagnosticsDialog {...guestLogProps} onClose={() => setOpen(false)} />;
+    }
+    render(<Harness />);
+    await act(async () => {});
+    await act(async () => { fireEvent.click(openHostLogs()); });
+    if (action === 'timeout') {
+      await act(() => vi.advanceTimersByTimeAsync(74_999));
+      expect(toast.warning).not.toHaveBeenCalled();
+      await act(() => vi.advanceTimersByTimeAsync(1));
+    } else {
+      const label = action === 'close' ? '关闭' : 'mekaReviewSubmit.approvalCancelRequest';
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: label })); });
+    }
+    expect(bridge.cancel).toHaveBeenCalledExactlyOnceWith({ deviceId: guestLogProps.deviceId, requestId: bridge.diagnose.mock.calls[1][0]?.requestId });
+    expect(toast.warning).toHaveBeenCalledExactlyOnceWith(action === 'timeout'
+      ? 'mekaReviewSubmit.diagLogRequestTimeout' : 'mekaReviewSubmit.diagLogRequestCancelled');
+    await act(() => pending.resolve(report));
+    expect(screen.queryByText('[info] Repository scan started')).toBeNull();
+  });
+
+  it('appends the bounded diagnosis to the current draft, closes, and focuses the editor', async () => {
+    const bridge = setup();
+    const largeReport: MekaReviewDiagnosticsReport = { ...report, sections: { ...report.sections,
+      hostLogs: { ...healthy, data: { lines: ['A'.repeat(14_000)], truncated: true } },
+    } };
+    bridge.diagnose.mockResolvedValueOnce(largeReport);
+    const sessionId = 'diagnostics-draft';
+    const existing = plainTextToTiptapDoc('Existing draft');
+    saveDraft(sessionId, { text: existing, attachments: [] });
+    const focus = vi.fn(() => true);
+    const release = registerPluginUiDraftEditor(sessionId, { isEditable: true, commands: { focus } } as unknown as Editor, () => false);
+    try {
+      function Harness() {
+        const [open, setOpen] = useState(true);
+        return open && <MekaReviewDiagnosticsDialog nested={false} sessionId={sessionId} onClose={() => setOpen(false)} />;
+      }
+      render(<Harness />);
+      expect(getDraft(sessionId)?.text).toEqual(existing);
+      await userEvent.click(await screen.findByRole('button', { name: 'mekaReviewSubmit.diagSendToChat' }));
+      const draft = getDraft(sessionId)?.text;
+      const inserted = composerDocumentToPlainText({ type: 'doc', content: draft?.content?.slice(1) });
+      expect(draft?.content?.[0]).toEqual(existing.content?.[0]);
+      const bounded = formatMekaReviewDiagnosticsForChat(largeReport);
+      expect(draft?.content?.slice(1)).toEqual(plainTextToTiptapDoc(bounded).content);
+      expect(bounded.length).toBeLessThanOrEqual(12_000);
+      expect(inserted).toContain('诊断内容已截断');
+      expect(bridge.diagnose).toHaveBeenCalledOnce();
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(toast.success).toHaveBeenCalledExactlyOnceWith('mekaReviewSubmit.diagDraftFilled');
+      await waitFor(() => expect(focus).toHaveBeenCalledExactlyOnceWith('end'));
+    } finally {
+      release();
+      clearDraft(sessionId);
+    }
   });
 
   it('copies the report in both formats and saves Markdown through the bridge', async () => {

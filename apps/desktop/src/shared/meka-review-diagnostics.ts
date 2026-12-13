@@ -12,6 +12,8 @@ export interface MekaReviewConnectivityHealth {
   gitlab: 'authenticated' | 'auth_required' | 'unverified';
 }
 
+export const isMekaTraceId = (value: unknown): value is string => typeof value === 'string' && /^mk-[a-f0-9]{12,32}$/u.test(value);
+
 export interface MekaReviewDiagnosticBottleneck {
   severity: 'critical' | 'warning' | 'info';
   code: string;
@@ -22,6 +24,7 @@ export interface MekaReviewDiagnosticBottleneck {
 }
 
 export interface MekaReviewDiagnosticEventEntry {
+  traceId?: string;
   reviewRunId?: string;
   ts: string;
   source: 'ipc' | 'meka-p4' | 'shared-proxy' | 'plugin';
@@ -87,6 +90,7 @@ export interface MekaReviewDiagnosticsRequest {
   runId?: string | null;
   jiraKey?: string | null;
   includeLogs?: boolean;
+  ownerApprovalRequested?: boolean;
   requestId?: string;
   managedAutomation?: MekaReviewAutomationCommand;
 }
@@ -159,4 +163,18 @@ export function formatMekaReviewDiagnosticsForAgent(report: MekaReviewDiagnostic
     else high = middle - 1;
   }
   return prefix(low) + suffix;
+}
+
+export function formatMekaReviewDiagnosticsForChat(report: MekaReviewDiagnosticsReport): string {
+  const { bottlenecks, sections } = report;
+  const { managedAutomation, mcprAndGit, p4Cli, psbRuns, recentEvents, environment, pluginRuntime, sessionAndRepos, guestLocal, hostLogs } = sections;
+  const markdown = '请根据以下提审诊断分析卡点，并给出下一步建议。\n\n' + renderMekaReviewDiagnosticsMarkdown({
+    ...report, bottlenecks, sections: { managedAutomation, mcprAndGit, p4Cli, psbRuns, recentEvents,
+      environment, pluginRuntime, sessionAndRepos, guestLocal, hostLogs },
+  });
+  const limit = 12_000;
+  if (markdown.length <= limit) return markdown;
+  const suffix = '\n\n（诊断内容已截断）';
+  const end = limit - suffix.length;
+  return markdown.slice(0, (markdown.codePointAt(end - 1) ?? 0) > 0xffff ? end - 1 : end) + suffix;
 }

@@ -789,7 +789,7 @@ it('executes repair before reinspection only from local diagnostics and probes G
   } });
   expect(mocks.runLocalCheckAutomation).toHaveBeenNthCalledWith(1, command, expect.any(Function));
   expect(mocks.runLocalCheckAutomation).toHaveBeenNthCalledWith(2,
-    { action: 'inspect_managed_automation', managedKey: 'local_check' }, expect.any(Function), undefined);
+    { action: 'inspect_managed_automation', managedKey: 'local_check' }, expect.any(Function), undefined, false);
   expect(mocks.notifyAutomationChanged).toHaveBeenCalledExactlyOnceWith(expect.any(Function));
   expect(mocks.notifyAutomationChanged.mock.invocationCallOrder[0]).toBeLessThan(mocks.runLocalCheckAutomation.mock.invocationCallOrder[1]);
   expect(mocks.gitlabToken).toHaveBeenCalledExactlyOnceWith('gitlab.example.test');
@@ -866,12 +866,16 @@ it('collects shared diagnostics in exclusive mode without approval and rejects r
   await expect(invokeMekaReviewService(hostService, 'diagnose', { sessionId: 'shared-session' }))
     .rejects.toMatchObject({ code: 'MEKA_REVIEW_UNAVAILABLE' });
   mocks.access.mockReturnValue('exclusive');
-  const hostReport = await invokeMekaReviewService(hostService, 'diagnose', { sessionId: 'shared-session', includeLogs: true });
+  await expect(invokeMekaReviewService(hostService, 'diagnose', { sessionId: 'shared-session', includeLogs: true }))
+    .rejects.toMatchObject({ code: 'MEKA_REVIEW_APPROVAL_REQUIRED' });
+  const hostReport = await invokeMekaReviewService(hostService, 'diagnose', { sessionId: 'shared-session' });
   expect(mocks.requestApproval).not.toHaveBeenCalled();
   expect(hostReport).toMatchObject({ scope: 'shared_guest', sections: { hostLogs: { status: 'skipped', data: null } } });
   expect(mocks.requestSnapshot).not.toHaveBeenCalled();
+  expect(mocks.runLocalCheckAutomation).toHaveBeenCalledWith({ action: 'inspect_managed_automation', managedKey: 'local_check' },
+    expect.any(Function), undefined, true);
   mocks.remoteInvoke.mockResolvedValueOnce({ ok: true, result: hostReport });
-  const result = await invoke('diagnose', { sessionId: 'shared-session', deviceId, runId: 'unrelated-run', includeLogs: true });
+  const result = await invoke('diagnose', { sessionId: 'shared-session', deviceId, runId: 'unrelated-run' });
   expect(mocks.remoteInvoke).toHaveBeenCalledExactlyOnceWith(deviceId, MCP_APPS_INVOKE, ['shared-session', {
     op: SHARED_MEKA_REVIEW_PROXY_OP, action: 'diagnose', input: { sessionId: 'shared-session' },
   }], expect.objectContaining({ noResultCache: true }));
@@ -879,6 +883,70 @@ it('collects shared diagnostics in exclusive mode without approval and rejects r
     status: 'ok', data: { connected: true, deviceLinkStatus: 'online', diagnosticLines: ['<redacted:authorization>'] },
   } } });
   expect(JSON.stringify(result)).not.toContain('fixture-secret');
+});
+
+it('waits for fresh approval on each host-log request and propagates denial and cancellation', async () => {
+  const sessionId = 'host-logs-session';
+  const requestId = 'request-logs';
+  const request = { sessionId, requestId, includeLogs: true, ownerApprovalRequested: true };
+  const context = { peer: deviceId, sessionId, requesterName: 'Guest', collabAccessMode: () => 'exclusive' as const,
+    signal: new AbortController().signal };
+  const review = createReviewService(() => true, undefined, undefined, undefined, { context, gate: { request: mocks.requestApproval } });
+  const release = Promise.withResolvers<void>();
+  mocks.requestApproval.mockReturnValueOnce(release.promise);
+  const first = invokeMekaReviewService(review, 'diagnose', request);
+  await vi.waitFor(() => expect(mocks.requestApproval).toHaveBeenCalledOnce());
+  expect(fetch).not.toHaveBeenCalled();
+  expect(mocks.requestApproval).toHaveBeenCalledWith(expect.objectContaining({ sessionId, action: 'share-diagnostic-logs',
+    peer: deviceId, signal: expect.any(AbortSignal) }));
+  release.resolve();
+  await expect(first).resolves.toMatchObject({ sections: { hostLogs: { status: 'unavailable' } } });
+  const health = vi.mocked(fetch).mock.calls.find(([url]) => String(url).endsWith('/api/health'));
+  const traceId = new Headers(health?.[1]?.headers).get('X-Meka-Trace-Id');
+  expect(traceId).toMatch(/^mk-[a-f0-9]{16}$/u);
+  expect(listMekaReviewEvents({ sessionId })).toContainEqual(expect.objectContaining({ traceId, action: 'psb-health' }));
+
+  vi.mocked(fetch).mockClear();
+  mocks.requestApproval.mockRejectedValueOnce(Object.assign(new Error('Denied'), { code: 'MEKA_REVIEW_APPROVAL_DENIED' }));
+  await expect(invokeMekaReviewService(review, 'diagnose', request)).rejects.toMatchObject({ code: 'MEKA_REVIEW_APPROVAL_DENIED' });
+  expect(mocks.requestApproval).toHaveBeenCalledTimes(2);
+  expect(fetch).not.toHaveBeenCalled();
+
+  const pendingGate = Promise.withResolvers<void>();
+  mocks.requestApproval.mockReturnValueOnce(pendingGate.promise);
+  const third = invokeMekaReviewService(review, 'diagnose', request);
+  const cancelled = expect(third).rejects.toMatchObject({ code: 'MEKA_REVIEW_APPROVAL_CANCELLED' });
+  await vi.waitFor(() => expect(mocks.requestApproval).toHaveBeenCalledTimes(3));
+  await expect(invokeMekaReviewService(review, 'cancel', { requestId })).resolves.toEqual({ cancelled: true });
+  await cancelled;
+  pendingGate.resolve();
+  expect(fetch).not.toHaveBeenCalled();
+  review.dispose();
+});
+
+it('forwards only approved log intent with a separate cancellable host request ID and extended deadline', async () => {
+  const sessionId = 'remote-logs-session';
+  const requestId = 'guest-logs';
+  const request = { sessionId, requestId, deviceId, includeLogs: true };
+  await expect(invoke('diagnose', request)).rejects.toMatchObject({ code: 'MEKA_REVIEW_APPROVAL_REQUIRED' });
+  expect(mocks.remoteInvoke).not.toHaveBeenCalled();
+
+  const hold = Promise.withResolvers<unknown>();
+  mocks.remoteInvoke.mockReturnValueOnce(hold.promise).mockResolvedValueOnce({ ok: true, result: { cancelled: true } });
+  const operation = invoke('diagnose', { ...request, runId: 'unrelated-run', ownerApprovalRequested: true });
+  const cancelled = expect(operation).rejects.toMatchObject({ code: 'MEKA_REVIEW_APPROVAL_CANCELLED' });
+  await vi.waitFor(() => expect(mocks.remoteInvoke).toHaveBeenCalledOnce());
+  const hostInput = mocks.remoteInvoke.mock.calls[0][2][1].input;
+  expect(hostInput).toEqual({ sessionId, requestId: expect.any(String), includeLogs: true, ownerApprovalRequested: true });
+  expect(hostInput.requestId).not.toBe(requestId);
+  expect(mocks.remoteInvoke).toHaveBeenLastCalledWith(deviceId, MCP_APPS_INVOKE, expect.any(Array),
+    expect.objectContaining({ requestTimeoutMs: 75_000, noResultCache: true }));
+  await expect(invoke('cancel', { deviceId, requestId })).resolves.toEqual({ cancelled: true });
+  await cancelled;
+  expect(mocks.remoteInvoke).toHaveBeenLastCalledWith(deviceId, MCP_APPS_INVOKE, [sessionId, {
+    op: SHARED_MEKA_REVIEW_PROXY_OP, action: 'cancel', input: { requestId: hostInput.requestId },
+  }], expect.anything());
+  hold.resolve({ ok: false });
 });
 
 it('keeps guest-side connectivity evidence when the host link fails', async () => {

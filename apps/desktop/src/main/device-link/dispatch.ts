@@ -207,7 +207,7 @@ import {
 } from './sharedTaskMessageOrigin';
 import { isProviderSharePeer, isScopedPeer, isSharedTaskPeer, parseProviderSharePeer, PROVIDER_SHARE_RELAY_CAPABILITY, SHARED_TASK_CAPABILITY, SHARED_TASK_DISCUSSION_MODE_CAPABILITY } from '@cindy/device-link';
 import type { captureSharedTaskPeer, captureSharedTaskPush, assertSharedTaskInvoke, sharedTaskMetadataTopic, sharedTaskAccessFailure } from './sharedTaskDispatch.js';
-import { disposeSharedMekaReviewServices } from '../mcp-apps/sharedMekaReview.js';
+import { disposeSharedMekaReviewServices, sharedMekaReviewLogApprovalTimeout } from '../mcp-apps/sharedMekaReview.js';
 import { runAsBackgroundDbRpc } from '../localDb/client/rpcAdmission.js';
 import type { fetchLocalMediaToOss } from './mediaFetch';
 import type { MAX_SHARED_TASK_TOPICS, refreshSharedTaskPeer, releaseSharedTaskWatchesOnWorkdirChange } from './sharedTaskDispatch.js';
@@ -1392,6 +1392,7 @@ function outboxEntryMaxAgeMs(channel: string | undefined, args?: unknown[]): num
 }
 function remoteInvokeClientBudgetMs(channel: string | undefined, args?: unknown[]): number {
   return (
+    (channel === MCP_APPS_INVOKE && sharedMekaReviewLogApprovalTimeout(args?.[1])) ||
     (channel && resolveRemoteInvokeTimeoutMs(channel, args, 'desktop')) ||
     DEFAULT_REMOTE_INVOKE_CLIENT_WAIT_MS
   );
@@ -4574,6 +4575,7 @@ function sendInvokeResultSafe(
     && channel !== REMOTE_AGENT_CHANNEL
     && channel !== PROVIDER_SHARE_INSIGHTS_CHANNEL
     && !isMcpAppPackageInvoke(channel, args)
+    && !(channel === MCP_APPS_INVOKE && sharedMekaReviewLogApprovalTimeout(args?.[1]))
     && !isFilePeerStreamTransfer({ channel, args })
     && !(
       channel === DL_REMOTE_TERMINAL_CHANNEL

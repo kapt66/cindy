@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, open, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { formatMekaReviewDiagnosticsForAgent } from '../../../shared/meka-review-diagnostics.js';
+import { formatMekaReviewDiagnosticsForAgent, formatMekaReviewDiagnosticsForChat } from '../../../shared/meka-review-diagnostics.js';
 import type { MekaReviewScopeTranscript } from '../../../shared/meka-review-diagnostics.js';
 import type { HostDiagnosticsCoreDeps } from '../../diagnostics/hostDiagnosticsCore.js';
 import { collectMekaReviewDiagnostics } from '../mekaReviewDiagnosticsService.js';
@@ -40,14 +40,24 @@ describe('Meka review diagnostics', () => {
     expect(paused.bottlenecks.map(item => item.code)).not.toContain('LOCAL_CHECK_FAILED');
   });
 
-  it('projects managed automation and connectivity fixes while withholding local sections in shared reports', async () => {
+  it('projects managed automation, connectivity and the three plugin versions for shared reports', async () => {
     const managedAutomation = vi.fn((): MekaManagedAutomationHealth => ({
       status: 'unhealthy', scheduleId: 'schedule-1', name: 'Automatic local check', presetVersion: 1, expectedPresetVersion: 1,
-      issues: ['TRIGGER_MISMATCH', 'RECENT_RUN_FAILURES'], model: null, eventSource: { plugin: 'meka-workspace', state: 'listening', subscribed: false },
-      consecutiveFailures: 2, recentRuns: [{ id: 'run-1', status: 'failed', firedAt: 1, errorMsg: 'P4PASSWD=private-token' }],
+      issues: ['TRIGGER_MISMATCH', 'RECENT_RUN_FAILURES'], model: null, eventSource: { plugin: 'private-install', state: 'listening', subscribed: false },
+      consecutiveFailures: 2, pendingEvents: 3, recentRuns: [
+        { id: 'private-schedule-run', sessionId: 'private-session', status: 'failed', firedAt: 1, errorMsg: 'P4PASSWD=private-token' },
+      ],
     }));
     const mcprAndGit = vi.fn(() => ({ mcpr: 'unavailable' as const, gitlab: 'auth_required' as const }));
-    const deps = { managedAutomation, mcprAndGit, environment: () => ({ loggedIn: false }) };
+    const deps = { managedAutomation, mcprAndGit, environment: () => ({ loggedIn: false }), homeDir: 'C:\\Users\\hidden-user',
+      p4Cli: () => ({ found: true, version: 'Rev. P4/NTX64/2026.1/12345', P4PORT: 'private-perforce',
+        error: 'P4CLIENT="private client"; P4USER=private-p4user; P4PORT=ssl:private-host:1666; hidden-user C:\\Users\\hidden-user\\work' }),
+      pluginRuntime: () => ({ plugins: [
+        { id: 'meka-workspace', instanceId: 'private-instance', version: '0.6.6', enabled: true },
+        { id: 'meka-p4', version: '1.2.13' }, { id: 'mcpr-project-manager', version: '1.2.3' },
+        { id: 'private-plugin', version: '1.0.0' },
+      ] }),
+    };
     const report = await collectMekaReviewDiagnostics({}, deps);
     expect(report.sections.managedAutomation?.data?.recentRuns[0]?.errorMsg).toBe('<redacted:credential>');
     expect(report.sections.mcprAndGit?.data).toEqual({ mcpr: 'unavailable', gitlab: 'auth_required' });
@@ -57,11 +67,19 @@ describe('Meka review diagnostics', () => {
     ]);
     expect(report.markdown).not.toContain('private-token');
     const guest = await collectMekaReviewDiagnostics({}, deps, { scope: 'shared_guest' });
-    expect(guest.sections.managedAutomation).toBeUndefined();
-    expect(guest.sections.mcprAndGit).toBeUndefined();
+    expect(guest.sections.managedAutomation?.data).toMatchObject({ status: 'unhealthy', scheduleId: null,
+      pendingEvents: 3, eventSource: { subscribed: false }, recentRuns: [{ status: 'failed', errorMsg: '<redacted:credential>' }] });
+    expect(guest.sections.mcprAndGit?.data).toEqual({ mcpr: 'unavailable', gitlab: 'auth_required' });
+    expect(guest.sections.p4Cli.data).toMatchObject({ version: 'Rev. P4/NTX64/2026.1/12345', error: expect.stringContaining('<redacted:p4-env>') });
+    expect(guest.sections.pluginRuntime.data?.plugins).toEqual([
+      { id: 'meka-workspace', version: '0.6.6', enabled: true },
+      { id: 'meka-p4', version: '1.2.13' }, { id: 'mcpr-project-manager', version: '1.2.3' },
+    ]);
+    expect(JSON.stringify(guest)).not.toMatch(/private|hidden-user|P4(?:USER|CLIENT|PORT)|schedule-1|Automatic local check/u);
+    expect(guest.bottlenecks.map(item => item.code)).not.toContain('PLUGIN_DUPLICATE_INSTALL');
     expect(guest.bottlenecks.every(item => item.recoveryAction === undefined)).toBe(true);
-    expect(managedAutomation).toHaveBeenCalledOnce();
-    expect(mcprAndGit).toHaveBeenCalledOnce();
+    expect(managedAutomation).toHaveBeenCalledTimes(2);
+    expect(mcprAndGit).toHaveBeenCalledTimes(2);
   });
 
   it.each(['remote_workspace', 'remote_project'] as const)('keeps %s in the session summary without diagnosing local P4', async reviewScope => {
@@ -112,7 +130,8 @@ describe('Meka review diagnostics', () => {
         ] }, { sessionId: 'other', repoKind: 'git_root' }, { repoKind: 'git_submodule' },
       ] }),
       p4Cli: () => ({ found: true, executablePath: 'C:\\private\\p4.exe', P4USER: 'private user', P4CLIENT: 'private client' }),
-      recentEvents: () => [{ ...event, sessionId: 'current', message: 'private detail' }, { ...event, sessionId: 'other' }],
+      recentEvents: () => [{ ...event, sessionId: 'current', traceId: 'mk-a1b2c3d4e5f60718', message: 'private detail' },
+        { ...event, sessionId: 'current', traceId: 'private-malformed' }, { ...event, sessionId: 'other', traceId: 'mk-a1b2c3d4e5f60719' }],
       hostLogs,
       pluginRuntime: () => ({ installed: true, snapshot: { activeRuns: [{ runId: 'private plugin run' }] } }),
       psbRuns: () => ({ runs: [{ runId: 'current-run', originSessionId: 'current', paused: true, pauseReason: 'private pause' },
@@ -121,10 +140,15 @@ describe('Meka review diagnostics', () => {
     expect(hostLogs).not.toHaveBeenCalled();
     expect(report.sections.p4Cli.data).toEqual({ found: true });
     expect(report.sections.sessionAndRepos.data?.candidates).toEqual([expect.objectContaining({ repoKind: 'p4', conflictCount: 1, lockedCount: 1 })]);
-    expect(report.sections.recentEvents.data).toHaveLength(1);
+    expect(report.sections.recentEvents.data?.map(entry => entry.traceId)).toEqual(['mk-a1b2c3d4e5f60718', undefined]);
     expect(report.sections.psbRuns.data?.runs).toEqual([{ runId: 'current-run', paused: true }]);
     expect(JSON.stringify(report)).not.toMatch(/hidden-email|private|other-run|unscoped-run/u);
     expect(report.bottlenecks.map(item => item.code)).toContain('SHARED_REVIEW_NOT_FREE');
+    const approved = await collectMekaReviewDiagnostics({ includeLogs: true }, { hostLogs }, {
+      scope: 'shared_guest', allowGuestHostLogs: true,
+    });
+    expect(hostLogs).toHaveBeenCalledOnce();
+    expect(approved.sections.hostLogs.data).toEqual({ lines: ['private log'], truncated: false });
   });
 
   it('warns about affected files with a bounded sample of safe relative paths and no lock identities', async () => {
@@ -367,5 +391,17 @@ describe('Meka review diagnostics', () => {
     expect(Buffer.byteLength(JSON.stringify({ schemaVersion, scope, timedOut, bottlenecks, markdown }))).toBeLessThanOrEqual(48_000);
     expect(markdown).toContain('诊断内容已截断');
     expect(markdown).not.toContain('\ufffd');
+  });
+
+  it('keeps priority diagnostics in the chat summary and truncates logs without revealing AI scope analysis', async () => {
+    const report = await collectMekaReviewDiagnostics({}, { p4Cli: () => ({ version: 'priority fixture' }) });
+    report.markdown = 'private-rendered-report';
+    report.sections.aiScopeAnalysis = { status: 'error', durationMs: 0, data: null, error: 'private-analysis' };
+    report.sections.hostLogs.data = { lines: ['🛠'.repeat(12_000)], truncated: false };
+    const summary = formatMekaReviewDiagnosticsForChat(report);
+    expect(summary.length).toBeLessThanOrEqual(12_000);
+    expect(summary).toContain('priority fixture');
+    expect(summary).toContain('诊断内容已截断');
+    expect(summary).not.toMatch(/private-|aiScopeAnalysis|[\uD800-\uDFFF]/u);
   });
 });

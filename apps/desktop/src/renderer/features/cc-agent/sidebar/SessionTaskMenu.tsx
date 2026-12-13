@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react';
-import { ChevronRight } from 'lucide-react';
+import { Activity, ChevronRight } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
   parseSharedTaskPeer,
@@ -49,6 +49,8 @@ import { useAllProjectInfo } from '../hooks/useProjectInfo';
 import { MENU_ITEM_CLASS, MENU_ROW_CLASS } from './menuStyles';
 import { PluginUiSessionMenuItems, usePluginUiEntries } from '@/cindy-brain/PluginUiContributions';
 import { useAppShortcutDisplay } from '@/hooks/useAppShortcut';
+import { openMekaReviewDiagnostics } from '@/features/meka-review/openMekaReviewDialog';
+import { useSessionCollabAccess } from '@/features/session-collab/SessionCollabHostProvider';
 
 const TASK_MENU_COLLISION_PADDING = { top: 58, right: 8, bottom: 8, left: 8 };
 
@@ -56,6 +58,7 @@ interface Props {
   session: Session;
   open: boolean;
   writeBlocked: boolean;
+  showMekaReviewDiagnostics?: boolean;
   snoozeAction?: SnoozeAction;
   allowSnoozeWhenWriteBlocked?: boolean;
   allowUnarchiveWhenWriteBlocked?: boolean;
@@ -104,6 +107,7 @@ function ActiveSessionTaskMenu({
   session,
   open,
   writeBlocked,
+  showMekaReviewDiagnostics = false,
   snoozeAction,
   allowSnoozeWhenWriteBlocked = false,
   allowUnarchiveWhenWriteBlocked = false,
@@ -146,6 +150,11 @@ function ActiveSessionTaskMenu({
   const ownerGeneration = getDataOwnerGeneration().generation;
   const peer = parseSharedTaskPeer(session.deviceLinkDeviceId ?? '');
   const guest = peer?.role === 'host';
+  const sharedHost = guest ? session.deviceLinkDeviceId : undefined;
+  const collabAccess = useSessionCollabAccess(showMekaReviewDiagnostics && sharedHost ? session.id : undefined);
+  const canOpenReviewDiagnostics = showMekaReviewDiagnostics && session.status === 'active' && (
+    sharedHost ? !collabAccess.available || collabAccess.accessMode !== 'off' : !session.deviceLinkDeviceId
+  );
   const [sharing, setSharing] = useState<SharedTaskHostState | null>(null);
   const [copying, setCopying] = useState(false);
   const copyPending = useRef(false);
@@ -405,6 +414,12 @@ function ActiveSessionTaskMenu({
             </DropdownMenuItem>
           )}
           {typeof copy === 'function' ? copy(effectiveCopyShortcut) : copy}
+          {canOpenReviewDiagnostics && <DropdownMenuItem className={MENU_ITEM_CLASS} onSelect={() => {
+            suppressCloseAutoFocusRef.current = true;
+            openMekaReviewDiagnostics({ sessionId: session.id, ...(sharedHost && { deviceId: sharedHost }), returnFocus });
+          }}>
+            <Activity size={14} aria-hidden="true" />{t('mekaReviewSubmit.diagTitle')}
+          </DropdownMenuItem>}
           {session.status === 'active' &&
             (hosted && !guest ? (
               <DropdownMenuSub>

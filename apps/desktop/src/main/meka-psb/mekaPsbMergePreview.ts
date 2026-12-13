@@ -5,8 +5,9 @@ import { MEKA_REVIEW_ACTION_BODY_MAX_BYTES, MEKA_REVIEW_MERGE_ACTIONS, MEKA_REVI
   MEKA_REVIEW_MERGE_JOB_MAX_LENGTH, MEKA_REVIEW_MERGE_JOBS_MAX_COUNT, MEKA_REVIEW_MERGE_RUN_MAX_COUNT, safeMekaReviewJiraUrl,
   type MekaReviewActionConfirmOptions, type MekaReviewActionConfirmResult, type MekaReviewActionSubmissionReply,
   type MekaReviewFileDiffResponse, type MekaReviewMergeAction, type MekaReviewMergePreview, type MekaReviewMergePreviewTarget } from '../../shared/meka-review-submit.js';
-import { mekaBearerHttpFailure, mekaCancelResponse, mekaReadJson,
+import { createMekaTraceId, mekaBearerHttpFailure, mekaCancelResponse, mekaReadJson,
   readMekaPsbModelScope, requestMekaPsbWithRefresh, type MekaPsbModelAccessDeps } from './mekaPsbModelAccess.js';
+import { observeMekaPsbRequest } from './mekaReviewEventRing.js';
 
 export const mergeRunIdSchema = z.string().regex(/^[A-Za-z0-9_:-]{1,128}$/u).refine(id =>
   id !== '__proto__' && id !== 'constructor' && id !== 'prototype');
@@ -67,7 +68,9 @@ async function readRunReviewData(deps: MekaPsbModelAccessDeps, input: RunTarget,
     return !signal.aborted && 'key' in latest && latest.key === scope.key;
   };
   try {
-    const response = await requestMekaPsbWithRefresh(deps, scope, url, signal, () => {});
+    const traceId = createMekaTraceId();
+    const response = await observeMekaPsbRequest('psb-' + endpoint, traceId,
+      () => requestMekaPsbWithRefresh(deps, scope, url, signal, () => {}, undefined, traceId), { reviewRunId: runId });
     if (!response) throw authRequired();
     try {
       const failure = mekaBearerHttpFailure(response, url);
@@ -131,9 +134,11 @@ export async function submitMekaReviewAction(deps: MekaPsbModelAccessDeps,
   if (Buffer.byteLength(body) > MEKA_REVIEW_ACTION_BODY_MAX_BYTES) return { ok: false, reason: 'too_large' };
   const url = new URL('/api/auto-review/runs/' + encodeURIComponent(mergeRunIdSchema.parse(target.runId)) + '/actions', scope.origin);
   try {
-    const response = await requestMekaPsbWithRefresh(deps, scope, url, signal, () => {
-      if (Date.now() >= deadlineAt) throw new Error('Review confirmation expired');
-    }, body);
+    const traceId = createMekaTraceId();
+    const response = await observeMekaPsbRequest('psb-review-action', traceId,
+      () => requestMekaPsbWithRefresh(deps, scope, url, signal, () => {
+        if (Date.now() >= deadlineAt) throw new Error('Review confirmation expired');
+      }, body, traceId), { reviewRunId: target.runId });
     if (!response) return { ok: false, reason: 'forbidden' };
     try {
       const failure = mekaBearerHttpFailure(response, url);

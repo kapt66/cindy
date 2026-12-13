@@ -1255,6 +1255,24 @@ function syncDraftUrlsToMain(): void {
   }
 }
 
+export function appendTextToDraft(sessionId: string, text: string): void {
+  if (!text.trim()) return;
+  flushDraft(sessionId);
+  const existing = getDraft(sessionId);
+  const currentDocument = prependLegacyQuotesToComposerDocument(existing?.text, existing?.quotes ?? []);
+  const incoming = plainTextToTiptapDoc(text);
+  saveDraft(
+    sessionId,
+    {
+      ...existing,
+      text: { type: 'doc', content: [...(currentDocument?.content ?? []), ...(incoming.content ?? [])] },
+      attachments: existing?.attachments ?? [],
+      quotes: [],
+    },
+    { preserveRemoteOptimisticRecovery: true },
+  );
+}
+
 export function appendQuoteToDraft(sessionId: string, quote: ChatQuote): void {
   const existing = getDraft(sessionId);
   const currentDocument = prependLegacyQuotesToComposerDocument(

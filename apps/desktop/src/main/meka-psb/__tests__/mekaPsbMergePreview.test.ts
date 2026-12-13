@@ -2,6 +2,7 @@ import { expect, it, vi } from 'vitest';
 
 import type { AuthState } from '../../authManager.js';
 import { fetchMekaReviewFileDiff, fetchMekaReviewMergePreview, submitMekaReviewAction } from '../mekaPsbMergePreview.js';
+import { listMekaReviewEvents } from '../mekaReviewEventRing.js';
 
 const origin = 'https://psb.example.invalid';
 const input = { runId: 'review:one', action: 'force_merge' } as const;
@@ -44,6 +45,12 @@ it('uses only the scoped PSB and invalidates the rejected token once before retr
   }));
   expect(fetch).toHaveBeenNthCalledWith(2, url, expect.objectContaining({
     headers: expect.objectContaining({ Authorization: 'Bearer fixture-token' }),
+  }));
+  const traceIds = fetch.mock.calls.map(([, options]) => new Headers(options?.headers).get('X-Meka-Trace-Id'));
+  expect(traceIds[0]).toMatch(/^mk-[a-f0-9]{16}$/u);
+  expect(traceIds[1]).toBe(traceIds[0]);
+  expect(listMekaReviewEvents()).toContainEqual(expect.objectContaining({
+    action: 'psb-merge-preview', reviewRunId: input.runId, traceId: traceIds[0], ok: true,
   }));
   expect(tokens.invalidate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ expectedToken: 'fixture-expired', audience: 'fixture-org:meka-workspace' }));
 });

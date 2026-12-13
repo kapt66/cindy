@@ -620,7 +620,7 @@ export type MekaReviewRepoApprovalAction = 'list-addable-repos' | 'add-repo';
 export interface MekaReviewOwnerApprovalRequest {
   approvalId: string;
   requesterName: string;
-  action: MekaReviewRepoApprovalAction | 'submit-batch';
+  action: MekaReviewRepoApprovalAction | 'submit-batch' | 'share-diagnostic-logs';
   sessionId: string;
   summary: string;
   expiresAtMs: number;

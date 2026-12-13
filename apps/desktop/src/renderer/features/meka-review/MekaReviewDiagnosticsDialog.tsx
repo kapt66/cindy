@@ -1,20 +1,23 @@
 import * as Dialog from '@radix-ui/react-dialog';
-import { ChevronRight, Clipboard, Download, RotateCw } from 'lucide-react';
+import { ChevronRight, Clipboard, Download, MessageSquare, RotateCw } from 'lucide-react';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { focusPluginUiDraftEditor } from '@/cindy-brain/pluginUiContext';
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 import { useStableCallback } from '@/hooks/useStableCallback';
+import { appendTextToDraft } from '@/lib/composerDraftStore';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import { extractIpcError } from '@/utils/ipcError';
 
 import type { MekaManagedAutomationIssue } from '../../../shared/meka-managed-automation';
-import type { MekaReviewAutomationCommand, MekaReviewDiagnosticsReport, MekaReviewRecoveryKind } from '../../../shared/meka-review-diagnostics';
-import { formatMekaReviewDetail } from './errorFormatting';
+import { formatMekaReviewDiagnosticsForChat, type MekaReviewAutomationCommand,
+  type MekaReviewDiagnosticsReport, type MekaReviewRecoveryKind } from '../../../shared/meka-review-diagnostics';
+import { formatMekaReviewDetail, reviewApprovalErrorCode } from './errorFormatting';
 import { PICKER_TITLE } from './types';
 
 export interface MekaReviewDiagnosticsNavigation {
@@ -29,11 +32,14 @@ interface MekaReviewDiagnosticsDialogProps {
   sessionId: string | null;
   deviceId?: string | null;
   nested: boolean;
-  onClose: () => void;
+  onClose: (reason?: 'draft') => void;
+  returnFocus?: () => void;
   navigation?: MekaReviewDiagnosticsNavigation;
 }
 
 type AutomationControl = 'repair' | 'sync-model' | 'toggle' | 'runs';
+type CollectionRequest = { kind: 'diagnostics'; managedAutomation?: MekaReviewAutomationCommand }
+  | { kind: 'share-logs'; report: MekaReviewDiagnosticsReport };
 type Collection =
   | { status: 'loading'; previous?: MekaReviewDiagnosticsReport; control?: AutomationControl }
   | { status: 'cancelled' | 'timeout' | 'unavailable' }
@@ -42,22 +48,25 @@ type Collection =
 type ExportAction = 'summary' | 'json' | 'save';
 
 const COLLECTION_TIMEOUT_MS = 18_000;
+const LOG_APPROVAL_TIMEOUT_MS = 75_000;
 const SEVERITY_ORDER = { critical: 0, warning: 1, info: 2 };
 const DANGER = 'text-[var(--text-danger)]';
 const WARNING = 'text-[var(--warning-fg)]';
 
-export function MekaReviewDiagnosticsDialog({ sessionId, deviceId, nested, onClose, navigation = noNavigation }: MekaReviewDiagnosticsDialogProps) {
+export function MekaReviewDiagnosticsDialog({ sessionId, deviceId, nested, onClose, returnFocus, navigation = noNavigation }: MekaReviewDiagnosticsDialogProps) {
   const { t } = useTranslation();
   const bridge = window.electronAPI?.mekaReviewSubmit;
   const currentPage = useSyncExternalStore(navigation.subscribe, navigation.getPage);
   const [collection, setCollection] = useState<Collection>({ status: 'loading' });
-  const [attempt, setAttempt] = useState(0);
+  const [request, setRequest] = useState<CollectionRequest>({ kind: 'diagnostics' });
+  const [sharedHostLogs, setSharedHostLogs] = useState<MekaReviewDiagnosticsReport['sections']['hostLogs']>();
   const [recoveryVisit, setRecoveryVisit] = useState<{ returnPage: string; departed: boolean } | null>(null);
   const [exporting, setExporting] = useState(false);
-  const nextCommand = useRef<MekaReviewAutomationCommand>(undefined);
   const abortCollection = useRef<() => void>(undefined);
   const opener = useRef<HTMLElement | null>(null);
+  const focusDraft = useRef(false);
   const loading = collection.status === 'loading';
+  const requestingLogs = loading && request.kind === 'share-logs';
   const activeControl = collection.status === 'loading' ? collection.control : undefined;
   const report = collection.status === 'success' ? collection.report : collection.status === 'loading' ? collection.previous : undefined;
   const acceptReport = useStableCallback((report: MekaReviewDiagnosticsReport, command?: MekaReviewAutomationCommand) => {
@@ -81,6 +90,21 @@ export function MekaReviewDiagnosticsDialog({ sessionId, deviceId, nested, onClo
     }
   });
 
+  const notifyLogRequestError = useStableCallback((cause: unknown) => {
+    const approvalCode = reviewApprovalErrorCode(cause);
+    const ipcCode = extractIpcError(cause)?.code;
+    if (approvalCode === 'MEKA_REVIEW_APPROVAL_DENIED' || approvalCode === 'MEKA_REVIEW_OWNER_DENIED') {
+      toast.warning(t('mekaReviewSubmit.diagLogRequestDenied'));
+    } else if (approvalCode === 'MEKA_REVIEW_APPROVAL_TIMEOUT' || approvalCode === 'MEKA_REVIEW_OWNER_TIMEOUT' ||
+      ipcCode === 'MEKA_REVIEW_TIMEOUT' || ipcCode === 'DEVICE_LINK_TIMEOUT') {
+      toast.warning(t('mekaReviewSubmit.diagLogRequestTimeout'));
+    } else if (approvalCode === 'MEKA_REVIEW_APPROVAL_CANCELLED') {
+      toast.warning(t('mekaReviewSubmit.diagLogRequestCancelled'));
+    } else {
+      toast.error(t('mekaReviewSubmit.diagLogRequestFailed'));
+    }
+  });
+
   useEffect(() => {
     const diagnose = bridge?.diagnose;
     if (!bridge || !diagnose) {
@@ -89,6 +113,7 @@ export function MekaReviewDiagnosticsDialog({ sessionId, deviceId, nested, onClo
     }
     const requestId = crypto.randomUUID();
     const controller = new AbortController();
+    const shareLogs = request.kind === 'share-logs';
     let pending = true;
     let dispatched = false;
     const stop = () => {
@@ -102,23 +127,38 @@ export function MekaReviewDiagnosticsDialog({ sessionId, deviceId, nested, onClo
     };
     const timer = setTimeout(() => {
       stop();
-      setCollection({ status: 'timeout' });
-    }, COLLECTION_TIMEOUT_MS);
+      if (shareLogs) {
+        setCollection({ status: 'success', report: request.report });
+        notifyLogRequestError('MEKA_REVIEW_APPROVAL_TIMEOUT');
+      } else setCollection({ status: 'timeout' });
+    }, shareLogs ? LOG_APPROVAL_TIMEOUT_MS : COLLECTION_TIMEOUT_MS);
     abortCollection.current = () => {
       stop();
-      setCollection({ status: 'cancelled' });
+      if (shareLogs) {
+        setCollection({ status: 'success', report: request.report });
+        notifyLogRequestError('MEKA_REVIEW_APPROVAL_CANCELLED');
+      } else setCollection({ status: 'cancelled' });
     };
+    const managedAutomation = request.kind === 'diagnostics' ? request.managedAutomation : undefined;
     void Promise.resolve().then(() => {
       controller.signal.throwIfAborted();
       dispatched = true;
-      const managedAutomation = nextCommand.current;
-      nextCommand.current = undefined;
-      return diagnose({ sessionId, deviceId, requestId, includeLogs: true, ...(managedAutomation && { managedAutomation }) })
-        .then(report => ({ report, command: managedAutomation }));
-    }).then(({ report, command }) => {
-      if (pending) acceptReport(report, command);
+      return diagnose({ sessionId, deviceId, requestId, includeLogs: shareLogs || !deviceId,
+        ...(shareLogs && { ownerApprovalRequested: true }), ...(managedAutomation && { managedAutomation }) });
+    }).then(report => {
+      if (!pending) return;
+      if (shareLogs) {
+        const hostLogs = report.sections.hostLogs;
+        setCollection({ status: 'success', report: request.report });
+        if (report.scope === 'shared_guest' && hostLogs.status !== 'skipped') setSharedHostLogs(hostLogs);
+        else notifyLogRequestError(report.timedOut ? 'MEKA_REVIEW_APPROVAL_TIMEOUT' : undefined);
+      } else acceptReport(report, managedAutomation);
     }, (cause: unknown) => {
-      if (pending) setCollection({ status: 'error', cause });
+      if (!pending) return;
+      if (shareLogs) {
+        setCollection({ status: 'success', report: request.report });
+        notifyLogRequestError(cause);
+      } else setCollection({ status: 'error', cause });
     }).finally(() => {
       pending = false;
       clearTimeout(timer);
@@ -127,7 +167,7 @@ export function MekaReviewDiagnosticsDialog({ sessionId, deviceId, nested, onClo
       abortCollection.current = undefined;
       stop();
     };
-  }, [acceptReport, attempt, bridge, deviceId, sessionId]);
+  }, [acceptReport, bridge, deviceId, notifyLogRequestError, request, sessionId]);
 
   useEffect(() => {
     if (!recoveryVisit) return;
@@ -135,16 +175,32 @@ export function MekaReviewDiagnosticsDialog({ sessionId, deviceId, nested, onClo
       setRecoveryVisit({ ...recoveryVisit, departed: true });
     } else if (currentPage === recoveryVisit.returnPage && recoveryVisit.departed) {
       setRecoveryVisit(null);
+      setSharedHostLogs(undefined);
       setCollection({ status: 'loading' });
-      setAttempt(value => value + 1);
+      setRequest({ kind: 'diagnostics' });
     }
   }, [currentPage, recoveryVisit]);
 
   const rerun = (command?: MekaReviewAutomationCommand, control?: AutomationControl) => {
     if (loading) return;
-    nextCommand.current = command;
+    setSharedHostLogs(undefined);
     setCollection({ status: 'loading', control, previous: control ? report : undefined });
-    setAttempt((value) => value + 1);
+    setRequest({ kind: 'diagnostics', managedAutomation: command });
+  };
+
+  const requestHostLogs = () => {
+    if (!report || loading || !sessionId || !deviceId) return;
+    setCollection({ status: 'loading', previous: report });
+    setRequest({ kind: 'share-logs', report });
+  };
+
+  const appendReportToDraft = () => {
+    if (!sessionId || !report || loading) return;
+    const chatReport = sharedHostLogs ? { ...report, sections: { ...report.sections, hostLogs: sharedHostLogs } } : report;
+    appendTextToDraft(sessionId, formatMekaReviewDiagnosticsForChat(chatReport));
+    focusDraft.current = true;
+    onClose('draft');
+    toast.success(t('mekaReviewSubmit.diagDraftFilled'));
   };
 
   const exportReport = async (action: ExportAction) => {
@@ -286,14 +342,24 @@ export function MekaReviewDiagnosticsDialog({ sessionId, deviceId, nested, onClo
   const layer = nested ? 'z-modal-nested' : 'z-modal';
 
   return (
-    <Dialog.Root open={!recoveryVisit} onOpenChange={(open) => { if (!open) onClose(); }}>
+    <Dialog.Root open={!recoveryVisit} onOpenChange={(open) => {
+      if (open) return;
+      if (requestingLogs) abortCollection.current?.();
+      onClose();
+    }}>
       <Dialog.Portal>
         <Dialog.Overlay className={cn('modal-scrim fixed inset-0', layer)} />
         <Dialog.Content
           className={cn('modal-panel fixed inset-0 m-auto flex h-fit max-h-[calc(100vh-32px)] w-[min(720px,calc(100vw-32px))] flex-col overflow-hidden focus:outline-none', layer)}
           style={WINDOW_NO_DRAG_STYLE}
           onOpenAutoFocus={() => { opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null; }}
-          onCloseAutoFocus={(event) => { event.preventDefault(); opener.current?.focus(); }}
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            const restoreFocus = returnFocus ?? (() => opener.current?.focus());
+            if (focusDraft.current && sessionId) {
+              requestAnimationFrame(() => { if (!focusPluginUiDraftEditor(sessionId)) restoreFocus(); });
+            } else restoreFocus();
+          }}
           onPointerDownOutside={(event) => event.preventDefault()}
         >
           <header className="shrink-0 border-b border-[var(--border-default)] px-5 py-4">
@@ -303,7 +369,7 @@ export function MekaReviewDiagnosticsDialog({ sessionId, deviceId, nested, onClo
             </Dialog.Description>
           </header>
           <div className="min-h-24 space-y-3 overflow-y-auto px-5 py-4">
-            {loading && !activeControl && <p role="status" className="flex items-center gap-2 text-13 text-[var(--text-primary)]">
+            {loading && !requestingLogs && !activeControl && <p role="status" className="flex items-center gap-2 text-13 text-[var(--text-primary)]">
               <Spinner size={14} />{t('mekaReviewSubmit.diagCollecting', '正在收集诊断信息…')}
             </p>}
             {collection.status === 'cancelled' && <p role="status" className="text-13 text-[var(--text-secondary)]">
@@ -396,11 +462,13 @@ export function MekaReviewDiagnosticsDialog({ sessionId, deviceId, nested, onClo
               </section>}
               <div className="divide-y divide-[var(--border-default)]">
                 {(Object.keys(sectionLabels) as (keyof typeof sectionLabels)[]).map((key) => {
-                  const section = report.sections[key];
+                  const section = key === 'hostLogs' ? sharedHostLogs ?? report.sections.hostLogs : report.sections[key];
                   if (!section || (key === 'managedAutomation' && automation)) return null;
                   const { status, durationMs, error, data } = section;
                   const errorCopy = error ? formatMekaReviewDetail(error) : '';
                   const technicalError = error && error !== errorCopy ? error : null;
+                  const canRequestLogs = key === 'hostLogs' && status === 'skipped' &&
+                    report.scope === 'shared_guest' && sessionId && deviceId;
                   return <details key={key} className="group">
                     <summary className="flex cursor-pointer list-none flex-wrap items-center gap-2 rounded-md py-2 text-13 text-[var(--text-primary)]">
                       <ChevronRight size={14} aria-hidden="true" className="shrink-0 group-open:rotate-90" />
@@ -413,13 +481,19 @@ export function MekaReviewDiagnosticsDialog({ sessionId, deviceId, nested, onClo
                       </span>
                     </summary>
                     {errorCopy && <p className="mb-2 break-words text-12 text-[var(--text-secondary)]">{errorCopy}</p>}
-                    {data !== null || technicalError ? <details className="group/technical mb-2">
+                    {canRequestLogs ? <div className="mb-2 space-y-2">
+                      <p className="text-12 text-[var(--text-secondary)]">{t('mekaReviewSubmit.diagLogRequestDescription')}</p>
+                      <Button variant="secondary" size="sm" disabled={loading} loading={requestingLogs} onClick={requestHostLogs}>
+                        {requestingLogs ? t('mekaReviewSubmit.approvalWaiting') : t('mekaReviewSubmit.diagLogRequest')}
+                      </Button>
+                    </div> : data !== null || technicalError ? <details className="group/technical mb-2">
                       <summary className="inline-flex cursor-pointer list-none items-center gap-1 text-12 text-[var(--text-secondary)]">
                         <ChevronRight size={12} aria-hidden className="shrink-0 group-open/technical:rotate-90" />
                         {t('mekaReviewSubmit.diagTechnicalDetails', '查看技术详情')}
                       </summary>
                       <pre className="mt-1 max-h-56 overflow-auto whitespace-pre-wrap break-all rounded-md bg-[var(--surface)] p-2 font-mono text-12 text-[var(--text-primary)]">
-                        {[technicalError, data === null ? null : key === 'hostLogs' ? report.sections.hostLogs.data?.lines.join('\n') : JSON.stringify(data, null, 2)]
+                        {[technicalError, data === null ? null : key === 'hostLogs'
+                          ? (sharedHostLogs ?? report.sections.hostLogs).data?.lines.join('\n') : JSON.stringify(data, null, 2)]
                           .filter(Boolean).join('\n')}
                       </pre>
                     </details> : !error && <p className="mb-2 text-12 text-[var(--text-secondary)]">{t('mekaReviewSubmit.diagNoDetails', '暂无详情')}</p>}
@@ -430,7 +504,10 @@ export function MekaReviewDiagnosticsDialog({ sessionId, deviceId, nested, onClo
           </div>
           <footer className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--border-default)] px-5 py-3">
             {report && <div className="flex flex-wrap gap-2">
-              <Button variant="cta" size="sm" disabled={loading || exporting} onClick={() => void exportReport('summary')}>
+              {sessionId && <Button variant="cta" size="sm" disabled={loading || exporting} onClick={appendReportToDraft}>
+                <MessageSquare size={14} aria-hidden="true" />{t('mekaReviewSubmit.diagSendToChat')}
+              </Button>}
+              <Button variant={sessionId ? 'secondary' : 'cta'} size="sm" disabled={loading || exporting} onClick={() => void exportReport('summary')}>
                 <Clipboard size={14} aria-hidden="true" />{t('mekaReviewSubmit.diagCopyMarkdown', '复制诊断摘要')}
               </Button>
               <Button variant="secondary" size="sm" disabled={loading || exporting} onClick={() => void exportReport('json')}>
@@ -442,7 +519,7 @@ export function MekaReviewDiagnosticsDialog({ sessionId, deviceId, nested, onClo
             </div>}
             <div className="ml-auto flex flex-wrap gap-2">
               {loading ? <Button variant="secondary" size="sm" onClick={() => abortCollection.current?.()}>
-                {t('mekaReviewSubmit.diagCancel', '取消收集')}
+                {requestingLogs ? t('mekaReviewSubmit.approvalCancelRequest') : t('mekaReviewSubmit.diagCancel', '取消收集')}
               </Button> : <Button variant={collection.status === 'cancelled' ? 'cta' : 'secondary'} size="sm" disabled={exporting} onClick={() => rerun()}>
                 <RotateCw size={14} aria-hidden="true" />{t('mekaReviewSubmit.diagRerun', '重新诊断')}
               </Button>}

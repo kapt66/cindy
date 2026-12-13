@@ -18,7 +18,12 @@ const installed = vi.hoisted(() => ({ ghosts: [] as InstalledGhost[] }));
 const collab = vi.hoisted(() => ({ access: { accessMode: 'off', available: false } }));
 const translate = vi.hoisted(() => (key: string) => key);
 const openMekaReviewDialog = vi.hoisted(() => vi.fn());
-vi.mock('@/cindy-brain/useInstalledGhosts', () => ({ useInstalledGhosts: () => installed.ghosts }));
+vi.mock('@/cindy-brain/useInstalledGhosts', () => ({ useInstalledGhosts: () => installed.ghosts,
+  readInstalledGhostsSnapshot: () => installed.ghosts }));
+vi.mock('@/contexts/AuthContext', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/contexts/AuthContext')>(),
+  useAuth: () => ({ dataOwnerId: 'review-account' }),
+}));
 vi.mock('react-i18next', async (importOriginal) => ({
   ...await importOriginal<typeof import('react-i18next')>(),
   useTranslation: () => ({ t: translate }),
@@ -41,7 +46,7 @@ vi.mock('@/features/scheduler/lib/scheduleSessionBinding', () => ({
   useSessionBoundSchedules: () => [],
   useActiveFollowUpSessions: () => new Set(),
 }));
-vi.mock('../hooks/useProjectInfo', () => ({ useAllProjectInfo: () => ({ local: undefined, remote: undefined }) }));
+vi.mock('../hooks/useProjectInfo', () => ({ useAllProjectInfo: () => ({ local: undefined, remote: new Map() }) }));
 vi.mock('../hooks/useSessionLifecycleActions', () => ({ useSessionLifecycleActions: () => ({}) }));
 vi.mock('../hooks/useMarkSessionsRead', () => ({ useMarkSessionsRead: () => vi.fn() }));
 vi.mock('../useMekaSessionScope', () => ({ useMekaSessionScope: () => null, buildMekaRoleEditorRoute: () => '/role' }));
@@ -102,6 +107,34 @@ const scene = (session: Session, readOnly = false) => <MemoryRouter><ConfirmDial
 
 const localMeka = () => ({ ...ordinarySession(), id: 'meka', mekaProjectId: 'fixture-project', mekaRoleId: 'fixture-role' });
 const reviewButtonName = { name: 'mekaReviewSubmit.title' };
+
+it.each([['Meka', localMeka], ['shared guest', guestSession]] as const)(
+  'opens standalone diagnostics from the %s session menu when review is unavailable', async (_kind, makeSession) => {
+    const session = makeSession();
+    collab.access = { accessMode: 'exclusive', available: true };
+    const availability = vi.fn().mockResolvedValue({ available: false });
+    const diagnose = vi.fn(() => new Promise(() => undefined));
+    const cancel = vi.fn().mockResolvedValue({ cancelled: true });
+    vi.stubGlobal('electronAPI', { mekaReviewSubmit: { availability, diagnose, cancel, onOpenRequested: () => () => {} } });
+    render(scene(session));
+    const more = screen.getByRole('button', { name: 'ccAgent.sessionHeader.moreActions' });
+    fireEvent.keyDown(more, { key: 'Enter' });
+    const item = screen.getByRole('menuitem', { name: 'mekaReviewSubmit.diagTitle' });
+    await act(async () => { fireEvent.click(item); });
+    expect(screen.queryByRole('button', reviewButtonName)).toBeNull();
+    expect(screen.getByRole('dialog', { name: 'mekaReviewSubmit.diagTitle' }).classList.contains('z-modal-nested')).toBe(false);
+    expect(diagnose).toHaveBeenCalledExactlyOnceWith({ sessionId: session.id, deviceId: session.deviceLinkDeviceId,
+      requestId: expect.any(String), includeLogs: !session.deviceLinkDeviceId });
+  },
+);
+
+it('hides review diagnostics in the menu when the shared session is off', () => {
+  collab.access = { accessMode: 'off', available: true };
+  render(scene(guestSession()));
+  fireEvent.keyDown(screen.getByRole('button', { name: 'ccAgent.sessionHeader.moreActions' }), { key: 'Enter' });
+  expect(screen.getByRole('menu')).toBeTruthy();
+  expect(screen.queryByRole('menuitem', { name: 'mekaReviewSubmit.diagTitle' })).toBeNull();
+});
 
 it.each([
   ['local Meka', localMeka],

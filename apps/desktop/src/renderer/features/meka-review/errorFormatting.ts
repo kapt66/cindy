@@ -59,7 +59,7 @@ function timeoutText(t: TFunction, slot: TaskSlot): string {
   }
 }
 
-function reviewApprovalErrorCode(error: unknown): string | undefined {
+export function reviewApprovalErrorCode(error: unknown): string | undefined {
   const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
   if (typeof code === 'string' && (isMekaReviewOwnerApprovalErrorCode(code) || code.startsWith('MEKA_REVIEW_OWNER_'))) return code;
   const ipc = extractIpcError(error);
