@@ -60,7 +60,7 @@ function fixture(shared = false, originScope: OriginScope = localScope, linkedRe
   const request = vi.fn<MekaReviewSubmitServiceDeps['request']>(async (route, context, body) => {
     context.beforeDispatch();
     if (route.startsWith('/api/submissions/jira/issues')) return { projectKey: 'SAGA', source: 'cache', items: [] };
-    if (route === '/api/people?discipline=program') return { items: [
+    if (route === '/api/people?discipline=program' || route === '/api/people') return { items: [
       { id: 40, name: 'Kai', email: 'kai@example.invalid', disciplines: ['program', 'other'] },
       { id: 41, name: 'Bo', email: 'bo@example.invalid', disciplines: ['design'] },
       { id: 42, name: 'Lu', email: 'lu@example.invalid' },
@@ -142,6 +142,7 @@ const gitOpenTarget = { targetType: 'mcpr_remote_git' as const, repoKey: 'gitlab
   mergeRequestUrl: 'https://git.example.test/team/game/-/merge_requests/17', sourceBranch: 'review/game', targetBranch: 'main', commitSha: 'a'.repeat(40) };
 const openReviewsRequest = '/api/auto-review/runs?projectKey=SAGA&jiraKey=SAGA-101&updatableOnly=true';
 const updateP4 = { ...item, submissionMode: 'update' as const, updateRunId: p4OpenTarget.runId, expectedRevision: p4OpenTarget.revision };
+const designAssignee = { email: 'bo@example.invalid', name: 'Bo' };
 
 function sharedApproval(mode: 'free' | 'exclusive') {
   const controller = new AbortController();
@@ -258,7 +259,8 @@ it('merges PSB and MCPR open targets, filters by repository, and keeps the five 
   });
   const answer = deps.request.getMockImplementation()!;
   deps.request.mockImplementation(async (route, ctx, body) => {
-    if (route === openReviewsRequest) return { openReviews: [gitOpenTarget, { ...p4OpenTarget, revision: 4, updatedAt: 200 },
+    if (route === openReviewsRequest) return { openReviews: [{ ...gitOpenTarget, localCheckAssignee: designAssignee },
+      { ...p4OpenTarget, revision: 4, updatedAt: 200, localCheckAssignee: null },
       ...Array.from({ length: 6 }, (_, i) => ({ ...gitOpenTarget, runId: 'git-run-' + i, updatedAt: i })),
       { ...p4OpenTarget, runId: 'private', repoKey: 'p4:other' },
       { ...gitOpenTarget, runId: 'unsafe', mergeRequestUrl: 'file:///private/path', updatedAt: 300 },
@@ -271,6 +273,9 @@ it('merges PSB and MCPR open targets, filters by repository, and keeps the five 
     [['run-1', 4]], [['git-run', 4], ['git-run-5', 4], ['git-run-4', 4], ['git-run-3', 4], ['git-run-2', 4]], undefined,
   ]);
   expect(candidates[0].openReviews?.[0]).not.toHaveProperty('depotRoot');
+  expect(candidates[0].openReviews?.[0]?.localCheckAssignee).toBeNull();
+  expect(candidates[1].openReviews?.[0]?.localCheckAssignee).toEqual(designAssignee);
+  expect(candidates[1].openReviews?.[1]).not.toHaveProperty('localCheckAssignee');
 });
 
 it('bounds pure MCPR open review discovery when PSB does not respond', async () => {
@@ -369,16 +374,30 @@ it('appends a Git update and registers a P4 creation in the same batch', async (
     ] };
     return answer(route, ctx, body);
   });
-  const results = await service.submitBatch({ originSessionId, jiraKey, reviewers, items: [item, {
+  const results = await service.submitBatch({ originSessionId, jiraKey, reviewers, items: [{ ...item, localCheckAssignee: null }, {
     ...mcprRoot, ...mcprWorker, repoKey, selectedPaths: ['game.ts'], submissionMode: 'update', updateRunId: gitOpenTarget.runId, expectedRevision: 4,
+    localCheckAssignee: designAssignee,
   }] });
   expect(provider.publishReview).toHaveBeenCalledWith([expect.objectContaining({ branch: sourceBranch,
     expectedMergeRequestUrl: mergeRequestUrl, expectedAppendSha: gitOpenTarget.commitSha })]);
   expect(deps.request).toHaveBeenLastCalledWith('/api/auto-review/runs/batch', expect.anything(), expect.objectContaining({ items: [
-    expect.not.objectContaining({ updateRunId: expect.anything() }),
-    expect.objectContaining({ updateRunId: gitOpenTarget.runId, expectedRevision: 4, externalReview: expect.objectContaining({ mergeRequestIid }) }),
+    expect.objectContaining({ targetType: 'local_p4', localCheckAssignee: null }),
+    expect.objectContaining({ updateRunId: gitOpenTarget.runId, expectedRevision: 4, localCheckAssignee: designAssignee,
+      externalReview: expect.objectContaining({ mergeRequestIid }) }),
   ] }));
   expect(results.runs).toMatchObject([{ runId: 'run-1' }, { runId: gitOpenTarget.runId, updated: true, mergeRequestUrl }]);
+});
+
+it('registers the assignee on a PSB remote workspace review item', async () => {
+  const { deps, service } = fixture(false, workspaceScope);
+  const { candidates } = await service.listCandidates({ sessionId: originSessionId, jiraKey });
+  const candidate = candidates.find(({ targetType }) => targetType === 'psb_remote_git')!;
+  await service.submitBatch({ originSessionId, jiraKey, reviewers, items: [
+    { ...candidate, selectedPaths: ['game.ts'], localCheckAssignee: designAssignee },
+  ] });
+  expect(deps.request).toHaveBeenLastCalledWith('/api/auto-review/runs/batch', expect.anything(), expect.objectContaining({
+    items: [expect.objectContaining({ targetType: 'psb_remote_git', localCheckAssignee: designAssignee })],
+  }));
 });
 
 it.each(['shelf', 'revision', 'closed'] as const)('blocks exclusive publication when the approved update target changes (%s)', async drift => {
@@ -1182,6 +1201,12 @@ describe('Meka review submission', () => {
       { id: '40', name: 'Kai', email: 'kai@example.invalid', disciplines: ['program', 'other'] },
     ] });
     expect(deps.request).toHaveBeenCalledWith('/api/people?discipline=program', expect.anything());
+    await expect(service.listReviewers({ sessionId: originSessionId, purpose: 'local_check_assignee' })).resolves.toMatchObject({ items: [
+      { email: 'kai@example.invalid', disciplines: ['program', 'other'] },
+      { ...designAssignee, disciplines: ['design'] },
+      { email: 'lu@example.invalid', disciplines: [] },
+    ] });
+    expect(deps.request).toHaveBeenLastCalledWith('/api/people', expect.anything());
   });
 
   it('preserves PSB states, nullable metadata, and healthy files alongside future response fields', async () => {

@@ -111,7 +111,7 @@ const requestId = id.optional();
 const remoteProjectId = z.string().regex(/^[A-Za-z0-9._-]{1,128}$/u);
 const extraRemoteProjectIds = z.array(remoteProjectId).max(32).optional();
 const search = z.strictObject({ query: z.string().max(512).optional(), projectKey: jiraProject.optional(), requestId, sessionId: id.nullish() });
-const reviewers = z.strictObject({ sessionId: id.nullish(), requestId });
+const reviewers = z.strictObject({ sessionId: id.nullish(), requestId, purpose: z.literal('local_check_assignee').optional() });
 const candidates = z.strictObject({ sessionId: id, jiraKey: key.optional(), refreshRemoteVcs: z.boolean().optional(), requestId,
   scope: z.enum(['all', 'local', 'remote']).optional(), extraRemoteProjectIds, filterRemoteProjectId: remoteProjectId.optional() });
 const ownerApprovalRequested = z.boolean().optional();
@@ -149,6 +149,10 @@ const batch = z.strictObject({
     allowReopenFromChangelists: z.array(z.number().int().positive()).max(4096).optional(),
     submissionMode: z.enum(['create', 'update']).optional(), updateRunId: id.optional(),
     expectedRevision: z.number().int().nonnegative().optional(),
+    localCheckAssignee: z.strictObject({
+      email: z.string().trim().toLowerCase().pipe(z.email().max(254)),
+      name: z.string().max(512).transform(value => value.replace(/\p{Cc}/gu, '').trim() || undefined).optional(),
+    }).nullish(),
   }).refine(item => item.submissionMode !== 'update' || item.updateRunId !== undefined, { path: ['updateRunId'] })
     .transform(({ updateRunId, expectedRevision, ...item }) => item.submissionMode === 'update'
       ? { ...item, updateRunId, expectedRevision } : item)).min(1).max(32),

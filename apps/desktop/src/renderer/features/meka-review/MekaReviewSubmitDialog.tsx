@@ -27,6 +27,7 @@ import type {
   MekaReviewCandidatesResponse,
   MekaReviewJiraIssue,
   MekaReviewListAddableReposResult,
+  MekaReviewLocalCheckAssignee,
   MekaReviewOpenTarget,
   MekaReviewReviewerOption,
   MekaReviewScopeLockedRepo,
@@ -38,7 +39,7 @@ import { MEKA_REVIEW_ANALYSIS_HINT_MAX_LENGTH } from '../../../shared/meka-revie
 import { MekaReviewAddRepoDialog } from './MekaReviewAddRepoDialog';
 import { MekaReviewJiraPickerDialog } from './MekaReviewJiraPickerDialog';
 import { MekaReviewRepoFilesDialog } from './MekaReviewRepoFilesDialog';
-import { MekaReviewReviewerPickerDialog, reviewerEmail } from './MekaReviewReviewerPickerDialog';
+import { MekaPersonPickerDialog, MekaReviewReviewerPickerDialog, reviewerEmail } from './MekaReviewReviewerPickerDialog';
 import { MekaReviewSubmitReceiptView, type MekaReviewSubmitReceipt } from './MekaReviewSubmitReceiptView';
 import { isTaskFailure, REPO_SCAN_DELAYS_MS, useMekaReviewAsyncTasks, useMekaReviewTaskStates, type TaskSlot } from './asyncTasks';
 import { formatMekaReviewApprovalFailure, formatMekaReviewError, formatMekaReviewScanDetail, MekaReviewAnalysisError } from './errorFormatting';
@@ -57,7 +58,7 @@ export interface MekaReviewSubmitDialogProps {
 }
 
 type ApprovalAction = { type: 'list' | 'submit' } | { type: 'add'; projectId: string };
-type Picker = { type: 'jira' | 'reviewers' | 'addRepo' } | { type: 'files'; repoKey: string };
+type Picker = { type: 'jira' | 'reviewers' | 'localCheckAssignee' | 'addRepo' } | { type: 'files'; repoKey: string };
 type FileSelection = Map<string, ReadonlyMap<string, string | null>>;
 type RepoDraft = { summary?: string; detail?: string };
 type FileSelectionState = { selection: FileSelection; manualFilesRepos: Set<string> };
@@ -288,6 +289,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
   }, [api, deviceId, sessionId]);
   const cancelRequest = useCallback((requestId: string) => bridge?.cancel({ requestId }) ?? Promise.resolve(), [bridge]);
   const tasks = useMekaReviewAsyncTasks(cancelRequest);
+  const assigneeTasks = useMekaReviewAsyncTasks(cancelRequest);
   const task = useMekaReviewTaskStates(tasks);
   const sharedHost = parseSharedTaskPeer(deviceId)?.role === 'host';
   const [availability, setAvailability] = useState<MekaReviewAvailabilityResult>();
@@ -333,6 +335,12 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
   }));
   const [expandedDetails, setExpandedDetails] = useState(() => new Set<string>());
   const [reviewerOptions, setReviewerOptions] = useState<MekaReviewReviewerOption[]>();
+  const [assigneeOptions, setAssigneeOptions] = useState<MekaReviewReviewerOption[]>();
+  const [assigneeSelection, setAssigneeSelection] = useState<MekaReviewLocalCheckAssignee | null>();
+  const user = useOptionalAuthUser();
+  const selfEmail = user?.email?.trim().toLowerCase();
+  const selfName = user?.name?.trim();
+  const selfAssignee = selfEmail ? { email: selfEmail, ...(selfName && { name: selfName }) } : undefined;
   const [autoMerge, setAutoMerge] = useState(false);
   const isLocalSession = !deviceId;
   const [revertP4AfterShelve, setRevertP4AfterShelve] = useState(() => isLocalSession && readP4RevertPreference());
@@ -350,6 +358,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
   const autoMergeHintId = useId();
   const jiraHintId = useId();
   const reviewerHintId = useId();
+  const assigneeHeadingId = useId();
   const reposHeadingId = useId();
   const repoFieldId = useId();
   const autoMergeLabel = t('mekaReviewSubmit.autoMerge', '自动合并');
@@ -401,6 +410,22 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
   useEffect(() => {
     if (shouldLoadReviewers && tasks.getSnapshot().reviewers.status === 'idle') loadReviewers();
   }, [loadReviewers, shouldLoadReviewers, tasks]);
+  const loadAssignees = useCallback(() => {
+    if (!api || !sessionId) return;
+    void assigneeTasks.run('reviewers', ({ request }) => request(requestId => api.listReviewers({
+      requestId, sessionId, ...(deviceId && { deviceId }), purpose: 'local_check_assignee',
+    })), ({ items }) => {
+      const byEmail = new Map<string, MekaReviewReviewerOption>();
+      for (const person of items) {
+        const email = reviewerEmail(person);
+        if (email && !byEmail.has(email)) byEmail.set(email, person);
+      }
+      setAssigneeOptions([...byEmail.values()]);
+    });
+  }, [api, deviceId, sessionId, assigneeTasks]);
+  useEffect(() => {
+    if (picker?.type === 'localCheckAssignee' && assigneeTasks.getSnapshot().reviewers.status === 'idle') loadAssignees();
+  }, [assigneeTasks, loadAssignees, picker?.type]);
 
   const defaultReviewers = useMemo(() => reviewerOptions
     ?.filter((person) => collabEmails.has(reviewerEmail(person))).slice(0, REVIEWERS_MAX) ?? [], [collabEmails, reviewerOptions]);
@@ -572,6 +597,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
     if (issue?.key !== jira?.key) {
       jiraScope.current = { key: issue?.key };
       setReviewChoices(new Map());
+      if (jira) setAssigneeSelection(undefined);
       setDiscoveries((previous) => Object.fromEntries(SCOPES.map((scope) => {
         const discovery = previous[scope];
         return [scope, discovery && { ...discovery, candidates: discovery.candidates.map((repo) => ({ ...repo, openReviews: undefined })) }];
@@ -725,6 +751,14 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
   };
 
   const included = rows.filter(({ paths }) => paths.length > 0);
+  const assigneeFor = (target: MekaReviewOpenTarget | undefined) => assigneeSelection !== undefined
+    ? assigneeSelection
+    : target?.localCheckAssignee === undefined ? selfAssignee : target.localCheckAssignee;
+  const assigneeRows = included.length ? included : rows.filter(({ reviewTarget }) => reviewTarget);
+  const currentAssignee = assigneeFor(assigneeRows[0]?.reviewTarget);
+  const mixedAssignees = assigneeRows.some(({ reviewTarget }) =>
+    assigneeFor(reviewTarget)?.email.toLowerCase() !== currentAssignee?.email.toLowerCase());
+  const selectAssigneeLabel = t('mekaReviewSubmit.selectLocalCheckAssignee', '选择经办人');
   const includesLocalP4 = included.some(({ localP4 }) => localP4);
   const selectedRepoCount = included.length;
   const selectedFileCount = included.reduce((total, { paths }) => total + paths.length, 0);
@@ -768,6 +802,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
           const draft = repoDrafts.get(key);
           const submitSummary = draft?.summary?.trim();
           const description = draft?.detail?.trim();
+          const localCheckAssignee = assigneeFor(reviewTarget);
           return {
             targetType: repo.targetType,
             repoKey: repo.repoKey,
@@ -780,6 +815,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
             repositoryId: repo.repositoryId,
             remoteProjectId: repo.remoteProjectId,
             selectedPaths: paths,
+            ...(localCheckAssignee !== undefined ? { localCheckAssignee } : {}),
             ...(reviewTarget ? { submissionMode: 'update', updateRunId: reviewTarget.runId, expectedRevision: reviewTarget.revision }
               : { submissionMode: 'create' }),
             ...(submitSummary && { submitSummary }),
@@ -927,7 +963,10 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
         </div>
         <div className="flex shrink-0 items-center justify-end gap-1">
           {jira && !!repo.openReviews?.length && <ReviewTargetMenu reviews={repo.openReviews} target={reviewTarget}
-            disabled={hasAnyLoading} onSelect={(runId) => setReviewChoices((previous) => new Map(previous).set(key, runId))} />}
+            disabled={hasAnyLoading} onSelect={(runId) => {
+              if (runId !== (reviewTarget?.runId ?? null)) setAssigneeSelection(undefined);
+              setReviewChoices((previous) => new Map(previous).set(key, runId));
+            }} />}
           <Button variant="secondary" tone="quiet" size="sm" compact
             className={cn(missingFiles && WARNING_TEXT, missingFiles && '[--button-face-bg:color-mix(in_srgb,var(--warning-fg)_7%,transparent)] [--button-face-border:color-mix(in_srgb,var(--warning-fg)_30%,transparent)]')}
             disabled={failed || pending || refreshingRepos || (!localP4 && !repo.changedFiles.length) || analyzing || submitting}
@@ -1085,6 +1124,30 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
                 <Button variant="secondary" tone="quiet" size="sm" compact aria-describedby={missingReviewer ? reviewerHintId : undefined}
                   disabled={!bridge || !sessionId || submitting} onClick={(event) => openPicker({ type: 'reviewers' }, event.currentTarget)}>
                   {reviewers.length ? t('mekaReviewSubmit.changeReviewers', '修改') : t('mekaReviewSubmit.selectReviewers', '选择评审人')}
+                </Button>
+              </div>
+            </section>
+
+            <section aria-labelledby={assigneeHeadingId} className={FIELD_ROW}>
+              <div className="min-w-0 space-y-0.5">
+                <h3 id={assigneeHeadingId} className={FIELD_LABEL}>{t('mekaReviewSubmit.fieldLocalCheckAssignee', '本地初检经办人')}</h3>
+                <p className="max-w-full truncate text-13 text-[var(--text-secondary)]" title={mixedAssignees ? undefined : currentAssignee?.email}>
+                  {mixedAssignees ? t('mekaReviewSubmit.mixedLocalCheckAssignees', '按各仓库的经办人提交')
+                    : currentAssignee === null ? t('mekaReviewSubmit.localCheckUnassigned', '待认领（留空）')
+                    : currentAssignee?.name || currentAssignee?.email || t('mekaReviewSubmit.localCheckSubmitter', '提交人')}
+                </p>
+              </div>
+              <div className="flex flex-wrap justify-end gap-1">
+                {currentAssignee === null && !mixedAssignees
+                  ? <Button tone="quiet" size="sm" compact disabled={!selfAssignee || submitting} onClick={() => setAssigneeSelection(selfAssignee)}>
+                      {t('mekaReviewSubmit.assignLocalCheckToMe', '指派给我')}
+                    </Button>
+                  : <Button tone="quiet" size="sm" compact disabled={submitting} onClick={() => setAssigneeSelection(null)}>
+                      {t('mekaReviewSubmit.leaveLocalCheckUnassigned', '留空（待认领）')}
+                    </Button>}
+                <Button variant="secondary" tone="quiet" size="sm" compact disabled={!bridge || !sessionId || submitting}
+                  onClick={(event) => openPicker({ type: 'localCheckAssignee' }, event.currentTarget)}>
+                  {currentAssignee || mixedAssignees ? t('mekaReviewSubmit.changeLocalCheckAssignee', '更换经办人') : selectAssigneeLabel}
                 </Button>
               </div>
             </section>
@@ -1259,6 +1322,15 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
             setReviewerSelection(people);
             setPicker(undefined);
           }} />}
+          {pickerProps && picker?.type === 'localCheckAssignee' && <MekaPersonPickerDialog {...pickerProps} tasks={assigneeTasks}
+            mode="single" title={selectAssigneeLabel} people={assigneeOptions} onRetry={loadAssignees}
+            currentEmail={mixedAssignees ? undefined : currentAssignee?.email}
+            selectedEmails={mixedAssignees || !currentAssignee ? [] : [currentAssignee.email]}
+            onConfirm={([person]) => {
+              if (!person) return;
+              setAssigneeSelection({ email: reviewerEmail(person), ...(person.name && { name: person.name }) });
+              setPicker(undefined);
+            }} />}
           {pickerProps && filePicker && namedFilePickerRepo && sessionId && <MekaReviewRepoFilesDialog
             {...pickerProps}
             key={filePicker.key}

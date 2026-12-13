@@ -293,6 +293,7 @@ const openReviewSchema = z.object({
   pipelineStage: z.enum(MEKA_REVIEW_OPEN_STAGES),
   targetType: z.enum(['local_p4', 'mcpr_remote_git']), repoKey: responseId.max(512), updatedAt: z.number().int().nonnegative(),
   authorizedPaths: z.array(changedFilePath).max(4096),
+  localCheckAssignee: z.object({ email: z.email().max(254), name: z.string().max(512).optional() }).nullish(),
   changelist: z.number().int().positive().optional(), reviewId: z.string().regex(/^[1-9]\d{0,15}$/u).optional(),
   reviewUrl: z.string().max(2048).optional(), shelfRevision: z.string().max(512).regex(/^[\w.:-]+$/u).optional(),
   mergeRequestIid: z.number().int().positive().optional(), mergeRequestUrl: z.string().max(2048).optional(),
@@ -1075,8 +1076,8 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
     return { projectKey, batchId, warnings, candidates: candidates.map(visibleCandidate), ...(remoteScanPending ? { remoteScanPending } : {}) };
   }
 
-  async function programReviewers(ctx: RequestContext, sessionId?: string | null) {
-    const raw = await deps.request('/api/people?discipline=program', ctx);
+  async function reviewPeople(ctx: RequestContext, sessionId?: string | null, allDisciplines = false) {
+    const raw = await deps.request(allDisciplines ? '/api/people' : '/api/people?discipline=program', ctx);
     ctx.beforeDispatch();
     return readPsbReviewResponse('psb_review_people', sessionId, reader => {
       const { items } = reader.require(peopleSchema, raw);
@@ -1085,7 +1086,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
         if (!person) return;
         const metadata = reader.optionalFields(personMetadata, item as Record<string, unknown>, field);
         const disciplines = reader.items(metadata?.disciplines, field + '.disciplines', (raw, key) => reader.value(z.string(), raw, key));
-        if (disciplines.includes('program')) return { ...person, assignee: metadata?.assignee, ...(metadata?.swarmUsername ? { swarmUsername: metadata.swarmUsername } : {}), disciplines };
+        if (allDisciplines || disciplines.includes('program')) return { ...person, assignee: metadata?.assignee, ...(metadata?.swarmUsername ? { swarmUsername: metadata.swarmUsername } : {}), disciplines };
       });
     });
   }
@@ -1189,7 +1190,9 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
       ctx.beforeDispatch();
       return result;
     }),
-    listReviewers: params => withRequest('list-reviewers', params?.requestId, async ctx => ({ items: await programReviewers(ctx, params?.sessionId) })),
+    listReviewers: params => withRequest('list-reviewers', params?.requestId, async ctx => ({
+      items: await reviewPeople(ctx, params?.sessionId, params?.purpose === 'local_check_assignee'),
+    })),
     async listAddableRepos(params) {
       if (params.deviceId != null || (options?.shared && !sharedContext)) return { supported: false, items: [] };
       if (options?.shared) requireApprovalIntent(params);
@@ -1391,7 +1394,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
             await deps.assertCanSubmit?.();
             ctx.beforeDispatch();
           }
-          const allowed = new Map((await programReviewers(ctx, params.originSessionId)).map(person => [person.email.trim().toLowerCase(), person]));
+          const allowed = new Map((await reviewPeople(ctx, params.originSessionId)).map(person => [person.email.trim().toLowerCase(), person]));
           if (emails.some(email => !allowed.has(email))) throw createIpcError('MEKA_REVIEW_INVALID_INPUT', '请选择程序评审人。');
           let jira;
           if (exclusive) {
@@ -1457,7 +1460,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
                 return [diff.binary, diff.truncated, createHash('sha256').update(diff.diff).digest('hex')];
               });
             ctx.beforeDispatch();
-            const intent = [row.item.submissionMode ?? 'create', row.updateTarget?.runId, row.item.expectedRevision, row.updateTarget];
+            const intent = [row.item.submissionMode ?? 'create', row.updateTarget?.runId, row.item.expectedRevision, row.updateTarget, row.item.localCheckAssignee];
             return [state, files, selectedPaths, digests, wireCandidates.get(identity), intent];
           })]) : undefined;
           const swarmReviewers = emails.map(email => swarmReviewerLookup(email, allowed.get(email)?.swarmUsername));
@@ -1613,6 +1616,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
             const payload = { targetType, targetKey: registeredTargetKey, repoKey: authoritativeKey, sourceKind, sessionId,
               workspaceId: workspaceId ?? undefined, repositoryId: repositoryId ?? undefined, rootCheckout, displayName, selectedPaths,
               submitSummary: itemSummary, description: item.description,
+              ...(item.localCheckAssignee !== undefined ? { localCheckAssignee: item.localCheckAssignee } : {}),
               idempotencyKey: 'batch:' + createHash('sha256').update(JSON.stringify([batchId, authoritativeKey, registeredTargetKey,
                 ...(updateTarget ? [updateTarget.runId, updateTarget.revision] : []),
               ])).digest('hex'),

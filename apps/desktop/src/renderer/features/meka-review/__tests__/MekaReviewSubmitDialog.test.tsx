@@ -33,9 +33,10 @@ import {
 const collab = vi.hoisted(() => ({
   access: { accessMode: 'off' as CollabAccessMode, available: false, members: [] as CollabPerson[], refresh: vi.fn() },
   email: 'self@example.com',
+  name: '登录用户',
 }));
 
-vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuthUser: () => ({ email: collab.email }) }));
+vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuthUser: () => ({ email: collab.email, name: collab.name }) }));
 vi.mock('@/features/session-collab/SessionCollabHostProvider', () => ({
   useSessionCollabAccess: () => collab.access,
   useSessionCollabViewerEmail: () => undefined,
@@ -126,6 +127,8 @@ beforeEach(() => {
   localStorage.clear();
   draftTesting.reset();
   collab.access = { accessMode: 'off', available: false, members: [], refresh: vi.fn() };
+  collab.email = 'self@example.com';
+  collab.name = '登录用户';
   bridge = setupBridge();
   vi.stubGlobal('electronAPI', { mekaReviewSubmit: bridge });
 });
@@ -203,9 +206,17 @@ function listLocalCandidate(candidate: MekaReviewCandidateRepo) {
   }));
 }
 
+function localCheckAssigneeField() {
+  return within(screen.getByRole('region', { name: '本地初检经办人' }));
+}
+
 describe('MekaReviewSubmitDialog', () => {
   it('creates a review without rendering a target switcher when there are no open reviews', async () => {
+    collab.email = 'design@example.com';
+    collab.name = '丁宁';
     const { user } = renderDialog();
+    expect(localCheckAssigneeField().getByText('丁宁')).toBeTruthy();
+    expect(bridge.listReviewers).not.toHaveBeenCalled();
     await selectJira(user);
     await selectReviewer(user);
     await selectGitFile(user);
@@ -213,8 +224,72 @@ describe('MekaReviewSubmitDialog', () => {
     await user.click(screen.getByRole('button', { name: '发起提审' }));
     const item = bridge.submitBatch.mock.calls[0][0].items[0];
     expect(item.submissionMode).toBe('create');
+    expect(item.localCheckAssignee).toEqual({ email: 'design@example.com', name: '丁宁' });
     expect(item).not.toHaveProperty('updateRunId');
     expect(item).not.toHaveProperty('expectedRevision');
+  });
+
+  it('submits an explicit null after leaving the local check unassigned', async () => {
+    const { user } = renderDialog();
+    await user.click(localCheckAssigneeField().getByRole('button', { name: '留空（待认领）' }));
+    await selectJira(user);
+    await selectReviewer(user);
+    await selectLocalFile(user);
+    expect(localCheckAssigneeField().getByText('待认领（留空）')).toBeTruthy();
+    expect(localCheckAssigneeField().getByRole('button', { name: '指派给我' })).toHaveProperty('disabled', false);
+    expect(localCheckAssigneeField().getByRole('button', { name: '选择经办人' })).toHaveProperty('disabled', false);
+    await user.click(screen.getByRole('button', { name: '发起提审' }));
+    expect(bridge.submitBatch.mock.calls[0][0].items[0].localCheckAssignee).toBeNull();
+  });
+
+  it('uses the single-select member picker to assign a non-program colleague', async () => {
+    const { user } = renderDialog();
+    await selectJira(user);
+    await selectReviewer(user);
+    await selectLocalFile(user);
+    await user.click(localCheckAssigneeField().getByRole('button', { name: '更换经办人' }));
+    const picker = within(await screen.findByRole('dialog', { name: '选择经办人' }));
+    expect((await picker.findByRole('button', { name: /登录用户/ })).getAttribute('aria-pressed')).toBe('true');
+    await user.click(picker.getByRole('button', { name: /丁宁/ }));
+    expect(picker.getByRole('button', { name: /登录用户/ }).getAttribute('aria-pressed')).toBe('false');
+    await user.click(picker.getByRole('button', { name: '确定' }));
+    expect(bridge.listReviewers).toHaveBeenCalledWith({ requestId: expect.any(String), sessionId: 'session-1', purpose: 'local_check_assignee' });
+    expect(localCheckAssigneeField().getByText('丁宁')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: '发起提审' }));
+    expect(bridge.submitBatch.mock.calls[0][0]).toMatchObject({
+      reviewers: ['lin@example.com'],
+      items: [expect.objectContaining({ localCheckAssignee: { email: 'design@example.com', name: '丁宁' } })],
+    });
+  });
+
+  it.each([
+    { existing: { email: 'chen@example.com', name: '陈晨' }, label: '陈晨' },
+    { existing: null, label: '待认领（留空）' },
+  ])('uses the open review assignee $label on update', async ({ existing, label }) => {
+    listGitReviews((key) => key === jira.key ? [{ ...newestReview, localCheckAssignee: existing }] : undefined);
+    const { user } = renderDialog();
+    await selectJira(user);
+    await screen.findByRole('button', { name: '更新 !42' });
+    expect(localCheckAssigneeField().getByText(label)).toBeTruthy();
+    await selectReviewer(user);
+    await selectGitFile(user);
+    await user.click(screen.getByRole('button', { name: '发起提审' }));
+    expect(bridge.submitBatch.mock.calls[0][0].items[0]).toMatchObject({
+      updateRunId: newestReview.runId, localCheckAssignee: existing,
+    });
+  });
+
+  it('assigns a previously unassigned local check to the current login in one click', async () => {
+    listGitReviews((key) => key === jira.key ? [{ ...newestReview, localCheckAssignee: null }] : undefined);
+    const { user } = renderDialog();
+    await selectJira(user);
+    await screen.findByRole('button', { name: '更新 !42' });
+    await selectReviewer(user);
+    await selectGitFile(user);
+    await user.click(localCheckAssigneeField().getByRole('button', { name: '指派给我' }));
+    expect(localCheckAssigneeField().getByText('登录用户')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: '发起提审' }));
+    expect(bridge.submitBatch.mock.calls[0][0].items[0].localCheckAssignee).toEqual({ email: 'self@example.com', name: '登录用户' });
   });
 
   it.each([[newestReview], [newestReview, olderReview]].map((reviews) => ({ count: reviews.length, reviews })))
@@ -260,7 +335,7 @@ describe('MekaReviewSubmitDialog', () => {
   });
 
   it('submits create and update in one batch and badges only the updated receipt', async () => {
-    listGitReviews(() => [newestReview]);
+    listGitReviews(() => [{ ...newestReview, localCheckAssignee: null }]);
     bridge.submitBatch.mockResolvedValueOnce({ ...submitted, runs: [
       { runId: 'p4-new', repoKey: local.repoKey, targetKey: local.targetKey, attached: false, pipelineStage: 'collecting' },
       { runId: newestReview.runId, repoKey: root.repoKey, targetKey: root.targetKey, attached: false, updated: true,
@@ -271,10 +346,11 @@ describe('MekaReviewSubmitDialog', () => {
     await selectReviewer(user);
     await selectLocalFile(user);
     await selectGitFile(user);
+    expect(localCheckAssigneeField().getByText('按各仓库的经办人提交')).toBeTruthy();
     await user.click(screen.getByRole('button', { name: '发起提审' }));
     expect(bridge.submitBatch.mock.calls[0][0].items).toEqual([
-      expect.objectContaining({ repoKey: local.repoKey, submissionMode: 'create' }),
-      expect.objectContaining({ repoKey: root.repoKey, submissionMode: 'update', updateRunId: newestReview.runId, expectedRevision: 8 }),
+      expect.objectContaining({ repoKey: local.repoKey, submissionMode: 'create', localCheckAssignee: { email: collab.email, name: collab.name } }),
+      expect.objectContaining({ repoKey: root.repoKey, submissionMode: 'update', updateRunId: newestReview.runId, expectedRevision: 8, localCheckAssignee: null }),
     ]);
     const updated = within((await screen.findByRole('heading', { name: root.displayName })).closest('li')!);
     const created = within(screen.getByRole('heading', { name: local.displayName }).closest('li')!);

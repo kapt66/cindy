@@ -54,6 +54,8 @@ export interface MekaPersonPickerOptions {
 
 export type MekaPickedPerson = Pick<MekaReviewReviewerOption, 'email' | 'name'>;
 
+export type MekaReviewLocalCheckAssignee = { email: string; name?: string };
+
 export interface MekaPersonPickerResult {
   cancelled: boolean;
   person: MekaPickedPerson | null;
@@ -136,6 +138,7 @@ export interface MekaReviewOpenTarget {
   repoKey: string;
   updatedAt: number;
   authorizedPaths: string[];
+  localCheckAssignee?: MekaReviewLocalCheckAssignee | null;
   changelist?: number;
   reviewId?: string;
   reviewUrl?: string;
@@ -301,6 +304,7 @@ export interface MekaReviewSubmitBatchItem {
   submissionMode?: MekaReviewSubmissionMode;
   updateRunId?: string;
   expectedRevision?: number;
+  localCheckAssignee?: MekaReviewLocalCheckAssignee | null;
   description?: string;
   submitSummary?: string;
 }
@@ -460,7 +464,8 @@ export interface MekaReviewScanRepoResponse {
 export interface MekaReviewSubmitBridge {
   availability: (params: { sessionId: string; deviceId?: string | null }) => Promise<MekaReviewAvailabilityResult>;
   searchJira: (params: { query?: string; projectKey?: string; requestId?: string; deviceId?: string | null; sessionId?: string | null }) => Promise<MekaReviewJiraSearchResponse>;
-  listReviewers: (params?: { requestId?: string; deviceId?: string | null; sessionId?: string | null }) => Promise<{ items: MekaReviewReviewerOption[] }>;
+  listReviewers: (params?: { requestId?: string; deviceId?: string | null; sessionId?: string | null;
+    purpose?: 'local_check_assignee' }) => Promise<{ items: MekaReviewReviewerOption[] }>;
   listCandidates: (params: MekaReviewListCandidatesRequest) => Promise<MekaReviewCandidatesResponse>;
   listAddableRepos?: (params: MekaReviewListAddableReposRequest) => Promise<MekaReviewListAddableReposResult>;
   addRepo?: (params: MekaReviewAddRepoRequest) => Promise<MekaReviewAddRepoResponse>;

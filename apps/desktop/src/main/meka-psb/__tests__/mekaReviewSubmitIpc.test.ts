@@ -433,6 +433,8 @@ it('validates update intent and strips update identifiers from create items on t
     { submissionMode: 'append' }, { submissionMode: 'update' }, { submissionMode: 'update', updateRunId: ' ' },
     { submissionMode: 'update', updateRunId: 'run-1', expectedRevision: -1 },
     { submissionMode: 'update', updateRunId: 'run-1', expectedRevision: 1.5 },
+    { localCheckAssignee: { email: 'not-an-address' } },
+    { localCheckAssignee: { email: 'bo@example.invalid', name: 'Bo', scopes: ['program'] } },
   ]) {
     await expect(invoke('submit-batch', { ...input, items: [{ ...item, ...fields }] }))
       .rejects.toMatchObject({ code: 'MEKA_REVIEW_INVALID_INPUT' });
@@ -441,11 +443,13 @@ it('validates update intent and strips update identifiers from create items on t
   mocks.remoteInvoke.mockResolvedValue({ ok: true, result: { batchId: 'batch' } });
   const revisionFields = { updateRunId: 'run-1', expectedRevision: 0 };
   await invoke('submit-batch', { ...input, items: [
-    { ...item, submissionMode: 'create', ...revisionFields }, { ...item, submissionMode: 'update', ...revisionFields },
+    { ...item, submissionMode: 'create', ...revisionFields, localCheckAssignee: null },
+    { ...item, submissionMode: 'update', ...revisionFields, localCheckAssignee: { email: ' Bo@Example.invalid ', name: ' Bo ' } },
   ] });
   expect(mocks.remoteInvoke).toHaveBeenCalledExactlyOnceWith(deviceId, MCP_APPS_INVOKE, [originSessionId, expect.objectContaining({
     action: 'submit-batch', input: expect.objectContaining({ items: [
-      { ...item, submissionMode: 'create' }, { ...item, submissionMode: 'update', ...revisionFields },
+      { ...item, submissionMode: 'create', localCheckAssignee: null },
+      { ...item, submissionMode: 'update', ...revisionFields, localCheckAssignee: { email: 'bo@example.invalid', name: 'Bo' } },
     ] }),
   })], expect.anything());
 });
