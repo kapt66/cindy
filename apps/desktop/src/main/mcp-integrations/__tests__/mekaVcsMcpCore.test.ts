@@ -48,6 +48,19 @@ async function call(client: Client, name: string, arguments_: Record<string, unk
   return JSON.parse(content[0].text);
 }
 
+function expectPortablePatterns(value: unknown, path: string): void {
+  if (value === null || typeof value !== 'object') return;
+  for (const [key, child] of Object.entries(value)) {
+    const childPath = path + '.' + key;
+    if (key === 'pattern') {
+      expect(child, childPath).toBeTypeOf('string');
+      expect(child, childPath).not.toMatch(/\\[pP]\{/u);
+      expect(() => new RegExp(child as string), childPath).not.toThrow();
+    }
+    expectPortablePatterns(child, childPath);
+  }
+}
+
 describe('Meka native VCS server', () => {
   it('exposes exactly five tools and requires the review metadata in the wire schemas', () => withClient(async ({ client, open }) => {
     const { tools } = await client.listTools();
@@ -58,6 +71,71 @@ describe('Meka native VCS server', () => {
       ok: false, error: { code: 'MEKA_VCS_INVALID_INPUT', summary: expect.stringContaining('reviewers') },
     });
     expect(open).not.toHaveBeenCalled();
+  }));
+
+  it('exports five flat, portable object schemas through tools/list', () => withClient(async ({ client }) => {
+    const { tools } = await client.listTools();
+    expect(tools).toHaveLength(5);
+    for (const { name, inputSchema } of tools) {
+      expect(inputSchema.type, name).toBe('object');
+      expect(Object.keys(inputSchema.properties ?? {}), name).not.toHaveLength(0);
+      expect(inputSchema.required?.length, name).toBeGreaterThan(0);
+      expect(inputSchema.additionalProperties, name).toBe(false);
+      for (const keyword of ['anyOf', 'oneOf', 'allOf', 'not']) {
+        expect(inputSchema, name).not.toHaveProperty(keyword);
+      }
+      expectPortablePatterns(inputSchema, name);
+    }
+    expect(tools.find(tool => tool.name === 'meka_git_exec')?.inputSchema.required).toEqual(['instanceId', 'action']);
+  }));
+
+  it.each([
+    ['meka_p4_request_review', { ...draft, summary: 'Repair\u0000 startup' }, 'summary'],
+    ['meka_git_request_mr', { ...draft, instanceId: 'id', summary: 'Repair\u2028startup' }, 'summary'],
+    ['meka_git_request_mr', { ...draft, instanceId: 'id', summary: 'Repair\u2029startup' }, 'summary'],
+    ['meka_git_exec', { instanceId: 'id', action: 'compare', targetBranch: '-branch' }, 'targetBranch'],
+    ['meka_git_exec', { instanceId: 'id', action: 'compare', targetBranch: 'branch\u0085name' }, 'targetBranch'],
+    ['meka_git_exec', { instanceId: 'id', action: 'diff', baseRef: 'branch\u2028name' }, 'baseRef'],
+    ['meka_git_request_mr', { ...draft, instanceId: 'id', targetBranch: 'branch\u0000name' }, 'targetBranch'],
+    ['meka_git_exec', { instanceId: 'id', action: 'read', subcommand: 'status', args: ['x\u0000y'] }, 'args.0'],
+    ['meka_git_exec', { instanceId: 'id', action: 'write', subcommand: 'stash', args: ['x\u007fy'] }, 'args.0'],
+    ['meka_p4_exec', { subcommand: 'diff', files: ['dir/x\u0085y'] }, 'files.0'],
+  ] as const)('retains runtime validation of %s field %j (%s)', (tool, input, field) => withClient(async ({ client, open }) => {
+    await expect(call(client, tool, input)).resolves.toMatchObject({
+      error: { code: 'MEKA_VCS_INVALID_INPUT', summary: expect.stringContaining(field) },
+    });
+    expect(open).not.toHaveBeenCalled();
+  }));
+
+  it.each([
+    [{ action: 'read' }, 'subcommand'],
+    [{ action: 'write', timeoutMs: 1_000 }, 'subcommand'],
+    [{ action: 'read', subcommand: 'status', paths: ['a.ts'] }, 'paths'],
+    [{ action: 'write', subcommand: 'commit', targetBranch: 'develop' }, 'targetBranch'],
+    [{ action: 'compare', mode: 'stat' }, 'mode'],
+    [{ action: 'diff', args: [] }, 'args'],
+    [{ action: 'fetch', timeoutMs: 1_000 }, 'timeoutMs'],
+    [{ action: 'preview', subcommand: 'status' }, 'subcommand'],
+    [{ action: 'status', headRef: 'HEAD' }, 'headRef'],
+  ])('rejects action-incompatible Git input %j', (input, field) => withClient(async ({ client, open }) => {
+    await expect(call(client, 'meka_git_exec', { instanceId: 'id', ...input })).resolves.toMatchObject({
+      error: { code: 'MEKA_VCS_INVALID_INPUT', summary: expect.stringContaining(field) },
+    });
+    expect(open).not.toHaveBeenCalled();
+  }));
+
+  it.each([
+    { action: 'read', subcommand: 'status', args: ['--short'], timeoutMs: 1_000 },
+    { action: 'write', subcommand: 'stash', args: ['list'] },
+    { action: 'compare', targetBranch: '功能/启动' },
+    { action: 'diff', baseRef: 'develop', headRef: 'HEAD', mode: 'stat', paths: ['src/main.ts'] },
+    { action: 'fetch' },
+    { action: 'preview' },
+    { action: 'status' },
+  ])('forwards authorized Git action $action with its original arguments', input => withClient(async ({ client, ports }) => {
+    const params = { ...input, instanceId: 'id', submodulePath: 'modules/game' };
+    await call(client, 'meka_git_exec', params);
+    expect(ports.gitExec).toHaveBeenCalledExactlyOnceWith(params);
   }));
 
   it.each(['codex', 'pi'] as const)('reads the live %s bridge context on each call', agentKind => {

@@ -7,15 +7,15 @@ import type { MekaReviewSubmitBatchRunReceipt } from '../../shared/meka-review-s
 
 export const MEKA_SUBMIT_PROVIDER_ID = 'meka-submit';
 export const MEKA_VCS_MCP_SERVER_NAME = 'meka_submit';
-const instanceId = z.string().regex(/^[A-Za-z0-9._-]{1,128}$/u);
+const instanceId = z.string().min(1).max(128).refine(value => /^[A-Za-z0-9._-]+$/u.test(value), 'Invalid instance ID');
 const relativePath = z.string().min(1).max(4096).refine(value =>
   !/[\\:\p{Cc}]/u.test(value) && value.split('/').every(part => part && part !== '.' && part !== '..'));
-const branch = z.string().min(1).max(120).regex(/^[^-\s\p{Cc}][^\s\p{Cc}]*$/u);
-const numberId = z.string().regex(/^[1-9]\d{0,15}$/u).refine(value => Number.isSafeInteger(Number(value)));
+const branch = z.string().min(1).max(120).refine(value => /^[^-\s\p{Cc}][^\s\p{Cc}]*$/u.test(value), 'Invalid Git ref');
+const numberId = z.string().min(1).max(16).refine(value => /^[1-9]\d{0,15}$/u.test(value) && Number.isSafeInteger(Number(value)), 'Invalid numeric ID');
 const workspacePath = z.string().trim().min(1).max(4096);
 const fields = {
-  jiraKey: z.string().trim().regex(/^[A-Za-z][A-Za-z0-9_]{0,47}-[1-9]\d{0,14}$/u),
-  summary: z.string().trim().min(1).max(190).regex(/^[^\p{Cc}\u2028\u2029]+$/u),
+  jiraKey: z.string().trim().refine(value => /^[A-Za-z][A-Za-z0-9_]{0,47}-[1-9]\d{0,14}$/u.test(value), 'Invalid Jira issue key'),
+  summary: z.string().trim().min(1).max(190).refine(value => /^[^\p{Cc}\u2028\u2029]+$/u.test(value), 'Expected a single line without control characters'),
   description: z.string().trim().min(1).max(4000),
   reviewers: z.array(z.string().trim().min(1).max(254)).min(1).max(32),
 };
@@ -31,23 +31,52 @@ const p4Exec = z.strictObject({
 const p4Review = z.strictObject({ ...fields, workspacePath: workspacePath.optional(), files: z.array(relativePath).min(1).max(4096).optional(),
   changelist: numberId.optional(), updateReviewId: numberId.optional(), revertAfterShelve: z.boolean().optional() });
 const gitTarget = { instanceId, submodulePath: relativePath.max(512).optional() };
-const gitExec = z.discriminatedUnion('action', [
-  z.strictObject({ ...gitTarget, action: z.enum(['read', 'write']), subcommand: z.string().regex(/^[a-z][a-z-]{0,39}$/u),
-    args: z.array(z.string().max(4096).regex(/^[^\p{Cc}]*$/u)).max(64).optional(), timeoutMs: z.int().min(1000).max(60_000).optional() }),
-  z.strictObject({ ...gitTarget, action: z.literal('compare'), targetBranch: branch.optional() }),
-  z.strictObject({ ...gitTarget, action: z.literal('diff'), baseRef: branch.optional(), headRef: branch.optional(),
-    mode: z.enum(['patch', 'stat', 'numstat']).optional(), paths: z.array(relativePath).min(1).max(128).optional() }),
-  z.strictObject({ ...gitTarget, action: z.enum(['fetch', 'preview', 'status']) }),
-]);
+const gitCommandFields = ['subcommand', 'args', 'timeoutMs'] as const;
+const gitExecFields = {
+  read: gitCommandFields,
+  write: gitCommandFields,
+  compare: ['targetBranch'],
+  diff: ['baseRef', 'headRef', 'mode', 'paths'],
+  fetch: [],
+  preview: [],
+  status: [],
+} as const;
+type GitExecAction = keyof typeof gitExecFields;
+const gitExec = z.strictObject({
+  ...gitTarget,
+  action: z.enum(Object.keys(gitExecFields) as GitExecAction[]),
+  subcommand: z.string().min(1).max(40).refine(value => /^[a-z][a-z-]*$/u.test(value), 'Invalid Git subcommand').optional(),
+  args: z.array(z.string().max(4096).refine(value => /^[^\p{Cc}]*$/u.test(value), 'Git arguments cannot contain control characters')).max(64).optional(),
+  timeoutMs: z.int().min(1000).max(60_000).optional(),
+  targetBranch: branch.optional(),
+  baseRef: branch.optional(),
+  headRef: branch.optional(),
+  mode: z.enum(['patch', 'stat', 'numstat']).optional(),
+  paths: z.array(relativePath).min(1).max(128).optional(),
+}).superRefine((input, ctx) => {
+  const allowed: readonly string[] = gitExecFields[input.action];
+  for (const field of Object.keys(input)) {
+    if (field === 'action' || Object.hasOwn(gitTarget, field) || allowed.includes(field)) continue;
+    ctx.addIssue({ code: 'custom', path: [field], message: 'Unavailable for action ' + input.action });
+  }
+  if (allowed.includes('subcommand') && input.subcommand === undefined) {
+    ctx.addIssue({ code: 'custom', path: ['subcommand'], message: 'Required for action ' + input.action });
+  }
+});
 const gitReview = z.strictObject({ ...fields, ...gitTarget, paths: z.array(relativePath).min(1).max(128).optional(), targetBranch: branch.optional() });
 const lookup = z.strictObject({ mode: z.enum(['jira', 'reviewers', 'status', 'diagnose']),
-  query: z.string().trim().min(1).max(512).optional(), projectKey: z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,47}$/u).optional(),
-  jiraKey: fields.jiraKey.optional(), runId: z.string().regex(/^[A-Za-z0-9_:-]{1,128}$/u).optional(),
+  query: z.string().trim().min(1).max(512).optional(),
+  projectKey: z.string().min(1).max(48).refine(value => /^[A-Za-z][A-Za-z0-9_]*$/u.test(value), 'Invalid Jira project key').optional(),
+  jiraKey: fields.jiraKey.optional(), runId: z.string().min(1).max(128).refine(value => /^[A-Za-z0-9_:-]+$/u.test(value), 'Invalid review run ID').optional(),
   repoKey: z.string().trim().min(1).max(512).optional(), externalId: numberId.optional() });
 
 export type MekaP4ExecInput = z.output<typeof p4Exec>;
 export type MekaP4ReviewInput = z.output<typeof p4Review>;
-export type MekaGitExecInput = z.output<typeof gitExec>;
+type GitExecParams = z.output<typeof gitExec>;
+export type MekaGitExecInput = {
+  [Action in GitExecAction]: Pick<GitExecParams, keyof typeof gitTarget | typeof gitExecFields[Action][number]> &
+    { action: Action } & (Action extends 'read' | 'write' ? { subcommand: string } : unknown);
+}[GitExecAction];
 export type MekaGitReviewInput = z.output<typeof gitReview>;
 export type MekaReviewLookupInput = z.output<typeof lookup>;
 type Reviewer = { id: string; name: string; email: string; swarmUsername?: string; gitlabUsername?: string };
@@ -129,7 +158,7 @@ const tools = {
       return { ok: true, reviewId: result.reviewId, reviewUrl: result.reviewUrl, changelist: result.changelistId,
         shelfRevision: result.shelfRevision, localRevert: result.localRevert, ...receiptIdentity(identity) };
     } },
-  meka_git_exec: { schema: gitExec, description: 'Inspect or work on a bound remote Git repository. Use read, write, compare, diff, fetch, preview, or status.',
+  meka_git_exec: { schema: gitExec, description: 'Inspect or work on a bound remote Git repository. For read or write, provide subcommand and optionally args and timeoutMs. Compare accepts targetBranch. Diff accepts baseRef, headRef, mode, and paths. Fetch, preview, and status take only the repository target.',
     async run(input: MekaGitExecInput, ports: MekaVcsSessionPorts) {
       if (!('subcommand' in input)) return ports.gitExec(input);
       if (['push', 'config', 'clone', 'remote', 'submodule'].includes(input.subcommand)) {
