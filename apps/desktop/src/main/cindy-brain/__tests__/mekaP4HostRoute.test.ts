@@ -1122,7 +1122,7 @@ it.each([false, true])('links native publication to PSB for later cleanup (local
   const scan = await scanCandidateChanges(h.deps, h.run.sessionId, [input.directory], () => true, () => {}, async () => {}, ctx.signal, true);
   const submittedReview = scan?.results[0].files[0].submittedReview;
   expect(submittedReview).toEqual({ kind: 'p4', changelistId: '31', reviewId: '35', reviewUrl: externalP4Review.reviewUrl,
-    shelfRevision: externalP4Review.shelfRevision, jiraKey: input.jiraKey, submittedAt: expect.any(Number) });
+    shelfRevision: externalP4Review.shelfRevision, jiraKey: input.jiraKey, submittedAt: expect.any(Number), psbRegistered: false });
   const indexed = { journalDirectory: h.deps.journalDirectory, root: input.directory, writableRoots: await snapshotWritableRoots([input.directory]),
     identity: { server: '|p4.example:1666', client: 'client', owner: 'user' } };
   await expect(findActiveP4SubmittedReviews(indexed)).resolves.toHaveLength(1);
@@ -1132,6 +1132,7 @@ it.each([false, true])('links native publication to PSB for later cleanup (local
   }
   await publication.bindRun(h.run.id, ctx);
   await publication.bindRun(h.run.id, ctx);
+  await expect(findActiveP4SubmittedReviews(indexed)).resolves.toMatchObject([{ psbRegistered: true }]);
   if (restore) {
     const beforeDispatch = vi.fn();
     await expect(publication.revertAfterShelve({ signal: new AbortController().signal, beforeDispatch })).resolves.toEqual({ status: 'reverted', revertedCount: 1 });

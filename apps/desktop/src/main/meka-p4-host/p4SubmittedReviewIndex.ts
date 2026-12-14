@@ -26,6 +26,7 @@ export interface P4SubmittedReviewEntry {
   jiraKey?: string;
   submittedAt: number;
   digestFormat: 'lf';
+  psbRegistered?: boolean;
   files: FileDigests;
 }
 
@@ -75,6 +76,7 @@ function readEntry(value: unknown): P4SubmittedReviewEntry | null {
   const jiraKey = typeof entry.jiraKey === 'string' && entry.jiraKey.length <= 128 && /^[A-Z][A-Z0-9_]*-[1-9]\d*$/u.test(entry.jiraKey)
     ? entry.jiraKey : undefined;
   return { changelist: entry.changelist, submittedAt: entry.submittedAt, digestFormat: 'lf', files,
+    ...(typeof entry.psbRegistered === 'boolean' ? { psbRegistered: entry.psbRegistered } : {}),
     ...(reviewId ? { reviewId } : {}), ...(reviewUrl ? { reviewUrl } : {}), ...(shelfRevision ? { shelfRevision } : {}), ...(jiraKey ? { jiraKey } : {}) };
 }
 
@@ -131,13 +133,21 @@ export async function recordP4SubmittedReview(scope: P4SubmittedReviewScope, inp
   const claimed = new Set(Object.keys(entry.files).map(pathKey));
   return update(scope, true, entries => {
     const previous = entries.find(existing => existing.changelist === entry.changelist);
-    if (previous?.shelfRevision && previous.shelfRevision === entry.shelfRevision) entry.submittedAt = previous.submittedAt;
+    if (previous?.shelfRevision && previous.shelfRevision === entry.shelfRevision) {
+      entry.submittedAt = previous.submittedAt;
+      if (previous.psbRegistered === true) entry.psbRegistered = true;
+    }
     const remaining = entries.filter(existing => existing.changelist !== entry.changelist).flatMap(existing => {
       const files = Object.fromEntries(Object.entries(existing.files).filter(([file]) => !claimed.has(pathKey(file))));
       return Object.keys(files).length ? [{ ...existing, files }] : [];
     });
     return activeEntries([entry, ...remaining]);
   });
+}
+
+export function markP4ReviewRegistered(scope: P4SubmittedReviewScope, changelist: number, shelfRevision: string) {
+  return update(scope, false, entries => entries.map(entry => entry.changelist === changelist && entry.shelfRevision === shelfRevision
+    ? { ...entry, psbRegistered: true } : entry));
 }
 
 export function invalidateP4SubmittedReview(scope: P4SubmittedReviewScope, target: { changelist: number } | { reviewId: string }) {
@@ -177,7 +187,8 @@ export async function findActiveP4SubmittedReviews(scope: P4SubmittedReviewScope
 }
 
 export function toP4SubmittedReview(entry: P4SubmittedReviewEntry): MekaReviewFileSubmittedP4Review {
-  const { changelist, reviewId, reviewUrl, shelfRevision, jiraKey, submittedAt } = entry;
+  const { changelist, reviewId, reviewUrl, shelfRevision, jiraKey, submittedAt, psbRegistered } = entry;
   return { kind: 'p4', changelistId: String(changelist), submittedAt,
+    ...(psbRegistered !== undefined ? { psbRegistered } : {}),
     ...(reviewId ? { reviewId } : {}), ...(reviewUrl ? { reviewUrl } : {}), ...(shelfRevision ? { shelfRevision } : {}), ...(jiraKey ? { jiraKey } : {}) };
 }

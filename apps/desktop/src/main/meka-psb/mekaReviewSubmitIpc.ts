@@ -180,6 +180,8 @@ const batch = z.strictObject({
     allowReopenFromChangelists: z.array(z.number().int().positive()).max(4096).optional(),
     submissionMode: optionalString(z.enum(['create', 'update'])), updateRunId: optionalString(id),
     expectedRevision: z.number().int().nonnegative().optional(),
+    retryP4Registration: z.strictObject({ changelistId: z.string().regex(/^[1-9]\d{0,15}$/u),
+      reviewId: z.string().regex(/^[1-9]\d{0,15}$/u), shelfRevision: z.string().regex(/^[a-f0-9]{64}$/u) }).optional(),
     localCheckAssignee: z.strictObject({
       email: z.string().trim().toLowerCase().pipe(z.email().max(254)),
       name: optionalString(z.string().max(512).transform(value => value.replace(/\p{Cc}/gu, '').trim() || undefined)),

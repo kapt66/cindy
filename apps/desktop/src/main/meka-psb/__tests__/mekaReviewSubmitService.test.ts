@@ -657,6 +657,71 @@ describe('MCPR review', () => {
 });
 
 describe('Meka review submission', () => {
+  it.each([false, true])('registers the existing P4 publication after a failed registration (exclusive: %s)', async exclusive => {
+    const { deps } = fixture(exclusive);
+    const { options, request } = sharedApproval('exclusive');
+    const service = createMekaReviewSubmitService({ ...deps, snapshotLocalFiles: async () => ['same-bytes'] }, exclusive ? options : undefined);
+    const registration = { changelistId: String(localPublication.changelist), reviewId: localPublication.reviewId, shelfRevision: 'a'.repeat(64) };
+    const externalP4Review = { ...localPublication, shelfRevision: registration.shelfRevision,
+      reviewUrl: 'https://p4swarm.xindong.com/reviews/' + registration.reviewId };
+    deps.publishLocalP4Review.mockResolvedValue({ status: 'created', externalP4Review, bindRun: deps.bindRun, revertAfterShelve: deps.revertAfterShelve });
+    let failRegistration = true;
+    const answer = deps.request.getMockImplementation()!;
+    deps.request.mockImplementation(async (route, ctx, body) => {
+      if (route === openReviewsRequest) return { openReviews: [] };
+      if (route.startsWith('/api/submissions/jira/issues')) return { projectKey: 'SAGA', source: 'cache',
+        items: [{ key: jiraKey, summary: 'Issue', status: 'Open' }] };
+      if (failRegistration && route.endsWith('/runs/batch')) throw new Error('Registration failed');
+      return answer(route, ctx, body);
+    });
+    const params = { originSessionId, jiraKey, reviewers, revertP4AfterShelve: true, ownerApprovalRequested: exclusive };
+    const { candidates: [candidate] } = await service.listCandidates({ sessionId: originSessionId, jiraKey });
+    const selection = { ...candidate, selectedPaths: ['game.ts'] };
+    const receipt = await service.submitBatch({ ...params, items: [selection] });
+    expect(receipt.runs[0]).toMatchObject({ publishStatus: 'created', psbStatus: 'failed', retryP4Registration: registration });
+    expect(deps.bindRun).not.toHaveBeenCalled();
+    expect(deps.revertAfterShelve).not.toHaveBeenCalled();
+
+    deps.scanCandidateChanges.mockResolvedValue({ originSessionId, results: [{ directory: local.canonicalDir, hasChanges: true, files: [
+      { path: 'game.ts', action: 'edit', isBinary: false, changelist: registration.changelistId, shelved: true,
+        submittedReview: { kind: 'p4', ...registration, reviewUrl: externalP4Review.reviewUrl, jiraKey,
+          ...(exclusive ? {} : { psbRegistered: false }) } },
+    ] }] });
+    const listed = await service.listCandidates({ sessionId: originSessionId, jiraKey });
+    expect(listed.candidates[0].changedFiles[0].submittedReview).toMatchObject({ psbRegistered: false });
+    if (exclusive) request.mockClear();
+    failRegistration = false;
+    await expect(service.submitBatch({ ...params, items: [{ ...selection,
+      ...(exclusive ? {} : { retryP4Registration: receipt.runs[0].retryP4Registration }) }] })).resolves.toMatchObject({
+      psbStatus: 'queued', runs: [{ runId: 'run-1', localRevert: { status: 'reverted' } }],
+    });
+    expect(deps.publishLocalP4Review).toHaveBeenLastCalledWith(expect.anything(),
+      expect.objectContaining({ retryP4Registration: registration }), expect.anything());
+    expect(deps.request).toHaveBeenCalledWith('/api/auto-review/runs/batch', expect.anything(), expect.objectContaining({
+      items: [expect.objectContaining({ externalP4Review })],
+    }));
+    expect(deps.bindRun).toHaveBeenCalledBefore(deps.revertAfterShelve);
+    if (exclusive) expect(request).toHaveBeenCalledOnce();
+  });
+
+  it.each([false, true])('keeps an unrelated numbered shelf blocked even with reopen consent (exclusive: %s)', async exclusive => {
+    const { deps } = fixture(exclusive);
+    const { options, request } = sharedApproval('exclusive');
+    const service = createMekaReviewSubmitService({ ...deps, snapshotLocalFiles: async () => ['same-bytes'] }, exclusive ? options : undefined);
+    const answer = deps.request.getMockImplementation()!;
+    deps.request.mockImplementation(async (route, ctx, body) => route === openReviewsRequest ? { openReviews: [] }
+      : route.startsWith('/api/submissions/jira/issues') ? { projectKey: 'SAGA', source: 'cache', items: [{ key: jiraKey, summary: 'Issue', status: 'Open' }] }
+        : answer(route, ctx, body));
+    deps.scanCandidateChanges.mockResolvedValue({ originSessionId, results: [{ directory: local.canonicalDir, hasChanges: true,
+      files: [{ path: 'game.ts', action: 'edit', isBinary: false, changelist: '7', shelved: true }] }] });
+    const { candidates: [candidate] } = await service.listCandidates({ sessionId: originSessionId, jiraKey });
+    await expect(service.submitBatch({ originSessionId, jiraKey, reviewers, ownerApprovalRequested: exclusive,
+      items: [{ ...candidate, selectedPaths: ['game.ts'], allowReopenFromChangelists: [7] }] }))
+      .rejects.toMatchObject({ code: 'MEKA_REVIEW_SELECTION_CHANGED' });
+    expect(request).not.toHaveBeenCalled();
+    expect(deps.publishLocalP4Review).not.toHaveBeenCalled();
+  });
+
   it.each([['P4_CHARSET_ERROR', 'P4 无法读取文件的文字编码'], ['P4_CROSS_CL_CONFLICT', '分属不同的 P4 变更单']] as const)(
     'reports %s from local publication in the receipt, recent events and host logs', async (code, guidance) => {
       const { service, deps } = fixture();

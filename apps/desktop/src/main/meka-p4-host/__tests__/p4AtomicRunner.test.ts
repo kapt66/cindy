@@ -260,6 +260,26 @@ async function setRevertActions(f: Awaited<ReturnType<typeof fixture>>, actions:
   }
 }
 
+it('recovers the same verified shelf under a new journal without writes to P4 or Swarm', async () => {
+  const f = await fixture();
+  const publication = await prepareRevert(f);
+  const runner = createP4AtomicRunner({ execP4: f.exec, review: { ...f.review, id: 'retry-review' } });
+  const input = { ...publication, jiraKey: 'DEV-8', paths: ['a.txt'], reviewId: '35' };
+  const fetch = vi.fn(async () => Response.json({ review: { id: 35, state: 'needsReview', pending: true,
+    commits: [], changes: [publication.changelist] } }));
+  vi.stubGlobal('fetch', fetch);
+  f.calls.length = 0;
+  await expect(runner.recoverPublishedShelf(input)).resolves.toMatchObject({ status: 'shelved', reviewId: '35',
+    changelist: input.changelist, shelfRevision: input.shelfRevision });
+  expect(f.calls.filter(([cmd, flag]) => cmd === 'shelve' || cmd === 'reopen' || cmd === 'revert' || cmd === 'change' && flag !== '-o')).toEqual([]);
+  expect(fetch).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/\/reviews\/35\?fields=.*changes/u), expect.objectContaining({ method: 'GET' }));
+  fetch.mockResolvedValueOnce(Response.json({ review: { id: 35, state: 'needsReview', pending: true, commits: [], changes: [99] } }));
+  await expect(runner.recoverPublishedShelf(input)).resolves.toMatchObject({ status: 'blocked' });
+  await expect(runner.recoverPublishedShelf({ ...input, paths: ['unrelated.txt'] })).resolves.toMatchObject({ status: 'blocked' });
+  await writeFile(path.join(directory, 'a.txt'), 'new local changes');
+  await expect(runner.recoverPublishedShelf(input)).resolves.toMatchObject({ status: 'blocked', code: 'P4_WORKSPACE_DRIFT' });
+});
+
 describe('restore review shelf', () => {
   async function setup(names = ['a.txt']) {
     const f = await fixture(names);
@@ -836,7 +856,7 @@ describe('controlled P4 operations', () => {
     expect(files).toHaveLength(3);
     expect(files.map(file => file.submittedReview)).toEqual(Array.from({ length: 3 }, () => ({ kind: 'p4', changelistId: '31',
       reviewId: '55', reviewUrl: 'https://p4swarm.xindong.com/reviews/55', shelfRevision: shelf.shelfRevision, jiraKey: 'DEV-8',
-      submittedAt: expect.any(Number) })));
+      submittedAt: expect.any(Number), psbRegistered: false })));
     expect(f.calls.map(([cmd, flag]) => [cmd, flag].filter(Boolean).join(' ')).sort()).toEqual(['fstat -Ro', 'fstat -Rs', 'info']);
     expect((await f.runner.scanWorkspaceChanges({ directory, mode: 'reconcile' })).files.every(file => file.submittedReview)).toBe(true);
 

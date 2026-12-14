@@ -159,9 +159,11 @@ async function readSwarmConnection(deps: SwarmReadContext) {
 }
 
 async function fetchReviewState(id: string, { origin, authorization }: Awaited<ReturnType<typeof readSwarmConnection>>,
-  fetchReview: typeof fetch, signal: AbortSignal): Promise<SwarmReviewState | null> {
+  fetchReview: typeof fetch, signal: AbortSignal, expected?: { changelist: number; reviewUrl: string }): Promise<SwarmReviewState | null> {
   signal.throwIfAborted();
-  const response = await fetchReview(origin + '/api/v9/reviews/' + id + '?fields=id,state,pending', {
+  if (expected && expected.reviewUrl !== origin + '/reviews/' + id) return null;
+  const fields = expected ? 'id,state,pending,changes,commits' : 'id,state,pending';
+  const response = await fetchReview(origin + '/api/v9/reviews/' + id + '?fields=' + fields, {
     method: 'GET', headers: { Authorization: authorization, Accept: 'application/json' }, redirect: 'error', signal,
   });
   if (!response.ok) {
@@ -171,6 +173,9 @@ async function fetchReviewState(id: string, { origin, authorization }: Awaited<R
   }
   const review = reviewRecord(await response.json());
   if (numericId(review?.id) !== id) return null;
+  if (expected && (!Array.isArray(review?.changes) ||
+      !review.changes.some(change => numericId(change) === String(expected.changelist)) ||
+      !Array.isArray(review.commits) || review.commits.length)) return null;
   const state = typeof review?.state === 'string' && /^[a-z][a-z0-9_:-]{0,31}$/iu.test(review.state) ? review.state : undefined;
   const pending = typeof review?.pending === 'boolean' ? review.pending : undefined;
   return state === undefined && pending === undefined ? null : { ...(state !== undefined ? { state } : {}), ...(pending !== undefined ? { pending } : {}) };
@@ -184,7 +189,8 @@ export function readSwarmReviewState(reviewId: string, ctx: SwarmReadContext): P
 }
 
 export async function assertSwarmReviewOpen(reviewId: string, ctx: SwarmReadContext,
-  connection?: Awaited<ReturnType<typeof readSwarmConnection>>): Promise<void> {
+  connection?: Awaited<ReturnType<typeof readSwarmConnection>>,
+  expected?: { changelist: number; reviewUrl: string }): Promise<void> {
   const id = numericId(reviewId);
   if (!id) throw new P4CliDiagnostic('Invalid existing Swarm review ID');
   const conn = connection ?? await readSwarmConnection(ctx);
@@ -193,7 +199,7 @@ export async function assertSwarmReviewOpen(reviewId: string, ctx: SwarmReadCont
   const signal = ctx.signal ? AbortSignal.any([ctx.signal, timeout]) : timeout;
   let state: SwarmReviewState | null;
   try {
-    state = await fetchReviewState(id, conn, ctx.fetch ?? fetch, signal);
+    state = await fetchReviewState(id, conn, ctx.fetch ?? fetch, signal, expected);
     signal.throwIfAborted();
   } catch (error) {
     ctx.signal?.throwIfAborted();

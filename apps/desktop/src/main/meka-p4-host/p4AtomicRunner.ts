@@ -1334,6 +1334,67 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
         }
       });
     },
+    async recoverPublishedShelf(input: WorkspaceRequest & { changelist: number; jiraKey: string; paths: string[];
+      reviewId: string; shelfRevision: string }): Promise<ShelfResult> {
+      try {
+        return await review(input, async ({ workspace, run, receipt, binding, signal, writableRoots, save }) => {
+          const changelist = positive(input.changelist);
+          const paths = uniquePaths(input.paths).sort();
+          const scope = { journalDirectory: binding.journalDirectory, root: workspace.root, identity: receipt.identity, writableRoots,
+            assertCurrent: () => assertCurrent({ ...options, signal }) };
+          const entry = (await findActiveP4SubmittedReviews(scope, input.jiraKey)).find(row => row.changelist === changelist &&
+            row.reviewId === input.reviewId && row.shelfRevision === input.shelfRevision && row.psbRegistered !== true);
+          if (!entry?.reviewUrl || !paths.length || Object.keys(entry.files).length !== paths.length ||
+            paths.some(name => !Object.hasOwn(entry.files, name)) || receipt.finished || receipt.submittedChangelist ||
+            receipt.pending || (receipt.changelist !== undefined && receipt.changelist !== changelist)) {
+            throw new P4CliDiagnostic('No matching unregistered P4 publication', undefined, 'P4_WORKSPACE_DRIFT');
+          }
+          const reviewUrl = entry.reviewUrl;
+          const verify = async () => {
+            await verifyReuseCl(run, changelist, receipt.identity, false);
+            const live = await opened(workspace, run, undefined, changelist);
+            assertSelectedFilesReady(live);
+            if (live.length !== paths.length || live.some(file => !Object.hasOwn(entry.files, file.path) || !paths.includes(file.path))) {
+              throw new P4CliDiagnostic('The published P4 file scope changed', undefined, 'P4_WORKSPACE_DRIFT');
+            }
+            const { raw, review: digests } = await workspaceReviewDigests(workspace, live);
+            if (detectDigestDrift(entry.files, digests).length) throw new P4CliDiagnostic('The published P4 content changed', undefined, 'P4_WORKSPACE_DRIFT');
+            return { live, raw, digests };
+          };
+          const { live, raw, digests } = await verify();
+          receipt.changelist = changelist;
+          const files = manifest(live);
+          files.forEach(file => assertDepotSpec(file.depotFile));
+          const shelf: ReviewShelf = { version: input.shelfRevision, files, digests, digestFormat: 'lf' };
+          await describeShelf(run, receipt, shelf, workspace);
+          await assertSwarmReviewOpen(input.reviewId, { run, signal }, undefined, { changelist, reviewUrl });
+          const { diffStats, skippedDiffs } = await diffAgainstHave(workspace, run, live, digests, true);
+          const inventory = await reviewInventory(workspace, run, live);
+          const text: Record<string, string | null> = Object.create(null);
+          for (const file of live) {
+            if (file.isBinary) continue;
+            try { text[file.path] = await readP4Text(workspace, file.path, raw[file.path], 'raw'); }
+            catch (error) { if (!(error instanceof P4DiffUnavailable)) throw error; }
+          }
+          const latest = await verify();
+          if (JSON.stringify(manifest(latest.live)) !== JSON.stringify(files) || detectDigestDrift(raw, latest.raw).length) {
+            throw new P4CliDiagnostic('The published P4 files changed during verification', undefined, 'P4_WORKSPACE_DRIFT');
+          }
+          await describeShelf(run, receipt, shelf, workspace);
+          scope.assertCurrent();
+          if (receipt.shelf && receipt.shelf.version !== shelf.version) throw new Error('P4 journal has a different shelf');
+          Object.assign(receipt as PrepareReceipt, { originalFiles: files, shelf, jiraKey: input.jiraKey, preparedDigests: raw,
+            baseline: { ...inventory, text, authorizedPaths: paths },
+            swarmPublication: { shelfVersion: shelf.version, reviewId: input.reviewId, reviewUrl } });
+          await save();
+          return { status: 'shelved', changelist, reviewId: input.reviewId, reviewUrl, shelfRevision: shelf.version, fileDigests: digests,
+            diffStats, ...(skippedDiffs ? { skippedDiffs } : {}), files: files.map(({ path, action, filetype }) => ({
+              path, action: normalizeP4ReviewFileAction(action), binary: !isP4TextType(filetype),
+              ...(digests[path] != null ? { digest: digests[path] } : {}),
+            })) };
+        });
+      } catch (error) { return blockedShelf(input.changelist, error); }
+    },
     prepareCl(input: PrepareRequest) {
       return review(input, async ({ workspace, run, receipt, binding, write, reconcile, save }) => {
         if (!/^[A-Z][A-Z0-9_]*-[1-9]\d*$/.test(input.jiraKey)) throw new Error('Invalid Jira key');
@@ -1606,6 +1667,7 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
             const scope = { journalDirectory: binding.journalDirectory, root: workspace.root, identity: receipt.identity, writableRoots,
               assertCurrent: () => assertCurrent({ ...options, signal }) };
             await recordP4SubmittedReview(scope, { changelist, shelfRevision: shelf.version, digestFormat: 'lf', files: shelf.digests,
+              ...(publication ? { psbRegistered: false } : {}),
               jiraKey: planned.jiraKey ?? input.jiraKey, ...(publication ?? (previous?.shelfVersion === shelf.version ? previous : undefined)) })
               .catch(() => undefined);
           }

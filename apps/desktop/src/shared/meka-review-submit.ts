@@ -288,6 +288,7 @@ export interface MekaReviewFileSubmittedP4Review {
   shelfRevision?: string;
   jiraKey?: string;
   submittedAt?: number;
+  psbRegistered?: boolean;
 }
 
 export type MekaReviewFileSubmittedReview =
@@ -500,9 +501,16 @@ export interface MekaReviewSubmitBatchItem {
   submissionMode?: MekaReviewSubmissionMode;
   updateRunId?: string;
   expectedRevision?: number;
+  retryP4Registration?: MekaReviewP4RegistrationTarget;
   localCheckAssignee?: MekaReviewLocalCheckAssignee | null;
   description?: string;
   submitSummary?: string;
+}
+
+export interface MekaReviewP4RegistrationTarget {
+  changelistId: string;
+  reviewId: string;
+  shelfRevision: string;
 }
 
 export interface MekaReviewSubmitBatchRequest {
@@ -569,6 +577,7 @@ export interface MekaReviewSubmitBatchRunReceipt {
   localRevert?: MekaReviewLocalRevertReceipt;
   psbStatus?: 'queued' | 'failed';
   psbError?: string;
+  retryP4Registration?: MekaReviewP4RegistrationTarget;
 }
 
 export interface MekaReviewSubmitBatchResponse {

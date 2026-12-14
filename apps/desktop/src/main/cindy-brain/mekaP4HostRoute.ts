@@ -15,7 +15,9 @@ import type { MarketInstallationLookup } from './connectionAudienceResolver.js';
 import type { GhostInstallReceipt } from './ghostInstallReceipt.js';
 import { cancelledMekaPersonPicker, isMekaReviewRemoteHostId, type MekaPersonPickerOptions, type MekaPersonPickerResult,
   type MekaReviewActionConfirmOptions, type MekaReviewActionConfirmResult,
-  type MekaReviewExternalP4Review, type MekaReviewLocalRevertReceipt, type MekaReviewUnshelveResult, type MekaReviewUpdateTarget } from '../../shared/meka-review-submit.js';
+  type MekaReviewExternalP4Review, type MekaReviewLocalRevertReceipt, type MekaReviewP4RegistrationTarget, type MekaReviewUnshelveResult,
+  type MekaReviewUpdateTarget } from '../../shared/meka-review-submit.js';
+import { markP4ReviewRegistered } from '../meka-p4-host/p4SubmittedReviewIndex.js';
 import { snapshotWritableRoots, withReviewJournal, type ReviewReceipt, type WritableRoots } from '../meka-p4-host/p4ReviewJournal.js';
 import { createIpcError } from '../../shared/ipc-errors.js';
 import { readPsbSessionProjectId } from '../../shared/psb-remote-project.js';
@@ -473,6 +475,7 @@ export interface NativeP4ReviewInput {
   swarmReviewers: string[]; depotRoot?: string;
   reuseChangelist?: number; reuseMode?: 'exact' | 'extend'; existingReviewId?: string;
   expectedRevision?: number;
+  retryP4Registration?: MekaReviewP4RegistrationTarget;
 }
 export type NativeP4ReviewResult =
   | { status: 'created'; externalP4Review: MekaReviewExternalP4Review; bindRun(runId: string, ctx: PublishContext, runSessionId?: string): Promise<void>;
@@ -572,6 +575,7 @@ export async function unshelveNativeP4Review(deps: NativeReviewDeps & Pick<MekaP
 export async function publishNativeP4Review(deps: NativeReviewDeps, input: NativeP4ReviewInput,
   ctx: PublishContext, assertCanSubmit?: () => Promise<void>): Promise<NativeP4ReviewResult> {
   const { originSessionId, sessionId, directory, reuseChangelist, reuseMode, existingReviewId } = input;
+  const retry = input.retryP4Registration;
   const extending = reuseMode === 'extend';
   if (extending && (!Number.isSafeInteger(reuseChangelist) || !reuseChangelist || reuseChangelist < 1 || !validReviewId(existingReviewId))) {
     throw new Error('P4 review update requires an existing changelist and Swarm review');
@@ -600,18 +604,23 @@ export async function publishNativeP4Review(deps: NativeReviewDeps, input: Nativ
     const id = 'native:' + createHash('sha256').update(JSON.stringify([
       input.batchId, originSessionId, sessionId, input.projectKey, input.jiraKey, lock, paths,
       ...(reuseMode || reuseChangelist || existingReviewId ? [reuseMode, reuseChangelist, existingReviewId, input.expectedRevision] : []),
+      ...(retry ? ['registration', retry.changelistId, retry.reviewId, retry.shelfRevision] : []),
     ])).digest('hex');
     const review: P4ReviewBinding = { id, journalDirectory: deps.journalDirectory,
       authorizedReuseChangelist: reuseChangelist, authorizedSwarmReviewId: existingReviewId };
     const runner = createP4AtomicRunner({ execP4: deps.execP4, cli, authorizedRoot: directory, workspace, review,
       isCurrent: () => { ctx.beforeDispatch(); return true; }, signal: ctx.signal, revalidate: () => revalidate(ctx), revalidateWrite: assertCanSubmit });
-    const generation = await runner.readReviewGeneration({ directory });
-    const changelist = generation.shelf && generation.changelist ? generation.changelist : (await runner.prepareCl({
-      directory, jiraKey: input.jiraKey, description: input.description, paths, allowReopenFromChangelists: input.allowReopenFromChangelists,
-      reuseChangelist, reuseMode,
-    })).changelist;
-    const shelf = await runner.shelveForReview({ directory, changelist, ensureSwarmReview: true, existingReviewId, reuseMode,
-      reviewDescription: input.description, swarmReviewers: input.swarmReviewers, jiraKey: input.jiraKey });
+    const shelf = retry ? await runner.recoverPublishedShelf({ directory, changelist: Number(retry.changelistId), jiraKey: input.jiraKey,
+      paths, reviewId: retry.reviewId, shelfRevision: retry.shelfRevision }) : await (async () => {
+      const generation = await runner.readReviewGeneration({ directory });
+      const changelist = generation.shelf && generation.changelist ? generation.changelist : (await runner.prepareCl({
+        directory, jiraKey: input.jiraKey, description: input.description, paths, allowReopenFromChangelists: input.allowReopenFromChangelists,
+        reuseChangelist, reuseMode,
+      })).changelist;
+      return runner.shelveForReview({ directory, changelist, ensureSwarmReview: true, existingReviewId, reuseMode,
+        reviewDescription: input.description, swarmReviewers: input.swarmReviewers, jiraKey: input.jiraKey });
+    })();
+    const { changelist } = shelf;
     if (shelf.status === 'blocked') return { status: 'failed', changelist, error: shelf.blocker, code: shelf.code };
     if (!shelf.reviewId || !shelf.reviewUrl) return { status: 'failed', changelist,
       error: 'Swarm did not confirm a review ID and URL for this changelist', code: 'P4_COMMAND_FAILED' };
@@ -671,6 +680,9 @@ export async function publishNativeP4Review(deps: NativeReviewDeps, input: Nativ
         };
         await checkpoint(alias);
       });
+      bindingCtx.beforeDispatch();
+      await markP4ReviewRegistered({ journalDirectory: deps.journalDirectory, root: directory, identity: receipt.identity,
+        writableRoots: roots, assertCurrent: () => bindingCtx.beforeDispatch() }, changelist, shelf.shelfRevision).catch(() => undefined);
       bindingCtx.beforeDispatch();
       boundRun = true;
     }, async revertAfterShelve(revertCtx) {

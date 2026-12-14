@@ -142,6 +142,7 @@ function readP4SubmittedReview(row: Row): MekaReviewFileSubmittedP4Review | unde
   const reviewUrl = urlId && (!reviewId || reviewId === urlId) ? swarmOrigin + '/reviews/' + urlId : undefined;
   const shelfRevision = string(row.shelfRevision);
   return { kind: 'p4', changelistId, ...submittedReviewMetadata(row), ...(reviewId ? { reviewId } : {}),
+    ...(typeof row.psbRegistered === 'boolean' ? { psbRegistered: row.psbRegistered } : {}),
     ...(reviewUrl ? { reviewUrl } : {}), ...(shelfRevision && /^[\da-f]{64}$/iu.test(shelfRevision) ? { shelfRevision } : {}) };
 }
 
