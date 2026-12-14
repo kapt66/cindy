@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
 import { inferBottlenecks } from '../../../../main/meka-psb/mekaReviewDiagnosticsService';
 import { SUPPORTED_LOCALES } from '../../../../shared/locale';
@@ -14,7 +13,7 @@ const englishJargon = /\b(?:leases?|idempoten\w*|snapshots?|receipts?|OIDC|CLI|I
 const commons = import.meta.glob<{
   mekaReviewSubmit: Record<string, string>;
   remoteWorkspace: { admin: { emptyNoWorkspaceTitle: string; emptyNoWorkspaceHint: string } };
-}>('../../../i18n/locales/*/common.json', { import: 'default' });
+}>('../../../i18n/locales/*/common.json', { eager: true, import: 'default' });
 const modelCopyKeys = ['diagAutomationModelSourcePlugin', 'diagAutomationModelSourceDefault', 'diagAutomationModelSettings', 'diagPluginSettings'];
 const reviewCopyKeys = [
   'receiptAttached', 'p4RevertOption', 'p4RevertRemoteOption', 'p4RevertApprovalOn',
@@ -36,9 +35,9 @@ const reviewCopyKeys = [
 ];
 const staleReviewTerms = /\b(?:Resolve|Shelv(?:e|ed|ing)|Markdown|JSON|P4 CLI|Host[- ](?:Protokolle|logs?))\b|宿主|ホスト/iu;
 
-it.each(SUPPORTED_LOCALES)('keeps the updated review labels and their placeholders in %s', async locale => {
-  const english = await commons['../../../i18n/locales/en/common.json']();
-  const translated = await commons[`../../../i18n/locales/${locale}/common.json`]();
+it.each(SUPPORTED_LOCALES)('keeps the updated review labels and their placeholders in %s', locale => {
+  const english = commons['../../../i18n/locales/en/common.json'];
+  const translated = commons[`../../../i18n/locales/${locale}/common.json`];
   const variables = (line: string) => [...line.matchAll(/\{\{\w+\}\}/gu)].map(([token]) => token).sort();
   expect(translated.mekaReviewSubmit.noReposAddGuidance).toContain(translated.mekaReviewSubmit.addRepo);
   for (const key of ['emptyNoWorkspaceTitle', 'emptyNoWorkspaceHint'] as const) {
@@ -62,8 +61,8 @@ it.each(SUPPORTED_LOCALES)('keeps the updated review labels and their placeholde
   }
 });
 
-it.each(SUPPORTED_LOCALES)('translates the review board shortcut in %s', async locale => {
-  const copy = await commons[`../../../i18n/locales/${locale}/common.json`]?.();
+it.each(SUPPORTED_LOCALES)('translates the review board shortcut in %s', locale => {
+  const copy = commons[`../../../i18n/locales/${locale}/common.json`];
   expect(copy?.mekaReviewSubmit.reviewBoard).toMatch(/\S/u);
 });
 
@@ -90,8 +89,7 @@ function checkEntries(entries: Record<string, unknown>, locale: 'zh-CN' | 'en', 
 }
 
 it.each(['zh-CN', 'en'] as const)('keeps the %s review labels free of code identifiers and engineering terms', locale => {
-  const file = new URL('../../../i18n/locales/' + locale + '/common.json', import.meta.url);
-  const { mekaReviewSubmit } = JSON.parse(readFileSync(file, 'utf8')) as { mekaReviewSubmit: Record<string, unknown> };
+  const { mekaReviewSubmit } = commons[`../../../i18n/locales/${locale}/common.json`];
   expect(Object.keys(mekaReviewSubmit).length).toBeGreaterThan(200);
   checkEntries(mekaReviewSubmit, locale);
 });
