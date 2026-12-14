@@ -1352,6 +1352,14 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
     readReviewUsers(input: WorkspaceRequest) {
       return operation(input, async (_workspace, run) => run(['users']));
     },
+    readUnopenedAdds(input: WorkspaceRequest & { paths: string[] }) {
+      return operation(input, async (workspace, run) => {
+        const changes = await workspaceChanges(workspace, run, { paths: input.paths });
+        const adds = [...changes.values()].filter(file => file.unopened && file.action === 'add');
+        const existing = await mapWithConcurrency(adds, 8, file => workspace.withFile(file.path, async () => file.path));
+        return existing.filter(file => file !== null);
+      });
+    },
     execScoped(input: WorkspaceRequest & MekaP4ExecInput) {
       const { subcommand, files, changelist, targetChangelist, preview } = input;
       const writes = ['add', 'edit', 'delete', 'reconcile', 'reopen', 'revert', 'sync', 'shelve', 'unshelve'].includes(subcommand) && !preview;

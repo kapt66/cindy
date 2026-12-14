@@ -1240,6 +1240,29 @@ describe('controlled P4 operations', () => {
     expect(reply.diffStats).toEqual({ fileCount: 2, addedLines: 2, deletedLines: 1 });
     expect(f.calls.some(c => c.at(-1) === '//depot/asset.uasset#1')).toBe(false);
   });
+  it.each([undefined, ['a.txt']])('reads P4 status in the workspace scope for %j', async files => {
+    const f = await fixture();
+    const file = path.join(directory, 'a.txt');
+    const execP4 = vi.fn<ExecP4>(async (args, options) => {
+      if (args[0] === 'where') return [{ path: file }];
+      if (args[0] === 'status') return [{ action: 'edit' }];
+      return f.exec(args, options);
+    });
+    const runner = createP4AtomicRunner({ execP4, authorizedRoot: directory });
+    await expect(runner.execScoped({ directory, subcommand: 'status', files })).resolves.toMatchObject({ ok: true, exitCode: 0 });
+    expect(execP4).toHaveBeenCalledWith(['status', files ? spec(file) : path.join(spec(directory), '...')], expect.anything());
+  });
+
+  it('finds only selected, existing unopened adds without changing the workspace', async () => {
+    const f = await fixture();
+    await addUnopenedFiles(f);
+    f.unopened.set('missing.txt', { localFile: 'missing.txt', action: 'add', type: 'text' });
+    await expect(f.runner.readUnopenedAdds({ directory, paths: ['a.txt', 'new.txt', 'edit.txt', 'missing.txt'] })).resolves.toEqual(['new.txt']);
+    expect(f.calls.filter(([command]) => command === 'reconcile')).toEqual([expect.arrayContaining(['reconcile', '-n'])]);
+    expect(f.calls.filter(([command]) => command === 'change' || command === 'shelve')).toEqual([]);
+    expect(f.unopened.size).toBe(5);
+  });
+
   it('scans and diffs unopened adds, edits and deletes without changing the workspace', async () => {
     const f = await fixture();
     await addUnopenedFiles(f);

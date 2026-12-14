@@ -28,6 +28,7 @@ const mocks = vi.hoisted(() => ({
   reviewWarn: vi.fn(), connectionToken: vi.fn(), invalidateConnectionToken: vi.fn(),
   setNativePorts: vi.fn<(ports: MekaVcsMcpPorts | null) => void>(),
   invalidators: new Set<() => void>(),
+  readReviewUsers: vi.fn(), readUnopenedAdds: vi.fn(),
 }));
 
 vi.mock('electron', () => ({ app: { once: mocks.appOnce, getVersion: () => '1.2.3' }, BrowserWindow: { fromWebContents: () => null },
@@ -95,6 +96,10 @@ vi.mock('@earendil-works/pi-ai/api/openai-completions', () => ({ streamSimple: (
     name: 'submit_review_scope_analysis', arguments: { repos: [] } }],
 }) }) }));
 vi.mock('../../meka-p4-host/p4ProcessControl.js', () => ({ abortAllActiveP4Processes: mocks.abortP4 }));
+vi.mock('../../meka-p4-host/p4AtomicRunner.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../../meka-p4-host/p4AtomicRunner.js')>(),
+  createP4AtomicRunner: () => ({ readReviewUsers: mocks.readReviewUsers, readUnopenedAdds: mocks.readUnopenedAdds }),
+}));
 vi.mock('../../remote-workspace/index.js', () => ({ getPsbRemoteService: mocks.remoteService }));
 vi.mock('../../logger.js', async importOriginal => {
   const actual = await importOriginal<typeof import('../../logger.js')>();
@@ -104,12 +109,12 @@ vi.mock('../../logger.js', async importOriginal => {
   } };
 });
 vi.mock('../../mcp-integrations/plugin-app-registry.js', () => ({ readPluginHostUi: vi.fn() }));
+vi.mock('../../mcp-integrations/meka-runtime-mcp.js', () => ({ setMekaSubmitRuntimePorts: mocks.setNativePorts }));
 
 const deviceId = sharedTaskHostPeer('shared-task-1', 'host-device');
 const sender = Object.assign(new EventEmitter(), { id: 42, isDestroyed: vi.fn(() => false) });
 const event = { sender } as unknown as IpcMainInvokeEvent;
 const invoke = (action: string, data?: unknown) => mocks.handlers.get('meka-review-submit:' + action)!(event, data).then(unwrapSubmitIpcResult);
-vi.mock('../../mcp-integrations/meka-runtime-mcp.js', () => ({ setMekaSubmitRuntimePorts: mocks.setNativePorts }));
 
 it('enforces the target-specific selection limit before forwarding a shared batch', async () => {
   const sessionId = 'file-limit-session';
@@ -336,11 +341,6 @@ it('routes an MCPR project through the desktop capabilities and preserves a bloc
   expect(fetch.mock.calls[0][0].searchParams.get('updatableOnly')).toBe('true');
 });
 
-it('projects an actionable failure for a PSB workspace without an MCPRouter publication target', async () => {
-  const sessionId = 'receipt-session';
-  const originScope = { kind: 'remote_workspace', workspaceId: 'work-1', psbSessionId: 'psb-session' };
-  mocks.auth.mockReturnValue({ isAuthenticated: true, dataOwnerId: 'owner', user: { id: 'member', membershipKind: 'org', orgSlug: 'test-org' } });
-  mocks.readOrigin.mockResolvedValue({ projectKey: 'SAGA', originScope });
 it('routes an MCPR session to its bound instance only', async () => {
   const sessionId = 'standalone-mcpr-session';
   const remoteHostId = 'mcpr:bound-instance';
@@ -358,6 +358,11 @@ it('routes an MCPR session to its bound instance only', async () => {
   expect(mocks.routerCapability).toHaveBeenCalledOnce();
 });
 
+it('projects an actionable failure for a PSB workspace without an MCPRouter publication target', async () => {
+  const sessionId = 'receipt-session';
+  const originScope = { kind: 'remote_workspace', workspaceId: 'work-1', psbSessionId: 'psb-session' };
+  mocks.auth.mockReturnValue({ isAuthenticated: true, dataOwnerId: 'owner', user: { id: 'member', membershipKind: 'org', orgSlug: 'test-org' } });
+  mocks.readOrigin.mockResolvedValue({ projectKey: 'SAGA', originScope });
   mocks.workspaces.mockResolvedValue({ originSessionId: sessionId, originScope, localCandidates: [], linkedRemoteWorkspaces: [
     { sessionId, sourceSessionIds: [sessionId], sourceKind: 'main_session', workspaceId: originScope.workspaceId, psbSessionId: originScope.psbSessionId },
   ] });
@@ -417,6 +422,40 @@ it('publishes a local review and wakes PSB without an installed workspace plugin
   expect(revertAfterShelve).toHaveBeenCalledOnce();
   expect(JSON.parse(String(fetch.mock.calls.find(([url]) => url.pathname.endsWith('/ingest-hint'))?.[1]?.body)))
     .toEqual({ targetType: 'local_p4', projectKey: 'SAGA', reviewId: '35' });
+});
+
+it.each([
+  { added: false, ambiguous: false }, { added: false, ambiguous: true }, { added: true, ambiguous: false },
+])('validates Native P4 reviewer identity and selected unopened files (%j)', async ({ added, ambiguous }) => {
+  const sessionId = 'native-review-session';
+  const directory = 'C:/workspace/game';
+  const originScope = { kind: 'local_session' };
+  const candidate = { sessionId, canonicalDir: directory, targetKey: directory, sourceKind: 'main_session', sourceSessionIds: [sessionId],
+    targetType: 'local_p4', repoKey: 'p4:game', displayName: 'Game', vcsState: 'local_pending', depotRoot: '//depot/game' };
+  const reviewer = { id: 'person', name: 'Wenkang', email: 'zhouwenkang@xd.com', disciplines: ['program'] };
+  mocks.auth.mockReturnValue({ isAuthenticated: true, dataOwnerId: 'owner', user: { id: 'member', membershipKind: 'org', orgSlug: 'test-org' } });
+  mocks.readOrigin.mockResolvedValue({ originScope });
+  mocks.workspaces.mockResolvedValue({ originSessionId: sessionId, originScope, localCandidates: [candidate], linkedRemoteWorkspaces: [] });
+  mocks.scan.mockResolvedValue({ originSessionId: sessionId, results: [{ directory, hasChanges: true,
+    files: [{ path: 'game.ts', action: 'edit', isBinary: false }] }] });
+  mocks.readReviewUsers.mockResolvedValue([{ User: 'zhouwenkang', Email: null }, ...(ambiguous ? [{ User: 'zhouwenkang.pin', Email: null }] : [])]);
+  mocks.readUnopenedAdds.mockResolvedValue(['new.ts']);
+  mocks.publishP4.mockResolvedValue({ status: 'created', externalP4Review: { changelist: 42, reviewId: '35' } });
+  vi.stubGlobal('fetch', vi.fn(async (url: URL) => Response.json({ data: url.pathname.endsWith('/people') ? { items: [reviewer] }
+    : url.pathname.endsWith('/jira/issues') ? { projectKey: 'SAGA', items: [{ key: 'SAGA-101', summary: 'Game update', status: 'Open' }] }
+      : { projectKey: 'SAGA', jiraKey: 'SAGA-101', batchId: 'batch-1', candidates: [candidate] } })));
+  const ports = await mocks.setNativePorts.mock.lastCall![0]!.open({ sessionId, workingDir: directory }, new AbortController().signal);
+  const request = ports.p4Review({ jiraKey: 'SAGA-101', summary: 'Game update', description: 'Details',
+    reviewers: [reviewer.email], files: [added ? 'new.ts' : 'game.ts'] }, { jiraKey: 'SAGA-101', jiraTitle: 'Game update', reviewers: [reviewer] });
+  if (ambiguous || added) {
+    await expect(request).rejects.toMatchObject({ details: ambiguous
+      ? { code: 'REVIEWER_AMBIGUOUS', suggestedActions: ['zhouwenkang', 'zhouwenkang.pin'] }
+      : { code: 'P4_FILES_NOT_OPENED_FOR_ADD', cause: { conflictingPaths: ['new.ts'] }, suggestedActions: [expect.stringContaining('add or reconcile')] } });
+    expect(mocks.publishP4).not.toHaveBeenCalled();
+  } else {
+    await expect(request).resolves.toMatchObject({ publishStatus: 'created', reviewId: '35' });
+    expect(mocks.publishP4).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ swarmReviewers: ['zhouwenkang'] }), expect.anything(), undefined);
+  }
 });
 
 it('wires terminal Swarm detection and local index invalidation through scan-repo IPC', async () => {

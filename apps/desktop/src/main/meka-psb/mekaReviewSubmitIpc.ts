@@ -613,7 +613,9 @@ function createNativeVcsRuntime() {
           const directory = await localWorkspace(input.workspacePath);
           const cli = await host.cli();
           beforeDispatch();
-          const users = await createP4AtomicRunner({ cli, signal, isCurrent: current, authorizedRoot: directory }).readReviewUsers({ directory });
+          const runner = createP4AtomicRunner({ cli, signal, isCurrent: current, authorizedRoot: directory,
+            revalidate: async () => { await localWorkspace(directory); } });
+          const users = await runner.readReviewUsers({ directory });
           const swarmReviewers = identity.reviewers.map(person => {
             const matches = matchSwarmReviewer(users, person);
             if (matches.length === 1) return matches[0];
@@ -624,6 +626,20 @@ function createNativeVcsRuntime() {
           });
           const { candidates } = await review.listCandidates({ sessionId, jiraKey: identity.jiraKey, refreshRemoteVcs: true });
           const candidate = candidates.find(row => row.targetType === 'local_p4' && row.canonicalDir && pathKey(row.canonicalDir) === pathKey(directory));
+          if (input.files && candidate?.vcsState === 'ready' && !candidate.scanErrorDetails) {
+            const changed = new Map(candidate.changedFiles.map(file => [file.path, file]));
+            const unchecked = input.files.filter(file => !changed.has(file) || (changed.get(file)?.unopened && changed.get(file)?.action === 'add'));
+            const adds = unchecked.length ? await runner.readUnopenedAdds({ directory, paths: unchecked }) : [];
+            if (adds.length) {
+              throw new SubmitError(toStructuredSubmitError(undefined, {
+                code: 'P4_FILES_NOT_OPENED_FOR_ADD', layer: 'p4_cli', stage: 'preflight',
+                recoveryStrategy: 'agent_auto',
+                summary: 'Selected files exist in the workspace but are not open for Perforce add: ' + adds.slice(0, 10).join(', '),
+                cause: { conflictingPaths: adds },
+                suggestedActions: ['Run meka_p4_exec with subcommand add or reconcile and the selected file paths, then retry meka_p4_request_review.'],
+              }));
+            }
+          }
           return publish(candidate, input.files, input, identity, { changelist: input.changelist ? Number(input.changelist) : undefined,
             updateReviewId: input.updateReviewId, swarmReviewers });
         },
