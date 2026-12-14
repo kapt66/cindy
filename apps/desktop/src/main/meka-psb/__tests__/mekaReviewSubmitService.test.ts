@@ -300,6 +300,38 @@ it('bounds pure MCPR open review discovery when PSB does not respond', async () 
   }
 });
 
+it('includes remote project candidates just before the 5,500 ms diagnostics deadline', async () => {
+  vi.useFakeTimers();
+  try {
+    const { service, provider } = mcprFixture(false, mcprScope);
+    const scan = provider.scanProjectRepos.getMockImplementation()!;
+    provider.scanProjectRepos.mockImplementationOnce(async id => {
+      await new Promise(resolve => setTimeout(resolve, 5_499));
+      return scan(id);
+    });
+    const pending = service.listCandidatesForDiagnostics({ sessionId: originSessionId }, new AbortController().signal);
+    await vi.advanceTimersByTimeAsync(5_499);
+    await expect(pending).resolves.toMatchObject({ candidates: [
+      { targetType: 'mcpr_remote_git', repoKey: mcprRoot.repoKey }, { targetType: 'mcpr_remote_git', repoKey: mcprModule.repoKey },
+    ] });
+  } finally { vi.useRealTimers(); }
+});
+
+it('times out an unresponsive remote project diagnostics scan at 5,500 ms', async () => {
+  vi.useFakeTimers();
+  try {
+    const { service, provider } = mcprFixture(false, mcprScope);
+    provider.scanProjectRepos.mockImplementationOnce(() => new Promise(() => {}));
+    const result = vi.fn();
+    const pending = service.listCandidatesForDiagnostics({ sessionId: originSessionId }, new AbortController().signal).catch(result);
+    await vi.advanceTimersByTimeAsync(5_499);
+    expect(result).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await pending;
+    expect(result).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ code: 'MEKA_REVIEW_TIMEOUT' }));
+  } finally { vi.useRealTimers(); }
+});
+
 it.each(['pending_local_check', 'waiting_related_submissions'] as const)('lists and submits an update for an open review in %s', async pipelineStage => {
   const { deps, service } = fixture();
   const answer = deps.request.getMockImplementation()!;

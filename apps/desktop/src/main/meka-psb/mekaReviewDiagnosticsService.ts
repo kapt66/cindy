@@ -44,8 +44,8 @@ export interface MekaReviewDiagnosticsOptions { scope?: Scope; signal?: AbortSig
 
 export const MEKA_REVIEW_DIAGNOSTICS_TIMEOUT_MS = 15_000;
 const sectionTimeouts = {
-  environment: 3000, sessionAndRepos: 8000, p4Cli: 3000, recentEvents: 1000,
-  hostLogs: 2000, pluginRuntime: 1500, psbRuns: 3500, guestLocal: 2000, aiScopeAnalysis: 1000,
+  environment: 5_000, sessionAndRepos: 8000, p4Cli: 3000, recentEvents: 1000,
+  hostLogs: 2000, pluginRuntime: 1500, psbRuns: 5_000, guestLocal: 2000, aiScopeAnalysis: 1000,
   managedAutomation: 2500, mcprAndGit: 3000,
 } satisfies Record<keyof Sections, number>;
 
@@ -370,7 +370,8 @@ function projectAutomation(snapshot: MekaManagedAutomationHealth, guest: boolean
   };
 }
 
-export function inferBottlenecks(input: Sections | Pick<MekaReviewDiagnosticsReport, 'sections' | 'scope'>): MekaReviewDiagnosticBottleneck[] {
+export function inferBottlenecks(input: Sections | Pick<MekaReviewDiagnosticsReport, 'sections' | 'scope'>,
+  startedAtMs = Infinity): MekaReviewDiagnosticBottleneck[] {
   const sections = 'sections' in input ? input.sections : input;
   const guest = 'scope' in input && input.scope === 'shared_guest';
   const findings: MekaReviewDiagnosticBottleneck[] = [];
@@ -389,10 +390,16 @@ export function inferBottlenecks(input: Sections | Pick<MekaReviewDiagnosticsRep
   const activeRuns = rows(runs.runs, 3);
   const psbAuthFailed = env.loggedIn === false || env.signedIn === false || env.oidcReady === false || health.authenticated === false ||
     runs.authenticated === false || [health.statusCode, health.status, env.psbStatus, runs.statusCode].includes(401);
+  const healthTimedOut = sections.environment.status === 'timeout';
+  const healthCheckFailed = env.psbReachable === false || health.reachable === false || health.ok === false ||
+    healthTimedOut || sections.environment.status === 'error';
   if (psbAuthFailed) add('critical', 'PSB_AUTH_REQUIRED', 'PSB 登录或授权未就绪', '登录状态或 PSB 响应显示当前授权不可用。', '重新登录 Cindy 并检查企业连接授权后重试。',
     { kind: 'relogin', label: '重新登录' });
-  else if (env.psbReachable === false || health.reachable === false || health.ok === false || runs.reachable === false ||
-    ['error', 'timeout'].includes(sections.environment.status)) {
+  else if (healthCheckFailed && sections.psbRuns.status === 'ok' && runs.reachable === true) {
+    add('warning', 'PSB_HEALTH_CHECK_INCOMPLETE', 'PSB 健康检查未完成',
+      healthTimedOut ? '已从 PSB 读取提审信息，健康检查响应较慢。' : '已从 PSB 读取提审信息，健康检查未能确认服务状态。',
+      '若问题持续，请重新诊断。', { kind: 'retry_diagnostics', label: '重新诊断' });
+  } else if (healthCheckFailed || runs.reachable === false) {
     add('critical', 'PSB_UNREACHABLE', 'PSB 连接异常', '未能确认 PSB 服务可用。', '确认网络与 PSB 服务可用后重试。',
       { kind: 'retry_diagnostics', label: '重新诊断' });
   }
@@ -464,7 +471,8 @@ export function inferBottlenecks(input: Sections | Pick<MekaReviewDiagnosticsRep
   if (blocked) add('warning', 'REPO_FILES_BLOCKED', '候选仓库存在待解决冲突或被他人锁定的文件',
     String(blocked) + ' 个候选仓库含受影响的文件。只有选中这些文件才会影响本次提审。',
     '如需提审这些文件，请先解决冲突或联系锁持有人，再重新扫描。');
-  const ipcTimeouts = sections.recentEvents.data?.filter(event => event.timedOut || /TIMED?_?OUT|TIMEOUT/iu.test(event.errorCode ?? '')).length ?? 0;
+  const ipcTimeouts = sections.recentEvents.data?.filter(event => Date.parse(event.ts) < startedAtMs &&
+    (event.timedOut || /TIMED?_?OUT|TIMEOUT/iu.test(event.errorCode ?? ''))).length ?? 0;
   if (ipcTimeouts) add('warning', 'IPC_TIMEOUT', '近期提审操作超时', String(ipcTimeouts) + ' 次提审操作未能及时完成。', '检查 Cindy 的连接与仓库扫描状态后重试。');
   const failedCheck = activeRuns.find(run => run.pipelineStage === 'local_check_failed' && run.localCheckStopKind !== 'manual_stop');
   if (failedCheck) {
@@ -523,7 +531,7 @@ function collectSection<T>(name: keyof Sections, collector: Collector | undefine
 
 export async function collectMekaReviewDiagnostics(request: MekaReviewDiagnosticsRequest, deps: MekaReviewDiagnosticsDeps,
   { scope = 'local', signal, allowGuestHostLogs = false }: MekaReviewDiagnosticsOptions = {}): Promise<MekaReviewDiagnosticsReport> {
-  const started = Date.now();
+  const startedAtMs = Date.now();
   const overallTimeout = AbortSignal.timeout(MEKA_REVIEW_DIAGNOSTICS_TIMEOUT_MS);
   const overallSignal = signal ? AbortSignal.any([overallTimeout, signal]) : overallTimeout;
   const guest = scope === 'shared_guest';
@@ -577,8 +585,8 @@ export async function collectMekaReviewDiagnostics(request: MekaReviewDiagnostic
     ...(deps.mcprAndGit ? { mcprAndGit: settled(mcprAndGit) } : {}),
     ...(guest && deps.guestLocal ? { guestLocal: settled(guestLocal) } : {}) };
   const report: MekaReviewDiagnosticsReport = { schemaVersion: 1, generatedAt: new Date().toISOString(), scope,
-    totalDurationMs: Math.max(0, Date.now() - started), timedOut: overallTimeout.aborted || Object.values(sections).some(section => section?.status === 'timeout'),
-    bottlenecks: inferBottlenecks({ sections, scope }), sections, markdown: '' };
+    totalDurationMs: Math.max(0, Date.now() - startedAtMs), timedOut: overallTimeout.aborted || Object.values(sections).some(section => section?.status === 'timeout'),
+    bottlenecks: inferBottlenecks({ sections, scope }, startedAtMs), sections, markdown: '' };
   return { ...report, markdown: renderMekaReviewDiagnosticsMarkdown(report) };
 }
 

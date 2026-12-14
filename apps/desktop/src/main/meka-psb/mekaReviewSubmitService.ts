@@ -996,7 +996,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
         invalidCount: results.reduce((count, result) => count + result.invalidCount, 0), remoteScanPending: results.some(result => result.remoteScanPending) };
     }, result => ({ errorCode: result.invalidCount ? 'MEKA_REVIEW_UNAVAILABLE' : undefined, message: '仓库 ' + result.candidates.length + ' 个，扫描中 ' +
       result.candidates.filter(row => row.vcsState === 'scanning').length + ' 个。' }));
-    const mcprScan = !mcprIds.length ? undefined : stage('mcpr_scan', diagnostics ? 1_500 : 16_000, async stageCtx => {
+    const mcprScan = !mcprIds.length ? undefined : stage('mcpr_scan', diagnostics ? 5_500 : 16_000, async stageCtx => {
       const results = await mapWithConcurrency(mcprIds, 4, async id => {
         try { return await scanMcprProject(sessionId, id, originScope, linkedMcpr, stageCtx); }
         catch (error) {

@@ -195,7 +195,7 @@ describe('Meka review diagnostics', () => {
     const report = await collectMekaReviewDiagnostics({ sessionId }, {
       sessionAndRepos: async () => {
         await Promise.resolve();
-        recordMekaReviewEvent({ ts: event.ts, source: 'ipc', action: 'psb_resolve', sessionId, durationMs: 4_000,
+        recordMekaReviewEvent({ ts: new Date().toISOString(), source: 'ipc', action: 'psb_resolve', sessionId, durationMs: 4_000,
           ok: false, errorCode: 'MEKA_REVIEW_TIMEOUT', message: warning });
         return { status: 'partial', data: { sessionId, warnings: [warning] } };
       },
@@ -203,6 +203,85 @@ describe('Meka review diagnostics', () => {
     expect(report.sections.sessionAndRepos).toMatchObject({ status: 'partial', data: { warnings: [warning] } });
     expect(report.sections.recentEvents.data).toContainEqual(expect.objectContaining({ action: 'psb_resolve', durationMs: 4_000,
       errorCode: 'MEKA_REVIEW_TIMEOUT' }));
+  });
+
+  it('lets both PSB collectors finish within five seconds', async () => {
+    vi.useFakeTimers();
+    try {
+      const pending = collectMekaReviewDiagnostics({}, {
+        environment: async () => {
+          await new Promise(resolve => setTimeout(resolve, 4_900));
+          return { psb: { reachable: true } };
+        },
+        psbRuns: async () => {
+          await new Promise(resolve => setTimeout(resolve, 4_900));
+          return { reachable: true, runs: [] };
+        },
+      });
+      await vi.advanceTimersByTimeAsync(4_900);
+      await expect(pending).resolves.toMatchObject({ timedOut: false, sections: {
+        environment: { status: 'ok', durationMs: 4_900 }, psbRuns: { status: 'ok', durationMs: 4_900 },
+      } });
+    } finally { vi.useRealTimers(); }
+  });
+
+  it.each(['timeout', 'error'] as const)('warns about a health check %s when PSB still returns review data', async status => {
+    vi.useFakeTimers();
+    try {
+      const pending = collectMekaReviewDiagnostics({ sessionId: 'psb-health-' + status }, {
+        environment: async () => {
+          if (status === 'error') throw new Error('Health check failed');
+          return new Promise(() => {});
+        },
+        psbRuns: () => ({ reachable: true, authenticated: true, runs: [] }),
+      });
+      await vi.advanceTimersByTimeAsync(5_000);
+      const report = await pending;
+      expect(report.sections.environment).toMatchObject({ status, ...(status === 'timeout' && { durationMs: 5_000 }) });
+      expect(report.bottlenecks).toEqual([expect.objectContaining({ severity: 'warning', code: 'PSB_HEALTH_CHECK_INCOMPLETE',
+        evidence: expect.stringContaining(status === 'timeout' ? '健康检查响应较慢' : '健康检查未能确认服务状态') })]);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('keeps the critical connectivity finding when neither PSB collector responds', async () => {
+    vi.useFakeTimers();
+    try {
+      const pending = collectMekaReviewDiagnostics({ sessionId: 'psb-probes-timeout' }, {
+        environment: () => new Promise(() => {}), psbRuns: () => new Promise(() => {}),
+      });
+      await vi.advanceTimersByTimeAsync(5_000);
+      const report = await pending;
+      expect(report.sections.psbRuns).toMatchObject({ status: 'timeout', durationMs: 5_000 });
+      expect(report.bottlenecks).toEqual([expect.objectContaining({ severity: 'critical', code: 'PSB_UNREACHABLE' })]);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it.each([false, true])('counts only timeouts before diagnostics (historical timeout: %s)', async historical => {
+    vi.useFakeTimers();
+    try {
+      const sessionId = 'probe-timeouts-' + String(historical);
+      const timeoutEvent = { source: 'ipc' as const, sessionId, ok: false };
+      if (historical) recordMekaReviewEvent({ ...timeoutEvent, ts: new Date(Date.now() - 1).toISOString(),
+        action: 'list-candidates', errorCode: 'MEKA_REVIEW_TIMEOUT' });
+      const pending = collectMekaReviewDiagnostics({ sessionId }, {
+        environment: async () => {
+          recordMekaReviewEvent({ ...timeoutEvent, ts: new Date().toISOString(), action: 'psb-health', timedOut: true });
+          return { status: 'timeout', data: null };
+        },
+        sessionAndRepos: async () => {
+          await new Promise(resolve => setTimeout(resolve, 100));
+          recordMekaReviewEvent({ ...timeoutEvent, ts: new Date().toISOString(), action: 'mcpr_scan', errorCode: 'MEKA_REVIEW_TIMEOUT' });
+          return { sessionId, eligible: true, candidates: [] };
+        },
+      });
+      await vi.advanceTimersByTimeAsync(100);
+      const report = await pending;
+      expect(report.sections.recentEvents.data?.map(row => row.action)).toEqual([
+        'mcpr_scan', 'psb-health', ...(historical ? ['list-candidates'] : []),
+      ]);
+      expect(report.bottlenecks.filter(row => row.code === 'IPC_TIMEOUT')).toEqual(historical
+        ? [expect.objectContaining({ severity: 'warning', evidence: '1 次提审操作未能及时完成。' })] : []);
+    } finally { vi.useRealTimers(); }
   });
 
   it('caps an unresponsive session and repository collector at eight seconds', async () => {
