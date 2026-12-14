@@ -1375,6 +1375,91 @@ describe('MekaReviewSubmitDialog', () => {
     expect(onClose).toHaveBeenCalledOnce();
   });
 
+  it('replays only the failed P4 registration with its original options and keeps the other receipt results', async () => {
+    const deviceId = sharedTaskHostPeer('task-1', 'host-device');
+    bridge.availability.mockResolvedValue({ available: true, collabAccessMode: 'exclusive', submitRequiresApproval: true });
+    const target = { changelistId: '42', reviewId: '99', shelfRevision: 'a'.repeat(64) };
+    const p4 = { runId: '', repoKey: local.repoKey, targetKey: local.targetKey, targetType: 'local_p4' as const, attached: false,
+      pipelineStage: 'published', psbStatus: 'failed' as const, publishStatus: 'created' as const, retryP4Registration: target };
+    const git = { runId: 'git-1', repoKey: root.repoKey, targetKey: root.targetKey, targetType: root.targetType, attached: false,
+      pipelineStage: 'submitted', psbStatus: 'queued' as const };
+    const pending = Promise.withResolvers<MekaReviewSubmitBatchResponse>();
+    bridge.submitBatch.mockResolvedValueOnce({ ...submitted, runs: [p4, git] }).mockReturnValueOnce(pending.promise);
+    const { user, onClose } = renderDialog(deviceId);
+    await screen.findByText(local.displayName);
+    await selectJira(user);
+    await selectReviewer(user);
+    await selectLocalFile(user);
+    await selectGitFile(user);
+    await user.type(within(repoRow(local.displayName)).getByRole('textbox', { name: '提交概览' }), 'Fix login');
+    await user.click(screen.getByRole('button', { name: '发起提审' }));
+    await user.click(screen.getByRole('button', { name: '发送请求' }));
+    const retry = await screen.findByRole('button', { name: '重试登记到 PSB' });
+    const original = bridge.submitBatch.mock.calls[0][0];
+    expect(original.ownerApprovalRequested).toBe(true);
+    await user.click(retry);
+    const retried = bridge.submitBatch.mock.calls[1][0];
+    expect(retried).toEqual({ ...original, requestId: expect.any(String),
+      items: [{ ...original.items[0], retryP4Registration: target }] });
+    expect(retried.requestId).not.toBe(original.requestId);
+    expect(screen.getByRole('button', { name: '正在登记到 PSB…' })).toHaveProperty('disabled', true);
+    expect(screen.getByRole('button', { name: '返回修改' })).toHaveProperty('disabled', true);
+    expect(screen.getByRole('button', { name: '关闭' })).toHaveProperty('disabled', true);
+    await user.keyboard('{Escape}');
+    expect(onClose).not.toHaveBeenCalled();
+    const scans = bridge.listCandidates.mock.calls.length;
+    await act(() => pending.resolve({ ...submitted, runs: [{ ...p4, runId: 'p4-1', psbStatus: 'queued', retryP4Registration: undefined }] }));
+    expect(await screen.findByRole('heading', { name: '提审已提交' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: root.displayName })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '重试登记到 PSB' })).toBeNull();
+    expect(bridge.listCandidates.mock.calls.length).toBeGreaterThan(scans);
+    expect(bridge.submitBatch).toHaveBeenCalledTimes(2);
+  });
+
+  it('returns from a failed receipt with the Jira, summary, and selection still editable', async () => {
+    bridge.submitBatch.mockResolvedValueOnce({ ...submitted, psbStatus: 'failed', runs: [{
+      runId: '', repoKey: local.repoKey, targetKey: local.targetKey, targetType: 'local_p4', attached: false,
+      pipelineStage: 'publish_failed', publishStatus: 'failed', publishError: '仓库发布失败',
+    }] });
+    const { user, onClose } = renderDialog();
+    await selectJira(user);
+    await selectReviewer(user);
+    await selectLocalFile(user);
+    await user.type(within(repoRow(local.displayName)).getByRole('textbox', { name: '提交概览' }), 'Keep this draft');
+    await user.click(screen.getByRole('button', { name: '发起提审' }));
+    const back = await screen.findByRole('button', { name: '返回修改' });
+    expect(screen.queryByRole('button', { name: '重试登记到 PSB' })).toBeNull();
+    await user.click(back);
+    expect(screen.getByText(jira.key)).toBeTruthy();
+    expect(within(repoRow(local.displayName)).getByRole('textbox', { name: '提交概览' })).toHaveProperty('value', 'Keep this draft');
+    expect(screen.getByRole('button', { name: '发起提审' })).toHaveProperty('disabled', false);
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('labels a shelf awaiting registration and requires its full file selection', async () => {
+    const review = { kind: 'p4' as const, changelistId: '42', reviewId: '99', shelfRevision: 'a'.repeat(64),
+      reviewUrl: 'https://swarm.example.com/reviews/99', jiraKey: jira.key, psbRegistered: false };
+    const pending = { ...local, changedFiles: local.changedFiles.map(file => ({ ...file,
+      changelist: '42', shelved: true, submittedReview: review })) };
+    bridge.listCandidates.mockImplementation(async ({ scope }) => ({ ...candidates, candidates: scope === 'local' ? [pending] : [] }));
+    const { user } = renderDialog();
+    await selectJira(user);
+    await selectReviewer(user);
+    const repo = within(repoRow(local.displayName));
+    expect(repo.getByText('待补登 PSB · 2')).toBeTruthy();
+    expect(repo.queryByText(/已提审 ·/)).toBeNull();
+    await user.click(repo.getByRole('button', { name: '选择文件' }));
+    await user.click(screen.getByRole('button', { name: '待补登 PSB · CL #42' }));
+    await user.click(screen.getByRole('checkbox', { name: 'auth/login.ts' }));
+    await user.click(screen.getByRole('button', { name: '确认选择（1 / 2）' }));
+    expect(repo.getByRole('alert').textContent).toContain('全部文件');
+    expect(screen.getByRole('button', { name: '发起提审' })).toHaveProperty('disabled', true);
+    await user.click(repo.getByRole('button', { name: '选择文件' }));
+    await user.click(screen.getByRole('checkbox', { name: '待补登 PSB · CL #42' }));
+    await user.click(screen.getByRole('button', { name: '确认选择（2 / 2）' }));
+    expect(screen.getByRole('button', { name: '发起提审' })).toHaveProperty('disabled', false);
+  });
+
   it.each([
     { mode: 'complete', title: '提审已提交' },
     { mode: 'batch failure', title: '已创建评审单，但 PSB 登记失败' },

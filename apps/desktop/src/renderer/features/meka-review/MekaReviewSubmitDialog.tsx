@@ -35,6 +35,7 @@ import type {
   MekaReviewReviewerOption,
   MekaReviewScopeLockedRepo,
   MekaReviewSubmitBatchItem,
+  MekaReviewSubmitBatchRequest,
   MekaReviewSubmitBatchResponse,
   MekaReviewSubmitBridge,
   MekaReviewUnshelveResult,
@@ -53,7 +54,7 @@ import { formatMekaReviewApprovalFailure, formatMekaReviewError, formatMekaRevie
   MekaReviewAnalysisError, MekaReviewRemoteRootMissingError } from './errorFormatting';
 import { readP4RevertPreference, writeP4RevertPreference } from './p4RevertPreference';
 import { readReviewSubmitSessionDraft, saveReviewSubmitSessionDraft, type ReviewSubmitSessionDraft } from './reviewSubmitSessionDraft';
-import { captureFileSelection, isFileBlocked, isShelvedChangelistBlocked, numberedChangelist, resolveFileSelection, retainFileSelection, selectedReopenChangelists, shelvedChangelists } from './selectionPolicy';
+import { captureFileSelection, hasIncompleteP4RegistrationSelection, isFileBlocked, isPendingP4Registration, isShelvedChangelistBlocked, numberedChangelist, resolveFileSelection, retainFileSelection, selectedReopenChangelists, shelvedChangelists } from './selectionPolicy';
 import { repoKindLabel, REVIEWERS_MAX } from './types';
 
 export interface MekaReviewSubmitDialogProps {
@@ -66,7 +67,7 @@ export interface MekaReviewSubmitDialogProps {
   onOpenDiagnostics?: () => void;
 }
 
-type ApprovalAction = { type: 'list' | 'submit' } | { type: 'add'; projectId: string } | { type: 'unshelve'; repo: MekaReviewCandidateRepo };
+type ApprovalAction = { type: 'list' | 'submit' | 'retry-registration' } | { type: 'add'; projectId: string } | { type: 'unshelve'; repo: MekaReviewCandidateRepo };
 type Picker = { type: 'jira' | 'reviewers' | 'localCheckAssignee' | 'addRepo' } | { type: 'files'; repoKey: string };
 type FileSelection = Map<string, ReadonlyMap<string, string | null>>;
 type RepoDraft = { summary?: string; detail?: string };
@@ -123,7 +124,7 @@ function formatAnalysisFeedback(t: TFunction, feedback: AnalysisFeedback): strin
   ].filter(Boolean).join(' ');
 }
 
-function repoIdentity(repo: MekaReviewCandidateRepo): string {
+function repoIdentity(repo: Pick<MekaReviewCandidateRepo, 'targetType' | 'repoKey' | 'targetKey'>): string {
   return JSON.stringify([repo.targetType, repo.repoKey, repo.targetKey]);
 }
 
@@ -205,7 +206,7 @@ function ReviewTargetMenu({ reviews, target, disabled, onSelect }: {
 }
 
 function retainRepoSelections(previous: FileSelectionState, candidates: readonly MekaReviewCandidateRepo[],
-  target?: MekaReviewUpdateTarget, allowedShelfCl?: string): FileSelectionState {
+  shelfFor: (repo: MekaReviewCandidateRepo) => string | undefined, target?: MekaReviewUpdateTarget): FileSelectionState {
   const selection = new Map(previous.selection);
   const manualFilesRepos = new Set(previous.manualFilesRepos);
   let changed = false;
@@ -213,6 +214,7 @@ function retainRepoSelections(previous: FileSelectionState, candidates: readonly
     if (candidate.scanError || (candidate.vcsState && candidate.vcsState !== 'ready')) continue;
     const key = repoIdentity(candidate);
     const current = selection.get(key);
+    const allowedShelfCl = shelfFor(candidate);
     if (target && !current && candidate.changedFiles.length > 0) {
       const prior = new Set(target.authorizedPaths);
       const available = captureFileSelection(candidate, new Set(candidate.changedFiles.map(file => file.path)), allowedShelfCl);
@@ -402,7 +404,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
   const restoringShelf = task[unshelveSlot].status === 'loading';
   const [restoredShelf, setRestoredShelf] = useState(false);
   const [unshelveProblem, setUnshelveProblem] = useState<{ message: string; paths: string[] }>();
-  const [receipt, setReceipt] = useState<MekaReviewSubmitReceipt>();
+  const [receipt, setReceipt] = useState<MekaReviewSubmitReceipt & { request: MekaReviewSubmitBatchRequest }>();
   const collabEmails = useCollabReviewerEmails(sessionId);
   const [sessionDraft, setSessionDraft] = useState<ReviewSubmitSessionDraft>(() => updateTarget ? {
     jira: { key: updateTarget.jiraKey, summary: updateTarget.jiraTitle ?? '', status: '' },
@@ -556,8 +558,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
           ? { ...candidate, openReviews: repo.openReviews, openReviewsUnavailable: repo.openReviewsUnavailable } : repo),
       } };
     });
-    setFileSelection((previous) => retainRepoSelections(previous, [candidate], updateTarget, allowedShelfCl));
-  }, [allowedShelfCl, updateTarget]);
+  }, []);
 
   const scanRepo = useCallback((repo: MekaReviewCandidateRepo) => {
     if (!bridge || !sessionId) return;
@@ -596,7 +597,6 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
         return { ...previous, [scope]: { ...result, candidates: result.candidates.map(repo => repo.openReviewsUnavailable
           ? { ...repo, openReviews: prior.get(repoIdentity(repo)) ?? repo.openReviews } : repo) } };
       });
-      setFileSelection((previous) => retainRepoSelections(previous, result.candidates, updateTarget, allowedShelfCl));
       onDiscovered?.(result.candidates);
       if (rescan) {
         for (const repo of result.candidates) {
@@ -607,7 +607,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
       }
     });
     await Promise.all(scans);
-  }, [allowedShelfCl, bridge, deviceId, permissionsReady, sessionId, scanRepo, tasks, updateTarget]);
+  }, [bridge, deviceId, permissionsReady, sessionId, scanRepo, tasks, updateTarget]);
 
   const loadCurrentRepos = useEffectEvent(() => {
     for (const scope of repoScopes) {
@@ -742,6 +742,18 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
     setPicker(undefined);
   };
 
+  const reviewFor = useCallback((repo: MekaReviewCandidateRepo) => updateTarget
+    ? repo.openReviews?.find(review => review.runId === updateTarget.runId)
+    : jira ? selectedReview(repo, reviewChoices) : undefined, [jira, reviewChoices, updateTarget]);
+  const shelfFor = useCallback((repo: MekaReviewCandidateRepo) => {
+    const review = reviewFor(repo);
+    return !repo.openReviewsUnavailable && review?.targetType === 'local_p4' && review.changelist
+      ? String(review.changelist) : undefined;
+  }, [reviewFor]);
+  useEffect(() => {
+    setFileSelection(previous => retainRepoSelections(previous, repos, shelfFor, updateTarget));
+  }, [repos, shelfFor, updateTarget]);
+
   const rows = repos.map((repo, index) => {
     const key = repoIdentity(repo);
     const slot = repoScanSlot(repo);
@@ -751,19 +763,22 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
     const failed = Boolean(error) || repo.vcsState === 'error' || repo.vcsState === 'offline' || repo.vcsState === 'uninitialized';
     const waitingForScan = repo.vcsState === 'scanning' && !isTaskFailure(scanTask);
     const pending = scanTask?.status === 'loading' || waitingForScan || task[`repoReconcile:${key}`]?.status === 'loading';
-    const paths = failed || waitingForScan ? [] : resolveFileSelection(repo, selection.get(key) ?? EMPTY_SELECTION, allowedShelfCl);
+    const shelfCl = shelfFor(repo);
+    const paths = failed || waitingForScan ? [] : resolveFileSelection(repo, selection.get(key) ?? EMPTY_SELECTION, shelfCl);
     const confirmedEmpty = !repo.changedFiles.length && !failed && (repo.vcsState === undefined || repo.vcsState === 'ready');
     const conflicts = repo.changedFiles.filter((file) => file.conflict).length;
-    const shelvedClIds = shelvedChangelists(repo, allowedShelfCl);
+    const shelvedClIds = shelvedChangelists(repo, shelfCl);
     const changelists = repo.repoKind === 'p4'
       ? new Set(repo.changedFiles.flatMap((file) => file.submittedReview ? [] : numberedChangelist(file) ?? [])).size : 0;
-    const submittedCount = repo.changedFiles.filter((file) => file.submittedReview).length;
-    const pendingCount = repo.changedFiles.length - submittedCount;
-    const submittedOnly = !failed && !pending && pendingCount === 0 && submittedCount > 0 && paths.length === 0;
-    const reviewTarget = updateTarget ? repo.openReviews?.find(review => review.runId === updateTarget.runId)
-      : jira ? selectedReview(repo, reviewChoices) : undefined;
+    const registrationCount = repo.changedFiles.filter(isPendingP4Registration).length;
+    const submittedCount = repo.changedFiles.filter((file) => file.submittedReview && !isPendingP4Registration(file)).length;
+    const pendingCount = repo.changedFiles.length - submittedCount - registrationCount;
+    const submittedOnly = !failed && !pending && pendingCount === 0 && registrationCount === 0 && submittedCount > 0 && paths.length === 0;
+    const reviewTarget = reviewFor(repo);
+    const registrationSelectionInvalid = hasIncompleteP4RegistrationSelection(repo, paths, jira?.key, Boolean(reviewTarget));
     return { repo, key, index, paths, error, failed, confirmedEmpty, pending, waitingForScan, conflicts, changelists, shelvedClIds,
-      submittedCount, pendingCount, submittedOnly, reviewTarget, localP4: repo.targetType === 'local_p4' };
+      submittedCount, pendingCount, submittedOnly, reviewTarget, shelfCl, registrationCount, registrationSelectionInvalid,
+      localP4: repo.targetType === 'local_p4' };
   });
   const scopedIssue = updateScope && discoveries[updateScope] && !loadingRepos && !refreshingRepos && (
     rows.length === 0 ? t('mekaReviewSubmit.updateRepoMissing', '找不到原提审关联的仓库。请确认工作区后刷新。')
@@ -821,7 +836,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
       let skippedP4BlockedCount = 0;
       let skippedShelvedCount = 0;
       let filteredSubmittedCount = 0;
-      for (const { repo, key, paths: previousPaths, pendingCount, shelvedClIds } of scannableRows) {
+      for (const { repo, key, paths: previousPaths, pendingCount, shelvedClIds, shelfCl } of scannableRows) {
         const suggestion = suggestions.get(JSON.stringify([repo.repoKey, repo.targetKey]));
         if (!protectedKeys.has(key)) {
           const previouslySelected = new Set(previousPaths);
@@ -842,7 +857,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
               paths.add(file.path);
             }
           }
-          const applied = captureFileSelection(repo, paths, allowedShelfCl);
+          const applied = captureFileSelection(repo, paths, shelfCl);
           selectedFiles += applied.size;
           if (applied.size > 0) selectedRepos++;
           next.set(key, applied);
@@ -897,7 +912,8 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
   const selectedFileCount = included.reduce((total, { paths }) => total + paths.length, 0);
   const unverifiedReviewRows = included.filter(({ repo, key }) => repo.openReviewsUnavailable && reviewChoices.get(key) !== null);
   const canSubmit = Boolean(permissionsReady && bridge && sessionId && jira && reviewers.length > 0 && selectedRepoCount > 0 && !scopedIssue &&
-    selectedFileCount > 0 && !hasAnyLoading && !rows.some(({ waitingForScan }) => waitingForScan) && unverifiedReviewRows.length === 0);
+    selectedFileCount > 0 && !hasAnyLoading && !rows.some(({ waitingForScan, registrationSelectionInvalid }) => waitingForScan || registrationSelectionInvalid) &&
+    unverifiedReviewRows.length === 0);
   const submit = (ownerApprovalRequested = false) => {
     if (!canSubmit || !bridge || !sessionId || !jira || tasks.hasAnyLoading()) return;
     if (submitNeedsApproval && !ownerApprovalRequested) {
@@ -920,8 +936,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
         submitSummary: repoDrafts.get(key)?.summary?.trim(),
       })),
     };
-    void tasks.run(submitSlot, ({ request }) => request((requestId) => bridge.submitBatch({
-        requestId,
+    const submission: MekaReviewSubmitBatchRequest = {
         originSessionId: sessionId,
         jiraKey: jira.key,
         jiraTitle: jira.summary,
@@ -931,8 +946,8 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
         ...(includesLocalP4 && { revertP4AfterShelve }),
         ...(ownerApprovalRequested && { ownerApprovalRequested }),
         reviewers: reviewerEmails,
-        items: included.map(({ repo, key, paths, reviewTarget }): MekaReviewSubmitBatchItem => {
-          const reopen = selectedReopenChangelists(repo, new Set(paths), allowedShelfCl);
+        items: included.map(({ repo, key, paths, reviewTarget, shelfCl }): MekaReviewSubmitBatchItem => {
+          const reopen = selectedReopenChangelists(repo, new Set(paths), shelfCl);
           const draft = repoDrafts.get(key);
           const submitSummary = draft?.summary?.trim();
           const description = draft?.detail?.trim();
@@ -958,8 +973,9 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
             ...(reopen.length > 0 && { allowReopenFromChangelists: reopen }),
           };
         }),
-      })), (result) => {
-      setReceipt({ response: result, fallback });
+    };
+    void tasks.run(submitSlot, ({ request }) => request((requestId) => bridge.submitBatch({ ...submission, requestId })), (result) => {
+      setReceipt({ response: result, fallback, request: submission });
       if (result.runs.some(({ localRevert }) => localRevert?.status === 'partial' || localRevert?.status === 'failed')) {
         toast.warning(t('mekaReviewSubmit.p4RevertWarning', 'P4 文件未全部还原，请查看各仓库提交结果。'));
       }
@@ -971,6 +987,57 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
         void refreshRepos();
       } else toastTaskFailure(submitSlot);
     });
+  };
+
+  const retryRegistrationItems = receipt?.request.items.flatMap(item => {
+    if (item.targetType !== 'local_p4') return [];
+    const run = receipt.response.runs.find(run => run.targetKey === item.targetKey && run.psbStatus === 'failed' && run.retryP4Registration);
+    return run ? [{ ...item, retryP4Registration: run.retryP4Registration }] : [];
+  });
+
+  const retryRegistration = (ownerApprovalRequested = false) => {
+    if (!receipt || !retryRegistrationItems?.length || !bridge || !permissionsReady || tasks.hasAnyLoading()) return;
+    if (submitNeedsApproval && !ownerApprovalRequested && !receipt.request.ownerApprovalRequested) {
+      setApprovalAction({ type: 'retry-registration' });
+      return;
+    }
+    const submission = { ...receipt.request, items: retryRegistrationItems, ...(ownerApprovalRequested && { ownerApprovalRequested }) };
+    let received = false;
+    void tasks.run(submitSlot, ({ request }) => request(requestId => bridge.submitBatch({ ...submission, requestId })), result => {
+      received = true;
+      const targets = new Set(retryRegistrationItems.map(item => item.targetKey));
+      const runs = receipt.response.runs.map(run => {
+        if (!targets.has(run.targetKey) || run.psbStatus !== 'failed' || !run.retryP4Registration) return run;
+        const next = result.runs.find(next => next.targetKey === run.targetKey && next.targetType === 'local_p4');
+        if (!next) return run;
+        return next.psbStatus === 'queued' ? next : {
+          ...run, psbError: next.psbError ?? next.publishError ?? result.psbError ?? run.psbError,
+          retryP4Registration: next.retryP4Registration ?? run.retryP4Registration,
+        };
+      });
+      const failedRun = runs.find(run => run.psbStatus === 'failed');
+      const wholeBatch = runs.length === targets.size;
+      setReceipt({ ...receipt, request: { ...receipt.request, ownerApprovalRequested: submission.ownerApprovalRequested }, response: {
+        ...result, runs, psbStatus: failedRun ? 'failed' : result.psbStatus, psbError: failedRun?.psbError ?? result.psbError,
+        batchId: wholeBatch ? result.batchId : '', psbBatchUrl: wholeBatch ? result.psbBatchUrl : undefined,
+      } });
+      onSubmitted?.(result);
+    }).then(() => {
+      if (received) void refreshRepos(false);
+      else toastTaskFailure(submitSlot);
+    });
+  };
+
+  const returnToForm = () => {
+    if (!receipt || tasks.getSnapshot()[submitSlot].status === 'loading') return;
+    const finished = new Set(receipt.response.runs.filter(run => run.publishStatus !== 'failed' &&
+      (run.psbStatus === 'queued' || (receipt.response.psbStatus !== 'failed' && run.psbStatus !== 'failed'))).map(run => run.targetKey));
+    const submittedKeys = new Set(receipt.request.items.filter(item => finished.has(item.targetKey)).map(repoIdentity));
+    setFileSelection(previous => ({
+      selection: new Map([...previous.selection].filter(([key]) => !submittedKeys.has(key))),
+      manualFilesRepos: new Set([...previous.manualFilesRepos].filter(key => !submittedKeys.has(key))),
+    }));
+    setReceipt(undefined);
   };
 
   const openAddRepoPicker = (trigger: HTMLButtonElement) => {
@@ -1025,6 +1092,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
       void loadAddableRepos(jira?.key, extraRemoteProjectIds, true)?.then(() => toastTaskFailure('approveListAddableRepos'));
     } else if (approvalAction.type === 'add') addRepo(approvalAction.projectId, true);
     else if (approvalAction.type === 'unshelve') restoreShelf(approvalAction.repo, true);
+    else if (approvalAction.type === 'retry-registration') retryRegistration(true);
     else submit(true);
   };
 
@@ -1107,7 +1175,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
 
   const renderRepoRow = (row: typeof rows[number]) => {
     const { key, index, repo, paths, error, failed, confirmedEmpty, pending, conflicts, changelists, localP4, pendingCount, submittedCount,
-      reviewTarget, shelvedClIds } = row;
+      reviewTarget, shelvedClIds, registrationCount, registrationSelectionInvalid } = row;
     const missingFiles = highlightFileSelection && !failed && pendingCount > 0;
     const summary = repoDrafts.get(key)?.summary ?? '';
     const missingSummary = paths.length > 0 && !summary.trim();
@@ -1132,6 +1200,9 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
             {submittedCount > 0 && <Badge tone="outline" className="tabular-nums">
               {t('mekaReviewSubmit.submittedFileCount', '已提审 · {{submitted}}', { submitted: submittedCount })}
             </Badge>}
+            {registrationCount > 0 && <Badge tone="outline" className="tabular-nums text-[var(--warning-fg)]">
+              {t('mekaReviewSubmit.pendingP4RegistrationCount', '待补登 PSB · {{count}}', { count: registrationCount })}
+            </Badge>}
             {!localP4 && repo.sourceKind === 'account_remote_workspace' && (
               <Badge tone="outline">{t('mekaReviewSubmit.sourceRemoteWorkspace', '远程工作区')}</Badge>
             )}
@@ -1150,6 +1221,9 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
             </Badge>}
           </div>
           {repo.branch && <p title={repo.branch} className="truncate font-mono text-11 text-[var(--text-secondary)]">{repo.branch}</p>}
+          {registrationSelectionInvalid && <p role="alert" className="text-12 text-[var(--warning-fg)]">
+            {t('mekaReviewSubmit.pendingP4RegistrationSelection', '补登需要选择原 Jira 单和新建评审，并仅勾选同一个搁置变更单的全部文件。')}
+          </p>}
           {failed && <p className="break-words text-12 text-[var(--text-danger)]" role="alert">
             {t('mekaReviewSubmit.scanFailed', '扫描失败')}{error && !isDuplicateScanWarning(error) && <> · {formatMekaReviewScanDetail(t, error)}</>}
           </p>}
@@ -1292,12 +1366,18 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
               </Dialog.Description>
             </div>
             {onOpenDiagnostics && (!sharedAvailabilityIssue || receipt) && (
-              <Button variant="secondary" tone="quiet" size="sm" compact onClick={onOpenDiagnostics}>
+              <Button variant="secondary" tone="quiet" size="sm" compact disabled={Boolean(receipt && submitting)} onClick={onOpenDiagnostics}>
                 <Activity size={14} aria-hidden="true" />{t('mekaReviewSubmit.diagOpen', '诊断')}
               </Button>
             )}
           </header>
-          {receipt ? <MekaReviewSubmitReceiptView receipt={receipt} onClose={onClose} /> : <>
+          {receipt ? <MekaReviewSubmitReceiptView receipt={receipt} onClose={onClose} onReturn={returnToForm}
+            retrying={submitting} retryDisabled={!permissionsReady || hasAnyLoading}
+            onRetryRegistration={retryRegistrationItems?.length ? (event) => {
+              approvalTrigger.current = event.currentTarget;
+              retryRegistration();
+            } : undefined}
+            cancelApproval={approvalWaiting === 'approveSubmit' ? () => tasks.cancel(approvalWaiting) : undefined} /> : <>
           {sharedAvailabilityIssue && <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-[var(--border-default)] bg-[var(--warning-bg-soft)] px-4 py-2 sm:px-5">
             <p role="alert" className="min-w-0 flex-1 text-13 text-[var(--warning-fg)]">{sharedAvailabilityIssue}</p>
             <Button variant="secondary" tone="quiet" size="sm" compact onClick={() => {
@@ -1551,24 +1631,6 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
             onRetry={() => loadAddableRepos(jira?.key, extraRemoteProjectIds)}
             onSelect={(projectId) => addRepo(projectId)}
           />}
-          {approvalAction && <ConfirmDialog
-            open
-            onOpenChange={(open) => { if (!open) setApprovalAction(undefined); }}
-            title={t('mekaReviewSubmit.approvalSendTitle', '向房主发送确认请求？')}
-            description={t('mekaReviewSubmit.approvalSendDescription', '此操作需要房主确认。发送请求后，你可以随时取消。')}
-            content={approvalAction.type === 'submit' && includesLocalP4 && (
-              <p className="text-13 text-[var(--text-secondary)]">
-                {revertP4AfterShelve
-                  ? t('mekaReviewSubmit.p4RevertApprovalOn', '将在房主设备上还原已搁置的 P4 文件。')
-                  : t('mekaReviewSubmit.p4RevertApprovalOff', '将保留房主设备上的 P4 本地修改。')}
-              </p>
-            )}
-            cancelText={t('mekaReviewSubmit.cancel', '取消')}
-            confirmText={t('mekaReviewSubmit.approvalSendConfirm', '发送请求')}
-            restoreFocusTarget={() => APPROVAL_SLOTS.some((slot) => tasks.getSnapshot()[slot].status === 'loading')
-              ? cancelApprovalButton.current : approvalTrigger.current}
-            onConfirm={confirmApprovalRequest}
-          />}
           {pickerProps && picker?.type === 'jira' && <MekaReviewJiraPickerDialog {...pickerProps} projectKey={projectKey} onSelect={selectJira} />}
           {pickerProps && picker?.type === 'reviewers' && <MekaReviewReviewerPickerDialog {...pickerProps} onRetry={loadReviewers} people={reviewerOptions} collabEmails={collabEmails} reviewers={reviewers} onConfirm={(people) => {
             setReviewerSelection(people);
@@ -1589,11 +1651,11 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
             sessionId={sessionId}
             repo={namedFilePickerRepo}
             deviceId={deviceId}
-            allowedShelfCl={allowedShelfCl}
+            allowedShelfCl={filePicker.shelfCl}
             selectedPaths={filePicker.paths}
             onRepoUpdated={updateRepo}
             onConfirm={(paths) => {
-              const selected = captureFileSelection(filePicker.repo, new Set(paths), allowedShelfCl);
+              const selected = captureFileSelection(filePicker.repo, new Set(paths), filePicker.shelfCl);
               if (selected.size !== filePicker.paths.length || filePicker.paths.some((path) => !selected.has(path))) {
                 tasks.cancel('aiAnalyze');
                 setFileSelection((previous) => ({
@@ -1605,6 +1667,24 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
             }}
           />}
           </>}
+          {approvalAction && <ConfirmDialog
+            open
+            onOpenChange={(open) => { if (!open) setApprovalAction(undefined); }}
+            title={t('mekaReviewSubmit.approvalSendTitle', '向房主发送确认请求？')}
+            description={t('mekaReviewSubmit.approvalSendDescription', '此操作需要房主确认。发送请求后，你可以随时取消。')}
+            content={approvalAction.type === 'submit' && includesLocalP4 && (
+              <p className="text-13 text-[var(--text-secondary)]">
+                {revertP4AfterShelve
+                  ? t('mekaReviewSubmit.p4RevertApprovalOn', '将在房主设备上还原已搁置的 P4 文件。')
+                  : t('mekaReviewSubmit.p4RevertApprovalOff', '将保留房主设备上的 P4 本地修改。')}
+              </p>
+            )}
+            cancelText={t('mekaReviewSubmit.cancel', '取消')}
+            confirmText={t('mekaReviewSubmit.approvalSendConfirm', '发送请求')}
+            restoreFocusTarget={() => APPROVAL_SLOTS.some((slot) => tasks.getSnapshot()[slot].status === 'loading')
+              ? cancelApprovalButton.current : approvalTrigger.current}
+            onConfirm={confirmApprovalRequest}
+          />}
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>

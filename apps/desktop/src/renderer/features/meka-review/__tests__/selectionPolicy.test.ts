@@ -97,12 +97,13 @@ describe('Meka review file selection', () => {
     expect(resolveFileSelection(unshelved, captureFileSelection(unshelved, paths))).toEqual([...paths]);
   });
 
-  it('keeps a matching submitted P4 review selectable within its shelved CL', () => {
+  it.each([true, false, undefined])('only allows an unmatched shelf explicitly pending registration (%s)', psbRegistered => {
     const reviewed: MekaReviewCandidateRepo = { ...repo, changedFiles: [files[2], {
-      ...files[3], submittedReview: { kind: 'p4', changelistId: '12345', reviewId: '42' },
+      ...files[3], submittedReview: { kind: 'p4', changelistId: '12345', reviewId: '42', psbRegistered },
     }] };
     const paths = new Set(['shelved.ts', 'numbered.ts']);
-    expect(resolveFileSelection(reviewed, captureFileSelection(reviewed, paths))).toEqual(['numbered.ts']);
-    expect(selectedReopenChangelists(reviewed, paths)).toEqual([12345]);
+    expect(resolveFileSelection(reviewed, captureFileSelection(reviewed, paths))).toEqual(psbRegistered === false ? ['numbered.ts'] : []);
+    expect(resolveFileSelection(reviewed, captureFileSelection(reviewed, paths, '12345'), '12345')).toEqual([...paths]);
+    expect(resolveFileSelection(reviewed, captureFileSelection(reviewed, paths, '12345'), '456')).toEqual(psbRegistered === false ? ['numbered.ts'] : []);
   });
 });

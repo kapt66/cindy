@@ -255,7 +255,7 @@ describe('Meka review pickers', () => {
       { path: 'credentials.ts', action: 'edit', changelist: '600', submittedReview: { kind: 'p4', changelistId: '600',
         reviewId: '125', reviewUrl: 'https://user:password@swarm.example.com/reviews/125' } },
     ] };
-    render(<MekaReviewRepoFilesDialog {...props} sessionId="session-1" repo={candidate} selectedPaths={[]} onConfirm={confirm} />);
+    render(<MekaReviewRepoFilesDialog {...props} sessionId="session-1" repo={candidate} selectedPaths={[]} onConfirm={confirm} allowedShelfCl="100" />);
     const defaultGroup = screen.getByText('未入 CL / 默认 CL').closest('section')!;
     const numbered = screen.getByText('已编号 CL #200').closest('section')!;
     const swarm = screen.getByRole('button', { name: '已提审 · Swarm #123' });

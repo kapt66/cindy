@@ -4,8 +4,8 @@ export function isFileBlocked(file: MekaReviewChangedFile, shelvedClIds?: Readon
   return Boolean(file.conflict || file.lockedBy || (shelvedClIds && isShelvedChangelistBlocked(file, shelvedClIds)));
 }
 
-export function selectablePaths(files: readonly MekaReviewChangedFile[]): string[] {
-  return files.filter((file) => !isFileBlocked(file)).map(({ path }) => path);
+export function selectablePaths(files: readonly MekaReviewChangedFile[], shelvedClIds?: ReadonlySet<string>): string[] {
+  return files.filter((file) => !isFileBlocked(file, shelvedClIds)).map(({ path }) => path);
 }
 
 export function numberedChangelist(file: MekaReviewChangedFile): string | undefined {
@@ -20,9 +20,14 @@ export function shelvedChangelists(repo: MekaReviewCandidateRepo, allowedShelfCl
 
 export function isShelvedChangelistBlocked(file: MekaReviewChangedFile, shelvedClIds: ReadonlySet<string>): boolean {
   const changelist = numberedChangelist(file);
-  if (!changelist || !shelvedClIds.has(changelist)) return false;
+  if (!changelist) return file.shelved === true;
+  return shelvedClIds.has(changelist) && !isPendingP4Registration(file);
+}
+
+export function isPendingP4Registration(file: MekaReviewChangedFile): boolean {
   const review = file.submittedReview;
-  return !review || !isP4SubmittedReview(review) || review.changelistId !== changelist;
+  return Boolean(review && isP4SubmittedReview(review) && review.psbRegistered === false &&
+    review.changelistId === numberedChangelist(file));
 }
 
 export function submittedReviewKey(file: MekaReviewChangedFile): string | undefined {
@@ -31,6 +36,19 @@ export function submittedReviewKey(file: MekaReviewChangedFile): string | undefi
   return isP4SubmittedReview(review)
     ? JSON.stringify(['p4', review.changelistId, review.reviewId ?? null, review.shelfRevision ?? null])
     : JSON.stringify(['git', review.branch, review.commitSha]);
+}
+
+export function hasIncompleteP4RegistrationSelection(repo: MekaReviewCandidateRepo, paths: readonly string[], jiraKey?: string, updating = false) {
+  const selected = repo.changedFiles.filter(file => paths.includes(file.path));
+  const pending = selected.find(isPendingP4Registration);
+  if (!pending) return false;
+  const review = pending.submittedReview;
+  if (!review || !isP4SubmittedReview(review) || updating || !jiraKey || jiraKey !== review.jiraKey ||
+      !review.reviewId || !review.shelfRevision || !review.reviewUrl) return true;
+  const key = submittedReviewKey(pending);
+  return selected.length !== repo.changedFiles.filter(file => file.changelist === review.changelistId).length ||
+    selected.some(file => !file.shelved || !isPendingP4Registration(file) || submittedReviewKey(file) !== key ||
+      (file.submittedReview && isP4SubmittedReview(file.submittedReview) && file.submittedReview.jiraKey !== jiraKey));
 }
 
 function fileSelectionSlot(repo: MekaReviewCandidateRepo, file: MekaReviewChangedFile): string | null {

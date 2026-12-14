@@ -26,7 +26,7 @@ import { isP4SubmittedReview } from '../../../shared/meka-review-submit';
 import { isTaskFailure, useMekaReviewTaskStates } from './asyncTasks';
 import { formatMekaReviewError, formatMekaReviewScanDetail } from './errorFormatting';
 import { buildFileTree, directorySelection, fileTreeRows } from './fileTreeModel';
-import { captureFileSelection, groupRepoFilesByChangelist, isFileBlocked, resolveFileSelection, retainFileSelection, selectablePaths, shelvedChangelists } from './selectionPolicy';
+import { captureFileSelection, groupRepoFilesByChangelist, isFileBlocked, isShelvedChangelistBlocked, resolveFileSelection, retainFileSelection, selectablePaths, shelvedChangelists } from './selectionPolicy';
 import { PICKER_FOOTER, PICKER_TITLE, repoKindLabel, type MekaReviewPickerProps } from './types';
 
 interface RepoFilesProps extends MekaReviewPickerProps {
@@ -58,7 +58,7 @@ function groupFiles(files: readonly MekaReviewChangedFile[], isP4: boolean, shel
       continue;
     }
     const key = isP4SubmittedReview(review)
-      ? review.reviewId ? 'p4:swarm:' + review.reviewId : 'p4:cl:' + review.changelistId
+      ? (review.psbRegistered === false ? 'pending:' : 'submitted:') + (review.reviewId ? 'p4:swarm:' + review.reviewId : 'p4:cl:' + review.changelistId)
       : 'git:' + review.branch;
     const group = submitted.get(key);
     if (group) group.files.push(file);
@@ -73,6 +73,9 @@ function groupFiles(files: readonly MekaReviewChangedFile[], isP4: boolean, shel
 
 function submittedGroupLabel(t: TFunction, review: MekaReviewFileSubmittedReview): string {
   if (isP4SubmittedReview(review)) {
+    if (review.psbRegistered === false) {
+      return t('mekaReviewSubmit.pendingP4RegistrationGroup', '待补登 PSB · CL #{{id}}', { id: review.changelistId });
+    }
     return review.reviewId
       ? t('mekaReviewSubmit.submittedSwarmGroup', '已提审 · Swarm #{{id}}', { id: review.reviewId })
       : t('mekaReviewSubmit.submittedClGroup', '已提审 · CL #{{id}}', { id: review.changelistId });
@@ -227,7 +230,7 @@ export function MekaReviewRepoFilesDialog({
   };
 
   const searchLabel = t('mekaReviewSubmit.filesSearchPlaceholder', '筛选文件路径…');
-  const bulkSelectPaths = groups.flatMap(({ files, review, shelved }) => shelved || (hasPendingFiles && review) ? [] : selectablePaths(files));
+  const bulkSelectPaths = groups.flatMap(({ files, review }) => hasPendingFiles && review ? [] : selectablePaths(files, shelvedClIds));
   const shelvedClHint = t('mekaReviewSubmit.shelvedClBlocked', '该 CL 已有搁置文件，请先在 P4V 中移除搁置后再刷新仓库。');
   const openReview = async (url: string) => {
     const failed = () => toast.error(t('mekaReviewSubmit.openExternalFailed', '无法打开外部链接'));
@@ -385,8 +388,10 @@ export function MekaReviewRepoFilesDialog({
               const { review, key: groupKey } = group;
               const isOpen = !review || Boolean(term) || expandedReviews.has(groupKey);
               const reviewUrl = review && safeReviewUrl(review);
-              const paths = group.shelved ? [] : selectablePaths(group.files);
-              const blockedHintId = group.shelved ? fileCheckboxId + '-shelved-' + group.changelist : undefined;
+              const paths = selectablePaths(group.files, shelvedClIds);
+              const allowedPaths = new Set(paths);
+              const blockedHintId = group.files.some(file => isShelvedChangelistBlocked(file, shelvedClIds))
+                ? fileCheckboxId + '-shelved-' + encodeURIComponent(groupKey) : undefined;
               const count = directorySelection(paths, selected);
               const groupLabel = group.changelist
                 ? t('mekaReviewSubmit.numberedChangelist', '已编号 CL #{{id}}', { id: group.changelist })
@@ -405,7 +410,7 @@ export function MekaReviewRepoFilesDialog({
                   />
                   <span className="flex min-h-6 min-w-0 items-center gap-2 text-12 font-medium text-[var(--text-primary)]">
                     <span className="truncate" title={groupLabel}>{groupLabel}</span>
-                    {group.shelved && <>
+                    {blockedHintId && <>
                       <Badge size="xs" className="shrink-0">{t('mekaReviewSubmit.shelved', '已搁置')}</Badge>
                       <span id={blockedHintId} className="truncate text-12 font-normal text-[var(--warning-fg)]" title={shelvedClHint}>{shelvedClHint}</span>
                     </>}
@@ -416,7 +421,7 @@ export function MekaReviewRepoFilesDialog({
                 </label>}
                 {(review || (!isP4 && hasSubmittedFiles)) && (
                   <div className={cn(FILE_LIST_ROW, 'border-b border-[var(--border-default)]')}>
-                    <Checkbox aria-label={reviewGroupLabel} disabled={!paths.length} checked={count.state === 'checked'}
+                    <Checkbox aria-label={reviewGroupLabel} aria-describedby={blockedHintId} disabled={!paths.length} checked={count.state === 'checked'}
                       indeterminate={count.state === 'indeterminate'} onChange={() => changeSelection(paths, () => count.state !== 'checked')} />
                     {review ? (
                       <Button tone="quiet" size="xs" className="min-w-0 justify-start px-0" aria-expanded={isOpen} title={reviewGroupLabel}
@@ -441,12 +446,15 @@ export function MekaReviewRepoFilesDialog({
                     </div>
                   </div>
                 )}
+                {review && blockedHintId && <p id={blockedHintId} className="px-3 py-1 text-12 text-[var(--warning-fg)]">
+                  {t('mekaReviewSubmit.registeredShelfBlocked', '要选择已搁置的文件，请更新对应的评审。')}
+                </p>}
                 {isOpen && <ul>
                   {view === 'flat' ? group.files.map((file) => renderFile(file, file.path, undefined, blockedHintId)) : (
                     fileTreeRows(group.tree, isCollapsed, Boolean(term)).map(({ node, depth }) => {
                       if (node.kind === 'file') return renderFile(node.file, node.name, depth, blockedHintId);
                       const isOpen = Boolean(term) || !isCollapsed(node.path);
-                      const paths = group.shelved ? [] : node.selectablePaths;
+                      const paths = node.selectablePaths.filter(path => allowedPaths.has(path));
                       const count = directorySelection(paths, selected);
                       return (
                         <li key={'directory:' + node.path} className={FILE_LIST_ROW}>
