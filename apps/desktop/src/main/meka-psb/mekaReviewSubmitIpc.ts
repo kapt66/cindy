@@ -12,7 +12,8 @@ import { createIpcError, isMekaReviewErrorCode, type MekaReviewErrorCode } from 
 import { installedGhostStoragePart, isMekaWorkspaceGhostId } from '../../shared/pluginIdentity.js';
 import { MCP_APPS_INVOKE } from '../../shared/mcpApps.js';
 import { renderMekaReviewDiagnosticsMarkdown, type MekaReviewConnectivityHealth, type MekaReviewDiagnosticsRequest, type MekaReviewDiagnosticsReport } from '../../shared/meka-review-diagnostics.js';
-import { createMekaReviewOwnerApprovalError, isMekaReviewOwnerApprovalErrorCode, MEKA_REVIEW_ANALYSIS_HINT_MAX_LENGTH } from '../../shared/meka-review-submit.js';
+import { createMekaReviewOwnerApprovalError, isMekaReviewOwnerApprovalErrorCode, maxSelectedFilesForTarget,
+  MEKA_REVIEW_ANALYSIS_HINT_MAX_LENGTH } from '../../shared/meka-review-submit.js';
 import { getAppCapabilities } from '../appCapabilities.js';
 import { getAuthState } from '../authManager.js';
 import { getActiveAppSession, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../appSessionState.js';
@@ -178,7 +179,7 @@ const batch = z.strictObject({
   reviewers: z.array(z.string().max(254)).max(20).optional(), autoMerge: z.boolean().optional(),
   extraRemoteProjectIds, ownerApprovalRequested, revertP4AfterShelve: z.boolean().optional(),
   items: z.array(z.strictObject({ ...repository, sessionId: id, sourceKind, displayName: optionalString(key),
-    rootCheckout: z.boolean().optional(), selectedPaths: z.array(filePath).min(1).max(4096),
+    rootCheckout: z.boolean().optional(), selectedPaths: z.array(filePath).min(1).max(maxSelectedFilesForTarget('local_p4')),
     submitSummary: optionalString(z.string().max(200).transform(summary => summary.replace(/\s+/gu, ' ').replace(/[\p{Cc}\p{Cf}]/gu, '').trim())),
     description: optionalString(z.string().max(4000).transform(value => cleanReviewScopeDetail(value, 4000))),
     allowReopenFromChangelists: z.array(z.number().int().positive()).max(4096).optional(),
@@ -186,11 +187,17 @@ const batch = z.strictObject({
     expectedRevision: z.number().int().nonnegative().optional(),
     retryP4Registration: z.strictObject({ changelistId: z.string().regex(/^[1-9]\d{0,15}$/u),
       reviewId: z.string().regex(/^[1-9]\d{0,15}$/u), shelfRevision: z.string().regex(/^[a-f0-9]{64}$/u) }).optional(),
+    retryGitRegistration: z.strictObject({ batchId: id, externalReview: z.strictObject({
+      mergeRequestIid: z.int().positive(), mergeRequestUrl: z.string().max(2048), sourceBranch: key, targetBranch: key,
+      commitSha: z.string().regex(/^[a-f0-9]{40}$/iu),
+    }) }).optional(),
     localCheckAssignee: z.strictObject({
       email: z.string().trim().toLowerCase().pipe(z.email().max(254)),
       name: optionalString(z.string().max(512).transform(value => value.replace(/\p{Cc}/gu, '').trim() || undefined)),
     }).nullish(),
-  }).refine(item => item.submissionMode !== 'update' || item.updateRunId !== undefined, { path: ['updateRunId'] })
+  }).refine(item => item.selectedPaths.length <= maxSelectedFilesForTarget(item.targetType), { path: ['selectedPaths'] })
+    .refine(item => !item.retryGitRegistration || item.targetType === 'mcpr_remote_git', { path: ['retryGitRegistration'] })
+    .refine(item => item.submissionMode !== 'update' || item.updateRunId !== undefined, { path: ['updateRunId'] })
     .transform(({ updateRunId, expectedRevision, ...item }) => item.submissionMode === 'update'
       ? { ...item, updateRunId, expectedRevision } : item)).min(1).max(32),
 });

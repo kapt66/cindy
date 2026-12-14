@@ -319,6 +319,10 @@ export interface MekaReviewChangedFile {
 
 export type MekaReviewTargetType = 'local_p4' | 'psb_remote_git' | 'mcpr_remote_git';
 
+export function maxSelectedFilesForTarget(targetType: MekaReviewTargetType): number {
+  return targetType === 'mcpr_remote_git' ? 128 : 4096;
+}
+
 export type MekaReviewSubmissionMode = 'create' | 'update';
 
 export const MEKA_REVIEW_OPEN_STAGES = [
@@ -505,6 +509,7 @@ export interface MekaReviewSubmitBatchItem {
   updateRunId?: string;
   expectedRevision?: number;
   retryP4Registration?: MekaReviewP4RegistrationTarget;
+  retryGitRegistration?: MekaReviewGitRegistrationTarget;
   localCheckAssignee?: MekaReviewLocalCheckAssignee | null;
   description?: string;
   submitSummary?: string;
@@ -514,6 +519,17 @@ export interface MekaReviewP4RegistrationTarget {
   changelistId: string;
   reviewId: string;
   shelfRevision: string;
+}
+
+export interface MekaReviewGitRegistrationTarget {
+  batchId: string;
+  externalReview: {
+    mergeRequestIid: number;
+    mergeRequestUrl: string;
+    sourceBranch: string;
+    targetBranch: string;
+    commitSha: string;
+  };
 }
 
 export interface MekaReviewSubmitBatchRequest {
@@ -581,6 +597,7 @@ export interface MekaReviewSubmitBatchRunReceipt {
   psbStatus?: 'queued' | 'failed';
   psbError?: string;
   retryP4Registration?: MekaReviewP4RegistrationTarget;
+  retryGitRegistration?: MekaReviewGitRegistrationTarget;
 }
 
 export interface MekaReviewSubmitBatchResponse {

@@ -834,7 +834,7 @@ describe('Meka review submission', () => {
       return request(route, ctx, body);
     });
     const response = await service.submitBatch({ originSessionId, jiraKey, reviewers, items: [item] });
-    expect(response).toMatchObject({ batchId: '', ok: false, errorCode, psbStatus: 'failed',
+    expect(response).toMatchObject({ batchId: 'batch-1', ok: false, errorCode, psbStatus: 'failed',
       psbError: 'PSB 提审登记失败：' + detail + '（已创建的评审单已保留）',
       runs: [{ runId: '', publishStatus: 'created', psbStatus: 'failed', psbError: expect.stringContaining(detail),
         changelistId: String(localPublication.changelist), reviewUrl: localPublication.reviewUrl }],
@@ -864,7 +864,7 @@ describe('Meka review submission', () => {
         items: [item, { ...candidate, selectedPaths: ['game.ts'] }] });
       await vi.advanceTimersByTimeAsync(12_001);
       const response = await pending;
-      expect(response).toMatchObject({ batchId: '', psbStatus: 'failed', psbError: expect.stringContaining(failure === 'http' ? '登记失败' : '登记超时'), runs: [
+      expect(response).toMatchObject({ batchId: 'batch-1', psbStatus: 'failed', psbError: expect.stringContaining(failure === 'http' ? '登记失败' : '登记超时'), runs: [
         { runId: '', publishStatus: 'created', psbStatus: 'failed', changelistId: '6612134', reviewId: '35', reviewUrl: localPublication.reviewUrl },
         { runId: '', publishStatus: 'created', psbStatus: 'failed', mergeRequestIid: '17', mergeRequestUrl },
       ] });
@@ -880,6 +880,47 @@ describe('Meka review submission', () => {
       expect(deps.notifySubmitted).not.toHaveBeenCalled();
       expect(deps.request.mock.calls.filter(([route]) => route.endsWith('/runs/batch'))).toHaveLength(1);
     } finally { vi.useRealTimers(); }
+  });
+
+  it.each([false, true])('retries the same MCPR registration after publication with no Git changes left (exclusive: %s)', async exclusive => {
+    const { deps, provider, mcprProvider } = mcprFixture(exclusive, mcprScope);
+    const { options, request } = sharedApproval('exclusive');
+    const service = createMekaReviewSubmitService({ ...deps, getRemoteProjectBackend: undefined, mcprProvider }, exclusive ? options : undefined);
+    const externalReview = { mergeRequestIid: 17, mergeRequestUrl: 'https://gitlab.example.test/team/game/-/merge_requests/17',
+      sourceBranch: 'review/game', targetBranch: 'main', commitSha: 'a'.repeat(40) };
+    provider.publishReview.mockResolvedValue([{ remoteProjectId: 'mcpr-id', repoKey: 'gitlab:team/game', ...externalReview }]);
+    const answer = deps.request.getMockImplementation()!;
+    const bodies: unknown[] = [];
+    deps.request.mockImplementation(async (route, ctx, body) => {
+      if (route.startsWith('/api/submissions/jira/issues')) return { projectKey: 'SAGA', source: 'live',
+        items: [{ key: jiraKey, summary: 'Issue', status: 'Open' }] };
+      if (route !== '/api/auto-review/runs/batch') return answer(route, ctx, body);
+      bodies.push(structuredClone(body));
+      if (bodies.length <= 2) throw new Error('PSB temporarily unavailable');
+      const { batchId, items } = body as { batchId: string; items: { repoKey: string; targetKey: string }[] };
+      return { batchId, runs: items.map(({ repoKey, targetKey }) => ({ attached: true,
+        run: { id: 'registered-mr', repoKey, targetKey, pipelineStage: 'collecting' } })) };
+    });
+    const selected = { ...mcprRoot, sourceKind: 'main_session' as const, sessionId: originSessionId, selectedPaths: ['game.ts'] };
+    const input = { originSessionId, jiraKey, reviewers, ownerApprovalRequested: exclusive, items: [selected] };
+    const failed = await service.submitBatch(input);
+    expect(failed.batchId).toMatch(/^[a-f0-9-]{36}$/u);
+    expect(failed.runs[0]).toMatchObject({ psbStatus: 'failed', retryGitRegistration: { batchId: failed.batchId, externalReview } });
+    const retryGitRegistration = failed.runs[0].retryGitRegistration!;
+    const retry = { ...input, items: [{ ...selected, retryGitRegistration }] };
+    provider.scanProjectRepos.mockClear().mockRejectedValue(new Error('Worktree cannot be scanned'));
+    await expect(service.submitBatch({ ...retry, originSessionId: 'other-session' }))
+      .rejects.toMatchObject({ code: 'MEKA_REVIEW_SELECTION_CHANGED' });
+    await expect(service.submitBatch({ ...retry, items: [{ ...selected, retryGitRegistration: {
+      ...retryGitRegistration, externalReview: { ...externalReview, commitSha: 'b'.repeat(40) },
+    } }] })).rejects.toMatchObject({ code: 'MEKA_REVIEW_SELECTION_CHANGED' });
+    await expect(service.submitBatch(retry)).resolves.toMatchObject({ ok: false, batchId: failed.batchId, psbStatus: 'failed' });
+    await expect(service.submitBatch(retry)).resolves.toMatchObject({ batchId: failed.batchId, psbStatus: 'queued', runs: [{ runId: 'registered-mr' }] });
+    expect(bodies).toEqual([bodies[0], bodies[0], bodies[0]]);
+    expect(bodies[0]).toMatchObject({ items: [{ idempotencyKey: expect.stringMatching(/^batch:/u), externalReview }] });
+    expect(provider.publishReview).toHaveBeenCalledOnce();
+    expect(provider.scanProjectRepos).not.toHaveBeenCalled();
+    if (exclusive) expect(request).toHaveBeenCalledTimes(3);
   });
 
   it('formats one-line review titles and strips an existing Jira prefix from legacy descriptions', () => {

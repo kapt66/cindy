@@ -4,7 +4,7 @@ import { sharedTaskHostPeer } from '@cindy/device-link';
 import type { IpcMainInvokeEvent } from 'electron';
 import { afterEach, beforeEach, expect, expectTypeOf, it, vi } from 'vitest';
 import { MCP_APPS_INVOKE } from '../../../shared/mcpApps.js';
-import { MEKA_REVIEW_ANALYSIS_HINT_MAX_LENGTH, MEKA_REVIEW_OWNER_APPROVAL_ERROR_CODES,
+import { maxSelectedFilesForTarget, MEKA_REVIEW_ANALYSIS_HINT_MAX_LENGTH, MEKA_REVIEW_OWNER_APPROVAL_ERROR_CODES,
   type MekaReviewJiraIssue, type MekaReviewReviewerOption } from '../../../shared/meka-review-submit.js';
 import type { AuxiliaryToolRoute, UtilityTextDispatchRoute } from '../../utility-model/oneShotCandidatesCore.js';
 import type { McprCallRequest } from '../../../shared/mcpr-plugin-capability.js';
@@ -106,6 +106,19 @@ const deviceId = sharedTaskHostPeer('shared-task-1', 'host-device');
 const sender = Object.assign(new EventEmitter(), { id: 42, isDestroyed: vi.fn(() => false) });
 const event = { sender } as unknown as IpcMainInvokeEvent;
 const invoke = (action: string, data?: unknown) => mocks.handlers.get('meka-review-submit:' + action)!(event, data);
+
+it('enforces the target-specific selection limit before forwarding a shared batch', async () => {
+  const sessionId = 'file-limit-session';
+  const selectedPaths = Array.from({ length: maxSelectedFilesForTarget('mcpr_remote_git') + 1 }, (_, index) => 'file-' + index);
+  const item = { targetType: 'mcpr_remote_git', targetKey: 'mcpr:project', repoKey: 'mcpr:project', selectedPaths,
+    sessionId, sourceKind: 'main_session' };
+  const input = { deviceId, originSessionId: sessionId, jiraKey: 'SAGA-101', items: [item] };
+  await expect(invoke('submit-batch', input)).rejects.toMatchObject({ code: 'MEKA_REVIEW_INVALID_INPUT' });
+  expect(mocks.remoteInvoke).not.toHaveBeenCalled();
+  mocks.remoteInvoke.mockResolvedValueOnce({ ok: true, result: { runs: [] } });
+  await expect(invoke('submit-batch', { ...input, items: [{ ...item, targetType: 'local_p4' }] })).resolves.toEqual({ runs: [] });
+  expect(mocks.remoteInvoke).toHaveBeenCalledOnce();
+});
 
 it.each([
   ['fetch-merge-preview', { requestId: 'fixture-invalid' }, 'requestId'],

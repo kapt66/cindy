@@ -3,7 +3,7 @@ import {
   MCPR_CAPABILITY_CONTRACT_VERSION,
   type McprCallResponse,
 } from '../../shared/mcpr-plugin-capability.js';
-import { isP4SubmittedReview, type MekaReviewChangedFile, type MekaReviewFileDiffResponse, type MekaReviewFileSubmittedP4Review,
+import { isP4SubmittedReview, maxSelectedFilesForTarget, type MekaReviewChangedFile, type MekaReviewFileDiffResponse, type MekaReviewFileSubmittedP4Review,
   type MekaReviewFileSubmittedReview } from '../../shared/meka-review-submit.js';
 import { mapWithConcurrency } from '../git-review/cappedDiff.js';
 import type { MekaRouterService } from '../meka-settings/routerService.js';
@@ -275,7 +275,8 @@ function preparePublish(item: McprReviewPublishItem) {
     if (ref !== undefined && (!ref || ref.length > 120 || /[\s\p{Cc}]/u.test(ref))) throw new Error('提审分支无效');
   }
   const paths = [...new Set(item.selectedPaths)];
-  if (paths.length === 0 || paths.length > 128) throw new Error('每个远程仓库须选择 1 至 128 个文件');
+  const limit = maxSelectedFilesForTarget('mcpr_remote_git');
+  if (paths.length === 0 || paths.length > limit) throw new Error('每个远程仓库须选择 1 至 ' + limit + ' 个文件');
   for (const path of paths) assertPath(path);
   const title = singleLine(item.submitTitle, 255);
   if (!title) throw new Error('提审标题不能为空');
