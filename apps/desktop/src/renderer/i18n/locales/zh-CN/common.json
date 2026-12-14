@@ -27353,7 +27353,6 @@
     "diagAutomationModelSourceDefault": "跟随全局默认",
     "diagAutomationEvent": "自动触发状态",
     "diagAutomationRepair": "一键修复",
-    "diagAutomationSyncModel": "重新同步模型",
     "diagAutomationPause": "暂停自动初检",
     "diagAutomationEnable": "开启自动初检",
     "diagAutomationResume": "重新启用自动初检",

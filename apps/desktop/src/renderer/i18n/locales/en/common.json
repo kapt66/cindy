@@ -27361,7 +27361,6 @@
     "diagAutomationModelSourceDefault": "following global default",
     "diagAutomationEvent": "Automatic trigger status",
     "diagAutomationRepair": "Repair",
-    "diagAutomationSyncModel": "Resync model",
     "diagAutomationPause": "Pause automatic checks",
     "diagAutomationEnable": "Turn on automatic local checks",
     "diagAutomationResume": "Re-enable automatic local checks",

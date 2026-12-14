@@ -27361,7 +27361,6 @@
     "diagAutomationModelSourceDefault": "gemäß globaler Voreinstellung",
     "diagAutomationEvent": "Ereignisüberwachung",
     "diagAutomationRepair": "Reparieren",
-    "diagAutomationSyncModel": "Modell erneut synchronisieren",
     "diagAutomationPause": "Automatische Prüfungen pausieren",
     "diagAutomationEnable": "Automatische Prüfungen aktivieren",
     "diagAutomationResume": "Automatische lokale Prüfungen wieder aktivieren",

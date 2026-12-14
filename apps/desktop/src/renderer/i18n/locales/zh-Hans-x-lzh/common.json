@@ -29208,7 +29208,6 @@
     "diagAutomationModelSourceDefault": "从全局默认之设",
     "diagAutomationEvent": "事件监听",
     "diagAutomationRepair": "即修",
-    "diagAutomationSyncModel": "再同步模型",
     "diagAutomationPause": "暂停自动初检",
     "diagAutomationEnable": "启用自动初检",
     "diagAutomationResume": "复启自动初检",

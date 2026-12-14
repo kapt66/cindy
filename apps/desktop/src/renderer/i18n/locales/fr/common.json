@@ -27376,7 +27376,6 @@
     "diagAutomationModelSourceDefault": "selon le réglage global par défaut",
     "diagAutomationEvent": "Écoute des événements",
     "diagAutomationRepair": "Réparer",
-    "diagAutomationSyncModel": "Resynchroniser le modèle",
     "diagAutomationPause": "Mettre en pause les vérifications automatiques",
     "diagAutomationEnable": "Activer les vérifications automatiques",
     "diagAutomationResume": "Réactiver les vérifications locales automatiques",

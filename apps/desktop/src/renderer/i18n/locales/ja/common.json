@@ -27353,7 +27353,6 @@
     "diagAutomationModelSourceDefault": "全体の既定設定に従う",
     "diagAutomationEvent": "イベント監視",
     "diagAutomationRepair": "修復",
-    "diagAutomationSyncModel": "モデルを再同期",
     "diagAutomationPause": "自動チェックを一時停止",
     "diagAutomationEnable": "自動チェックを有効化",
     "diagAutomationResume": "自動ローカル初期チェックを再開",

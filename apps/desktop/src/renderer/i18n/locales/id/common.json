@@ -27350,7 +27350,6 @@
     "diagAutomationModelSourceDefault": "mengikuti pengaturan bawaan global",
     "diagAutomationEvent": "Pemantau peristiwa",
     "diagAutomationRepair": "Perbaiki",
-    "diagAutomationSyncModel": "Sinkronkan ulang model",
     "diagAutomationPause": "Jeda pemeriksaan otomatis",
     "diagAutomationEnable": "Aktifkan pemeriksaan otomatis",
     "diagAutomationResume": "Aktifkan kembali pemeriksaan lokal otomatis",

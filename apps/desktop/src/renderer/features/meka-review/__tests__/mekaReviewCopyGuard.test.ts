@@ -15,7 +15,7 @@ const commons = import.meta.glob<{
   mekaReviewSubmit: Record<string, string>;
   remoteWorkspace: { admin: { emptyNoWorkspaceTitle: string; emptyNoWorkspaceHint: string } };
 }>('../../../i18n/locales/*/common.json', { import: 'default' });
-const modelCopyKeys = ['diagAutomationModelSourcePlugin', 'diagAutomationModelSourceDefault', 'diagAutomationSyncModel'];
+const modelCopyKeys = ['diagAutomationModelSourcePlugin', 'diagAutomationModelSourceDefault', 'diagAutomationModelSettings', 'diagPluginSettings'];
 const reviewCopyKeys = [
   'receiptAttached', 'p4RevertOption', 'p4RevertRemoteOption', 'p4RevertApprovalOn',
   'p4RevertApprovalOff', 'p4RevertWarning', 'p4RevertDone', 'receiptP4Queued',
