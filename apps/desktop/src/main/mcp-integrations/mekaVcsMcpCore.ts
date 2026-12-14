@@ -4,6 +4,7 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprot
 import { z } from 'zod';
 import { SubmitError, redactSubmitErrorText, toStructuredSubmitError } from '../../shared/meka-submit-error.js';
 import type { MekaReviewSubmitBatchRunReceipt } from '../../shared/meka-review-submit.js';
+import { parseMcprRemoteHostId } from '../../shared/meka-router.js';
 
 export const MEKA_SUBMIT_PROVIDER_ID = 'meka-submit';
 export const MEKA_VCS_MCP_SERVER_NAME = 'meka_submit';
@@ -97,11 +98,12 @@ export interface MekaVcsMcpPorts {
     signal: AbortSignal): Promise<MekaVcsSessionPorts>;
 }
 
-export function isMekaVcsSelected(vendorOptions?: McpProviderContext['vendorOptions']): boolean {
+export function isMekaVcsSelected(vendorOptions?: McpProviderContext['vendorOptions'], remoteHostId?: string | null): boolean {
   const ids = vendorOptions?.mekaMcpProviderIds;
   if (Array.isArray(ids)) return ids.includes(MEKA_SUBMIT_PROVIDER_ID);
   const projectId = vendorOptions?.mekaProjectId;
-  return vendorOptions?.source === 'meka' || (typeof projectId === 'string' && projectId.trim().length > 0);
+  return vendorOptions?.source === 'meka' || (typeof projectId === 'string' && projectId.trim().length > 0) ||
+    instanceId.safeParse(parseMcprRemoteHostId(remoteHostId)).success;
 }
 
 function failure(code: string, summary: string, suggestedActions: string[] = []) {
@@ -198,16 +200,17 @@ function result(value: unknown, isError = false) {
 export function createMekaVcsMcpServer(context: McpProviderContext, getPorts: () => MekaVcsMcpPorts | null) {
   const server = new Server({ name: MEKA_VCS_MCP_SERVER_NAME, version: '1.0.0' }, { capabilities: { tools: {} } });
   const activeContext = () => context.getSessionContext?.() ?? context;
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: isMekaVcsSelected(activeContext().vendorOptions) ? Object.entries(tools).map(([toolName, { schema, description }]) => ({
+  server.setRequestHandler(ListToolsRequestSchema, async () => {
+    const active = activeContext();
+    return { tools: isMekaVcsSelected(active.vendorOptions, active.remoteHostId) ? Object.entries(tools).map(([toolName, { schema, description }]) => ({
       name: toolName, description, inputSchema: { ...z.toJSONSchema(schema, { target: 'draft-7', io: 'input', unrepresentable: 'any' }),
         type: 'object' as const },
-    })) : [],
-  }));
+    })) : [] };
+  });
   server.setRequestHandler(CallToolRequestSchema, async (request, { signal }) => {
     try {
       const active = activeContext();
-      if (!active.sessionId || !isMekaVcsSelected(active.vendorOptions)) throw failure('MEKA_VCS_SESSION_REQUIRED', 'This task has no active Meka review authorization.');
+      if (!active.sessionId || !isMekaVcsSelected(active.vendorOptions, active.remoteHostId)) throw failure('MEKA_VCS_SESSION_REQUIRED', 'This task has no active Meka review authorization.');
       if (!Object.hasOwn(tools, request.params.name)) throw failure('MEKA_VCS_TOOL_UNKNOWN', 'Unknown Meka tool ' + request.params.name + '.');
       const tool = tools[request.params.name as keyof typeof tools];
       const parsed = tool.schema.safeParse(request.params.arguments ?? {});
@@ -236,7 +239,8 @@ export function createMekaVcsMcpProvider(getPorts: () => MekaVcsMcpPorts | null)
     isEnabled(context) {
       const bootstrap = !context.sessionId && typeof context.getSessionContext === 'function' &&
         (context.agentKind === 'codex' || context.agentKind === 'pi');
-      return bootstrap || isMekaVcsSelected((context.getSessionContext?.() ?? context).vendorOptions);
+      const active = context.getSessionContext?.() ?? context;
+      return bootstrap || isMekaVcsSelected(active.vendorOptions, active.remoteHostId);
     },
     toClaudeSdkConfig: context => ({ type: 'sdk', name: MEKA_VCS_MCP_SERVER_NAME, instance: createMekaVcsMcpServer(context, getPorts) }),
   };

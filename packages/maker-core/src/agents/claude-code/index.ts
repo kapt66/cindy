@@ -438,6 +438,7 @@ const READ_ONLY_CLAUDE_TOOLS: ReadonlySet<string> = new Set([
 const REMOTE_PROJECTABLE_MCP_SERVERS: ReadonlySet<string> = new Set([
   'orca_worker_bridge',
   'lizi_orca',
+  'meka_submit',
 ]);
 
 function isReadOnlyClaudeTool(toolName: string): boolean {

@@ -1620,15 +1620,16 @@ describe('remote sessions share the same permission semantics', () => {
     await handle.close();
   });
 
-  it('passes the host route to MCP discovery and projects the worker bridge through the Claude tunnel', async () => {
+  it.each([
+    ['psb:workspace', 'orca_worker_bridge'], ['mcpr:project', 'meka_submit'],
+  ])('passes the host route to MCP discovery and projects %s tools through the Claude tunnel (%s)', async (remoteHostId, name) => {
     const configDir = await makeTempDir();
     process.env.CLAUDE_CONFIG_DIR = configDir;
     const workingDir = await makeTempDir();
     const deps = createDeps();
-    const remoteHostId = 'psb:workspace';
-    const mekaSdkConfig = { type: 'sdk', name: 'orca_worker_bridge', instance: {} };
+    const mekaSdkConfig = { type: 'sdk', name, instance: {} };
     const isEnabled = vi.fn((context: McpProviderContext) => context.remoteHostId === remoteHostId);
-    deps.mcpProviders = [{ name: 'orca_worker_bridge', isEnabled, toClaudeSdkConfig: () => mekaSdkConfig }];
+    deps.mcpProviders = [{ name, isEnabled, toClaudeSdkConfig: () => mekaSdkConfig }];
     const openTunnel = vi.fn<NonNullable<AgentDeps['remoteCcQueryFactory']>>(async () => createFakeQuery() as never);
     deps.remoteCcQueryFactory = openTunnel;
     const handle = await new ClaudeCodeAgent(deps).startSession({
@@ -1637,7 +1638,7 @@ describe('remote sessions share the same permission semantics', () => {
     try {
       expect(isEnabled).toHaveBeenCalledWith(expect.objectContaining({ remoteHostId, sessionId: 'session-psb-mcp' }));
       expect(openTunnel).toHaveBeenCalledWith(expect.objectContaining({
-        inProcessMcpServers: { orca_worker_bridge: mekaSdkConfig },
+        inProcessMcpServers: { [name]: mekaSdkConfig },
       }));
       expect(openTunnel.mock.calls[0]?.[0].startParams).not.toHaveProperty('tunneledMcpServers');
     } finally {

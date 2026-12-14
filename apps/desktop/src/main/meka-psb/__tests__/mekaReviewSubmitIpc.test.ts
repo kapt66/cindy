@@ -8,9 +8,10 @@ import { MCP_APPS_INVOKE } from '../../../shared/mcpApps.js';
 import { maxSelectedFilesForTarget, MEKA_REVIEW_ANALYSIS_HINT_MAX_LENGTH, MEKA_REVIEW_OWNER_APPROVAL_ERROR_CODES,
   type MekaReviewJiraIssue, type MekaReviewReviewerOption } from '../../../shared/meka-review-submit.js';
 import type { AuxiliaryToolRoute, UtilityTextDispatchRoute } from '../../utility-model/oneShotCandidatesCore.js';
-import type { McprCallRequest } from '../../../shared/mcpr-plugin-capability.js';
+import { MCPR_CAPABILITY_CONTRACT_VERSION, type McprCallRequest } from '../../../shared/mcpr-plugin-capability.js';
 import { SHARED_MEKA_REVIEW_PROXY_OP } from '../../mcp-apps/sharedMekaReview.js';
 import { listMekaReviewEvents } from '../mekaReviewEventRing.js';
+import type { MekaVcsMcpPorts } from '../../mcp-integrations/mekaVcsMcpCore.js';
 import { createReviewService, invokeMekaReviewService, registerMekaReviewSubmitIpc } from '../mekaReviewSubmitIpc.js';
 
 const mocks = vi.hoisted(() => ({
@@ -25,6 +26,7 @@ const mocks = vi.hoisted(() => ({
   requestApproval: vi.fn(), respondApproval: vi.fn(), unshelveP4: vi.fn(),
   runLocalCheckAutomation: vi.fn(), notifyAutomationChanged: vi.fn(), gitlabHosts: vi.fn(), gitlabToken: vi.fn(), mcprStatus: vi.fn(),
   reviewWarn: vi.fn(), connectionToken: vi.fn(), invalidateConnectionToken: vi.fn(),
+  setNativePorts: vi.fn<(ports: MekaVcsMcpPorts | null) => void>(),
   invalidators: new Set<() => void>(),
 }));
 
@@ -107,6 +109,7 @@ const deviceId = sharedTaskHostPeer('shared-task-1', 'host-device');
 const sender = Object.assign(new EventEmitter(), { id: 42, isDestroyed: vi.fn(() => false) });
 const event = { sender } as unknown as IpcMainInvokeEvent;
 const invoke = (action: string, data?: unknown) => mocks.handlers.get('meka-review-submit:' + action)!(event, data).then(unwrapSubmitIpcResult);
+vi.mock('../../mcp-integrations/meka-runtime-mcp.js', () => ({ setMekaSubmitRuntimePorts: mocks.setNativePorts }));
 
 it('enforces the target-specific selection limit before forwarding a shared batch', async () => {
   const sessionId = 'file-limit-session';
@@ -338,6 +341,23 @@ it('projects an actionable failure for a PSB workspace without an MCPRouter publ
   const originScope = { kind: 'remote_workspace', workspaceId: 'work-1', psbSessionId: 'psb-session' };
   mocks.auth.mockReturnValue({ isAuthenticated: true, dataOwnerId: 'owner', user: { id: 'member', membershipKind: 'org', orgSlug: 'test-org' } });
   mocks.readOrigin.mockResolvedValue({ projectKey: 'SAGA', originScope });
+it('routes an MCPR session to its bound instance only', async () => {
+  const sessionId = 'standalone-mcpr-session';
+  const remoteHostId = 'mcpr:bound-instance';
+  const originScope = { kind: 'remote_mcpr_project', remoteProjectId: 'bound-instance' };
+  mocks.readOrigin.mockResolvedValue({ remoteHostId, originScope });
+  mocks.workspaces.mockResolvedValue({ originSessionId: sessionId, originScope, localCandidates: [], linkedRemoteWorkspaces: [] });
+  mocks.routerCapability.mockResolvedValue({ ok: true, route: 'git.exec.read', contractVersion: MCPR_CAPABILITY_CONTRACT_VERSION,
+    output: { executed: true, ok: true, exitCode: 0, stdout: '## develop' } });
+  const ports = await mocks.setNativePorts.mock.lastCall![0]!.open({ sessionId, remoteHostId, workingDir: '/repo' }, new AbortController().signal);
+  const command = { action: 'read', subcommand: 'status', args: ['--short'] } as const;
+  await expect(ports.gitExec({ ...command, args: [...command.args], instanceId: 'bound-instance' })).resolves.toMatchObject({ stdout: '## develop' });
+  expect(mocks.routerCapability).toHaveBeenCalledWith(expect.objectContaining({ route: 'git.exec.read',
+    input: expect.objectContaining({ instanceId: 'bound-instance' }) }));
+  await expect(ports.gitExec({ ...command, args: [...command.args], instanceId: 'other-instance' })).rejects.toThrow('outside the active task');
+  expect(mocks.routerCapability).toHaveBeenCalledOnce();
+});
+
   mocks.workspaces.mockResolvedValue({ originSessionId: sessionId, originScope, localCandidates: [], linkedRemoteWorkspaces: [
     { sessionId, sourceSessionIds: [sessionId], sourceKind: 'main_session', workspaceId: originScope.workspaceId, psbSessionId: originScope.psbSessionId },
   ] });

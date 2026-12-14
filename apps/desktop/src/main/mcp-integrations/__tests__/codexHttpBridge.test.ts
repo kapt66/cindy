@@ -22,6 +22,7 @@ import {
   withMcpRouteIdentity,
 } from '../codexHttpBridge.desktop.js';
 import { CODEX_ALLOWED_BUILTIN_PLUGIN_IDS_KEY, CODEX_DISABLED_BUILTIN_PLUGIN_IDS_KEY } from '../codexBuiltinToolPolicy.js';
+import { createMekaVcsMcpServer, MEKA_VCS_MCP_SERVER_NAME, type MekaVcsSessionPorts } from '../mekaVcsMcpCore.js';
 import { isBotToolsetAvailableOnTarget } from '../../../shared/botRemoteCapabilities.js';
 import { resolveBotAllowedBuiltinPluginIds } from '../../maker-host/plugins/types.js';
 import {
@@ -644,6 +645,41 @@ describe('codexHttpBridge', () => {
     const stale = await request('tools/list');
     expect(stale.status).toBe(401);
     await stale.text();
+  });
+
+  it.each(['claude-code', 'codex', 'pi'] as const)('exposes native Meka tools for the bound remote %s context', async agentKind => {
+    const gitExec = vi.fn<MekaVcsSessionPorts['gitExec']>().mockResolvedValue({ executed: true, ok: true, stdout: '## develop' });
+    const status = vi.fn<MekaVcsSessionPorts['status']>().mockResolvedValue({ syncStatus: 'pending' });
+    const open = vi.fn(async () => ({ gitExec, status }) as unknown as MekaVcsSessionPorts);
+    bridge = await startCodexHttpBridge({
+      serverFactories: { [MEKA_VCS_MCP_SERVER_NAME]: () => createMekaVcsMcpServer({ agentKind, workingDir: '',
+        getSessionContext: () => {
+          const active = getLiziMcpSessionContext();
+          return active && { ...active, agentKind, getSessionContext: undefined };
+        } }, () => ({ open })) as unknown as McpServer },
+      additionalBearerTokens: () => ['scoped-test-token'], logger: noopLogger(),
+    });
+    const ctx = { agentKind, sessionId: 'remote-meka', sessionInstanceId: 'remote-instance', remoteHostId: 'mcpr:project-1', workingDir: '/project' };
+    const scoped = withMcpRouteIdentity(bridge.url(MEKA_VCS_MCP_SERVER_NAME), ctx);
+    const transport = new StreamableHTTPClientTransport(new URL(scoped), { requestInit: { headers: { Authorization: 'Bearer scoped-test-token' } } });
+    const client = new Client({ name: 'remote-meka-test', version: '1' });
+    bridge.registerSessionCtx(ctx.sessionId, ctx);
+    try {
+      await client.connect(transport);
+      const { tools } = await client.listTools();
+      expect(tools.map(tool => tool.name)).toEqual(expect.arrayContaining(['meka_git_exec', 'meka_git_request_mr', 'meka_review_lookup']));
+      const git = { action: 'read', subcommand: 'status', instanceId: 'project-1' };
+      await expect(client.callTool({ name: 'meka_git_exec', arguments: git })).resolves.toMatchObject({ structuredContent: { stdout: '## develop' } });
+      await expect(client.callTool({ name: 'meka_review_lookup', arguments: { mode: 'status', jiraKey: 'GAME-3' } })).resolves.toMatchObject({
+        structuredContent: { syncStatus: 'pending' },
+      });
+      expect(gitExec).toHaveBeenCalledExactlyOnceWith(git);
+      expect(open).toHaveBeenCalledWith(expect.objectContaining({ remoteHostId: ctx.remoteHostId }), expect.any(AbortSignal));
+      bridge.registerSessionCtx(ctx.sessionId, { ...ctx, vendorOptions: { mekaMcpProviderIds: [] } });
+      await expect(client.listTools()).resolves.toEqual({ tools: [] });
+    } finally {
+      await client.close();
+    }
   });
 
   it('reclaims stale and excess ownerless sessions in the same sweep', async () => {

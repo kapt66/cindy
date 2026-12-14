@@ -25,6 +25,7 @@ import {
   isSameCodexMcpSessionContext,
 } from './codexMcpThreadContextStore.js';
 import { isFrozenBuiltinPluginAllowed, isFrozenMcpServerAllowed } from './codexBuiltinToolPolicy.js';
+import { MEKA_VCS_MCP_SERVER_NAME } from './mekaVcsMcpCore.js';
 import { AppToolCancellation, type AppToolCallIdentity } from '../mcp-apps/toolCancellation.js';
 import { runTaskActionRequest } from '../maker-ipc/taskActionAuthorization.js';
 
@@ -79,6 +80,7 @@ interface DispatchOpts {
   toolCancellation: AppToolCancellation;
   discoveryContexts: ReadonlyMap<string, LiziMcpSessionContext>;
   remoteBotHelper?: boolean;
+  remoteMekaVcs?: boolean;
   remoteAppServer?: boolean;
   appServer?: boolean;
   pluginId?: string;
@@ -120,6 +122,7 @@ export const REMOTE_ALLOWED_SERVER_NAMES: ReadonlySet<string> = new Set([
   ...REMOTE_COLLAB_SERVER_NAMES,
   REMOTE_MEMORY_SERVER_NAME,
   REMOTE_BOT_HELPER_SERVER_NAME,
+  MEKA_VCS_MCP_SERVER_NAME,
 ]);
 export function createCodexHttpBridgeRuntime(ports: {
   appServerIds: () => string[];
@@ -518,6 +521,7 @@ async function startCodexHttpBridge(
           isInstanceGenerationCurrent: handshake ? () => handshake.generation === generation : undefined,
           threadInstanceQuery: sessionQuery === null ? instanceQuery : null,
           remoteBotHelper: isScopedRemoteToken && serverName === REMOTE_BOT_HELPER_SERVER_NAME,
+          remoteMekaVcs: isScopedRemoteToken && serverName === MEKA_VCS_MCP_SERVER_NAME,
           maxRequestBodyBytes,
           prepareOwnedTransportSlot,
           onTransportInitialized: (serverTransports, ownerKey, sessionId) => {
@@ -826,6 +830,7 @@ async function dispatchToTransport(opts: DispatchOpts): Promise<void> {
     isInstanceGenerationCurrent,
     threadInstanceQuery,
     remoteBotHelper,
+    remoteMekaVcs,
     remoteAppServer,
     appServer,
   } = opts;
@@ -842,7 +847,7 @@ async function dispatchToTransport(opts: DispatchOpts): Promise<void> {
     }
     existing.lastActivityAt = Date.now();
     existing.lastActivitySeq = ++nextTransportActivitySeq;
-    if (serverName === 'cindy' && existing.ownerSessionInstanceId &&
+    if ((serverName === 'cindy' || remoteMekaVcs) && existing.ownerSessionInstanceId &&
         existing.ownerSessionInstanceId !== ownerSessionInstanceId) {
       res.statusCode = 401;
       res.end('Session instance mismatch');
@@ -928,6 +933,13 @@ async function dispatchToTransport(opts: DispatchOpts): Promise<void> {
           (activeContext.agentKind !== 'codex' && activeContext.agentKind !== 'claude-code'))) {
         res.statusCode = 401;
         res.end('Remote helper requires a bound Session instance');
+        return;
+      }
+      if (remoteMekaVcs && (hasToolCall(parsedBody) ||
+        (parsedBody as { method?: unknown } | undefined)?.method === 'tools/list') &&
+        (!activeContext?.remoteHostId || !activeContext.sessionInstanceId)) {
+        res.statusCode = 401;
+        res.end('Remote Meka review tools require a bound Session instance');
         return;
       }
       if (

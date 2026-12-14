@@ -161,7 +161,7 @@ async function getPiExtraSpawnConfig(
     && !disabledPluginIds.includes('collab');
   const capabilityGated = (servers: NonNullable<PiExtraSpawnConfig['mcpBridge']>['servers']) =>
     servers.filter((server) => {
-      if (server.name === MEKA_VCS_MCP_SERVER_NAME && !isMekaVcsSelected(sessionCtx?.vendorOptions)) return false;
+      if (server.name === MEKA_VCS_MCP_SERVER_NAME && !isMekaVcsSelected(sessionCtx?.vendorOptions, sessionCtx?.remoteHostId)) return false;
       if (server.name === 'cindy_memory' && sessionCtx?.memoryEnabled !== true) return false;
       if (
         server.name === CINDY_MAKE_MCP_SERVER_NAME
