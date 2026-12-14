@@ -1,3 +1,4 @@
+import { toStructuredSubmitError, type StructuredSubmitError } from '../../shared/meka-submit-error.js';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { constants, type BigIntStats } from 'node:fs';
@@ -19,8 +20,11 @@ export type P4ClientEnvironment = NodeJS.ProcessEnv & { readonly explicitWorkspa
 
 export class P4CliDiagnostic extends Error {
   constructor(message: string, options?: ErrorOptions, readonly code: P4DiagnosticCode = 'P4_COMMAND_FAILED',
-    readonly details?: { changelists?: { changelist: number; shelved: boolean; fileCount: number }[] }) {
-    super(message, options);
+    readonly details?: { changelists?: { changelist: number; shelved: boolean; fileCount: number }[] },
+    readonly structuredError: StructuredSubmitError = toStructuredSubmitError(options?.cause, {
+      code, layer: 'p4_cli', stage: 'discover', summary: message,
+    })) {
+    super(structuredError.summary, options);
   }
 }
 

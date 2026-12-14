@@ -1,3 +1,4 @@
+import type { StructuredSubmitError } from './meka-submit-error';
 import type { MekaWorkspaceGitReviewRequest } from './meka-workspace-git-review';
 
 export interface MekaWorkspaceGitReviewConfirmation {
@@ -12,8 +13,8 @@ export interface MekaWorkspaceGitReviewConfirmation {
 
 export type MekaWorkspaceGitReviewExecutionResult =
   | { kind: 'blocked'; reason: 'invalid' | 'not-authorized' | 'unavailable' | 'stale' | 'busy' | 'conflict' |
-      'recovery-required' | 'cancelled'; conflicts?: readonly string[] }
-  | { kind: 'outcome-unknown'; id: string }
+      'recovery-required' | 'cancelled'; conflicts?: readonly string[]; errorDetails?: StructuredSubmitError }
+  | { kind: 'outcome-unknown'; id: string; errorDetails?: StructuredSubmitError }
   | { kind: 'recovery-required'; id: string }
   | {
       kind: 'receipt';

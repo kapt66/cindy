@@ -1,3 +1,4 @@
+import { toStructuredSubmitError } from '../../shared/meka-submit-error.js';
 import { readMekaWorkspaceGitReviewRequest, type MekaWorkspaceGitReviewRequest } from '../../shared/meka-workspace-git-review.js';
 import type {
   MekaWorkspaceGitReviewConfirmation, MekaWorkspaceGitReviewExecutionCommand, MekaWorkspaceGitReviewExecutionResult,
@@ -146,8 +147,12 @@ export function createMekaWorkspaceGitReviewExecutor(deps?: MekaWorkspaceGitRevi
         return { kind: 'outcome-unknown', id };
       }
       return result;
-    } catch {
-      return sent && typeof id === 'string' ? { kind: 'outcome-unknown', id } : { kind: 'blocked', reason: 'unavailable' };
+    } catch (error) {
+      const errorDetails = toStructuredSubmitError(error, {
+        code: 'WORKSPACE_GIT_REVIEW_EXECUTION_FAILED', layer: 'host_ipc', stage: sent ? 'publish' : 'prepare',
+        summary: 'The workspace Git review command returned no receipt', recoveryStrategy: sent ? 'readonly_reconcile' : 'user_action',
+      });
+      return sent && typeof id === 'string' ? { kind: 'outcome-unknown', id, errorDetails } : { kind: 'blocked', reason: 'unavailable', errorDetails };
     }
   };
 }

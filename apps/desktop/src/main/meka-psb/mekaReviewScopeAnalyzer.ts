@@ -1,3 +1,4 @@
+import { toStructuredSubmitError } from '../../shared/meka-submit-error.js';
 import type {
   MekaReviewCandidateRepo,
   MekaReviewScopeAnalyzeRequest,
@@ -8,7 +9,7 @@ import { untrustedJsonBlock } from '../../shared/untrustedPrompt.js';
 import {
   cleanReviewScopeDetail, createReviewScopeBudget, mentionsUnselectedFile, normalizeReviewScopeHint, reviewScopeEvidenceBlock,
   reviewScopeHintGuidance, reviewScopeManualSelectionGuidance, reviewScopeSubmissionFields, reviewScopeSubmissionVoice,
-  runMekaReviewScopeAgent, type MekaReviewLockedSelection, type MekaReviewScopeReadDiff, type MekaReviewScopeRouteObserver, type MekaReviewScopeTurn,
+  runMekaReviewScopeAgent, scopeDiffFailure, type MekaReviewLockedSelection, type MekaReviewScopeReadDiff, type MekaReviewScopeRouteObserver, type MekaReviewScopeTurn,
 } from './mekaReviewScopeAgent.js';
 import { mekaReviewTraceRoute, type MekaReviewScopeTrace } from './mekaReviewEventRing.js';
 import type { MekaReviewScopeTranscriptRecorder } from './mekaReviewScopeTranscriptStore.js';
@@ -55,7 +56,7 @@ const MAX_FILE_DIFF_CHARS = 1200;
 const MAX_SESSION_SUMMARY_BYTES = 3 * 1024;
 const JSON_BLOCK_OVERHEAD_BYTES = Buffer.byteLength(untrustedJsonBlock('')) - 2;
 
-type EvidenceFile = Pick<MekaReviewCandidateRepo['changedFiles'][number], 'path' | 'action'> & { diff?: string };
+type EvidenceFile = Pick<MekaReviewCandidateRepo['changedFiles'][number], 'path' | 'action'> & { diff?: string; diffError?: string };
 type EvidenceRepo = Pick<MekaReviewCandidateRepo, 'targetKey' | 'repoKey' | 'displayName' | 'repoKind'> & {
   changedFiles: EvidenceFile[];
   selectionLocked?: true;
@@ -196,15 +197,16 @@ async function buildEvidence(
     }
   }
 
-  const diffReads: Array<Promise<{ file: EvidenceFile; text: string }>> = [];
+  const diffReads: Array<Promise<{ file: EvidenceFile; text: string; error?: string }>> = [];
   for (let index = 0; withDiffs && index < MAX_DIFF_FILES && diffReads.length < MAX_DIFF_FILES && !signal.aborted; index++) {
     const before = diffReads.length;
     for (const { candidate, diffFiles } of packedRepos) {
       const file = diffFiles[index];
       if (!file) continue;
       if (diffReads.length === MAX_DIFF_FILES || signal.aborted) break;
-      const text = readEvidence(async () => (await deps.readCandidateFileDiff(candidate, file.path, signal)).diff, MAX_FILE_DIFF_CHARS);
-      diffReads.push(text.then(value => ({ file, text: value })));
+      diffReads.push(deps.readCandidateFileDiff(candidate, file.path, signal)
+        .then(result => ({ file, text: prefix(result.diff, MAX_FILE_DIFF_CHARS) }),
+          error => ({ file, text: '', error: scopeDiffFailure(error, file.path).summary })));
     }
     if (diffReads.length === before) break;
   }
@@ -216,7 +218,12 @@ async function buildEvidence(
 
   const diffFieldBytes = Buffer.byteLength(',"diff":""');
   let diffRemaining = MAX_DIFF_BYTES;
-  for (const { file, text } of diffs) {
+  for (const { file, text, error } of diffs) {
+    if (error) {
+      const detail = fitJsonString(error, Math.min(768, remaining - 12));
+      if (detail) { file.diffError = detail; remaining -= jsonBytes(detail) + 12; }
+      continue;
+    }
     const maxBytes = Math.min(diffRemaining, remaining - diffFieldBytes);
     if (maxBytes <= 0) break;
     const diff = fitJsonString(text, maxBytes + 2);
@@ -340,8 +347,7 @@ async function requestText(
     return response?.text.trim() || undefined;
   } catch (error) {
     signal.throwIfAborted();
-    if (isAbortError(error)) throw error;
-    return undefined;
+    throw error;
   } finally {
     turn?.finish();
   }
@@ -373,6 +379,7 @@ async function analyze(
       if (!skips.includes(skip)) skips.push(skip);
     },
   };
+  let failure: unknown;
   if (deps.runToolChain) {
     const budget = createReviewScopeBudget();
     let packed: Awaited<ReturnType<typeof buildEvidence>> | undefined;
@@ -382,6 +389,11 @@ async function analyze(
         return runMekaReviewScopeAgent({ candidates: packed.packedCandidates, turn, signal, readDiff: deps.readCandidateFileDiff,
           evidence: packed.evidence, analysisHint, lockedSelections: manualScope.selections, protectedTargets: manualScope.protectedTargets, trace, budget, transcript });
       },
+    }).catch(error => {
+      signal.throwIfAborted();
+      if (isAbortError(error)) throw error;
+      failure = error;
+      return null;
     });
     if (result) return result;
   }
@@ -403,12 +415,19 @@ async function analyze(
   const userPrompt = reviewScopeEvidenceBlock(evidence, analysisHint);
   const params = { ...observer, systemPrompt: SYSTEM_PROMPT, userPrompt, signal };
   const capture = transcript && { transcript, userPrompt };
-  let text = await requestText(() => deps.requestAuxiliaryText({ ...params, maxTokens: 1200 }), signal, trace, capture);
+  const retainFailure = (error: unknown) => {
+    signal.throwIfAborted();
+    if (isAbortError(error)) throw error;
+    failure = error;
+    return undefined;
+  };
+  let text = await requestText(() => deps.requestAuxiliaryText({ ...params, maxTokens: 1200 }), signal, trace, capture).catch(retainFailure);
   const fallback = deps.fallbackOneShotText;
   if (!text && fallback) {
-    text = await requestText(() => fallback({ ...params, sessionId: input.sessionId }), signal, undefined, capture);
+    text = await requestText(() => fallback({ ...params, sessionId: input.sessionId }), signal, undefined, capture).catch(retainFailure);
   }
   signal.throwIfAborted();
+  if (!text && failure) throw failure;
   return text ? parseSuggestion(text, packedCandidates, manualScope) : { ok: false, errorCode: 'NO_MODEL', repos: [] };
 }
 
@@ -445,7 +464,10 @@ export async function analyzeMekaReviewScope(
     return { ...result, ...skippedFiles };
   } catch (error) {
     if (isAbortError(error)) return aborted;
-    return { ok: false, errorCode: 'FAILED', repos: [] };
+    const details = toStructuredSubmitError(error, { code: 'SCOPE_MODEL_PROVIDER_FAILED', layer: 'scope_policy', stage: 'preflight',
+      summary: 'Scope analysis did not return a model result.' });
+    return { ok: false, errorCode: details.code === 'SCOPE_MODEL_TIMEOUT' ? 'TIMEOUT' : 'FAILED',
+      errorMessage: details.summary, errorDetails: details, repos: [] };
   } finally {
     clearTimeout(timeout);
     signal?.removeEventListener('abort', onAbort);

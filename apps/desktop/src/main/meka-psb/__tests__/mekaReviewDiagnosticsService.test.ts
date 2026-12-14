@@ -152,7 +152,7 @@ describe('Meka review diagnostics', () => {
       expect(p4Signal?.aborted).toBe(true);
       expect(report.totalDurationMs).toBe(3000);
       expect(report.timedOut).toBe(true);
-      expect(report.sections.environment).toMatchObject({ status: 'error', error: '<redacted:credential>' });
+      expect(report.sections.environment).toMatchObject({ status: 'error', error: 'P4PASSWD=[redacted]', errorDetails: { stage: 'diagnose' } });
       expect(report.sections.p4Cli.status).toBe('timeout');
       expect(report.sections.pluginRuntime.status).toBe('ok');
       expect(report.sections.hostLogs.status).toBe('skipped');

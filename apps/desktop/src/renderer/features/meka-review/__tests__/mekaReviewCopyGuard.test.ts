@@ -146,10 +146,12 @@ it.each(cases)('keeps diagnostic wording clear for %s', (code, sections) => {
 });
 
 it.each([
-  'Invalid PSB review candidates', 'PSB review diagnostics HTTP 503',
-  'SNAPSHOT_UNAVAILABLE', 'TypeError: 读取失败\n    at load (index.js:1:1)',
-])('omits untranslated technical error text from the modal', error => {
-  expect(formatMekaReviewDetail(error)).toBe('');
+  ['Invalid PSB review candidates', 'Invalid PSB review candidates'],
+  ['PSB review diagnostics HTTP 503', 'PSB review diagnostics HTTP 503'],
+  ['SNAPSHOT_UNAVAILABLE', 'SNAPSHOT_UNAVAILABLE'],
+  ['TypeError: 读取失败\n    at load (index.js:1:1)', 'TypeError: 读取失败'],
+])('keeps the upstream root cause in the modal', (error, expected) => {
+  expect(formatMekaReviewDetail(error)).toBe(expected);
 });
 
 it('keeps actionable copy and omits the separate diagnostic code', () => {

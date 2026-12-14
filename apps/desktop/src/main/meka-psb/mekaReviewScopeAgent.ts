@@ -1,3 +1,5 @@
+import { SubmitError, toStructuredSubmitError, type StructuredSubmitError } from '../../shared/meka-submit-error.js';
+import type { UtilityTextFailure } from '../../shared/utilityTextResult.js';
 import { z } from 'zod';
 import type { Api, AssistantMessage, Context, Model, ProviderStreams, Tool, ToolResultMessage } from '@earendil-works/pi-ai';
 import * as anthropic from '@earendil-works/pi-ai/api/anthropic-messages';
@@ -172,6 +174,7 @@ export function createMekaReviewScopeModelRouter(input: {
         if (!executeToolLoop) observer.onAttempt?.(route.providerId, route.model, source);
         return true;
       } });
+    let failure: unknown;
     const seen = new Set<string>();
     for (const source of ['plugin', 'session'] as const) {
       assertCurrent();
@@ -181,6 +184,7 @@ export function createMekaReviewScopeModelRouter(input: {
       } catch (error) {
         assertCurrent();
         if (error instanceof Error && error.name === 'AbortError') throw error;
+        failure = error;
         choice = 'unavailable';
       }
       assertCurrent();
@@ -207,11 +211,13 @@ export function createMekaReviewScopeModelRouter(input: {
           if (!executeToolLoop) observer.onRoute(result.providerId, result.model, source);
           return result;
         }
+        if (!result.ok) failure = scopeModelFailure(result) ?? failure;
         if (!result.ok) reason = result.attempts.some(attempt => attempt.status === 'failed') ? 'failed' :
           result.attempts.some(attempt => attempt.reason === 'unsupported_transport') ? 'unsupported' : 'unavailable';
       } catch (error) {
         assertCurrent();
         if (error instanceof Error && error.name === 'AbortError') throw error;
+        failure = error;
       }
       if (executeToolLoop && reason === 'failed') failedToolRoutes.add(key);
       observer.onSkip?.(`${source}:${reason}`);
@@ -221,6 +227,10 @@ export function createMekaReviewScopeModelRouter(input: {
       executeToolLoop: executeToolLoop && (route => executeToolLoop(route, 'utility')) });
     assertCurrent();
     if (result.ok && !executeToolLoop) observer.onRoute(result.providerId, result.model, 'utility');
+    if (!result.ok) {
+      const details = scopeModelFailure(result, failure);
+      if (details) throw new SubmitError(details);
+    }
     return result;
   }
 
@@ -238,7 +248,7 @@ export function createMekaReviewScopeModelRouter(input: {
         return !result.ok && result.errorCode === 'FAILED' ? 'failed' : 'completed';
       });
       if (chain.ok) return result;
-      return chain.attempts.some(attempt => attempt.status === 'failed') ? { ok: false, errorCode: 'FAILED', repos: [] } : null;
+      return result;
     },
     async requestAuxiliaryText(params: MekaReviewScopeRouteObserver & {
       systemPrompt: string; userPrompt: string; maxTokens: number; signal?: AbortSignal;
@@ -248,6 +258,27 @@ export function createMekaReviewScopeModelRouter(input: {
       return result.ok ? { text: result.text, providerId: result.providerId, model: result.model } : null;
     },
   };
+}
+
+function scopeModelFailure(failure: UtilityTextFailure, rejected?: unknown): StructuredSubmitError | undefined {
+  const attempt = failure.attempts.find(row => row.httpStatus === 429 || row.quotaExhausted)
+    ?? failure.attempts.find(row => row.httpStatus === 401 || row.httpStatus === 403 || row.reason === 'not_authenticated' || row.reason === 'api_key_missing')
+    ?? failure.attempts.find(row => row.status === 'failed' || row.reason === 'auth_probe_failed');
+  if (!attempt && !rejected && failure.reason === 'no_candidate') return;
+  const status = attempt?.httpStatus;
+  const code = status === 429 || attempt?.quotaExhausted ? 'SCOPE_MODEL_RATE_LIMITED'
+    : status === 401 || status === 403 || attempt?.reason === 'not_authenticated' || attempt?.reason === 'api_key_missing'
+      ? 'SCOPE_MODEL_AUTH_REQUIRED' : failure.reason === 'timeout' ? 'SCOPE_MODEL_TIMEOUT' : 'SCOPE_MODEL_PROVIDER_FAILED';
+  return toStructuredSubmitError(rejected, { code, layer: 'scope_policy', stage: 'preflight',
+    summary: attempt ? attempt.providerId + '/' + attempt.model + ' returned ' + attempt.reason +
+      (status === undefined ? '' : ' (HTTP ' + status + ')') : 'Scope analysis model returned ' + failure.reason,
+    cause: { httpStatus: status, upstreamCode: attempt?.reason },
+  });
+}
+
+export function scopeDiffFailure(error: unknown, path: string) {
+  return toStructuredSubmitError(error, { code: 'SCOPE_DIFF_READ_FAILED', layer: 'scope_policy', stage: 'scan',
+    summary: 'Cannot read the diff for ' + path, cause: { failedStep: 'read diff ' + path } });
 }
 
 export function cleanReviewScopeDetail(value: string, limit: number): string {
@@ -298,7 +329,7 @@ function fitDiff(value: string, limit: number): string {
   return value.slice(0, low).replace(/[\uD800-\uDBFF]$/u, '');
 }
 
-type DiffEvidence = { path: string; diff?: string; binary?: true; truncated?: true; unavailable?: true };
+type DiffEvidence = { path: string; diff?: string; binary?: true; truncated?: true; unavailable?: true; errorDetails?: StructuredSubmitError };
 
 export function createReviewScopeBudget() {
   return { turns: 0, reads: 0, remaining: MAX_TOTAL_DIFF_BYTES, cached: new Map<string, DiffEvidence>() };
@@ -342,9 +373,11 @@ export async function runMekaReviewScopeAgent(input: {
       };
       budget.cached.set(key, evidence);
       return evidence;
-    } catch {
+    } catch (error) {
       signal.throwIfAborted();
-      return { path, unavailable: true };
+      const evidence: DiffEvidence = { path, unavailable: true, errorDetails: scopeDiffFailure(error, path) };
+      budget.cached.set(key, evidence);
+      return evidence;
     }
   }
 
@@ -388,7 +421,13 @@ export async function runMekaReviewScopeAgent(input: {
           answer.content.flatMap(block => block.type === 'thinking' ? [block.thinking] : []).join('\n'));
         for (const call of calls) transcript.call(call.name, call.arguments);
       }
-      if (answer.stopReason === 'error' || answer.stopReason === 'aborted') return { ok: false, errorCode: 'FAILED', repos: [] };
+      if (answer.stopReason === 'error' || answer.stopReason === 'aborted') {
+        const details = toStructuredSubmitError(answer.errorMessage, {
+          code: 'SCOPE_MODEL_PROVIDER_FAILED', layer: 'scope_policy', stage: 'preflight',
+          summary: answer.provider + '/' + answer.model + ' stopped with ' + answer.stopReason,
+        });
+        return { ok: false, errorCode: 'FAILED', errorMessage: details.summary, errorDetails: details, repos: [] };
+      }
       messages.push(answer);
       const reply = (call: typeof calls[number], text: string, isError: boolean) => {
         transcript?.reply(call.name, !isError, text);

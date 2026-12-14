@@ -826,7 +826,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
       }));
       if (!result.ok && !result.cancelled) {
         skippedOnFailure = result.skippedSubmittedCount ?? 0;
-        throw new MekaReviewAnalysisError(result.errorCode, result.errorMessage);
+        throw new MekaReviewAnalysisError(result.errorCode, result.errorMessage, result.errorDetails);
       }
       return result;
     }, (result) => {

@@ -1,3 +1,5 @@
+import { readSubmitErrorBody, submitErrorBodyRecord, submitErrorMessage, toStructuredSubmitError } from '../../shared/meka-submit-error.js';
+import { readPsbReviewError } from './mekaReviewErrorText.js';
 import { ipcMain } from 'electron';
 import { eq } from 'drizzle-orm';
 import {
@@ -91,9 +93,14 @@ export function createMekaWorkspaceGitReviewPreviewer(deps: MekaWorkspaceGitRevi
       });
       const failure = mekaBearerHttpFailure(response, url);
       if (failure || !current()) {
-        mekaCancelResponse(response);
-        return { kind: 'unavailable', reason: !current() ? 'cancelled' :
-          failure === 'unauthorized' || failure === 'forbidden' ? 'not-authorized' : 'unavailable' };
+        if (!current()) {
+          mekaCancelResponse(response);
+          return { kind: 'unavailable', reason: 'cancelled' };
+        }
+        const error = await readPsbReviewError(response, 'preflight');
+        return current() ? { kind: 'unavailable', errorDetails: error.structuredError,
+          reason: failure === 'unauthorized' || failure === 'forbidden' ? 'not-authorized' : 'unavailable' }
+          : { kind: 'unavailable', reason: 'cancelled' };
       }
       const data = mekaObject(mekaObject(await mekaReadJson(response, 8_192))?.data);
       if (!current()) return { kind: 'unavailable', reason: 'cancelled' };
@@ -107,14 +114,25 @@ export function createMekaWorkspaceGitReviewPreviewer(deps: MekaWorkspaceGitRevi
       }
       const router = await deps.previewRouter(input.targetId, attestation, input.submodulePath);
       if (!current() || !router.ok || router.redirected) {
-        mekaCancelResponse(router);
-        return { kind: 'unavailable', reason: !current() ? 'cancelled' :
-          router.status === 401 || router.status === 403 ? 'not-authorized' : 'unavailable' };
+        if (!current()) {
+          mekaCancelResponse(router);
+          return { kind: 'unavailable', reason: 'cancelled' };
+        }
+        const text = await readSubmitErrorBody(router).catch(submitErrorMessage);
+        const failure = submitErrorBodyRecord(text);
+        const errorDetails = toStructuredSubmitError({ ...failure, message: failure?.message ?? text, status: router.status }, {
+          code: 'MCPR_REVIEW_PREVIEW_FAILED', layer: 'mcpr_gateway', stage: 'preflight', summary: 'MCPR preview returned HTTP ' + router.status,
+        });
+        return current() ? { kind: 'unavailable', errorDetails,
+          reason: router.status === 401 || router.status === 403 ? 'not-authorized' : 'unavailable' }
+          : { kind: 'unavailable', reason: 'cancelled' };
       }
       const view = await mekaReadJson(router, 512_000);
       return current() ? readMekaWorkspaceGitReviewPreview(view) : { kind: 'unavailable', reason: 'cancelled' };
-    } catch {
-      return { kind: 'unavailable', reason: current() ? 'unavailable' : 'cancelled' };
+    } catch (error) {
+      return current() ? { kind: 'unavailable', reason: 'unavailable', errorDetails: toStructuredSubmitError(error, {
+        code: 'WORKSPACE_GIT_REVIEW_FAILED', layer: 'host_ipc', stage: 'preflight', summary: 'Workspace Git review preview failed',
+      }) } : { kind: 'unavailable', reason: 'cancelled' };
     }
   };
 }

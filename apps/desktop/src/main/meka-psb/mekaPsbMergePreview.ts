@@ -1,3 +1,4 @@
+import { toStructuredSubmitError } from '../../shared/meka-submit-error.js';
 import { z } from 'zod';
 
 import { createIpcError, isIpcError } from '../../shared/ipc-errors.js';
@@ -79,12 +80,12 @@ async function readRunReviewData(deps: MekaPsbModelAccessDeps, input: RunTarget,
       const failure = mekaBearerHttpFailure(response, url);
       if (failure) {
         if (failure === 'redirect') throw unavailable();
-        const details = await readPsbReviewError(response);
+        const details = await readPsbReviewError(response, 'preflight');
         signal.throwIfAborted();
         if (!isCurrent()) throw unavailable();
         const error = failure === 'forbidden' || failure === 'unauthorized' ? authRequired() : unavailable();
         throw Object.assign(details?.message ? createIpcError(error.code, details.message) : error, {
-          psbCode: details?.psbCode, detailsCode: details?.detailsCode,
+          psbCode: details.psbCode, detailsCode: details.detailsCode, details: details.structuredError,
         });
       }
       const payload = await mekaReadJson(response, budget);
@@ -95,8 +96,10 @@ async function readRunReviewData(deps: MekaPsbModelAccessDeps, input: RunTarget,
     if (cancelSignal.aborted) throw createIpcError('MEKA_REVIEW_UNAVAILABLE', cancelledReviewMessage);
     if (signal.aborted && signal.reason?.name === 'TimeoutError') throw createIpcError('MEKA_REVIEW_TIMEOUT', '读取提审信息超时，请重试。');
     if (isIpcError(error)) throw error;
+    const details = toStructuredSubmitError(error, { code: 'PSB_MERGE_PREVIEW_FAILED', layer: 'psb',
+      stage: 'preflight', summary: 'PSB did not return a readable merge preview' });
+    throw Object.assign(createIpcError('MEKA_REVIEW_UNAVAILABLE', details.summary), { details });
   }
-  throw unavailable();
 }
 
 export async function fetchMekaReviewMergePreview(deps: MekaPsbModelAccessDeps,
@@ -161,7 +164,7 @@ export async function submitMekaReviewAction(deps: MekaPsbModelAccessDeps,
       const failure = mekaBearerHttpFailure(response, url);
       if (failure === 'redirect') return { ok: false, reason: 'unavailable' };
       if (failure) {
-        const details = await readPsbReviewError(response);
+        const details = await readPsbReviewError(response, 'publish');
         signal.throwIfAborted();
         const latest = readMekaPsbModelScope(deps);
         if (!('key' in latest) || latest.key !== scope.key) return { ok: false, reason: 'unavailable' };
@@ -169,16 +172,20 @@ export async function submitMekaReviewAction(deps: MekaPsbModelAccessDeps,
         return { ok: false, reason: response.status === 409 ? 'conflict' : response.status === 413 ? 'too_large'
           : response.status === 400 || response.status === 422 ? 'invalid'
             : response.status === 401 || response.status === 403 ? 'forbidden' : 'unavailable',
-          ...(details?.message && { message: details.message }), ...(code && { code }) };
+          message: details.message, errorDetails: details.structuredError, ...(code && { code }) };
       }
       const parsed = actionResultSchema.safeParse(await mekaReadJson(response, 2 * 1024 * 1024));
       const latest = readMekaPsbModelScope(deps);
       if (signal.aborted || !('key' in latest) || latest.key !== scope.key) return { ok: false, reason: 'unavailable' };
-      if (!parsed.success || parsed.data.data.run.id !== target.runId) return { ok: false, reason: 'unavailable' };
+      if (!parsed.success) throw parsed.error;
+      if (parsed.data.data.run.id !== target.runId) throw new Error('PSB action receipt references a different review run');
       return { ok: true, run: parsed.data.data.run };
     } finally { mekaCancelResponse(response); }
-  } catch {
+  } catch (error) {
     if (cancelSignal.aborted) return { ok: false, reason: 'timeout', cancelled: true };
-    return { ok: false, reason: signal.aborted || Date.now() >= deadlineAt ? 'timeout' : 'unavailable' };
+    const timedOut = signal.aborted || Date.now() >= deadlineAt;
+    const errorDetails = toStructuredSubmitError(error, { code: timedOut ? 'PSB_ACTION_TIMEOUT' : 'PSB_ACTION_FAILED',
+      layer: 'psb', stage: 'publish', summary: 'PSB did not confirm the requested review action', recoveryStrategy: 'readonly_reconcile' });
+    return { ok: false, reason: timedOut ? 'timeout' : 'unavailable', message: errorDetails.summary, errorDetails };
   }
 }

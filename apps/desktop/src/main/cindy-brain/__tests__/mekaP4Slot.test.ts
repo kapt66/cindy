@@ -110,7 +110,7 @@ describe('Meka P4 host capability', () => {
     expect(readFocusedSession).not.toHaveBeenCalled();
     expect(await handleMekaP4HostRequest(deps, 'id', request)).toEqual({ ok: true, result });
     expect(await handleMekaP4HostRequest(deps, 'id', request)).toEqual({ ok: true, result: { sessionId: null } });
-    expect(await handleMekaP4HostRequest(deps, 'id', request)).toEqual({ ok: false, code: 'P4_FAILED', message: 'Focused session lookup failed' });
+    expect(await handleMekaP4HostRequest(deps, 'id', request)).toMatchObject({ ok: false, code: 'P4_FAILED', message: 'private workspace details', details: { layer: 'host_ipc', stage: 'discover' } });
     expect(authorize).not.toHaveBeenCalled();
   });
   it('accepts a session ID and optional call ID for the binding action', async () => {

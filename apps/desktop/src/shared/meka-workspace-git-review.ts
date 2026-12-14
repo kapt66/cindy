@@ -1,3 +1,5 @@
+import { readStructuredSubmitError, type StructuredSubmitError } from './meka-submit-error';
+
 export const MEKA_WORKSPACE_GIT_REVIEW_PREVIEW = 'meka-workspace-git-review:preview';
 
 export interface MekaWorkspaceGitReviewRequest {
@@ -12,7 +14,7 @@ type MekaWorkspaceGitReviewFailure = 'not-configured' | 'not-authorized' | 'canc
   'repository-mismatch' | 'version-missing' | 'inspection-failed' | 'unsupported-scope';
 
 export type MekaWorkspaceGitReviewPreview =
-  | { kind: 'unavailable'; reason: MekaWorkspaceGitReviewFailure }
+  | { kind: 'unavailable'; reason: MekaWorkspaceGitReviewFailure; errorDetails?: StructuredSubmitError }
   | {
       kind: 'preview';
       version: { reviewId: number; repositoryKey: string; baseSha: string; headSha: string };
@@ -42,9 +44,11 @@ export function readMekaWorkspaceGitReviewPreview(raw: unknown): MekaWorkspaceGi
   const value = raw as Record<string, unknown>;
   if (value.kind === 'unavailable') {
     const reason = value.reason;
+    const details = readStructuredSubmitError(value.errorDetails);
+    const withDetails = details ? { errorDetails: details } : {};
     return reason === 'repository-mismatch' || reason === 'version-missing' ||
       reason === 'inspection-failed' || reason === 'unsupported-scope'
-      ? { kind: 'unavailable', reason } : failed;
+      ? { kind: 'unavailable', reason, ...withDetails } : { ...failed, ...withDetails };
   }
   if (value.kind !== 'preview' || value.canApply !== false ||
     !value.target || typeof value.target !== 'object' ||

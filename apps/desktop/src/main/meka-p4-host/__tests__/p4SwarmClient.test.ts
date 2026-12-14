@@ -309,9 +309,18 @@ describe('Swarm review publication', () => {
     expect(deps.fetch).not.toHaveBeenCalled();
   });
 
+  it('retains Swarm error fields and redacts echoed ticket values', async () => {
+    const deps = fixture(() => Response.json({ error: { code: 'ACCESS_DENIED', message: 'Reviewers cannot include alice (' + ticket + ')' } },
+      { status: 403 }));
+    await expect(ensureSwarmReview(input, deps)).rejects.toMatchObject({
+      structuredError: { layer: 'swarm', cause: { httpStatus: 403, upstreamCode: 'ACCESS_DENIED' },
+        summary: expect.stringContaining('Reviewers cannot include alice ([redacted])') },
+    });
+  });
+
   it('reports auth failure without exposing the response body or P4 ticket', async () => {
     const deps = fixture(() => new Response(ticket, { status: 401 }));
-    await expect(ensureSwarmReview(input, deps)).rejects.toThrow(/^Swarm rejected the P4 credentials or review permissions$/u);
+    await expect(ensureSwarmReview(input, deps)).rejects.toMatchObject({ structuredError: { summary: expect.stringContaining('HTTP 401'), cause: { httpStatus: 401 } } });
     expect(deps.beforeWrite).not.toHaveBeenCalled();
   });
 });

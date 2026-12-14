@@ -1,3 +1,4 @@
+import { readStructuredSubmitError, redactSubmitErrorText, submitErrorMessage, type StructuredSubmitError } from '../../../shared/meka-submit-error';
 import type { TFunction } from 'i18next';
 
 import { extractIpcError, mapIpcErrorToI18nKey } from '@/utils/ipcError';
@@ -5,18 +6,28 @@ import { isMekaReviewOwnerApprovalErrorCode } from '../../../shared/meka-review-
 import type { TaskFailure, TaskSlot } from './asyncTasks';
 
 export class MekaReviewAnalysisError extends Error {
-  constructor(readonly reason: string | undefined, readonly detail: string | undefined) {
+  constructor(readonly reason: string | undefined, readonly detail: string | undefined, readonly details?: StructuredSubmitError) {
     super('Review analysis failed');
   }
 }
 
 export class MekaReviewRemoteRootMissingError extends Error {}
 
-export function formatMekaReviewDetail(message: string, source?: 'preflight'): string {
-  const raw = message.replace(/\[[A-Z][A-Z_0-9]*\]/gu, '').trim();
-  if (/(?:^|[\r\n])[^\S\r\n]*(?:[A-Za-z]*Error:|at\s+\S[^\r\n]*\()/u.test(raw)) return '';
-  if (source === 'preflight' ? /^[A-Z][A-Z_0-9]+$/u.test(raw) : !/\p{Script=Han}/u.test(raw)) return '';
-  return raw.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 600);
+export function formatMekaReviewDetail(message: string, _source?: 'preflight'): string {
+  return redactSubmitErrorText(message.replace(/^\[MEKA_REVIEW_[A-Z0-9_]+\]\s*/u, ''));
+}
+
+export function formatStructuredSubmitError(details: StructuredSubmitError | undefined): string {
+  if (!details) return '';
+  const { cause } = details;
+  const output = [
+    cause?.command, cause?.upstreamCode, cause?.failedStep, cause?.traceId,
+    cause?.httpStatus === undefined ? undefined : 'HTTP ' + cause.httpStatus,
+    cause?.exitCode === undefined ? undefined : 'exit ' + cause.exitCode, cause?.signal,
+    cause?.stderrTail, cause?.stdoutTail, ...(cause?.remoteNotices ?? []), ...(cause?.conflictingPaths ?? []), cause?.lockedBy,
+    ...details.suggestedActions,
+  ].filter((entry): entry is string => Boolean(entry) && !details.summary.includes(entry!));
+  return ['[' + details.code + '] ' + details.summary, ...new Set(output)].join('\n');
 }
 
 function formatScanStage(t: TFunction, detail: string): string | undefined {
@@ -87,6 +98,8 @@ export function formatMekaReviewError(t: TFunction, task: TaskSlot | 'repos', fa
     case 'MEKA_REVIEW_OWNER_TIMEOUT': return t('mekaReviewSubmit.approvalTimeout', '等待房主确认超时');
     case 'MEKA_REVIEW_OWNER_UNAVAILABLE': return t('mekaReviewSubmit.approvalUnavailable', '房主当前不可用，请稍后重试');
   }
+  const structured = readStructuredSubmitError(error);
+  if (structured) return formatStructuredSubmitError(structured);
   if (error instanceof MekaReviewAnalysisError) {
     if (error.reason === 'TIMEOUT') return timeoutText(t, slot);
     const message = error.detail && formatMekaReviewDetail(error.detail);
@@ -99,7 +112,7 @@ export function formatMekaReviewError(t: TFunction, task: TaskSlot | 'repos', fa
       ipcError?.code === 'DEVICE_LINK_DEVICE_UNRESPONSIVE')) {
     return t('mekaReviewSubmit.approvalUnavailable', '房主当前不可用，请稍后重试');
   }
-  const message = ipcError && ipcError.code !== 'INTERNAL' ? ipcError.message.replace(/^\[[A-Z_0-9]+\]\s*/, '') : '';
+  const message = (ipcError?.message ?? submitErrorMessage(error)).replace(/^\[(?!INTERNAL\])[A-Z_0-9]+\]\s*/, '');
   const stageDetail = message ? formatScanStage(t, message) : undefined;
   if (ipcError?.code === 'MEKA_REVIEW_TIMEOUT' && stageDetail) return stageDetail;
   if (ipcError?.code === 'DEVICE_LINK_TIMEOUT' || ipcError?.code === 'MEKA_REVIEW_TIMEOUT') {

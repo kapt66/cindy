@@ -1,3 +1,4 @@
+import type { StructuredSubmitError } from './meka-submit-error';
 import type { MekaManagedAutomationErrorCode, MekaManagedAutomationHealth, MekaManagedAutomationRequest } from './meka-managed-automation';
 
 export type MekaReviewDiagnosticSectionStatus = 'ok' | 'partial' | 'error' | 'timeout' | 'skipped' | 'unavailable';
@@ -39,6 +40,7 @@ export interface MekaReviewDiagnosticEventEntry {
 }
 
 export interface MekaReviewDiagnosticSection<T = unknown> {
+  errorDetails?: StructuredSubmitError;
   status: MekaReviewDiagnosticSectionStatus;
   durationMs: number;
   error?: string | null;

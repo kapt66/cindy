@@ -1,6 +1,6 @@
 import type { MekaReviewErrorCode } from '../../shared/ipc-errors.js';
-import { redact } from '../log-upload/redact.js';
-import { mekaObject, mekaReadJson } from './mekaPsbModelAccess.js';
+import { readStructuredSubmitError, readSubmitErrorBody, readSubmitErrorCause, redactSubmitErrorText, submitErrorBodyRecord,
+  serializeSubmitErrorMessage, submitErrorMessage, submitErrorRecord, toStructuredSubmitError, type StructuredSubmitError } from '../../shared/meka-submit-error.js';
 
 export const cancelledReviewMessage = '提审请求已取消。';
 
@@ -35,34 +35,42 @@ export const fallbackMessages: Record<MekaReviewErrorCode, string> = {
   MEKA_REVIEW_INTERNAL: '提审请求未完成，请稍后重试。',
 };
 
-export function safeReviewText(message: unknown) {
-  const text = typeof message === 'string' ? message.trim() : '';
-  if (text.length > 2048 || /(?:^|[\r\n])\s*(?:\w*Error:|at\s+\S.*\()|<\s*(?:!DOCTYPE|html|script)\b/iu.test(text)) return '';
-  const clean = redact(text, undefined, { preserveEmail: true })
-    .replace(/-----BEGIN[^\r\n]*PRIVATE KEY-----[\s\S]*?(?:-----END[^\r\n]*PRIVATE KEY-----|$)/giu, '<redacted:private-key>')
-    .replace(/\b(?:p4passwd|p4tickets|lease[ _-]?token|token|password|secret|api[-_ ]?key)["']?\s*[:：=]\s*(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"',;，。]+)/giu, '<redacted:credential>')
-    .replace(/\b(?:Bearer|Basic)\s+(?!<redacted:)[^\s"',;，。]+|\bglpat-[A-Za-z0-9_-]{16,}|\beyJ[A-Za-z0-9_-]{12,}(?:\.[A-Za-z0-9_-]+){0,2}/giu, '<redacted:credential>')
-    .replace(/(\b[a-z][a-z0-9+.-]*:\/\/)[^/\s@]+@/giu, '$1<redacted:credential>@')
-    .replace(/(?:(?<![A-Za-z0-9_.:/-])[A-Z]:[\\/]|\\{2}|(?<![\p{L}\p{N}_.:/-])\/(?![/*]))[^\r\n"'<>|,;，。}\])]+/giu, '<path>')
-    .replace(/[\p{Cc}\p{Cf}]+/gu, ' ').trim();
-  if (/<(?:redacted:|path>)/u.test(clean) && !/\p{Script=Han}/u.test(clean)) return '';
-  return Array.from(clean).slice(0, 512).join('').replaceAll('工单', 'Jira Issue').replaceAll('会话', '任务');
-}
+export const safeReviewText = redactSubmitErrorText;
 
 export const safePsbCode = (value: unknown) => typeof value === 'string' && /^[A-Z][A-Z0-9_]{1,63}$/u.test(value) ? value : undefined;
 
-export function readPsbReviewFailure(error: Record<string, unknown>) {
-  const details = mekaObject(error.details);
-  const failure = mekaObject(error.failure);
+export function readPsbReviewFailure(error: Record<string, unknown>, stage: StructuredSubmitError['stage'] = 'register_psb', status?: number) {
+  const details = submitErrorRecord(error.details);
+  const failure = submitErrorRecord(error.failure);
   const psbCode = safePsbCode(error.code ?? failure?.code);
   const detailsCode = safePsbCode(error.detailsCode ?? details?.code);
-  const messages = [details?.messageZh, details?.message, error.message, failure?.message].map(safeReviewText);
-  const message = messages.find(text => /\p{Script=Han}/u.test(text)) || messages.find(Boolean);
-  return { psbCode, detailsCode, message };
+  const message = [details?.message, details?.messageZh, error.message, failure?.message].map(text => safeReviewText(text)).find(Boolean);
+  const structuredError = readStructuredSubmitError(error) ?? toStructuredSubmitError(undefined, {
+    code: detailsCode ?? psbCode ?? (status === undefined ? 'PSB_REQUEST_FAILED' : 'PSB_HTTP_' + status),
+    layer: 'psb', stage, summary: message || (status === undefined ? 'PSB returned an error without a message' : 'PSB returned HTTP ' + status),
+    cause: { ...readSubmitErrorCause(details), httpStatus: status, upstreamCode: psbCode },
+    recoveryStrategy: stage === 'register_psb' && (status === undefined || status >= 500) ? 'readonly_reconcile' : 'user_action',
+  });
+  return { psbCode, detailsCode, message: structuredError.summary, structuredError };
 }
 
-export async function readPsbReviewError(response: Response) {
-  const body = mekaObject(await mekaReadJson(response, 16 * 1024).catch(() => null));
-  const error = mekaObject(body?.error);
-  return error ? readPsbReviewFailure(error) : undefined;
+export async function readPsbReviewError(response: Response, stage?: StructuredSubmitError['stage']) {
+  const text = await readSubmitErrorBody(response).catch(submitErrorMessage);
+  return readPsbReviewFailure(submitErrorBodyRecord(text) ?? { message: text }, stage, response.status);
+}
+
+export function sharedSubmitError(details: StructuredSubmitError | undefined): StructuredSubmitError | undefined {
+  if (!details) return;
+  const protect = (text: string) => text.replace(/(?:[A-Z]:[\\/]|\\\\|(?<![:/\w])\/(?!\/))[^\s"'<>|,;]+/giu, '<local path>');
+  const cause = details.cause && Object.fromEntries(Object.entries(details.cause).map(([key, value]) =>
+    [key, typeof value === 'string' ? protect(value) : Array.isArray(value) ? value.map(protect) : value]));
+  return { ...details, summary: protect(details.summary), cause, suggestedActions: details.suggestedActions.map(protect) };
+}
+
+export function sharedReviewErrorMessage(error: unknown, code: MekaReviewErrorCode, message: unknown): string {
+  const existing = readStructuredSubmitError(error);
+  const details = sharedSubmitError(existing ?? toStructuredSubmitError(message, {
+    code, layer: 'host_ipc', stage: 'prepare', summary: fallbackMessages[code],
+  }))!;
+  return existing ? serializeSubmitErrorMessage(details.summary, details) : details.summary;
 }

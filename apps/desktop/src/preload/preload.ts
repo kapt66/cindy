@@ -1,3 +1,4 @@
+import { unwrapSubmitIpcResult } from '../shared/meka-submit-error';
 import { MEKA_COLLAB_IPC, type MekaCollabInvoke, type MekaCollabSessionUpdatedEvent } from '../shared/mekaCollabIpc';
 import { SESSION_DISCUSSION_IPC, isCollabAccessMode, type SessionDiscussionMode, type SessionDiscussionPost } from '../shared/sessionDiscussionMode';
 import { HOST_CLIENT_MODE_ARGUMENT } from '../shared/windowSlashCommands';
@@ -660,6 +661,10 @@ type TelegramBotStatusWire =
     };
 
 type FanOut = ((callback: IpcCallback) => () => void) & { __reset: () => void };
+
+async function invokeMekaReview<T>(channel: string, input: unknown): Promise<T> {
+  return unwrapSubmitIpcResult(await ipcRenderer.invoke(channel, input) as T, true);
+}
 
 function createIpcFanOut(channel: string): FanOut {
   const listeners = new Set<IpcCallback>();
@@ -4677,26 +4682,26 @@ contextBridge.exposeInMainWorld('electronAPI', {
     cancel: (requestId) => ipcRenderer.invoke(MEKA_WORKSPACE_REVIEW_CHANNELS.cancel, requestId),
   } satisfies MekaWorkspaceReviewReadBridge,
   mekaReviewSubmit: {
-    availability: (input) => ipcRenderer.invoke('meka-review-submit:availability', input),
-    searchJira: (input) => ipcRenderer.invoke('meka-review-submit:search-jira', input),
-    listReviewers: (input) => ipcRenderer.invoke('meka-review-submit:list-reviewers', input),
-    listCandidates: (input) => ipcRenderer.invoke('meka-review-submit:list-candidates', input),
-    listAddableRepos: (input) => ipcRenderer.invoke('meka-review-submit:list-addable-repos', input),
-    addRepo: (input) => ipcRenderer.invoke('meka-review-submit:add-repo', input),
-    scanRepo: (input) => ipcRenderer.invoke('meka-review-submit:scan-repo', input),
-    readFileDiff: (input) => ipcRenderer.invoke('meka-review-submit:read-file-diff', input),
-    analyzeScope: (input) => ipcRenderer.invoke('meka-review-submit:analyze-scope', input),
-    cancel: (input) => ipcRenderer.invoke('meka-review-submit:cancel', input),
-    submitBatch: (input) => ipcRenderer.invoke('meka-review-submit:submit-batch', input),
-    diagnose: (input) => ipcRenderer.invoke('meka-review-submit:diagnose', input),
-    unshelveReview: (input) => ipcRenderer.invoke('meka-review-submit:unshelve-review', input),
-    saveDiagnostics: (input) => ipcRenderer.invoke('meka-review-submit:save-diagnostics', input),
-    respondOwnerApproval: (decision) => ipcRenderer.invoke('meka-review-submit:owner-approval-respond', decision),
-    respondPersonPicker: (response) => ipcRenderer.invoke('meka-review-submit:person-picker-respond', response),
-    respondReviewActionConfirm: (response) => ipcRenderer.invoke('meka-review-submit:action-confirm-respond', response),
-    fetchMergePreview: (request) => ipcRenderer.invoke('meka-review-submit:fetch-merge-preview', request),
-    submitReviewAction: (request) => ipcRenderer.invoke('meka-review-submit:submit-review-action', request),
-    fetchFileDiff: (request) => ipcRenderer.invoke('meka-review-submit:fetch-file-diff', request),
+    availability: (input) => invokeMekaReview('meka-review-submit:availability', input),
+    searchJira: (input) => invokeMekaReview('meka-review-submit:search-jira', input),
+    listReviewers: (input) => invokeMekaReview('meka-review-submit:list-reviewers', input),
+    listCandidates: (input) => invokeMekaReview('meka-review-submit:list-candidates', input),
+    listAddableRepos: (input) => invokeMekaReview('meka-review-submit:list-addable-repos', input),
+    addRepo: (input) => invokeMekaReview('meka-review-submit:add-repo', input),
+    scanRepo: (input) => invokeMekaReview('meka-review-submit:scan-repo', input),
+    readFileDiff: (input) => invokeMekaReview('meka-review-submit:read-file-diff', input),
+    analyzeScope: (input) => invokeMekaReview('meka-review-submit:analyze-scope', input),
+    cancel: (input) => invokeMekaReview('meka-review-submit:cancel', input),
+    submitBatch: (input) => invokeMekaReview('meka-review-submit:submit-batch', input),
+    diagnose: (input) => invokeMekaReview('meka-review-submit:diagnose', input),
+    unshelveReview: (input) => invokeMekaReview('meka-review-submit:unshelve-review', input),
+    saveDiagnostics: (input) => invokeMekaReview('meka-review-submit:save-diagnostics', input),
+    respondOwnerApproval: (decision) => invokeMekaReview('meka-review-submit:owner-approval-respond', decision),
+    respondPersonPicker: (response) => invokeMekaReview('meka-review-submit:person-picker-respond', response),
+    respondReviewActionConfirm: (response) => invokeMekaReview('meka-review-submit:action-confirm-respond', response),
+    fetchMergePreview: (request) => invokeMekaReview('meka-review-submit:fetch-merge-preview', request),
+    submitReviewAction: (request) => invokeMekaReview('meka-review-submit:submit-review-action', request),
+    fetchFileDiff: (request) => invokeMekaReview('meka-review-submit:fetch-file-diff', request),
     onReviewActionConfirmRequested: (callback) => {
       const receive = (_event: Electron.IpcRendererEvent, request: MekaReviewActionConfirmRequest, ownerStamp?: unknown) => callback(request, ownerStamp);
       ipcRenderer.on('meka-review-submit:action-confirm-requested', receive);

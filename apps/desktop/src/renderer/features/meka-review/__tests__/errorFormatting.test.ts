@@ -15,17 +15,17 @@ describe('Meka review error formatting', () => {
     expect(formatMekaReviewError(t, 'submit', { status: 'error', error: wrapped })).toBe(message);
   });
 
-  it('localizes deadlines and permission failures and omits raw internal exceptions', () => {
+  it('localizes deadlines and permissions and keeps actionable exception messages', () => {
     expect(formatMekaReviewError(t, 'repos', { status: 'timeout', phase: 'remote_vcs_poll' })).toBe('远程子仓同步超时');
     expect(formatMekaReviewError(t, 'reviewers', { status: 'error', error: '[MEKA_REVIEW_TIMEOUT] timed out' })).toBe('评审人加载超时');
     expect(formatMekaReviewError(t, 'submit', { status: 'error', error: '[PERMISSION_DENIED] raw detail' })).toBe('ipcError.PERMISSION_DENIED');
-    expect(formatMekaReviewError(t, 'repos', { status: 'error', error: new Error('private stack trace') })).toBe('ipcError.INTERNAL');
+    expect(formatMekaReviewError(t, 'repos', { status: 'error', error: new Error('Error: socket closed') })).toBe('Error: socket closed');
   });
 
   it('keeps the actionable analysis detail and normalizes control characters', () => {
     expect(formatMekaReviewError(t, 'aiAnalyze', { status: 'error', error: new MekaReviewAnalysisError('UNAVAILABLE', '请连接模型供应商') })).toBe('请连接模型供应商');
-    expect(formatMekaReviewDetail(' 请检查' + String.fromCharCode(10, 9) + '工作区 ')).toBe('请检查 工作区');
-    expect(formatMekaReviewDetail('文'.repeat(700))).toHaveLength(600);
+    expect(formatMekaReviewDetail(' 请检查' + String.fromCharCode(10, 9) + '工作区 ')).toBe('请检查\n\t工作区');
+    expect(formatMekaReviewDetail('文'.repeat(700))).toHaveLength(700);
   });
 
   it.each([
@@ -37,11 +37,11 @@ describe('Meka review error formatting', () => {
     expect(formatMekaReviewDetail(message)).toBe(message);
   });
 
-  it('keeps English preflight guidance while filtering raw exceptions', () => {
+  it('keeps English preflight guidance, codes, and error messages', () => {
     expect(formatMekaReviewDetail('The source branch is behind the target branch.', 'preflight'))
       .toBe('The source branch is behind the target branch.');
-    expect(formatMekaReviewDetail('SNAPSHOT_UNAVAILABLE', 'preflight')).toBe('');
-    expect(formatMekaReviewDetail('Error: socket closed', 'preflight')).toBe('');
-    expect(formatMekaReviewDetail('读取失败\n    at async resolveFile (index.js:10:3)')).toBe('');
+    expect(formatMekaReviewDetail('SNAPSHOT_UNAVAILABLE', 'preflight')).toBe('SNAPSHOT_UNAVAILABLE');
+    expect(formatMekaReviewDetail('Error: socket closed', 'preflight')).toBe('Error: socket closed');
+    expect(formatMekaReviewDetail('读取失败\n    at async resolveFile (index.js:10:3)')).toBe('读取失败');
   });
 });

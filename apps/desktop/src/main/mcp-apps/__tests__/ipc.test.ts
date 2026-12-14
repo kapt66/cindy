@@ -1,3 +1,4 @@
+import { readStructuredSubmitError, SubmitError } from '../../../shared/meka-submit-error.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs/promises';
 import { EventEmitter } from 'node:events';
@@ -1122,8 +1123,14 @@ it('proxies every review operation to the host service with fresh shared authori
     });
     state.reviewOperation.mockRejectedValueOnce(new Error('[MEKA_REVIEW_SELECTION_CHANGED] C:/private/work Bearer fixture-secret'));
     await expect(invoke('list-candidates', { sessionId: 'task' })).rejects.toMatchObject({
-      code: 'MEKA_REVIEW_SELECTION_CHANGED', message: '[MEKA_REVIEW_SELECTION_CHANGED] 所选仓库或文件状态已变化，请刷新后重试。',
+      code: 'MEKA_REVIEW_SELECTION_CHANGED', message: '[MEKA_REVIEW_SELECTION_CHANGED] <local path> [redacted]',
     });
+    const reviewError = new SubmitError({ code: 'P4_FILE_LOCKED', layer: 'p4_cli', stage: 'preflight', summary: 'a.txt is locked by alice',
+      recoverable: true, recoveryStrategy: 'user_action', cause: { conflictingPaths: ['a.txt'], lockedBy: 'alice' }, suggestedActions: [] });
+    state.reviewOperation.mockRejectedValueOnce(Object.assign(reviewError, { code: 'MEKA_REVIEW_P4_LOCKED_OR_CONFLICT' }));
+    const transported = await invoke('list-candidates', { sessionId: 'task' }).catch(error => error);
+    expect(transported).toBeInstanceOf(Error);
+    expect(readStructuredSubmitError(new Error((transported as Error).message))).toEqual(reviewError.details);
     state.reviewOperation.mockRejectedValueOnce(new Error('[MEKA_REVIEW_UNKNOWN] C:/private/work'));
     await expect(invoke('list-candidates', { sessionId: 'task' })).rejects.toThrow('MCP_APP_REQUEST_FAILED');
     await expect(invoke('submit-batch', { originSessionId: 'task' })).rejects.toThrow('MEKA_REVIEW_APPROVAL_REQUIRED');
@@ -1143,7 +1150,7 @@ it('proxies every review operation to the host service with fresh shared authori
     writable = true;
     await expect(state.handle!({}, 'task', { op: SHARED_TASK_MEKA_REVIEW_OP, action: 'availability' }))
       .resolves.toEqual({ available: false });
-    expect(state.reviewOperation).toHaveBeenCalledTimes(14);
+    expect(state.reviewOperation).toHaveBeenCalledTimes(15);
   } finally {
     setSharedTaskCollabAccessModeReader();
     state.remote = undefined;

@@ -57,7 +57,7 @@ it('checks host binding after the prompt and never redispatches an uncertain wri
   expect(f.dispatch).toHaveBeenCalledTimes(1);
   await f.run({ kind: 'prepare', selection });
   f.dispatch.mockRejectedValueOnce(new Error('response was lost'));
-  await expect(f.run(apply)).resolves.toEqual({ kind: 'outcome-unknown', id });
+  await expect(f.run(apply)).resolves.toMatchObject({ kind: 'outcome-unknown', id, errorDetails: { recoveryStrategy: 'readonly_reconcile' } });
   await expect(f.run(apply)).resolves.toEqual({ kind: 'recovery-required', id });
   const receipt: MekaWorkspaceGitReviewExecutionResult = { kind: 'receipt', id, action: 'apply', status: 'unknown', files: [{ path: 'one', status: 'unknown' }] };
   f.dispatch.mockResolvedValueOnce(receipt);
@@ -78,7 +78,7 @@ it('reserves one verified checkout before dispatch, even through a second alread
   const second = f.run({ kind: 'execute', selection: alternateTask, id: otherId });
   await prompted;
   f.dispatch.mockRejectedValueOnce(new Error('timeout'));
-  await expect(f.run({ kind: 'execute', selection, id })).resolves.toEqual({ kind: 'outcome-unknown', id });
+  await expect(f.run({ kind: 'execute', selection, id })).resolves.toMatchObject({ kind: 'outcome-unknown', id, errorDetails: { recoveryStrategy: 'readonly_reconcile' } });
   approveSecond(true);
   await expect(second).resolves.toEqual({ kind: 'recovery-required', id });
   await expect(f.run({ kind: 'prepare', selection: alternateTask, sourceId: otherId }))

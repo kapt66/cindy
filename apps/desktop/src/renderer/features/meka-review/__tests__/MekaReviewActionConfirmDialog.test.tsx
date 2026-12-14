@@ -89,7 +89,7 @@ it('honors an unchecked default when the option is offered', async () => {
 it.each([
   ['分支 feature/fix_login 还有待合并的改动。', '分支 feature/fix_login 还有待合并的改动。'],
   [undefined, 'mekaReviewSubmit.actionForbidden'],
-  ['TypeError: socket closed', 'mekaReviewSubmit.actionForbidden'],
+  ['TypeError: socket closed', 'TypeError: socket closed'],
 ])('uses a safe service error and falls back to the localized reason (%s)', async (message, expected) => {
   const submit = vi.fn<NonNullable<MekaReviewDesktopSubmitBridge['submitReviewAction']>>()
     .mockResolvedValue({ ok: false, reason: 'forbidden', message });

@@ -1,3 +1,5 @@
+import { toStructuredSubmitError } from '../../shared/meka-submit-error.js';
+import { sharedSubmitError } from './mekaReviewErrorText.js';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import {
@@ -251,7 +253,9 @@ function projectSession(value: unknown, sessionId: string | null | undefined, gu
       return {
         ...fields(repo, guest ? repoFields : ['displayName', ...repoFields], homeDir),
         ...fields(repo, guest ? ['errorCode'] : ['repoKey', 'branch', 'canonicalDir', 'scanError', 'errorCode'], homeDir),
-        ...(guest && repo.scanError ? { scanError: '仓库扫描失败' } : {}),
+        ...(guest && repo.scanError ? { scanError: sharedSubmitError(toStructuredSubmitError(repo.scanError, {
+          code: 'REVIEW_SCAN_FAILED', layer: 'scope_policy', stage: 'scan', summary: 'Repository scan did not complete',
+        }))?.summary } : {}),
         ...(Array.isArray(repo.changedFiles) ? { changedFileCount: repo.changedFiles.length,
           conflictCount: unresolved.length,
           lockedCount: otherLocks.length,
@@ -549,11 +553,15 @@ function collectSection<T>(name: keyof Sections, collector: Collector | undefine
       const envelope = object(value);
       const status = envelope.status;
       if (Object.hasOwn(envelope, 'data') && ['ok', 'partial', 'error', 'timeout', 'skipped', 'unavailable'].includes(String(status))) {
-        const error = envelope.error == null ? undefined : guest ? '诊断采集未完成' : failureText(envelope.error, homeDir);
+        const error = envelope.error == null ? undefined : failureText(envelope.error, homeDir);
         finish({ status: status as MekaReviewDiagnosticSection<T>['status'], data: envelope.data == null ? null : project(envelope.data), ...(error ? { error } : {}) });
       } else finish(value == null ? { status: 'unavailable', data: null } : { status: 'ok', data: project(value) });
     }).catch(error => {
-      if (!localSignal.aborted) finish({ status: 'error', data: null, error: guest ? '诊断采集失败' : failureText(error, homeDir) });
+      if (localSignal.aborted) return;
+      const details = toStructuredSubmitError(error, { code: 'REVIEW_DIAGNOSTICS_FAILED', layer: 'host_ipc', stage: 'diagnose',
+        summary: 'Diagnostic collector did not return ' + name, cause: { failedStep: name } });
+      const errorDetails = guest ? sharedSubmitError(details) : details;
+      finish({ status: 'error', data: null, error: errorDetails?.summary, errorDetails });
     });
   });
 }

@@ -1,3 +1,4 @@
+import { unwrapSubmitIpcResult } from '../../../shared/meka-submit-error.js';
 import { EventEmitter } from 'node:events';
 import path from 'node:path';
 import { sharedTaskHostPeer } from '@cindy/device-link';
@@ -16,7 +17,7 @@ import { createReviewService, invokeMekaReviewService, registerMekaReviewSubmitI
 const mocks = vi.hoisted(() => ({
   handlers: new Map<string, (event: IpcMainInvokeEvent, raw: unknown) => Promise<unknown>>(),
   appOnce: vi.fn(), abortP4: vi.fn(), assertTrusted: vi.fn(), showSaveDialog: vi.fn(), writeFile: vi.fn(), remoteInvoke: vi.fn(),
-  access: vi.fn(), getLogTail: vi.fn(), requestSnapshot: vi.fn(), setDiagnosticsCollector: vi.fn(), owner: { userId: 'owner' },
+  access: vi.fn(), getLogTail: vi.fn(), requestSnapshot: vi.fn(), setDiagnosticsCollector: vi.fn(), owner: { userId: 'owner', client: { drizzle: {} } },
   auth: vi.fn(), readOrigin: vi.fn(), capability: vi.fn(), publishP4: vi.fn(), workspaces: vi.fn(), scan: vi.fn(), remoteService: vi.fn(),
   invalidateP4Review: vi.fn(), swarmReviewState: vi.fn(),
   backend: vi.fn(), routerCapability: vi.fn(), ghosts: vi.fn(), receipt: vi.fn(), available: vi.fn(), config: vi.fn(),
@@ -72,6 +73,7 @@ vi.mock('../../diagnostics/hostDiagnosticsCore.js', () => ({ readHostMainLogTail
   readPluginRuntimeDiagnostics: async () => ({ plugins: [] }) }));
 vi.mock('../../discussion/discussionIpc.js', () => ({ readSessionCollabAccessMode: mocks.access }));
 vi.mock('../../localDb/client/current.js', () => ({ getCurrentDbClientSnapshot: mocks.ownerSnapshot }));
+vi.mock('../mekaSubmitRunCore.js', () => ({ createMekaSubmitRunCore: () => undefined }));
 vi.mock('../../localDb/latestMessageText.js', () => ({ regenerateTitleMaterial: mocks.sessionSummary }));
 vi.mock('../../cindy-brain/pluginTaskPrefsStore.js', () => ({ readPluginTaskConfig: mocks.config,
   normalizePluginTaskAgentDeviceId: (id: string | null | undefined) => id }));
@@ -105,7 +107,7 @@ vi.mock('../../mcp-integrations/plugin-app-registry.js', () => ({ readPluginHost
 const deviceId = sharedTaskHostPeer('shared-task-1', 'host-device');
 const sender = Object.assign(new EventEmitter(), { id: 42, isDestroyed: vi.fn(() => false) });
 const event = { sender } as unknown as IpcMainInvokeEvent;
-const invoke = (action: string, data?: unknown) => mocks.handlers.get('meka-review-submit:' + action)!(event, data);
+const invoke = (action: string, data?: unknown) => mocks.handlers.get('meka-review-submit:' + action)!(event, data).then(unwrapSubmitIpcResult);
 
 it('enforces the target-specific selection limit before forwarding a shared batch', async () => {
   const sessionId = 'file-limit-session';
@@ -227,11 +229,11 @@ it('records invalid picker input without including any supplied values in logs o
   const sessionId = 'validation-private-session';
   await expect(invoke('search-jira', { projectKey: value, sessionId })).rejects.toMatchObject({ code: 'MEKA_REVIEW_INVALID_INPUT' });
   expect(mocks.reviewWarn).toHaveBeenCalledExactlyOnceWith('Review IPC validation failed', {
-    action: 'search-jira', issues: ['projectKey: invalid_format'],
+    action: 'search-jira', issues: [expect.stringContaining('projectKey:')],
   });
   const failure = listMekaReviewEvents({ limit: 1 })[0];
   expect(failure).toMatchObject({ action: 'search-jira', source: 'ipc', ok: false,
-    errorCode: 'MEKA_REVIEW_INVALID_INPUT', message: 'projectKey: invalid_format' });
+    errorCode: 'MEKA_REVIEW_INVALID_INPUT', message: expect.stringContaining('projectKey: Invalid string') });
   expect(JSON.stringify([failure, mocks.reviewWarn.mock.calls])).not.toMatch(/private-value|validation-private-session/u);
   expect(fetch).not.toHaveBeenCalled();
 });
@@ -271,7 +273,7 @@ it.each([
   mocks.auth.mockReturnValue({ isAuthenticated: true, dataOwnerId: 'owner', user: { id: 'member', membershipKind: 'org', orgSlug: 'test-org' } });
   const message = '分支 feature/fix_login 已变化，请刷新。';
   vi.stubGlobal('fetch', vi.fn(async () => Response.json({ error: { code: psbCode, details: { messageZh: message } } }, { status: 409 })));
-  await expect(invoke('search-jira', {})).rejects.toMatchObject({ code, psbCode, message: '[' + code + '] ' + message });
+  await expect(invoke('search-jira', {})).rejects.toMatchObject({ code, details: { cause: { upstreamCode: psbCode, httpStatus: 409 } }, message: '[' + code + '] ' + message });
 });
 
 it('normalizes nullable Jira labels and blank project IDs before the shared analysis call', async () => {
@@ -324,7 +326,7 @@ it('routes an MCPR project through the desktop capabilities and preserves a bloc
   await expect(invoke('read-file-diff', { ...repo, filePath: selectedPaths[0] })).resolves.toEqual({ diff: '+remote' });
   await expect(invoke('submit-batch', { originSessionId: sessionId, jiraKey: 'SAGA-101', reviewers: ['kai@example.invalid'],
     items: [{ ...repo, sourceKind: 'main_session', selectedPaths }] })).resolves.toMatchObject({
-    psbStatus: 'failed', runs: [{ publishStatus: 'failed', publishError: '请先结束该远程项目上的活跃 Worker 后再提审' }],
+    psbStatus: 'failed', runs: [{ publishStatus: 'failed', publishError: expect.stringContaining('请先结束该远程项目上的活跃 Worker 后再提审'), publishErrorDetails: { code: 'session-open' } }],
   });
   expect(mocks.routerCapability).toHaveBeenLastCalledWith(expect.objectContaining({ route: 'git.submit', scope: 'selected-instance',
     input: expect.objectContaining({ instanceId, paths: selectedPaths, requireExactScope: true, title: 'SAGA-101' }) }));
@@ -558,13 +560,24 @@ it('retains the attempted model route when one-shot returns no text', async () =
     await options.beforeDispatch(route);
     return { ok: false, reason: 'empty_response', attempts: [{ ...route, status: 'failed', reason: 'empty_response' }] };
   });
-  await expect(invoke('analyze-scope', request)).resolves.toMatchObject({ ok: false, errorCode: 'NO_MODEL' });
+  await expect(invoke('analyze-scope', request)).resolves.toMatchObject({ ok: false, errorCode: 'FAILED' });
   await expect(invoke('diagnose', { sessionId: request.sessionId })).resolves.toMatchObject({ sections: {
-    aiScopeAnalysis: { data: [expect.objectContaining({ mode: 'one-shot', status: 'NO_MODEL', routeSource: 'utility',
+    aiScopeAnalysis: { data: [expect.objectContaining({ mode: 'one-shot', status: 'FAILED', routeSource: 'utility',
       providerId: 'utility-model', model: 'quiet-model', turns: [expect.objectContaining({ round: 1, model: 'quiet-model' })],
     })] },
   } });
 });
+
+it.each([[401, 'SCOPE_MODEL_AUTH_REQUIRED'], [429, 'SCOPE_MODEL_RATE_LIMITED']] as const)(
+  'reports provider HTTP %s as a model failure', async (httpStatus, code) => {
+    const request = await setupScopeAnalysis();
+    mocks.utility.mockResolvedValue({ ok: false, reason: 'all_candidates_failed', attempts: [{
+      providerId: 'utility-model', model: 'configured-model', status: 'failed', reason: 'http_error', httpStatus,
+    }] });
+    await expect(invoke('analyze-scope', request)).resolves.toMatchObject({ ok: false, errorCode: 'FAILED',
+      errorDetails: { code, cause: { httpStatus }, summary: expect.stringContaining('utility-model/configured-model') } });
+  },
+);
 
 it('isolates the host and two shared visitors analyzing the same session', async () => {
   const request = await setupScopeAnalysis();
@@ -745,7 +758,7 @@ it('keeps analysis hint text out of diagnostic events when the remote host echoe
 
 it.each([
   ['MEKA_REVIEW_SELECTION_CHANGED', '文件状态已变化。', '文件状态已变化。'],
-  ['MEKA_REVIEW_SELECTION_CHANGED', 'C:/private/work Bearer fixture-secret', '所选仓库或文件状态已变化，请刷新后重试。'],
+  ['MEKA_REVIEW_SELECTION_CHANGED', 'C:/private/work Bearer fixture-secret', '<local path> [redacted]'],
   ['MEKA_REVIEW_TIMEOUT', '', '提审请求超时，请重试。'],
 ] as const)('preserves shared review code %s with the safe message %s', async (code, received, safe) => {
   mocks.remoteInvoke.mockResolvedValueOnce({ ok: false, error: { code: 'REMOTE_ERROR', message: '[' + code + '] ' + received } });
@@ -760,7 +773,7 @@ it('retains PSB business codes and safe Chinese details through the shared revie
     details: { code: 'WORKSPACE_OCCUPIED_BY_OTHER', messageZh: '工作区正被其他用户占用。' } } });
   await expect(invoke('scan-repo', input)).rejects.toMatchObject({
     code: 'MEKA_REVIEW_WORKSPACE_OCCUPIED', message: '[MEKA_REVIEW_WORKSPACE_OCCUPIED] 工作区正被其他用户占用。',
-    psbCode: 'CONFLICT', detailsCode: 'WORKSPACE_OCCUPIED_BY_OTHER',
+    details: { code: 'WORKSPACE_OCCUPIED_BY_OTHER', cause: { upstreamCode: 'CONFLICT' } },
   });
   expect(JSON.stringify(listMekaReviewEvents({ sessionId: input.sessionId }))).not.toContain('fixture-secret');
 });

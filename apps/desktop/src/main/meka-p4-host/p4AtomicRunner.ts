@@ -1,3 +1,4 @@
+import { redactSubmitErrorText, submitErrorMessage, toStructuredSubmitError, type StructuredSubmitError } from '../../shared/meka-submit-error.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { access, lstat, mkdtemp, realpath, rm } from 'node:fs/promises';
 import { constants } from 'node:fs';
@@ -42,7 +43,7 @@ export interface ShelfRequest extends WorkspaceRequest {
 }
 export type ShelfResult = { status: 'shelved'; changelist: number; shelfRevision: string; fileDigests: FileDigests; diffStats: DiffStats; skippedDiffs?: SkippedP4Diff[];
   files?: MekaReviewExternalP4Review['files']; reviewId?: string; reviewUrl?: string } |
-  { status: 'blocked'; changelist: number; blocker: string; code: P4DiagnosticCode };
+  { status: 'blocked'; changelist: number; blocker: string; code: P4DiagnosticCode; errorDetails?: StructuredSubmitError };
 export interface OpenedFile extends GuardFile { changelist: number | 'default'; movedFile?: string }
 export interface ScannedP4File extends GuardFile {
   action: P4FileAction;
@@ -99,7 +100,7 @@ export function p4ScanDiagnosticCode(error: unknown) {
 
 function scanDiagnostic(error: unknown) {
   if (error instanceof P4WriteRejected && error.cause instanceof Error) return scanDiagnostic(error.cause);
-  return error instanceof P4CliDiagnostic ? error : commandDiagnostic('scan', error instanceof Error ? error.message : '');
+  return error instanceof P4CliDiagnostic ? error : commandDiagnostic('scan', submitErrorMessage(error));
 }
 
 const commandErrors: [RegExp, P4DiagnosticCode, string][] = [
@@ -125,13 +126,30 @@ function decodeP4DiagnosticOutput(output: Buffer): string {
   }
 }
 
-function commandDiagnostic(command: string, messages: string, error?: { code?: string | number | null; killed?: boolean }, serverCode?: string) {
-  const diagnostic = (code: P4DiagnosticCode, message: string) => new P4CliDiagnostic('P4 ' + command + ': ' + message, undefined, code);
-  if (error?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') return diagnostic('P4_BUFFER_OVERFLOW', 'command output exceeds the scan limit');
-  if (error?.killed) return diagnostic('P4_TIMEOUT', 'P4 command timed out');
-  const match = commandErrors.find(([pattern]) => pattern.test(messages));
-  return match ? diagnostic(match[1], match[2]) : diagnostic('P4_COMMAND_FAILED', 'Perforce rejected the command or returned an unexpected response' +
-    (serverCode && /^\d{1,10}$/u.test(serverCode) ? ' (diagnostic ' + serverCode + ')' : ''));
+function commandDiagnostic(command: string, messages: string, error?: unknown, serverCode?: string,
+  output?: { stderrTail?: string; stdoutTail?: string }, stage?: StructuredSubmitError['stage']) {
+  const processError = error as { code?: string | number | null; killed?: boolean; signal?: string } | undefined;
+  const raw = command === 'tickets' ? '' : redactSubmitErrorText(messages);
+  const processMessage = command === 'tickets' ? String(processError?.code ?? '') : submitErrorMessage(error);
+  const match = commandErrors.find(([pattern]) => pattern.test(raw));
+  const code = processError?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' ? 'P4_BUFFER_OVERFLOW'
+    : processError?.killed && typeof processError.code !== 'string' ? 'P4_TIMEOUT'
+      : processError?.code === 'ENOENT' ? 'P4_CLI_NOT_FOUND'
+        : processError?.code === 'EACCES' ? 'P4_READONLY_OR_PERMISSION' : match?.[1] ?? 'P4_COMMAND_FAILED';
+  const summary = 'P4 ' + command + ': ' + ([raw, processMessage && !raw.includes(processMessage) ? processMessage : '']
+    .filter(Boolean).join('\n') || (serverCode ? 'server diagnostic ' + serverCode : 'command failed without diagnostic output'));
+  const details = toStructuredSubmitError(undefined, {
+    code, layer: 'p4_cli', stage: stage ?? (command === 'shelve' ? 'publish' : command === 'scan' ? 'scan' : 'prepare'), summary,
+    cause: {
+      command: 'p4 ' + command, ...output,
+      exitCode: typeof processError?.code === 'number' ? processError.code : undefined, signal: processError?.signal,
+      upstreamCode: typeof processError?.code === 'string' ? processError.code : serverCode,
+      lockedBy: /locked by\s+([^\s.,;]+)/iu.exec(raw)?.[1],
+      conflictingPaths: raw.match(/\/\/[^\s"',]+/gu) ?? undefined,
+    },
+    suggestedActions: match ? [match[2]] : [],
+  });
+  return new P4CliDiagnostic(details.summary, undefined, code, undefined, details);
 }
 
 function assertCurrent(ctx: P4Context) {
@@ -180,8 +198,8 @@ function cli(profile: P4CliProfile, writableRoots: WritableRoots, env: NodeJS.Pr
     const { directory, signal } = options;
     const { stdin, argLines, scanIgnoreFile, scratch } = input;
     const { exe, checkIdentity } = await verifyExecutable(profile, writableRoots).catch(error => {
-      if (beginWrite) throw rejectBeforeLaunch(error);
-      throw new P4CliDiagnostic('Unable to verify the configured P4 executable', undefined, 'P4_CLI_NOT_FOUND');
+      const failure = commandDiagnostic(args[0], '', error, undefined, undefined, 'discover');
+      throw beginWrite ? rejectBeforeLaunch(failure) : failure;
     });
     const argv = ['--no-script', '-L', 'en',
       ...(stdin === undefined ? (format === 'auto' ? ['-ztag', '-Mj'] : ['-ztag']) : []),
@@ -203,15 +221,24 @@ function cli(profile: P4CliProfile, writableRoots: WritableRoots, env: NodeJS.Pr
         timeout: reconcilePreview ? 180_000 : args[0] === 'clients' ? P4_CLIENT_LIST_TIMEOUT_MS : 60_000,
         maxBuffer: (reconcilePreview ? 64 : 32) * 1024 * 1024 });
     } catch (error) {
-      throw beginWrite ? rejectBeforeLaunch(error) : new P4CliDiagnostic('P4 command could not start');
+      const failure = commandDiagnostic(args[0], '', error);
+      throw beginWrite ? rejectBeforeLaunch(failure) : failure;
     }
     const { launched, error } = result;
-    if (!launched) throw beginWrite ? rejectBeforeLaunch(error) : new P4CliDiagnostic('P4 command could not start');
     signal?.throwIfAborted();
-    if (error && args[0] === 'tickets') throw new P4CliDiagnostic('Unable to read P4 tickets');
-    if (error && (error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' || error.killed)) throw commandDiagnostic(args[0], '', error);
-    const stderr = decodeP4DiagnosticOutput(result.stderr);
-    if (stdin !== undefined && error) throw commandDiagnostic(args[0], stderr, error);
+    const stderr = args[0] === 'tickets' ? '' : decodeP4DiagnosticOutput(result.stderr);
+    const fail = (messages: string, serverCode?: string, parseError?: unknown) =>
+      commandDiagnostic(args[0], messages, error ?? parseError, serverCode, args[0] === 'tickets' ? undefined : {
+        stderrTail: redactSubmitErrorText(stderr, stderr.length).slice(-8192),
+        stdoutTail: redactSubmitErrorText(decodeP4DiagnosticOutput(result.stdout), result.stdout.length).slice(-8192),
+      });
+    if (!launched) {
+      const failure = fail(stderr);
+      throw beginWrite ? rejectBeforeLaunch(failure) : failure;
+    }
+    if (error && (args[0] === 'tickets' || error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' || error.killed || stdin !== undefined)) {
+      throw fail(stderr || (args[0] === 'tickets' ? '' : decodeP4DiagnosticOutput(result.stdout)));
+    }
     const probingFormat = format === 'auto' && args[0] === 'info' && !beginWrite;
     let stdout: string | undefined;
     let rows: P4Record[];
@@ -227,13 +254,13 @@ function cli(profile: P4CliProfile, writableRoots: WritableRoots, env: NodeJS.Pr
       if (probingFormat && rows[0]?.clientName && /^\s*\.\.\. /u.test(stdout)) format = 'tagged';
     } catch (parseError) {
       if (!(parseError instanceof SyntaxError)) throw parseError;
-      if (stdout === undefined) throw commandDiagnostic(args[0], stderr + '\n' + result.stdout.toString('utf8'), error);
+      if (stdout === undefined) throw fail(stderr + '\n' + decodeP4DiagnosticOutput(result.stdout), undefined, parseError);
       if (args[0] === 'tickets' && !result.error) return stdout.trim().split(/\r?\n/u).map(data => ({ data }));
       if (probingFormat && !result.error) {
         format = 'tagged';
         return run(args, options, input);
       }
-      if (format !== 'tagged' || !error) throw commandDiagnostic(args[0], stderr + '\n' + stdout, result.error);
+      if (format !== 'tagged' || !error) throw fail(stderr + '\n' + stdout, undefined, parseError);
       rows = [];
     }
     const empty = (row: P4Record) => {
@@ -250,9 +277,8 @@ function cli(profile: P4CliProfile, writableRoots: WritableRoots, env: NodeJS.Pr
     }
     const errors = rows.filter(r => Number(r.severity) >= 2 && !empty(r));
     if (errors.length || (error && (error.signal || !rows.length || !rows.every(empty)))) {
-      if (args[0] === 'tickets') throw new P4CliDiagnostic('Unable to read P4 tickets');
-      const messages = errors.map(row => row.fmt0 ?? row.data ?? '').join('\n') + stderr;
-      throw commandDiagnostic(args[0], messages, error, errors[0]?.code0);
+      const messages = errors.map(row => row.data ?? row.fmt0 ?? '').concat(stderr).filter(Boolean).join('\n');
+      throw fail(messages, errors[0]?.code0);
     }
     if (args[0] === 'info' && rows[0] && env.P4PORT) rows[0].configuredP4Port = env.P4PORT;
     return rows.filter(r => !empty(r));
@@ -336,8 +362,15 @@ async function assertReopenAllowed(run: Run, files: WorkspaceChange[], own: numb
 function assertSelectedFilesReady(files: WorkspaceChange[]) {
   const byDepot = new Map(files.map(file => [file.depotFile, file]));
   for (const file of files) {
-    if (file.conflict) throw new P4CliDiagnostic('Resolve pending Perforce conflicts before review', undefined, 'P4_UNRESOLVED_CONFLICT');
-    if (file.lockedBy) throw new P4CliDiagnostic('A selected file is locked by another user or client', undefined, 'P4_FILE_LOCKED');
+    if (file.conflict || file.lockedBy) {
+      const code = file.conflict ? 'P4_UNRESOLVED_CONFLICT' : 'P4_FILE_LOCKED';
+      const summary = file.conflict ? 'Resolve pending Perforce conflicts before review: ' + file.path
+        : file.path + ' is locked by ' + file.lockedBy;
+      throw new P4CliDiagnostic(summary, undefined, code, undefined, toStructuredSubmitError(undefined, {
+        code, layer: 'p4_cli', stage: 'preflight', summary,
+        cause: { conflictingPaths: [file.path], lockedBy: file.lockedBy ?? undefined },
+      }));
+    }
     if (file.action !== 'move/add' && file.action !== 'move/delete') continue;
     const pair = file.movedFile && byDepot.get(file.movedFile);
     if (!pair || pair.movedFile !== file.depotFile || pair.changelist !== file.changelist ||
@@ -824,7 +857,10 @@ function revertUnits(files: ReviewFile[]) {
 }
 
 function blockedShelf(changelist: number, error: unknown): ShelfResult {
-  return { status: 'blocked', changelist, blocker: reason(error), code: p4ScanDiagnosticCode(error) };
+  const code = p4ScanDiagnosticCode(error);
+  return { status: 'blocked', changelist, blocker: reason(error), code, errorDetails: toStructuredSubmitError(error, {
+    code, layer: 'p4_cli', stage: 'publish', summary: reason(error), recoveryStrategy: 'readonly_reconcile',
+  }) };
 }
 
 function unavailableReuseCl() {
@@ -840,9 +876,7 @@ async function verifyReuseCl(run: Run, changelist: number, who: P4Identity, exte
   throw extend ? unavailableReuseCl() : new Error('Reused changelist ownership could not be verified');
 }
 export function reason(e: unknown) {
-  if (e instanceof P4CliDiagnostic) return e.message;
-  if (!(e instanceof Error)) return 'P4 operation failed';
-  return 'code' in e ? 'P4 filesystem or process operation failed' : e.message;
+  return submitErrorMessage(e) || 'P4 operation failed without an error message';
 }
 const mutatingWorkspaces = new Set<string>();
 export function createP4AtomicRunner(options: P4RunnerOptions = {}) {

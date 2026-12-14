@@ -1,3 +1,4 @@
+import { readSubmitErrorBody, redactSubmitErrorText, submitErrorBodyRecord, submitErrorMessage, toStructuredSubmitError } from '../../shared/meka-submit-error.js';
 import { createLogger } from '../logger.js';
 import type { P4Record, Run } from './p4AtomicRunner.js';
 import { P4CliDiagnostic } from './p4CliDiscovery.js';
@@ -18,10 +19,31 @@ export interface SwarmReviewRequest {
 }
 
 class SwarmResponseError extends P4CliDiagnostic {
-  constructor(readonly status: number) {
-    super(status === 401 || status === 403 ? 'Swarm rejected the P4 credentials or review permissions' : 'Swarm rejected the request (HTTP ' + status + ')',
-      undefined, status === 401 ? 'P4_AUTH_REQUIRED' : status === 403 ? 'P4_READONLY_OR_PERMISSION' : 'P4_COMMAND_FAILED');
+  constructor(readonly status: number, route: string, body: string) {
+    const failure = submitErrorBodyRecord(body);
+    const message = redactSubmitErrorText(failure?.message) || redactSubmitErrorText(body);
+    const code = status === 401 ? 'P4_AUTH_REQUIRED' : status === 403 ? 'P4_READONLY_OR_PERMISSION' : 'P4_COMMAND_FAILED';
+    const reason = status === 401 || status === 403 ? 'Swarm rejected the P4 credentials or review permissions' : 'Swarm rejected the request';
+    const summary = reason + ' (HTTP ' + status + ')' + (message ? ': ' + message : '');
+    super(summary, undefined, code, undefined, toStructuredSubmitError(undefined, {
+      code: 'SWARM_HTTP_' + status, layer: 'swarm', stage: 'publish', summary,
+      cause: { httpStatus: status, command: route, upstreamCode: redactSubmitErrorText(failure?.code), stderrTail: body },
+    }));
   }
+}
+
+async function swarmResponseError(response: Response, route: string, ticket: string) {
+  const body = (await readSubmitErrorBody(response).catch(submitErrorMessage)).replaceAll(ticket, '[redacted]');
+  return new SwarmResponseError(response.status, route, body);
+}
+
+function swarmRequestError(error: unknown, route: string, timedOut: boolean, stage: 'publish' | 'preflight') {
+  const code = timedOut ? 'P4_TIMEOUT' : 'P4_CONNECT_FAILED';
+  const summary = timedOut ? 'Swarm request timed out' : 'Swarm request failed';
+  return new P4CliDiagnostic(summary, undefined, code, undefined, toStructuredSubmitError(timedOut ? new Error(summary + ': ' + submitErrorMessage(error)) : error, {
+    code, layer: 'swarm', stage, summary, cause: { command: route },
+    recoveryStrategy: stage === 'publish' ? 'readonly_reconcile' : 'user_action',
+  }));
 }
 
 interface SwarmReadContext {
@@ -155,10 +177,10 @@ async function readSwarmConnection(deps: SwarmReadContext) {
   if (!ticket) throw new Error('Swarm requires a current P4 ticket for this server. Run p4 login and retry');
   const origin = configuredOrigin(await deps.run(['property', '-l']));
   const authorization = 'Basic ' + Buffer.from(user + ':' + ticket).toString('base64');
-  return { origin, authorization };
+  return { origin, authorization, ticket };
 }
 
-async function fetchReviewState(id: string, { origin, authorization }: Awaited<ReturnType<typeof readSwarmConnection>>,
+async function fetchReviewState(id: string, { origin, authorization, ticket }: Awaited<ReturnType<typeof readSwarmConnection>>,
   fetchReview: typeof fetch, signal: AbortSignal, expected?: { changelist: number; reviewUrl: string }): Promise<SwarmReviewState | null> {
   signal.throwIfAborted();
   if (expected && expected.reviewUrl !== origin + '/reviews/' + id) return null;
@@ -167,9 +189,11 @@ async function fetchReviewState(id: string, { origin, authorization }: Awaited<R
     method: 'GET', headers: { Authorization: authorization, Accept: 'application/json' }, redirect: 'error', signal,
   });
   if (!response.ok) {
-    void response.body?.cancel().catch(() => {});
-    if (response.status === 404 || response.status === 410) return null;
-    throw new SwarmResponseError(response.status);
+    if (response.status === 404 || response.status === 410) {
+      void response.body?.cancel().catch(() => {});
+      return null;
+    }
+    throw await swarmResponseError(response, 'GET /api/v9/reviews/' + id, ticket);
   }
   const review = reviewRecord(await response.json());
   if (numericId(review?.id) !== id) return null;
@@ -203,9 +227,8 @@ export async function assertSwarmReviewOpen(reviewId: string, ctx: SwarmReadCont
     signal.throwIfAborted();
   } catch (error) {
     ctx.signal?.throwIfAborted();
-    if (timeout.aborted) throw new P4CliDiagnostic('Swarm review state request timed out. Retry before updating', undefined, 'P4_TIMEOUT');
     if (error instanceof P4CliDiagnostic) throw error;
-    throw new P4CliDiagnostic('Unable to verify that the existing Swarm review is open. Retry before updating');
+    throw swarmRequestError(error, 'GET /api/v9/reviews/' + id, timeout.aborted, 'preflight');
   }
   if (state?.pending !== true || !state.state || terminalStates.has(state.state.toLowerCase())) {
     throw new P4CliDiagnostic('The existing Swarm review is closed or unavailable. Create a new review instead');
@@ -218,7 +241,7 @@ export async function ensureSwarmReview(input: SwarmReviewRequest, deps: SwarmCl
   if (!changelist || (input.existingReviewId !== undefined && !existing)) throw new Error('Invalid Swarm review or changelist ID');
   const requestedReviewers = validateSwarmReviewers(input.reviewers);
   const connection = await readSwarmConnection(deps);
-  const { origin, authorization } = connection;
+  const { origin, authorization, ticket } = connection;
 
   async function request(route: string, body?: URLSearchParams | string, readBody = true): Promise<unknown> {
     if (body !== undefined) await deps.beforeWrite();
@@ -232,16 +255,16 @@ export async function ensureSwarmReview(input: SwarmReviewRequest, deps: SwarmCl
           ...(typeof body === 'string' ? { 'Content-Type': 'application/json' } : {}),
         }, body, redirect: 'error', signal,
       });
-      if (!response.ok || !readBody) {
+      if (!response.ok) throw await swarmResponseError(response, route, ticket);
+      if (!readBody) {
         await response.body?.cancel().catch(() => {});
-        if (!response.ok) throw new SwarmResponseError(response.status);
         return undefined;
       }
       return await response.json();
     } catch (error) {
       deps.signal?.throwIfAborted();
       if (error instanceof SwarmResponseError) throw error;
-      throw new Error(timeout.aborted ? 'Swarm request timed out' : 'Unable to reach Swarm or read its response');
+      throw swarmRequestError(error, route, timeout.aborted, body === undefined ? 'preflight' : 'publish');
     }
   }
 
@@ -315,7 +338,12 @@ export async function ensureSwarmReview(input: SwarmReviewRequest, deps: SwarmCl
   }
   if (reviewers.length) {
     const body = JSON.stringify({ participants: { users: Object.fromEntries(reviewers.map(name => [name, {}])) } });
-    await request('/api/v11/reviews/' + id + '/participants', body, false).catch(() => {});
+    await request('/api/v11/reviews/' + id + '/participants', body, false).catch(error => {
+      deps.signal?.throwIfAborted();
+      log.warn('Swarm review participants update failed', toStructuredSubmitError(error, {
+        code: 'SWARM_PARTICIPANTS_FAILED', layer: 'swarm', stage: 'publish', summary: 'Swarm participants update failed',
+      }));
+    });
     deps.signal?.throwIfAborted();
   }
   return { reviewId: id, reviewUrl: origin + '/reviews/' + id };

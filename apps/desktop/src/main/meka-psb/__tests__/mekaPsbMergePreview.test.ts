@@ -8,7 +8,7 @@ import { safeReviewText } from '../mekaReviewErrorText.js';
 const origin = 'https://psb.example.invalid';
 const input = { runId: 'review:one', action: 'force_merge' } as const;
 
-it('preserves business identifiers while masking credentials and local paths in PSB errors', async () => {
+it('preserves business identifiers and local paths while masking credentials in PSB errors', async () => {
   const business = '分支 feature/fix_login（gitlab:group/repo）由 user@example.invalid 处理，编号 00000000-0000-4000-8000-000000000000，提交 ' + 'b'.repeat(40);
   expect(safeReviewText(business)).toBe(business);
   const detail = business + '，路径 C:\\private\\workspace，token: fixture-secret';
@@ -19,7 +19,8 @@ it('preserves business identifiers while masking credentials and local paths in 
   const result = await submitMekaReviewAction(deps, { runId: input.runId, expectedRevision: 2 }, input.action,
     { cancelled: false }, controller.signal, Date.now() + 1000);
   expect(result).toMatchObject({ ok: false, reason: 'conflict', code: 'SHELF_CHANGED', message: expect.stringContaining(business) });
-  expect(JSON.stringify(result)).not.toMatch(/fixture-secret|private\\\\workspace/u);
+  expect(result).toMatchObject({ errorDetails: { cause: { httpStatus: 409 }, summary: expect.stringContaining('C:\\private\\workspace') } });
+  expect(JSON.stringify(result)).not.toContain('fixture-secret');
 });
 const preview = {
   action: 'force_merge', requestedRunId: input.runId, scopeDefault: 'single', isJointGroup: false, groupId: null, canDetachSingle: false,
@@ -196,7 +197,7 @@ it('submits the confirmed operation with the workspace audience and retries only
   expect(request).toMatchObject({ method: 'POST', redirect: 'manual', body: '{"action":"force_merge","expectedRevision":2,"reason":"Verified"}' });
   expect(tokens.getToken).toHaveBeenLastCalledWith({ membershipId: 'fixture-member', audience: 'fixture-org:meka-workspace' });
   fetch.mockResolvedValueOnce(new Response(null, { status: 409 }));
-  await expect(submit()).resolves.toEqual({ ok: false, reason: 'conflict' });
+  await expect(submit()).resolves.toMatchObject({ ok: false, reason: 'conflict', errorDetails: { cause: { httpStatus: 409 } } });
   expect(fetch).toHaveBeenCalledTimes(3);
 });
 

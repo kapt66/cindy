@@ -46,7 +46,7 @@ import { getMcpAppRevisionKey } from '../secrets/providerSecretStore.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { isMekaReviewOwnerApprovalErrorCode } from '../../shared/meka-review-submit.js';
 import { isMekaReviewErrorCode } from '../../shared/ipc-errors.js';
-import { fallbackMessages, safeReviewText } from '../meka-psb/mekaReviewErrorText.js';
+import { sharedReviewErrorMessage } from '../meka-psb/mekaReviewErrorText.js';
 import { assertSharedTaskPluginPageInvoke, readSharedTaskMekaReviewAccessMode, readSharedTaskPluginAction } from '../device-link/sharedTaskDispatch.js';
 import { parseSharedTaskPeer, readSharedTaskMekaReviewRequest } from '@cindy/device-link';
 import { isPsbSessionHeaderTransport } from '../../shared/psb-remote-workspace.js';
@@ -570,8 +570,7 @@ export function registerMcpAppsIpc(
         const typed = extractIpcError(error);
         const reviewCode = parsed?.code ?? typed?.code;
         if (isMekaReviewErrorCode(reviewCode)) {
-          const safe = reviewCode === 'MEKA_REVIEW_INTERNAL' ? '' : safeReviewText(parsed?.message ?? typed?.message);
-          throwIpcError(reviewCode, safe || fallbackMessages[reviewCode]);
+          throwIpcError(reviewCode, sharedReviewErrorMessage(error, reviewCode, parsed?.message ?? typed?.message));
         }
       }
       const code = /^(?:MCP_APP_[A-Z_]+|MCP_PLUGIN_(?:UNAVAILABLE|CSP_DOMAIN_NOT_DECLARED))$/.test(message)

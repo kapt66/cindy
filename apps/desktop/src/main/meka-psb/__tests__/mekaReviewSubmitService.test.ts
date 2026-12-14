@@ -1,3 +1,9 @@
+import { readFileSync } from 'node:fs';
+import Database from 'better-sqlite3';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
+import * as schema from '../../localDb/schema.js';
+import { createMekaSubmitRunCore } from '../mekaSubmitRunCore.js';
+import type { MekaSubmitPsbRegistration } from '../mekaReviewSubmitService.js';
 import { describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { createIpcError } from '../../../shared/ipc-errors.js';
 import { createMekaReviewOwnerApprovalError, formatMekaReviewTitle, type MekaReviewCandidateRepo,
@@ -632,9 +638,8 @@ describe('MCPR review', () => {
   });
 
   it.each([
-    ['branch-required', '当前分支不是提审分支，请指定提交类型或提审分支'],
-    ['future-blocker', '远程项目当前无法提审（future-blocker）'],
-  ])('preserves the safe MCPR diagnostic for a blocked mixed batch (%s)', async (reason, message) => {
+    'branch-required', 'future-blocker',
+  ])('preserves the safe MCPR diagnostic for a blocked mixed batch (%s)', async reason => {
     const { service, provider, deps } = mcprFixture();
     const { candidates: [candidate] } = await service.listCandidates({ sessionId: originSessionId, scope: 'remote' });
     const publish = createMcprReviewProvider({
@@ -648,7 +653,7 @@ describe('MCPR review', () => {
     provider.publishReview.mockImplementation(publish.publishReview);
     await expect(service.submitBatch({ originSessionId, jiraKey, reviewers,
       items: [item, { ...candidate, selectedPaths: ['game.ts'] }] })).resolves.toMatchObject({ runs: [
-      { runId: 'run-1' }, { runId: '', publishStatus: 'failed', publishError: message },
+      { runId: 'run-1' }, { runId: '', publishStatus: 'failed', publishError: 'Authorization: [redacted] at C:/private/path', publishErrorDetails: { code: reason } },
     ] });
     expect(deps.request).toHaveBeenLastCalledWith('/api/auto-review/runs/batch', expect.anything(), expect.objectContaining({
       items: [expect.objectContaining({ targetType: 'local_p4' })],
@@ -722,8 +727,8 @@ describe('Meka review submission', () => {
     expect(deps.publishLocalP4Review).not.toHaveBeenCalled();
   });
 
-  it.each([['P4_CHARSET_ERROR', 'P4 无法读取文件的文字编码'], ['P4_CROSS_CL_CONFLICT', '分属不同的 P4 变更单']] as const)(
-    'reports %s from local publication in the receipt, recent events and host logs', async (code, guidance) => {
+  it.each(['P4_CHARSET_ERROR', 'P4_CROSS_CL_CONFLICT'] as const)(
+    'reports %s from local publication in the receipt, recent events and host logs', async (code) => {
       const { service, deps } = fixture();
       const detail = 'Native publication was blocked';
       const raw = detail + ' at C:\\private\\workspace Authorization: Bearer fixture-secret\n    at internal-stack';
@@ -731,13 +736,13 @@ describe('Meka review submission', () => {
       else deps.publishLocalP4Review.mockResolvedValueOnce({ status: 'failed', changelist: 6612134, code, error: raw });
 
       const result = await service.submitBatch({ originSessionId, jiraKey, reviewers, items: [item] });
-      expect(result).toMatchObject({ ok: false, errorCode: code, runs: [{ publishStatus: 'failed', publishError: expect.stringContaining(guidance) }] });
-      expect(result.runs[0].publishError).not.toContain(detail);
+      expect(result).toMatchObject({ ok: false, errorCode: code, runs: [{ publishStatus: 'failed', publishError: expect.stringContaining(detail), publishErrorDetails: { code } }] });
+      expect(result.runs[0].publishError).toContain('C:\\private\\workspace');
       expect(deps.request.mock.calls.some(([route]) => route.endsWith('/runs/batch'))).toBe(false);
       const event = listMekaReviewEvents({ sessionId: originSessionId }).find(row => row.action === 'publish-local-p4');
       expect(event).toMatchObject({ errorCode: code, ok: false, message: expect.stringContaining(detail) });
       expect(logWarn).toHaveBeenLastCalledWith('review submit failed to publish local P4 review', { errorCode: code, message: expect.stringContaining(detail) });
-      expect(JSON.stringify([result.runs[0].publishError, event, logWarn.mock.lastCall])).not.toMatch(/private|fixture-secret|internal-stack/u);
+      expect(JSON.stringify([result.runs[0].publishError, event, logWarn.mock.lastCall])).not.toMatch(/fixture-secret|internal-stack/u);
     },
   );
   it('waits for a verified PSB run and a completed journal binding before restoring files', async () => {
@@ -812,14 +817,14 @@ describe('Meka review submission', () => {
       expect(receipt).not.toHaveProperty('ok', false);
       const event = listMekaReviewEvents({ sessionId: originSessionId }).find(event => event.action === 'revert-local-p4');
       const localRevert = receipt.runs[0].localRevert!;
-      if (outcome === 'partial' || outcome === 'failed') expect(localRevert.error).toContain('File changed at <path>');
+      if (outcome === 'partial' || outcome === 'failed') expect(localRevert.error).toContain('File changed at ' + hostPath);
       const errorCode = outcome === 'timeout' ? 'MEKA_REVIEW_TIMEOUT' : 'MEKA_REVIEW_UNAVAILABLE';
       expect(event).toMatchObject({ ok: false, errorCode });
-      expect(event?.message).toContain(localRevert.error);
+      expect(event?.message).not.toContain(hostPath);
       expect(event?.timedOut).toBe(outcome === 'timeout' ? true : undefined);
       expect(logWarn).toHaveBeenLastCalledWith(expect.any(String), { errorCode, timedOut: outcome === 'timeout',
-        detail: localRevert.error, revertedCount: 0, skippedCount: outcome === 'partial' || outcome === 'failed' ? 1 : 0 });
-      expect(JSON.stringify([receipt, event, logWarn.mock.lastCall])).not.toMatch(/private\/worktree|fixture-secret|unselected\.ts/u);
+        detail: expect.any(String), revertedCount: 0, skippedCount: outcome === 'partial' || outcome === 'failed' ? 1 : 0 });
+      expect(JSON.stringify([receipt, event, logWarn.mock.lastCall])).not.toMatch(/fixture-secret|unselected\.ts/u);
       expect(deps.notifySubmitted).toHaveBeenCalledOnce();
     } finally { vi.useRealTimers(); }
   });
@@ -835,7 +840,7 @@ describe('Meka review submission', () => {
     });
     const response = await service.submitBatch({ originSessionId, jiraKey, reviewers, items: [item] });
     expect(response).toMatchObject({ batchId: 'batch-1', ok: false, errorCode, psbStatus: 'failed',
-      psbError: 'PSB 提审登记失败：' + detail + '（已创建的评审单已保留）',
+      psbError: detail,
       runs: [{ runId: '', publishStatus: 'created', psbStatus: 'failed', psbError: expect.stringContaining(detail),
         changelistId: String(localPublication.changelist), reviewUrl: localPublication.reviewUrl }],
     });
@@ -864,13 +869,13 @@ describe('Meka review submission', () => {
         items: [item, { ...candidate, selectedPaths: ['game.ts'] }] });
       await vi.advanceTimersByTimeAsync(12_001);
       const response = await pending;
-      expect(response).toMatchObject({ batchId: 'batch-1', psbStatus: 'failed', psbError: expect.stringContaining(failure === 'http' ? '登记失败' : '登记超时'), runs: [
+      expect(response).toMatchObject({ batchId: 'batch-1', psbStatus: 'failed', psbError: expect.stringContaining(failure === 'http' ? 'HTTP 500' : '提审请求超时'), runs: [
         { runId: '', publishStatus: 'created', psbStatus: 'failed', changelistId: '6612134', reviewId: '35', reviewUrl: localPublication.reviewUrl },
         { runId: '', publishStatus: 'created', psbStatus: 'failed', mergeRequestIid: '17', mergeRequestUrl },
       ] });
-      expect(JSON.stringify(response)).not.toMatch(/hidden|workspace\/path|internalPsB/u);
+      expect(JSON.stringify(response)).not.toMatch(/hidden|internalPsB/u);
       const failedEvent = listMekaReviewEvents({ sessionId: originSessionId }).find(event => event.action === 'psb_batch_register');
-      expect(failedEvent).toMatchObject({ ok: false, errorCode: failure === 'http' ? 'MEKA_REVIEW_INTERNAL' : 'MEKA_REVIEW_TIMEOUT' });
+      expect(failedEvent).toMatchObject({ ok: false, errorCode: failure === 'http' ? 'MEKA_REVIEW_UNAVAILABLE' : 'MEKA_REVIEW_TIMEOUT' });
       if (failure === 'http') {
         expect(failedEvent?.message).toContain('HTTP 500');
         expect(failedEvent?.message).not.toMatch(/hidden|workspace\/path|internalPsB/u);
@@ -880,6 +885,47 @@ describe('Meka review submission', () => {
       expect(deps.notifySubmitted).not.toHaveBeenCalled();
       expect(deps.request.mock.calls.filter(([route]) => route.endsWith('/runs/batch'))).toHaveLength(1);
     } finally { vi.useRealTimers(); }
+  });
+
+  it('recovers an unconfirmed PSB registration after recreating the service and never republishes', async () => {
+    const db = new Database(':memory:');
+    try {
+      db.exec('CREATE TABLE sessions (id TEXT PRIMARY KEY)');
+      db.exec("INSERT INTO sessions VALUES ('session-1')");
+      db.exec(readFileSync(new URL('../../../../drizzle/0174_meka_submit_runs.sql', import.meta.url), 'utf8'));
+      const submitRuns = () => createMekaSubmitRunCore<MekaSubmitPsbRegistration>({ drizzle: drizzle(db, { schema }) });
+      const { deps } = fixture();
+      deps.publishLocalP4Review.mockResolvedValueOnce({ status: 'created', externalP4Review: { ...localPublication, shelfRevision: 'a'.repeat(64) },
+        bindRun: deps.bindRun, revertAfterShelve: deps.revertAfterShelve });
+      const request = deps.request.getMockImplementation()!;
+      let written = false;
+      deps.request.mockImplementation(async (...args) => {
+        if (args[0].endsWith('/runs/batch') && !written) {
+          written = true;
+          const active = await submitRuns().getActiveRunBySession(originSessionId);
+          expect(active).toMatchObject({ status: 'executing', payload: { registration: { body: args[2] } } });
+          throw new Error('PSB connection dropped after dispatch');
+        }
+        return request(...args);
+      });
+      const first = createMekaReviewSubmitService({ ...deps, submitRuns });
+      const input = { originSessionId, jiraKey, reviewers, items: [item] };
+      const receipt = await first.submitBatch(input);
+      expect(receipt.runs[0].retryP4Registration).toBeDefined();
+      expect(await submitRuns().getActiveRunBySession(originSessionId)).toMatchObject({ status: 'outcome_unknown' });
+      first.dispose();
+      const second = createMekaReviewSubmitService({ ...deps, submitRuns });
+      await expect(second.submitBatch(input)).rejects.toMatchObject({ details: { recoveryStrategy: 'readonly_reconcile' } });
+      await expect(second.submitBatch({ ...input, items: [{ ...item, retryP4Registration: receipt.runs[0].retryP4Registration }] }))
+        .resolves.toMatchObject({ psbStatus: 'queued', runs: [{ runId: 'run-1' }] });
+      expect(deps.publishLocalP4Review).toHaveBeenCalledOnce();
+      const registrations = deps.request.mock.calls.filter(([route]) => route.endsWith('/runs/batch'));
+      expect(registrations).toHaveLength(2);
+      expect(registrations[1][2]).toEqual(registrations[0][2]);
+      expect(await submitRuns().getActiveRunBySession(originSessionId)).toBeUndefined();
+      expect((await submitRuns().listRecentRuns(originSessionId))[0]).toMatchObject({ status: 'completed' });
+      second.dispose();
+    } finally { db.close(); }
   });
 
   it.each([false, true])('retries the same MCPR registration after publication with no Git changes left (exclusive: %s)', async exclusive => {
@@ -1475,7 +1521,7 @@ describe('Meka review submission', () => {
 
     const { candidates } = await service.listCandidates({ sessionId: originSessionId });
     expect(candidates).toContainEqual(expect.objectContaining({ targetKey: local.canonicalDir,
-      scanError: '[p4_scan] 本地 P4 扫描失败，请重试。', vcsState: 'local_pending', changedFiles: [] }));
+      scanError: '[p4_scan] P4 client is unavailable', vcsState: 'local_pending', changedFiles: [] }));
   });
 
   it.each([
@@ -1483,7 +1529,7 @@ describe('Meka review submission', () => {
     ['P4_CLIENT_UNCONFIGURED', '当前目录未关联 P4 工作区，请在 P4V 中确认工作区后重试。', false, false],
     ['P4_CLIENT_AMBIGUOUS', '当前目录匹配到多个 P4 工作区，请在 P4V 中确认要使用的工作区后重试。', false, false],
     ['P4_NOT_IN_CLIENT_VIEW', '当前目录不在 P4 工作区范围内，请切换到正确的工作区目录后重试。', true, true],
-  ] as const)('preserves actionable %s diagnostics in candidates and events', async (errorCode, message, shared, resolved) => {
+  ] as const)('preserves actionable %s diagnostics in candidates and events', async (errorCode, _message, shared, resolved) => {
     const { service, deps } = fixture(shared);
     const secret = 'private-scan-token';
     const failure = { directory: local.canonicalDir, hasChanges: false, files: [], error: 'Bearer ' + secret + ' /private/workspace', errorCode };
@@ -1491,15 +1537,15 @@ describe('Meka review submission', () => {
     deps.request.mockResolvedValueOnce({ projectKey: 'SAGA', batchId: null, candidates: resolved ? [localCandidate] : [] });
     const { candidates } = await service.listCandidates({ sessionId: originSessionId });
     const candidate = candidates[0];
-    expect(candidate).toMatchObject({ scanError: '[p4_scan] ' + message, scanErrorCode: errorCode, vcsState: 'local_pending' });
+    expect(candidate).toMatchObject({ scanError: expect.stringContaining('[p4_scan]'), scanErrorDetails: { code: errorCode }, scanErrorCode: errorCode, vcsState: 'local_pending' });
     if (shared) expect(JSON.stringify(candidate)).not.toContain(local.canonicalDir);
     const event = listMekaReviewEvents({ sessionId: originSessionId }).find(event => event.action === 'p4_scan');
     expect(event).toMatchObject({ ok: false, errorCode, message: '仓库 1 个，扫描失败。 [' + errorCode + ']' });
-    expect(JSON.stringify([candidate, event])).not.toMatch(/private-scan-token|private\/workspace/u);
+    expect(JSON.stringify([candidate, event])).not.toMatch(shared ? /private-scan-token|private\/workspace/u : /private-scan-token/u);
 
     const selection = { sessionId: originSessionId, targetKey: candidate.targetKey, targetType: candidate.targetType, repoKey: candidate.repoKey };
     deps.scanCandidateChanges.mockResolvedValueOnce({ originSessionId, results: [failure] });
-    await expect(service.scanRepo(selection)).resolves.toMatchObject({ candidate: { scanError: '[p4_scan] ' + message, scanErrorCode: errorCode } });
+    await expect(service.scanRepo(selection)).resolves.toMatchObject({ candidate: { scanError: expect.stringContaining('[p4_scan]'), scanErrorDetails: { code: errorCode }, scanErrorCode: errorCode } });
     const refreshed = await service.scanRepo(selection);
     expect(refreshed.candidate).toMatchObject({ vcsState: 'ready' });
     expect(refreshed.candidate.scanErrorCode).toBeUndefined();

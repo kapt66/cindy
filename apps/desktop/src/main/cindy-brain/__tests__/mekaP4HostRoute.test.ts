@@ -280,8 +280,9 @@ describe('Meka managed automation routing', () => {
   it('keeps an unexpected scheduler failure in the diagnostic ring without exposing credentials', async () => {
     const managedAutomation = vi.fn(async () => { throw new Error('Invalid cron expression; Authorization: Bearer fixture-token'); });
     const h = fixture({ managedAutomation, canManageAutomation: () => true, consumeManagedAutomationGesture: () => true });
-    await expect(h.bridge.request({ ...request, action: 'ensure_managed_automation' })).resolves.toEqual({
-      ok: false, code: 'MEKA_REVIEW_UNAVAILABLE', message: 'Managed automation is unavailable',
+    await expect(h.bridge.request({ ...request, action: 'ensure_managed_automation' })).resolves.toMatchObject({
+      ok: false, code: 'MEKA_REVIEW_UNAVAILABLE', message: expect.stringContaining('Invalid cron expression'),
+      details: { stage: 'diagnose', summary: 'Invalid cron expression; Authorization: [redacted]' },
     });
     const event = listMekaReviewEvents().find(entry => entry.action === 'ensure_managed_automation');
     expect(event).toMatchObject({ ok: false, errorCode: 'MEKA_REVIEW_UNAVAILABLE',
@@ -1005,7 +1006,7 @@ it('returns the precise shelf blocker when native publication fails', async () =
   const result = await publishNativeP4Review(h.deps, { originSessionId: sessionId, sessionId, directory: targetKey,
     batchId: 'batch', projectKey, jiraKey, description: 'ABC-1 Update data', paths: ['a.txt'], swarmReviewers: [] },
   { signal: new AbortController().signal, beforeDispatch() {} });
-  expect(result).toEqual({ status: 'failed', changelist: 31, error: 'Swarm rejected the P4 credentials or review permissions', code: 'P4_READONLY_OR_PERMISSION' });
+  expect(result).toMatchObject({ status: 'failed', changelist: 31, error: expect.stringContaining('HTTP 403'), errorDetails: { layer: 'swarm', cause: { httpStatus: 403 } }, code: 'P4_READONLY_OR_PERMISSION' });
 });
 
 it('reads Swarm state and invalidates submitted index entries by exact CL or review ID', async () => {

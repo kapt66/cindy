@@ -1,3 +1,4 @@
+import type { StructuredSubmitError } from './meka-submit-error.js';
 import { parseMcprRemoteHostId } from './meka-router.js';
 import { isPsbSessionHeaderTransport } from './psb-remote-workspace.js';
 import type {
@@ -265,6 +266,7 @@ export type MekaReviewActionConfirmResult = { cancelled: true; timedOut?: true }
 export type MekaReviewActionConfirmResponse = { requestId: string } & MekaReviewActionConfirmResult;
 export type MekaReviewActionRun = Record<string, unknown> & { id: string; revision: number; pipelineStage: string };
 export type MekaReviewActionSubmissionReply = { ok: true; run: MekaReviewActionRun } | {
+  errorDetails?: StructuredSubmitError;
   ok: false; reason: 'conflict' | 'timeout' | 'forbidden' | 'invalid' | 'unavailable' | 'too_large';
   message?: string;
   code?: string;
@@ -372,6 +374,7 @@ export interface MekaReviewCandidateRepo {
   behindCount?: number | null;
   scanError?: string | null;
   scanErrorCode?: string;
+  scanErrorDetails?: StructuredSubmitError;
   branch?: string | null;
   detachedHead?: boolean;
   headSha?: string | null;
@@ -487,6 +490,7 @@ export interface MekaReviewScopeAnalyzeResult {
   cancelled?: boolean;
   errorCode?: 'NO_MODEL' | 'TIMEOUT' | 'PARSE_ERROR' | 'ABORTED' | 'FAILED';
   errorMessage?: string;
+  errorDetails?: StructuredSubmitError;
   suggestedSummary?: string;
   skippedSubmittedCount?: number;
   repos: MekaReviewScopeRepoSuggestion[];
@@ -565,6 +569,7 @@ export interface MekaReviewLocalRevertReceipt {
   revertedCount: number;
   skippedFiles?: string[];
   error?: string;
+  errorDetails?: StructuredSubmitError;
 }
 
 export interface MekaReviewSubmitBatchRunReceipt {
@@ -593,9 +598,11 @@ export interface MekaReviewSubmitBatchRunReceipt {
   trackingUrl?: string;
   publishStatus?: 'created' | 'failed';
   publishError?: string;
+  publishErrorDetails?: StructuredSubmitError;
   localRevert?: MekaReviewLocalRevertReceipt;
   psbStatus?: 'queued' | 'failed';
   psbError?: string;
+  psbErrorDetails?: StructuredSubmitError;
   retryP4Registration?: MekaReviewP4RegistrationTarget;
   retryGitRegistration?: MekaReviewGitRegistrationTarget;
 }
@@ -610,6 +617,7 @@ export interface MekaReviewSubmitBatchResponse {
   psbBatchUrl?: string;
   psbStatus?: 'queued' | 'failed';
   psbError?: string;
+  psbErrorDetails?: StructuredSubmitError;
   runs: MekaReviewSubmitBatchRunReceipt[];
 }
 
@@ -644,6 +652,7 @@ export interface MekaReviewDiagnosticsRequestedPayload {
 
 export interface MekaReviewAvailabilityResult {
   available: boolean;
+  errorDetails?: StructuredSubmitError;
   reason?: string;
   collabAccessMode?: 'free' | 'exclusive';
   addRepoRequiresApproval?: boolean;

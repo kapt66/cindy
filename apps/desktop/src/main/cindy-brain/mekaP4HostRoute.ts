@@ -1,3 +1,4 @@
+import { toStructuredSubmitError, type StructuredSubmitError } from '../../shared/meka-submit-error.js';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { getActiveAppSession } from '../appSessionState.js';
@@ -382,7 +383,7 @@ export async function collectCandidateWorkspaces(deps: CandidateDeps, originSess
 }
 
 type CandidateScanEntry = MekaP4CandidateChanges['results'][number] &
-  Pick<P4ScanResult, 'vcsState'> & { errorCode?: string };
+  Pick<P4ScanResult, 'vcsState'> & { errorCode?: string; errorDetails?: StructuredSubmitError };
 type CandidateScanResult = Omit<MekaP4CandidateChanges, 'results'> & { results: CandidateScanEntry[] };
 
 export async function scanCandidateChanges(deps: CandidateDeps & Partial<Pick<MekaP4HostRouteDeps, 'journalDirectory'>>, sessionId: string, directories: string[],
@@ -438,7 +439,9 @@ export async function scanCandidateChanges(deps: CandidateDeps & Partial<Pick<Me
     } catch (error) {
       assertCurrent();
       return { directory: root, hasChanges: false, files: [], vcsState: 'ready',
-        error: p4ScanDiagnostic(error), errorCode: p4ScanDiagnosticCode(error) };
+        error: p4ScanDiagnostic(error), errorCode: p4ScanDiagnosticCode(error), errorDetails: toStructuredSubmitError(error, {
+          code: p4ScanDiagnosticCode(error), layer: 'p4_cli', stage: 'scan', summary: p4ScanDiagnostic(error),
+        }) };
     }
   });
   assertCurrent();
@@ -480,7 +483,7 @@ export interface NativeP4ReviewInput {
 export type NativeP4ReviewResult =
   | { status: 'created'; externalP4Review: MekaReviewExternalP4Review; bindRun(runId: string, ctx: PublishContext, runSessionId?: string): Promise<void>;
       revertAfterShelve(ctx: PublishContext): Promise<MekaReviewLocalRevertReceipt> }
-  | { status: 'failed'; changelist: number; error?: string; code?: P4DiagnosticCode };
+  | { status: 'failed'; changelist: number; error?: string; code?: P4DiagnosticCode; errorDetails?: StructuredSubmitError };
 
 function validReviewId(reviewId: string | undefined): reviewId is string {
   return typeof reviewId === 'string' && /^[1-9][0-9]*$/u.test(reviewId) && Number.isSafeInteger(Number(reviewId));
@@ -621,7 +624,7 @@ export async function publishNativeP4Review(deps: NativeReviewDeps, input: Nativ
         reviewDescription: input.description, swarmReviewers: input.swarmReviewers, jiraKey: input.jiraKey });
     })();
     const { changelist } = shelf;
-    if (shelf.status === 'blocked') return { status: 'failed', changelist, error: shelf.blocker, code: shelf.code };
+    if (shelf.status === 'blocked') return { status: 'failed', changelist, error: shelf.blocker, code: shelf.code, errorDetails: shelf.errorDetails };
     if (!shelf.reviewId || !shelf.reviewUrl) return { status: 'failed', changelist,
       error: 'Swarm did not confirm a review ID and URL for this changelist', code: 'P4_COMMAND_FAILED' };
     const { addedLines, deletedLines } = shelf.diffStats;
@@ -1294,7 +1297,7 @@ export async function dispatchMekaP4HostRequest(deps: MekaP4HostRouteDeps, insta
   } else if (managedFailureRecorded) {
     return result;
   } else if ('code' in result) {
-    record(false, 'details' in result ? result.details?.code ?? result.code : result.code, result.message);
+    record(false, 'details' in result ? (result.details as { code?: string } | undefined)?.code ?? result.code : result.code, result.message);
   } else record(false, result.error?.code, result.error?.message);
   return result;
   } catch (error) {

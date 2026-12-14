@@ -661,10 +661,10 @@ describe('P4 CLI discovery and settings', () => {
     try {
       await expect(runner.scanWorkspaceChanges({ directory, mode: 'reconcile' })).resolves.toEqual({ files: [], p4Client: 'dev', warnings: [], vcsState: 'ready' });
       mapped = false;
-      await expect(runner.scanWorkspaceChanges({ directory, mode: 'reconcile' })).rejects.toThrow('P4 reconcile: workspace does not match the P4 client view');
+      await expect(runner.scanWorkspaceChanges({ directory, mode: 'reconcile' })).rejects.toMatchObject({ code: 'P4_NOT_IN_CLIENT_VIEW', structuredError: { cause: { command: 'p4 reconcile' } } });
       unsupportedOption = true;
       await expect(runner.scanWorkspaceChanges({ directory, mode: 'reconcile' })).rejects.toMatchObject({
-        code: 'P4_COMMAND_FAILED', message: 'P4 reconcile: Perforce rejected an unsupported CLI option',
+        code: 'P4_COMMAND_FAILED', message: expect.stringContaining('Invalid option'),
       });
     } finally {
       run.mockReset();
@@ -1347,7 +1347,7 @@ describe('controlled P4 operations', () => {
 
   it.each([
     ['unauthorized file', 'Prepared changelist changed'],
-    ['exclusive lock', 'A selected file is locked by another user or client'],
+    ['exclusive lock', 'a.txt is locked by another client'],
     ['changed bytes', 'Changelist files differ from the prepared workspace'],
   ] as const)('blocks shelving when the prepared CL has %s', async (condition, blocker) => {
     const f = await fixture(['a.txt', 'other.txt']);
@@ -1465,8 +1465,8 @@ describe('controlled P4 operations', () => {
     const f = await fixture();
     const { changelist } = await f.prepare();
     f.states.get('//depot/a.txt')!.unresolved = '1';
-    expect(await f.runner.shelveForReview({ directory, changelist })).toEqual({
-      status: 'blocked', changelist, blocker: 'Resolve pending Perforce conflicts before review', code: 'P4_UNRESOLVED_CONFLICT',
+    expect(await f.runner.shelveForReview({ directory, changelist })).toMatchObject({
+      status: 'blocked', changelist, blocker: 'Resolve pending Perforce conflicts before review: a.txt', code: 'P4_UNRESOLVED_CONFLICT', errorDetails: { cause: { conflictingPaths: ['a.txt'] } },
     });
     expect(f.calls.some(([command]) => command === 'shelve')).toBe(false);
   });
@@ -1538,7 +1538,7 @@ describe('controlled P4 operations', () => {
     await writeFile(file.clientFile, local);
     const { changelist } = await f.prepare();
     f.base.set(file.depotFile + '@=' + changelist, printed);
-    await expect(f.runner.shelveForReview({ directory, changelist })).resolves.toEqual({
+    await expect(f.runner.shelveForReview({ directory, changelist })).resolves.toMatchObject({
       status: 'blocked', changelist, blocker: 'Shelf bytes differ: a.txt', code: 'P4_COMMAND_FAILED',
     });
   });
@@ -1824,8 +1824,8 @@ it('adopts a host-authorized pending changelist with an existing shelf and surfa
   await expect(f.runner.prepareCl(input)).resolves.toMatchObject({ changelist: 7 });
   const fetch = vi.fn(async () => new Response('private payload', { status: 401 }));
   vi.stubGlobal('fetch', fetch);
-  await expect(f.runner.shelveForReview({ directory, changelist: 7, replaceShelf: true, ensureSwarmReview: true })).resolves.toEqual({
-    status: 'blocked', changelist: 7, blocker: 'Swarm rejected the P4 credentials or review permissions', code: 'P4_AUTH_REQUIRED',
+  await expect(f.runner.shelveForReview({ directory, changelist: 7, replaceShelf: true, ensureSwarmReview: true })).resolves.toMatchObject({
+    status: 'blocked', changelist: 7, blocker: expect.stringContaining('Swarm rejected the P4 credentials or review permissions'), code: 'P4_AUTH_REQUIRED',
   });
   expect(f.calls.filter(args => args[0] === 'shelve')).toEqual([['shelve', '-r', '-c', '7', '-Af']]);
   expect(f.calls.some(args => args[0] === 'change' && args[1] === '-i')).toBe(false);

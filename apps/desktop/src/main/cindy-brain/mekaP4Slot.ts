@@ -1,3 +1,4 @@
+import { toStructuredSubmitError, type StructuredSubmitError } from '../../shared/meka-submit-error.js';
 import path from 'node:path';
 import { z } from 'zod';
 import type { GhostPsbWorkspaceBinding } from '@cindy/plugin-protocol';
@@ -259,8 +260,11 @@ export function reviewUpdateSource(input: { source?: 'manual' | 'local_fix'; lea
   return { ...(input.source ? { source: input.source } : {}), ...(input.leaseToken ? { leaseToken: input.leaseToken } : {}) };
 }
 
-const originFailure = (error: unknown, message: string) => isIpcError(error) && error.code === 'MEKA_REVIEW_UNAVAILABLE'
-  ? failure(error.code, error.message) : failure('P4_FAILED', message);
+const originFailure = (error: unknown, summary: string, stage: StructuredSubmitError['stage'] = 'discover') => {
+  const code = isIpcError(error) && error.code === 'MEKA_REVIEW_UNAVAILABLE' ? error.code : 'P4_FAILED';
+  const details = toStructuredSubmitError(error, { code, layer: 'host_ipc', stage, summary });
+  return { ...failure(code, details.summary), details };
+};
 
 export function mekaReviewP4ErrorCode(error: P4CliDiagnostic): MekaReviewErrorCode {
   switch (error.code) {
@@ -353,7 +357,7 @@ export async function handleMekaP4HostRequest(deps: MekaP4SlotDeps, ghostId: str
       try { return { ok: true as const, result: await deps.localCheckExecution(action) }; }
       catch (error) {
         if (error instanceof MekaManagedAutomationError) return { ok: false as const, code: error.code, message: error.message };
-        return failure('MEKA_REVIEW_UNAVAILABLE', 'Local check session is unavailable');
+        return originFailure(error, 'Local check session is unavailable', 'diagnose');
       }
     }
     if (!deps.managedAutomation || (originCallId !== undefined && action.action !== 'inspect_managed_automation'))
@@ -367,7 +371,9 @@ export async function handleMekaP4HostRequest(deps: MekaP4SlotDeps, ghostId: str
       log.warn('Managed automation request failed', { action: action.action, errorCode, message });
       if (deps.recordManagedAutomationFailure) deps.recordManagedAutomationFailure(message);
       else recordMekaReviewEvent({ ts: new Date().toISOString(), source: 'meka-p4', action: action.action, ok: false, errorCode, message });
-      return failure(errorCode, 'Managed automation is unavailable');
+      return { ...failure(errorCode, message), details: toStructuredSubmitError(error, {
+        code: errorCode, layer: 'host_ipc', stage: 'diagnose', summary: 'Managed automation is unavailable',
+      }) };
     }
   }
   const cancelled = () => failure('CANCELLED', 'Workspace authorization expired');
@@ -402,8 +408,8 @@ export async function handleMekaP4HostRequest(deps: MekaP4SlotDeps, ghostId: str
         return { ok: true as const, result: { accepted: true as const } };
       }
       return failure('PERMISSION_DENIED', 'Review diagnostics request is outside the authorized scope');
-    } catch {
-      return failure('P4_FAILED', 'Unable to collect review diagnostics');
+    } catch (error) {
+      return originFailure(error, 'Unable to collect review diagnostics');
     }
   }
   if (request.action === 'open_review_dialog') {
@@ -445,8 +451,8 @@ export async function handleMekaP4HostRequest(deps: MekaP4SlotDeps, ghostId: str
     try {
       const result = await deps.readReviewRunBinding(request.runId);
       return result ? { ok: true as const, result } : failure('PERMISSION_DENIED', 'Review run is outside the authorized scope');
-    } catch {
-      return failure('P4_FAILED', 'Review run binding lookup failed');
+    } catch (error) {
+      return originFailure(error, 'Review run binding lookup failed');
     }
   }
   if (request.action === 'review_origin_capability') {
@@ -476,8 +482,8 @@ export async function handleMekaP4HostRequest(deps: MekaP4SlotDeps, ghostId: str
     try {
       const result = await deps.readFocusedSession();
       return { ok: true as const, result: result ?? { sessionId: null } };
-    } catch {
-      return failure('P4_FAILED', 'Focused session lookup failed');
+    } catch (error) {
+      return originFailure(error, 'Focused session lookup failed');
     }
   }
   if (request.action === 'session_binding') {
@@ -486,8 +492,8 @@ export async function handleMekaP4HostRequest(deps: MekaP4SlotDeps, ghostId: str
       const result = await deps.readSessionBinding(request.sessionId, request.callId);
       if (!result) return { ok: false as const, error: { code: 'SESSION_NOT_FOUND' as const, message: 'Session not found' } };
       return { ok: true as const, result };
-    } catch {
-      return failure('P4_FAILED', 'Session binding lookup failed');
+    } catch (error) {
+      return originFailure(error, 'Session binding lookup failed');
     }
   }
   let isCurrent = () => true;
@@ -582,9 +588,9 @@ export async function handleMekaP4HostRequest(deps: MekaP4SlotDeps, ghostId: str
     if (localFix && p4ScanDiagnosticCode(e) === 'P4_WORKSPACE_DRIFT')
       return failure('LOCAL_FIX_DIGEST_DRIFT', e instanceof Error ? e.message : 'Repair files changed before the write');
     if (e instanceof P4CliDiagnostic) {
-      return { ...failure('P4_FAILED', e.message), details: { ...e.details, code: e.code } };
+      return { ...failure('P4_FAILED', e.message), details: { ...e.details, ...e.structuredError, code: e.structuredError.code } };
     }
-    return failure('P4_FAILED', e instanceof Error ? e.message : 'P4 host request failed');
+    return originFailure(e, 'P4 host request failed', 'prepare');
   }
 }
 

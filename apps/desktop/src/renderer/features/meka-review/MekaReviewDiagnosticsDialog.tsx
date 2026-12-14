@@ -287,8 +287,8 @@ export function MekaReviewDiagnosticsDialog({ sessionId, deviceId, nested, onClo
     'payment-required': t('settings.auxiliaryModels.health.issues.payment_required'),
   };
   const modelWarning = model?.warning?.trim();
-  const modelWarningCopy = modelWarning && (formatMekaReviewDetail(modelWarning) ||
-    (Object.hasOwn(modelWarningLabels, modelWarning) ? modelWarningLabels[modelWarning] : t('ipcError.MODEL_SELECTION_UNAVAILABLE')));
+  const modelWarningCopy = modelWarning && (Object.hasOwn(modelWarningLabels, modelWarning)
+    ? modelWarningLabels[modelWarning] : formatMekaReviewDetail(modelWarning) || t('ipcError.MODEL_SELECTION_UNAVAILABLE'));
   const runStatusLabels: Record<string, string> = {
     running: t('scheduler.runs.status.running'),
     success: t('scheduler.runs.status.success'),
