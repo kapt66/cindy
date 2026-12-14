@@ -1326,7 +1326,7 @@ describe('Meka review submission', () => {
     expect(result.runs).toMatchObject([{ submitTitle: '[SAGA-101] Fix 50% | map=a,b --- startup', publishStatus: 'created' }]);
     expect(deps.publishLocalP4Review).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
       paths: ['game.ts'], description: '[SAGA-101] Fix 50% | map=a,b --- startup\n\n' + detail,
-      reviewDescription: 'Meka-Meta: jira=SAGA-101 | reviewers=kai@example.invalid | author= | ' +
+      reviewDescription: '[SAGA-101] Fix 50% | map=a,b --- startup\nMeka-Meta: jira=SAGA-101 | reviewers=kai@example.invalid | author= | ' +
         'jira_title=Game 50%25 %7C map%3Da%2Cb %2D%2D%2D title | summary=Fix 50%25 %7C map%3Da%2Cb %2D%2D%2D startup ---\n\n' + detail,
     }), expect.anything());
     expect(deps.notifySubmitted).toHaveBeenCalledOnce();
@@ -1341,7 +1341,7 @@ describe('Meka review submission', () => {
       : answer(route, ctx, body));
     const service = createMekaReviewSubmitService({ ...deps, localReviewOwner: () => ({ email: 'author@example.invalid' }) });
     const title = '🎮---%|=,'.repeat(1_000);
-    const summary = 'Keep 50% | startup';
+    const summary = 'Keep 🎮 50% | startup';
     const description = 'Review body.\nSecond line.';
     const response = await service.submitBatch({ originSessionId, jiraKey, jiraTitle: title, submitSummary: summary,
       reviewers: longReviewers, items: [{ ...item, description }] });
@@ -1350,8 +1350,10 @@ describe('Meka review submission', () => {
     const [header, body] = reviewDescription.split('\n\n');
     expect(Buffer.byteLength(header + '\n\n')).toBeLessThanOrEqual(8_192);
     expect(body).toBe(description);
-    expect(header).toMatch(new RegExp('^Meka-Meta: jira=SAGA-101 \\| reviewers=' + RegExp.escape(longReviewers.join(','))));
-    const metadata = /^.+ \| author=author@example\.invalid \| jira_title=(.*) \| summary=(.*) ---$/u.exec(header);
+    const [heading, metadataLine] = header.split('\n');
+    expect(heading).toBe('[SAGA-101] ' + summary);
+    expect(metadataLine).toMatch(new RegExp('^Meka-Meta: jira=SAGA-101 \\| reviewers=' + RegExp.escape(longReviewers.join(','))));
+    const metadata = /^.+ \| author=author@example\.invalid \| jira_title=(.*) \| summary=(.*) ---$/u.exec(metadataLine);
     expect(metadata).not.toBeNull();
     const decodedTitle = decodeURIComponent(metadata![1]);
     expect(decodedTitle.length).toBeGreaterThan(0);

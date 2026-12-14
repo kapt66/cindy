@@ -460,8 +460,11 @@ function encodeReviewMetadata(value: string, budget = Infinity): string {
   return encoded;
 }
 
-function p4ReviewMetadata(jiraKey: string, reviewers: string[], author: string, jiraTitle: string, summary: string): string {
-  const prefix = 'Meka-Meta: jira=' + encodeReviewMetadata(jiraKey) + ' | reviewers=' +
+function p4ReviewHeader(title: string, jiraKey: string, reviewers: string[], author: string, jiraTitle: string, summary: string): string {
+  const singleLineTitle = title.replace(/[\p{Cc}\u2028\u2029]+/gu, ' ').trim().toWellFormed();
+  const heading = singleLineTitle.startsWith('[' + jiraKey + ']') ? singleLineTitle
+    : '[' + jiraKey + '] ' + singleLineTitle.slice(jiraKey.length).trimStart();
+  const prefix = heading + '\nMeka-Meta: jira=' + encodeReviewMetadata(jiraKey) + ' | reviewers=' +
     reviewers.map(email => encodeReviewMetadata(email)).join(',') + ' | author=' + encodeReviewMetadata(author) + ' | jira_title=';
   const summaryField = ' | summary=';
   const terminator = ' ---';
@@ -469,8 +472,8 @@ function p4ReviewMetadata(jiraKey: string, reviewers: string[], author: string, 
   if (budget < 0) {
     throw new SubmitError(toStructuredSubmitError(undefined, {
       code: 'MEKA_REVIEW_METADATA_TOO_LARGE', layer: 'scope_policy', stage: 'preflight',
-      summary: 'The reviewer and author metadata exceeds the PSB header limit.',
-      suggestedActions: ['Select fewer reviewers and try again.'],
+      summary: 'The review title and identity metadata exceed the PSB header limit.',
+      suggestedActions: ['Shorten the summary or select fewer reviewers and try again.'],
     }));
   }
   const encodedSummary = encodeReviewMetadata(summary, budget);
@@ -1646,7 +1649,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
               const title = titleFor(itemSummary);
               const detail = item.description?.trim();
               try {
-                const head = p4ReviewMetadata(jiraKey, emails, authorEmail ?? '', jiraTitle ?? '', itemSummary ?? title);
+                const head = p4ReviewHeader(title, jiraKey, emails, authorEmail ?? '', jiraTitle ?? '', itemSummary ?? title);
                 const publication = await deps.publishLocalP4Review(candidate, { originSessionId: params.originSessionId, sessionId: candidate.sessionId,
                   directory: candidate.canonicalDir, batchId, projectKey, jiraKey, paths: selectedPaths, depotRoot: candidate.depotRoot ?? undefined,
                   description: [title, detail].filter(Boolean).join('\n\n').slice(0, 4000).toWellFormed(),

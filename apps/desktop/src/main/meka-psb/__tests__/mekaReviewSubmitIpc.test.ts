@@ -410,7 +410,8 @@ it('publishes a local review and wakes PSB without an installed workspace plugin
       localRevert: { status: 'reverted', revertedCount: 1 } }] });
   expect(mocks.publishP4).toHaveBeenCalledExactlyOnceWith(expect.anything(), expect.objectContaining({
     directory: canonicalDir, description: 'SAGA-101 Game update\n\n' + detail,
-    reviewDescription: expect.stringMatching(/^Meka-Meta: jira=SAGA-101 \| reviewers=kai@example.invalid/u), swarmReviewers: ['kai-p4'], paths: ['game.ts'],
+    reviewDescription: expect.stringMatching(/^\[SAGA-101\] Game update\nMeka-Meta: jira=SAGA-101 \| reviewers=kai@example.invalid/u),
+    swarmReviewers: ['kai-p4'], paths: ['game.ts'],
   }), expect.anything(), undefined);
   expect(bindRun).not.toHaveBeenCalled();
   expect(revertAfterShelve).toHaveBeenCalledOnce();
