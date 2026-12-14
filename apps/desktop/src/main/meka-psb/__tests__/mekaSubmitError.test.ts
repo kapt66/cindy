@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { readStructuredSubmitError, redactSubmitErrorText, toStructuredSubmitError, unwrapSubmitIpcResult } from '../../../shared/meka-submit-error.js';
-import { readPsbReviewError } from '../mekaReviewErrorText.js';
+import { readPsbReviewError, redactSharedSubmitText } from '../mekaReviewErrorText.js';
 
 it('redacts credentials and retains paths, codes and original command messages', () => {
   const diagnostic = 'Error: trigger check-Jira rejected //depot/Game.cpp (P4_TRIGGER_REJECTED)';
@@ -31,4 +31,11 @@ it('reads PSB response details and HTTP status with redacted output', async () =
   const result = await readPsbReviewError(response);
   expect(result.structuredError).toMatchObject({ code: 'GIT_HOOK_REJECTED', layer: 'psb', summary: 'Error: hook denied src/game.ts',
     cause: { httpStatus: 502, exitCode: 1, remoteNotices: ['Push rejected'], conflictingPaths: ['src/game.ts'], stderrTail: 'token=[redacted]' } });
+});
+
+it('masks shared host paths with spaces and the home account name', () => {
+  expect(redactSharedSubmitText('Alice Smith: C:\\Users\\Alice Smith\\Workspace\\Game.uproject', 'C:\\Users\\Alice Smith'))
+    .toBe('[redacted user]: <local path>');
+  expect(redactSharedSubmitText('binary "C:\\Program Files\\Perforce\\p4.exe"; HTTP 403'))
+    .toBe('binary "<local path>"; HTTP 403');
 });

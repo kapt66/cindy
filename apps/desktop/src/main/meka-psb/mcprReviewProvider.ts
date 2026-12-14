@@ -27,6 +27,11 @@ type Row = Record<string, unknown>;
 type Candidate = RemoteProjectReviewCandidate<'mcpr_remote_git'>;
 
 export interface McprReviewPublishItem extends RemoteProjectReviewPublishItem {
+  jiraKey?: string;
+  jiraTitle?: string;
+  summary?: string;
+  reviewers?: readonly string[];
+  authorEmail?: string;
   existingBranch?: string;
   expectedMergeRequestUrl?: string;
   expectedAppendSha?: string;
@@ -50,6 +55,8 @@ export type McprGitDiffInput = McprGitTarget & {
 };
 export type McprGitExecInput = McprGitTarget & { subcommand: string; args?: readonly string[]; timeoutMs?: number };
 
+export type McprGitExecWriteInput = McprGitExecInput & { confirmedDestructive?: boolean };
+
 export type McprReviewProvider = Omit<RemoteProjectReviewProvider<'mcpr_remote_git'>, 'publishReview' | 'scanProjectRepos'> & {
   publishReview(items: readonly McprReviewPublishItem[]): Promise<McprReviewReceipt[]>;
   scanProjectRepos(instanceId: string, options?: { requireExactScope?: boolean }): Promise<RemoteProjectReviewScan<'mcpr_remote_git'>>;
@@ -57,7 +64,7 @@ export type McprReviewProvider = Omit<RemoteProjectReviewProvider<'mcpr_remote_g
   fetch(input: McprGitTarget): Promise<Row>;
   diff(input: McprGitDiffInput): Promise<Row>;
   execRead(input: McprGitExecInput): Promise<Row>;
-  execWrite(input: McprGitExecInput): Promise<Row>;
+  execWrite(input: McprGitExecWriteInput): Promise<Row>;
   readFullFileDiff?(instanceId: string, filePath: string, submodulePath?: string): Promise<MekaReviewFileDiffResponse>;
   readHeadFile?(instanceId: string, filePath: string, headSha: string, submodulePath?: string): Promise<Buffer>;
 };
@@ -246,6 +253,8 @@ function capabilityError(route: string, failure: Row, fallback: string, boundary
   const original = readStructuredSubmitError(failure);
   if (original) return new SubmitError(original);
   const details = record(failure.details);
+  const diagnostics = record(failure.diagnostics);
+  const structuredCause = readSubmitErrorCause(details);
   const rawCode = redactSubmitErrorText(failure.code, 128);
   const code = /^[A-Za-z0-9_-]+$/u.test(rawCode) ? rawCode : 'MCPR_CAPABILITY_FAILED';
   const stage: StructuredSubmitError['stage'] = route === 'git.submit' || route === 'git.exec.write' ? 'publish'
@@ -258,7 +267,10 @@ function capabilityError(route: string, failure: Row, fallback: string, boundary
     code, layer: boundary, stage, summary,
     cause: { command: route, upstreamCode: code, traceId,
       httpStatus: typeof details?.statusCode === 'number' ? details.statusCode : undefined,
-      stderrTail: redactSubmitErrorText(failure.stderr), stdoutTail: redactSubmitErrorText(failure.stdout), ...readSubmitErrorCause(details) },
+      stdoutTail: redactSubmitErrorText(failure.stdout), ...structuredCause,
+      stderrTail: structuredCause?.stderrTail || redactSubmitErrorText(failure.stderr) || redactSubmitErrorText(diagnostics?.rawPushStderrTail),
+      remoteNotices: [...new Set([...(structuredCause?.remoteNotices ?? []),
+        ...(readSubmitErrorCause(diagnostics)?.remoteNotices ?? [])])] },
     recoveryStrategy: uncertain ? 'readonly_reconcile' : 'user_action',
     suggestedActions: guidance && guidance !== summary ? [guidance] : [],
   }));
@@ -321,6 +333,11 @@ function preparePublish(item: McprReviewPublishItem) {
   if (!message) throw new Error('提交说明不能为空');
   return {
     instanceId, paths, requireExactScope: true, title, message,
+    ...(item.jiraKey ? { jiraKey: item.jiraKey } : {}),
+    ...(item.jiraTitle ? { jiraTitle: item.jiraTitle } : {}),
+    ...(item.summary ? { summary: item.summary } : {}),
+    ...(item.reviewers?.length ? { reviewers: item.reviewers } : {}),
+    ...(item.authorEmail ? { authorEmail: item.authorEmail } : {}),
     ...(description ? { description } : {}),
     ...(submodulePath ? { submodulePath } : {}),
     ...(submoduleTargetBranch ? { submoduleTargetBranch } : {}),
@@ -442,6 +459,10 @@ export function createMcprReviewProvider(router: Pick<MekaRouterService, 'callPl
     const output = record(response.output);
     if (response.route !== route || response.contractVersion !== MCPR_CAPABILITY_CONTRACT_VERSION || !output) {
       throw capabilityError(route, { code: 'MCPR_INVALID_RESPONSE', message: 'Invalid MCPR response for ' + route }, fallback, 'mcpr_gateway');
+    }
+    if (route === 'git.exec.read' || route === 'git.exec.write') {
+      if (output.executed === true) return output;
+      throw capabilityError(route, { ...output, ...record(output.error) }, fallback, 'mcpr_runtime', response.requestId);
     }
     const blocked = record(output.blocked);
     const failure = record(output.error);

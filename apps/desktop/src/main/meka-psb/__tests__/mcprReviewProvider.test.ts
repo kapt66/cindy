@@ -317,7 +317,7 @@ describe('MCPRouter remote project review provider', () => {
   });
 
   it('calls the instance-scoped compare, fetch, range diff, and execution routes', async () => {
-    const { provider, callPluginCapability } = fixture(request => ok(request, {}));
+    const { provider, callPluginCapability } = fixture(request => ok(request, request.route.startsWith('git.exec.') ? { executed: true } : {}));
     const selection = { instanceId, submodulePath: childPath };
     await provider.compare({ ...selection, targetBranch: 'release' });
     await provider.fetch(selection);
@@ -331,6 +331,34 @@ describe('MCPRouter remote project review provider', () => {
       ['git.exec.read', 'selected-instance', { ...selection, subcommand: 'status', args: ['--short'] }],
       ['git.exec.write', 'selected-instance', { ...selection, subcommand: 'fetch' }],
     ]);
+  });
+
+  it.each(['read', 'write'] as const)('returns the complete Git %s execution result for a non-zero exit', async access => {
+    const result = { executed: true, ok: false, exitCode: 1, signal: null, timedOut: false, stdout: 'a'.repeat(16_000),
+      stderr: 'b'.repeat(16_000), stdoutTruncated: false, stderrTruncated: true, durationMs: 342, scope: 'working-copy', subcommand: 'reset' };
+    const { provider, callPluginCapability } = fixture(request => ok(request, result));
+    const input = { instanceId, subcommand: 'reset', args: ['--hard'] };
+    await expect(access === 'write' ? provider.execWrite({ ...input, confirmedDestructive: true }) : provider.execRead(input)).resolves.toEqual(result);
+    expect(callPluginCapability.mock.lastCall?.[0].input).toEqual(access === 'write' ? { ...input, confirmedDestructive: true } : input);
+  });
+
+  it('preserves the top-level diagnostics from a rejected GitLab push', async () => {
+    const { provider } = fixture(request => ok(request, {
+      status: 'blocked', reason: 'push-denied', message: 'GitLab rejected the push',
+      diagnostics: { remoteNotices: ['remote: Jira key is required'], rawPushStderrTail: 'pre-receive hook declined' },
+    }));
+    await expect(provider.publishReview([rootItem])).rejects.toMatchObject({ details: { code: 'push-denied',
+      cause: { remoteNotices: ['remote: Jira key is required'], stderrTail: 'pre-receive hook declined' } } });
+  });
+
+  it('forwards validated review metadata to git.submit', async () => {
+    const metadata = { jiraKey: 'GAME-12', jiraTitle: 'Gameplay', summary: 'Update gameplay',
+      reviewers: ['reviewer@example.test'], authorEmail: 'author@example.test' };
+    const { provider, callPluginCapability } = fixture(request => ok(request, {
+      status: 'blocked', reason: 'push-denied', message: 'GitLab rejected the push',
+    }));
+    await expect(provider.publishReview([{ ...rootItem, ...metadata }])).rejects.toMatchObject({ details: { code: 'push-denied' } });
+    expect(callPluginCapability.mock.lastCall?.[0].input).toMatchObject(metadata);
   });
 
   it('reads nested preview and diff failures, including the safe session-open message signature', async () => {

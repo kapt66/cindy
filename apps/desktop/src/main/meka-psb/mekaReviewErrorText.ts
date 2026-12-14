@@ -1,3 +1,4 @@
+import { homedir } from 'node:os';
 import type { MekaReviewErrorCode } from '../../shared/ipc-errors.js';
 import { readStructuredSubmitError, readSubmitErrorBody, readSubmitErrorCause, redactSubmitErrorText, submitErrorBodyRecord,
   serializeSubmitErrorMessage, submitErrorMessage, submitErrorRecord, toStructuredSubmitError, type StructuredSubmitError } from '../../shared/meka-submit-error.js';
@@ -59,9 +60,18 @@ export async function readPsbReviewError(response: Response, stage?: StructuredS
   return readPsbReviewFailure(submitErrorBodyRecord(text) ?? { message: text }, stage, response.status);
 }
 
+export function redactSharedSubmitText(text: string, home = homedir()): string {
+  const protectedText = redactSubmitErrorText(text).replace(
+    /(?:(?<![A-Za-z0-9_.:/-])[A-Z]:(?!\/{2})[\\/]|\\{2}|(?<![\w.:/])\/(?![/*]))(?:(?![ \t]+\[redacted\b)[^\r\n"'<>|,;，。}\])])+/giu, '<local path>');
+  const user = home.replace(/[\\/]+$/u, '').split(/[\\/]/u).at(-1);
+  return user && user.length >= 3
+    ? protectedText.replace(new RegExp('(?<![\\p{L}\\p{N}-])' + RegExp.escape(user) + '(?![\\p{L}\\p{N}-])', 'giu'), '[redacted user]')
+    : protectedText;
+}
+
 export function sharedSubmitError(details: StructuredSubmitError | undefined): StructuredSubmitError | undefined {
   if (!details) return;
-  const protect = (text: string) => text.replace(/(?:[A-Z]:[\\/]|\\\\|(?<![:/\w])\/(?!\/))[^\s"'<>|,;]+/giu, '<local path>');
+  const protect = (text: string) => redactSharedSubmitText(text);
   const cause = details.cause && Object.fromEntries(Object.entries(details.cause).map(([key, value]) =>
     [key, typeof value === 'string' ? protect(value) : Array.isArray(value) ? value.map(protect) : value]));
   return { ...details, summary: protect(details.summary), cause, suggestedActions: details.suggestedActions.map(protect) };

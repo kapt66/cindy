@@ -33,7 +33,7 @@ import { beginMekaReviewScopeTranscript } from './mekaReviewScopeTranscriptStore
 import type { RemoteProjectReviewProvider, RemoteProjectReviewReceipt, RemoteProjectReviewScan } from './remoteProjectReviewProvider.js';
 
 import type { MekaSubmitRun, MekaSubmitRunCore } from './mekaSubmitRunCore.js';
-import { sharedSubmitError } from './mekaReviewErrorText.js';
+import { redactSharedSubmitText, sharedSubmitError } from './mekaReviewErrorText.js';
 
 const log = createLogger('meka-review-submit');
 
@@ -653,7 +653,9 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
   function visibleCandidate({ submodulePath: _submodulePath, mcprPolicy: _mcprPolicy, ...candidate }: Candidate): MekaReviewCandidateRepo {
     if (!options?.shared) return candidate;
     const { canonicalDir: _directory, depotRoot: _depot, p4Client: _client, ...visible } = candidate;
-    if (visible.targetType !== 'local_p4') return { ...visible, scanErrorDetails: sharedSubmitError(visible.scanErrorDetails) };
+    if (visible.targetType !== 'local_p4') return { ...visible,
+      scanError: visible.scanError ? redactSharedSubmitText(visible.scanError) : visible.scanError,
+      scanErrorDetails: sharedSubmitError(visible.scanErrorDetails) };
     return { ...visible, targetKey: visibleTarget(candidate),
       scanError: visible.scanError ? redactMekaReviewDiagnosticText(visible.scanError) : visible.scanError,
       scanErrorDetails: sharedSubmitError(visible.scanErrorDetails),
