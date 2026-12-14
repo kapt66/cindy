@@ -6,7 +6,8 @@ import { createMekaVcsMcpProvider, createMekaVcsMcpServer, type MekaVcsSessionPo
 
 const draft = { jiraKey: 'game-12', summary: 'Repair startup', description: 'Restore the startup check.', reviewers: ['Kai'] };
 const person = { id: '1', name: 'Kai', email: 'kai@example.test', swarmUsername: 'kai-p4' };
-const context: McpProviderContext = { agentKind: 'claude-code', sessionId: 'task', workingDir: '/work' };
+const context: McpProviderContext = { agentKind: 'claude-code', sessionId: 'task', workingDir: '/work',
+  vendorOptions: { mekaMcpProviderIds: ['meka-submit'] } };
 
 async function withClient(test: (input: ReturnType<typeof fixture> & { client: Client }) => Promise<void>, active = context) {
   const testFixture = fixture();
@@ -66,6 +67,10 @@ describe('Meka native VCS server', () => {
     return withClient(async ({ client, open }) => {
       await expect(call(client, 'meka_p4_exec', { subcommand: 'info' })).resolves.toMatchObject({ error: { code: 'MEKA_VCS_SESSION_REQUIRED' } });
       active = { agentKind, sessionId: 'worker-1', workingDir: '/worker-1' };
+      await expect(client.listTools()).resolves.toMatchObject({ tools: [] });
+      await expect(call(client, 'meka_p4_exec', { subcommand: 'info' })).resolves.toMatchObject({ error: { code: 'MEKA_VCS_SESSION_REQUIRED' } });
+      expect(open).not.toHaveBeenCalled();
+      active = { ...active, vendorOptions: { mekaProjectId: 'project' } };
       await expect(call(client, 'meka_p4_exec', { subcommand: 'info' })).resolves.toEqual({ ok: true, exitCode: 0 });
       active = { agentKind, sessionId: 'worker-2', workingDir: '/worker-2', remoteHostId: 'mcpr:id',
         vendorOptions: { mekaProjectId: 'project', mekaMcpProviderIds: ['meka-submit'] } };
@@ -73,6 +78,36 @@ describe('Meka native VCS server', () => {
       expect(open).toHaveBeenLastCalledWith({ sessionId: 'worker-2', workingDir: '/worker-2', remoteHostId: 'mcpr:id', mekaProjectId: 'project' }, expect.any(AbortSignal));
     }, bridge);
   });
+
+  it.each([
+    [undefined, false],
+    [{}, false],
+    [{ mekaProjectId: '  ' }, false],
+    [{ source: 'meka' }, true],
+    [{ mekaProjectId: 'project' }, true],
+    [{ source: 'meka', mekaProjectId: 'project', mekaMcpProviderIds: [] }, false],
+    [{ source: 'meka', mekaProjectId: 'project', mekaMcpProviderIds: ['meka-router'] }, false],
+    [{ mekaMcpProviderIds: ['meka-submit'] }, true],
+  ] as const)('applies session selection for %j', (vendorOptions, enabled) => {
+    const provider = createMekaVcsMcpProvider(() => null);
+    expect(provider.isEnabled?.({ ...context, vendorOptions })).toBe(enabled);
+  });
+
+  it('honors an explicit exclusion in the MCP discovery and invocation paths', () => withClient(async ({ client, open }) => {
+    await expect(client.listTools()).resolves.toMatchObject({ tools: [] });
+    await expect(call(client, 'meka_p4_exec', { subcommand: 'info' })).resolves.toMatchObject({ error: { code: 'MEKA_VCS_SESSION_REQUIRED' } });
+    expect(open).not.toHaveBeenCalled();
+  }, { ...context, vendorOptions: { source: 'meka', mekaMcpProviderIds: [] } }));
+
+  it('accepts the MCPRouter Git execution timeout limit and rejects values above it', () => withClient(async ({ client, ports }) => {
+    const command = { instanceId: 'id', action: 'read', subcommand: 'status' };
+    await expect(call(client, 'meka_git_exec', { ...command, timeoutMs: 60_001 })).resolves.toMatchObject({
+      error: { code: 'MEKA_VCS_INVALID_INPUT', summary: expect.stringContaining('timeoutMs') },
+    });
+    expect(ports.gitExec).not.toHaveBeenCalled();
+    await call(client, 'meka_git_exec', { ...command, timeoutMs: 60_000 });
+    expect(ports.gitExec).toHaveBeenCalledExactlyOnceWith({ ...command, timeoutMs: 60_000 });
+  }));
 
   it('requires an exact Jira match and disambiguates reviewers before publishing', () => withClient(async ({ client, ports }) => {
     ports.jira.mockResolvedValueOnce({ items: [{ key: 'GAME-122', summary: 'Similar issue' }] });

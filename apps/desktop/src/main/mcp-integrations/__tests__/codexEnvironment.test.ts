@@ -4,6 +4,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { createMekaVcsMcpProvider } from '../mekaVcsMcpCore.js';
 
 import type { Logger, McpProvider, McpProviderContext } from '@cindy/maker-core';
 import type { AppServerConfig } from '../../mcp-apps/connection.js';
@@ -547,6 +548,15 @@ describe('codexEnvironment', () => {
 
     await shutdownCodexEnvironment();
     expect(hook).toHaveBeenCalledTimes(1);
+  });
+
+  it('enables the Meka server only for selected Codex threads', async () => {
+    const cfg = await getCodexExtraSpawnConfig({ mcpProviders: [createMekaVcsMcpProvider(() => null)], logger: noopLogger() });
+    const key = 'mcp_servers.meka_submit.enabled';
+    expect(cfg.extraArgs).toContain(key + '=false');
+    expect(cfg.buildSessionMcpConfig?.('ordinary', { vendorOptions: {} })?.[key]).toBe(false);
+    expect(cfg.buildSessionMcpConfig?.('excluded', { vendorOptions: { source: 'meka', mekaMcpProviderIds: [] } })?.[key]).toBe(false);
+    expect(cfg.buildSessionMcpConfig?.('selected', { vendorOptions: { mekaMcpProviderIds: ['meka-submit'] } })?.[key]).toBe(true);
   });
 
   it('disables orca_worker_bridge for ordinary and Lead threads while keeping it enabled for Workers', async () => {

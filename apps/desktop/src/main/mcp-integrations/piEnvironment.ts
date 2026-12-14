@@ -34,6 +34,7 @@ import { createPluginRegistry } from '../maker-host/plugins/index.js';
 import { isAllowedRemoteMcpUrl, isDesktopLoopbackMcpUrl } from './piMcpTransport.js';
 import { RUNTIME_MCP_NAMES_KEY } from '../maker-host/agentCapabilityCatalog.js';
 import { hasImChannelVendorOptions } from '../../shared/botImConnection.js';
+import { isMekaVcsSelected, MEKA_VCS_MCP_SERVER_NAME } from './mekaVcsMcpCore.js';
 import { REMOTE_COLLAB_SERVER_NAMES } from './codexHttpBridge.js';
 import { CustomMcpProvider } from './custom-mcp-provider.js';
 
@@ -160,6 +161,7 @@ async function getPiExtraSpawnConfig(
     && !disabledPluginIds.includes('collab');
   const capabilityGated = (servers: NonNullable<PiExtraSpawnConfig['mcpBridge']>['servers']) =>
     servers.filter((server) => {
+      if (server.name === MEKA_VCS_MCP_SERVER_NAME && !isMekaVcsSelected(sessionCtx?.vendorOptions)) return false;
       if (server.name === 'cindy_memory' && sessionCtx?.memoryEnabled !== true) return false;
       if (
         server.name === CINDY_MAKE_MCP_SERVER_NAME

@@ -13,6 +13,7 @@ import {
 } from '../../shared/cindyMakeSession.js';
 import type { CodexHttpBridge } from './codexHttpBridge.js';
 import { hasImChannelVendorOptions } from '../../shared/botImConnection.js';
+import { isMekaVcsSelected, MEKA_VCS_MCP_SERVER_NAME } from './mekaVcsMcpCore.js';
 import {
   isOrcaWorkerVendorOptions,
   isSlackSessionEnabled,
@@ -349,7 +350,7 @@ async function doStart(
     const url = bridge!.url(name);
     extraArgs.push('-c', `mcp_servers.${name}.url="${url}"`);
     extraArgs.push('-c', `mcp_servers.${name}.bearer_token_env_var="${TOKEN_ENV}"`);
-    if (appServerIds().includes(name)) extraArgs.push('-c', `mcp_servers.${name}.enabled=false`);
+    if (appServerIds().includes(name) || name === MEKA_VCS_MCP_SERVER_NAME) extraArgs.push('-c', `mcp_servers.${name}.enabled=false`);
     extraArgs.push('-c', `mcp_servers.${name}.startup_timeout_sec=${MCP_TIMEOUT_SEC}`);
     const toolTimeoutSec = name === 'cindy_helper' ? 62 * 60 : MCP_TIMEOUT_SEC;
     extraArgs.push('-c', `mcp_servers.${name}.tool_timeout_sec=${toolTimeoutSec}`);
@@ -384,6 +385,9 @@ async function doStart(
             ),
             ...Object.fromEntries(bridgeServerNames.filter((name) => appServerIds().includes(name))
               .map((name) => [`mcp_servers.${name}.enabled`, isFrozenMcpServerAllowed(session?.vendorOptions, name)])),
+            ...(bridgeServerNames.includes(MEKA_VCS_MCP_SERVER_NAME)
+              ? { [`mcp_servers.${MEKA_VCS_MCP_SERVER_NAME}.enabled`]: isMekaVcsSelected(session?.vendorOptions) }
+              : {}),
             ...(bridgeServerNames.includes(CINDY_MAKE_MCP_SERVER_NAME)
               && !isCindyMakeVendorOptions(session?.vendorOptions)
               ? { [`mcp_servers.${CINDY_MAKE_MCP_SERVER_NAME}.enabled`]: false }

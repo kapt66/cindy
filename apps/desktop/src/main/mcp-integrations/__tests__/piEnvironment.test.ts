@@ -11,6 +11,7 @@ import { PluginRegistry } from '../../maker-host/plugins/plugin-registry';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { createLiziMcpProviders, getLiziMcpSessionContext, type LiziMcpProvider } from '@cindy/mcps';
 import { createOrcaWorkerBridgeMcpProvider } from '@cindy/orca-workflow';
+import { createMekaVcsMcpProvider } from '../mekaVcsMcpCore.js';
 
 vi.mock('electron', () => ({
   app: { getPath: vi.fn(() => '/tmp/cindy-pi-environment-test') },
@@ -1497,6 +1498,23 @@ describe('piEnvironment per-session identity', () => {
     });
     expect(remoteWorker?.mcpBridge?.servers.map((server) => server.name)).toContain('orca_worker_bridge');
     remoteWorker?.disposeSessionCtx?.();
+  });
+
+  it.each([
+    [{}, false],
+    [{ source: 'meka', mekaProjectId: 'project', mekaMcpProviderIds: [] }, false],
+    [{ mekaMcpProviderIds: ['meka-submit'] }, true],
+  ] as const)('only attaches the Meka server to selected Pi sessions for %j', async (vendorOptions, enabled) => {
+    const config = await getPiExtraSpawnConfig([createMekaVcsMcpProvider(() => null)], noopLogger(), {
+      sessionId: 'meka-gating',
+      workingDir: '/repo',
+      vendorOptions: { ...vendorOptions },
+    });
+    try {
+      expect(config?.mcpBridge?.servers.map(server => server.name).includes('meka_submit')).toBe(enabled);
+    } finally {
+      config?.disposeSessionCtx?.();
+    }
   });
 
   it('does not re-create the bridge when 30s elapse after a successful start (round 40-w4 HIGH)', async () => {

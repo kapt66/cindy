@@ -6,7 +6,7 @@ import { SubmitError, redactSubmitErrorText, toStructuredSubmitError } from '../
 import type { MekaReviewSubmitBatchRunReceipt } from '../../shared/meka-review-submit.js';
 
 export const MEKA_SUBMIT_PROVIDER_ID = 'meka-submit';
-const name = 'meka_submit';
+export const MEKA_VCS_MCP_SERVER_NAME = 'meka_submit';
 const instanceId = z.string().regex(/^[A-Za-z0-9._-]{1,128}$/u);
 const relativePath = z.string().min(1).max(4096).refine(value =>
   !/[\\:\p{Cc}]/u.test(value) && value.split('/').every(part => part && part !== '.' && part !== '..'));
@@ -33,7 +33,7 @@ const p4Review = z.strictObject({ ...fields, workspacePath: workspacePath.option
 const gitTarget = { instanceId, submodulePath: relativePath.max(512).optional() };
 const gitExec = z.discriminatedUnion('action', [
   z.strictObject({ ...gitTarget, action: z.enum(['read', 'write']), subcommand: z.string().regex(/^[a-z][a-z-]{0,39}$/u),
-    args: z.array(z.string().max(4096).regex(/^[^\p{Cc}]*$/u)).max(64).optional(), timeoutMs: z.int().min(1000).max(120000).optional() }),
+    args: z.array(z.string().max(4096).regex(/^[^\p{Cc}]*$/u)).max(64).optional(), timeoutMs: z.int().min(1000).max(60_000).optional() }),
   z.strictObject({ ...gitTarget, action: z.literal('compare'), targetBranch: branch.optional() }),
   z.strictObject({ ...gitTarget, action: z.literal('diff'), baseRef: branch.optional(), headRef: branch.optional(),
     mode: z.enum(['patch', 'stat', 'numstat']).optional(), paths: z.array(relativePath).min(1).max(128).optional() }),
@@ -68,10 +68,11 @@ export interface MekaVcsMcpPorts {
     signal: AbortSignal): Promise<MekaVcsSessionPorts>;
 }
 
-function selected(context: McpProviderContext) {
-  const ids = context.vendorOptions?.mekaMcpProviderIds;
-  return (Array.isArray(ids) && ids.includes(MEKA_SUBMIT_PROVIDER_ID)) ||
-    (!context.remoteHostId && Boolean(context.sessionId));
+export function isMekaVcsSelected(vendorOptions?: McpProviderContext['vendorOptions']): boolean {
+  const ids = vendorOptions?.mekaMcpProviderIds;
+  if (Array.isArray(ids)) return ids.includes(MEKA_SUBMIT_PROVIDER_ID);
+  const projectId = vendorOptions?.mekaProjectId;
+  return vendorOptions?.source === 'meka' || (typeof projectId === 'string' && projectId.trim().length > 0);
 }
 
 function failure(code: string, summary: string, suggestedActions: string[] = []) {
@@ -166,17 +167,18 @@ function result(value: unknown, isError = false) {
 }
 
 export function createMekaVcsMcpServer(context: McpProviderContext, getPorts: () => MekaVcsMcpPorts | null) {
-  const server = new Server({ name, version: '1.0.0' }, { capabilities: { tools: {} } });
+  const server = new Server({ name: MEKA_VCS_MCP_SERVER_NAME, version: '1.0.0' }, { capabilities: { tools: {} } });
+  const activeContext = () => context.getSessionContext?.() ?? context;
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: Object.entries(tools).map(([toolName, { schema, description }]) => ({
+    tools: isMekaVcsSelected(activeContext().vendorOptions) ? Object.entries(tools).map(([toolName, { schema, description }]) => ({
       name: toolName, description, inputSchema: { ...z.toJSONSchema(schema, { target: 'draft-7', io: 'input', unrepresentable: 'any' }),
         type: 'object' as const },
-    })),
+    })) : [],
   }));
   server.setRequestHandler(CallToolRequestSchema, async (request, { signal }) => {
     try {
-      const active = context.getSessionContext?.() ?? context;
-      if (!active.sessionId || !selected(active)) throw failure('MEKA_VCS_SESSION_REQUIRED', 'This task has no active Meka review authorization.');
+      const active = activeContext();
+      if (!active.sessionId || !isMekaVcsSelected(active.vendorOptions)) throw failure('MEKA_VCS_SESSION_REQUIRED', 'This task has no active Meka review authorization.');
       if (!Object.hasOwn(tools, request.params.name)) throw failure('MEKA_VCS_TOOL_UNKNOWN', 'Unknown Meka tool ' + request.params.name + '.');
       const tool = tools[request.params.name as keyof typeof tools];
       const parsed = tool.schema.safeParse(request.params.arguments ?? {});
@@ -201,12 +203,12 @@ export function createMekaVcsMcpServer(context: McpProviderContext, getPorts: ()
 
 export function createMekaVcsMcpProvider(getPorts: () => MekaVcsMcpPorts | null): McpProvider {
   return {
-    name,
+    name: MEKA_VCS_MCP_SERVER_NAME,
     isEnabled(context) {
       const bootstrap = !context.sessionId && typeof context.getSessionContext === 'function' &&
         (context.agentKind === 'codex' || context.agentKind === 'pi');
-      return bootstrap || selected(context.getSessionContext?.() ?? context);
+      return bootstrap || isMekaVcsSelected((context.getSessionContext?.() ?? context).vendorOptions);
     },
-    toClaudeSdkConfig: context => ({ type: 'sdk', name, instance: createMekaVcsMcpServer(context, getPorts) }),
+    toClaudeSdkConfig: context => ({ type: 'sdk', name: MEKA_VCS_MCP_SERVER_NAME, instance: createMekaVcsMcpServer(context, getPorts) }),
   };
 }
