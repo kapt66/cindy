@@ -1533,6 +1533,21 @@ describe('MekaReviewSubmitDialog', () => {
     expect(screen.queryByRole('dialog', { name: '提审' })).toBeNull();
   });
 
+  it.each([
+    { localProject: '', remoteProject: '  ', expectedProject: undefined },
+    { localProject: '  ', remoteProject: ' SAGA2 ', expectedProject: 'SAGA2' },
+  ])('uses the available non-blank Jira project $expectedProject', async ({ localProject, remoteProject, expectedProject }) => {
+    bridge.listCandidates.mockImplementation(async ({ scope }) => ({
+      ...candidates, projectKey: scope === 'local' ? localProject : remoteProject,
+      candidates: scope === 'local' ? [local] : [root, submodule],
+    }));
+    const { user } = renderDialog();
+    await screen.findByText('GameDepot');
+    await user.click(screen.getByRole('button', { name: '选择 Jira 单' }));
+    await screen.findByRole('option', { name: /SAGA2-101/ });
+    expect(bridge.searchJira.mock.calls[0][0].projectKey).toBe(expectedProject);
+  });
+
   it('loads recent Jira issues, debounces a search, and selects via the keyboard', async () => {
     const { user } = renderDialog();
     await screen.findByText('GameDepot');

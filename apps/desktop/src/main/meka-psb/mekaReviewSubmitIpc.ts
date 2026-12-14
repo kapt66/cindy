@@ -27,7 +27,7 @@ import { getDeepLinkMainWindow } from '../deepLink.js';
 import { glabCliTokenSource } from '../git-context/glabCliTokenSource.js';
 import { readHostMainLogTail, readPluginRuntimeDiagnostics, type HostDiagnosticsCoreDeps } from '../diagnostics/hostDiagnosticsCore.js';
 import { readSessionCollabAccessMode } from '../discussion/discussionIpc.js';
-import { getCurrentMainLogPath, getLogDir, getLogStreamHealth } from '../logger.js';
+import { createLogger, getCurrentMainLogPath, getLogDir, getLogStreamHealth } from '../logger.js';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { mekaReviewActions, mekaReviewActionSessionId, SHARED_MEKA_REVIEW_LOG_APPROVAL_TIMEOUT_MS, SHARED_MEKA_REVIEW_PROXY_OP,
   SHARED_MEKA_REVIEW_UNSHELVE_TIMEOUT_MS, setSharedMekaReviewServicePorts, type MekaReviewAction, type SharedMekaReviewContext,
@@ -109,48 +109,55 @@ async function readReviewSessionModel(owner: ReturnType<typeof getCurrentDbClien
 
 const id = z.string().min(1).max(200).regex(/^[^\s\p{Cc}]+$/u);
 const key = z.string().min(1).max(512).regex(/^[^\p{Cc}]+$/u);
+const log = createLogger('meka-review-submit');
+const blankAsUndefined = (value: unknown) => typeof value === 'string' && !value.trim() ? undefined : value;
+const optionalString = <T extends z.ZodType>(schema: T) => z.preprocess(blankAsUndefined, schema.optional());
+const nullishString = <T extends z.ZodType>(schema: T) => z.preprocess(blankAsUndefined, schema.nullish());
+const optionalSessionId = nullishString(id);
 const filePath = z.string().min(1).max(4096).refine(value => !/^[A-Za-z]:|[\\\p{Cc}]/u.test(value) &&
   value.split('/').every(part => part && part !== '.' && part !== '..'));
 const repository = {
   targetType: z.enum(['local_p4', 'psb_remote_git', 'mcpr_remote_git']), repoKey: key, targetKey: z.string().min(1).max(4096).regex(/^[^\p{Cc}]+$/u),
-  workspaceId: id.nullish(), repositoryId: key.nullish(), remoteProjectId: id.nullish(),
+  workspaceId: optionalSessionId, repositoryId: nullishString(key), remoteProjectId: nullishString(id),
 };
 const sourceKind = z.enum(['main_session', 'orca_worker', 'account_remote_workspace', 'account_remote_project']);
 const jiraProject = z.string().max(48).regex(/^[A-Za-z][A-Za-z0-9_]*$/u);
 const availability = z.strictObject({ sessionId: id });
-const requestId = id.optional();
+const requestId = optionalString(id);
 const remoteProjectId = z.string().regex(/^[A-Za-z0-9._-]{1,128}$/u);
 const extraRemoteProjectIds = z.array(remoteProjectId).max(32).optional();
-const search = z.strictObject({ query: z.string().max(512).optional(), projectKey: jiraProject.optional(), requestId, sessionId: id.nullish() });
-const reviewers = z.strictObject({ sessionId: id.nullish(), requestId, purpose: z.literal('local_check_assignee').optional() });
-const candidates = z.strictObject({ sessionId: id, jiraKey: key.optional(), refreshRemoteVcs: z.boolean().optional(), requestId,
-  scope: z.enum(['all', 'local', 'remote']).optional(), extraRemoteProjectIds, filterRemoteProjectId: remoteProjectId.optional() });
+const search = z.strictObject({ query: optionalString(z.string().max(512)), projectKey: optionalString(jiraProject), requestId, sessionId: optionalSessionId });
+const reviewers = z.strictObject({ sessionId: optionalSessionId, requestId, purpose: optionalString(z.literal('local_check_assignee')) });
+const candidates = z.strictObject({ sessionId: id, jiraKey: optionalString(key), refreshRemoteVcs: z.boolean().optional(), requestId,
+  scope: optionalString(z.enum(['all', 'local', 'remote'])), extraRemoteProjectIds, filterRemoteProjectId: optionalString(remoteProjectId) });
 const ownerApprovalRequested = z.boolean().optional();
-const addableRepos = z.strictObject({ sessionId: id, jiraKey: key.optional(), requestId, extraRemoteProjectIds, ownerApprovalRequested });
+const addableRepos = z.strictObject({ sessionId: id, jiraKey: optionalString(key), requestId, extraRemoteProjectIds, ownerApprovalRequested });
 const addRepo = addableRepos.extend({ remoteProjectId });
 const approvalDecision = z.strictObject({ approvalId: z.uuid(), approved: z.boolean() });
 const unshelve = z.strictObject({ sessionId: id, runId: mergeRunIdSchema, expectedRevision: z.int().positive().optional(),
-  clNumber: z.int().positive(), repoKey: repository.repoKey.optional(),
-  targetKey: repository.targetKey.optional(), requestId, ownerApprovalRequested,
+  clNumber: z.int().positive(), repoKey: optionalString(repository.repoKey),
+  targetKey: optionalString(repository.targetKey), requestId, ownerApprovalRequested,
 });
-const scanRepo = z.strictObject({ ...repository, sessionId: id, canonicalDir: z.string().max(4096).nullish(), requestId,
-  mode: z.enum(['default', 'reconcile']).optional() });
-const diff = z.strictObject({ ...repository, sessionId: id, filePath, canonicalDir: z.string().max(4096).nullish(), requestId });
-const lockedRepos = z.preprocess(value => typeof value === 'string' && !value.trim() ? undefined : value, z.array(z.strictObject({
+const canonicalDir = nullishString(z.string().max(4096));
+const scanRepo = z.strictObject({ ...repository, sessionId: id, canonicalDir, requestId,
+  mode: optionalString(z.enum(['default', 'reconcile'])) });
+const diff = z.strictObject({ ...repository, sessionId: id, filePath, canonicalDir, requestId });
+const lockedRepos = z.preprocess(blankAsUndefined, z.array(z.strictObject({
   targetKey: repository.targetKey.refine(value => Boolean(value.trim())),
   selectedPaths: z.array(filePath.refine(value => Boolean(value.trim()))).max(512),
   preserveText: z.boolean().optional(),
 })).max(256).refine(rows => new Set(rows.map(row => row.targetKey)).size === rows.length).optional());
 const analyze = z.strictObject({ requestId, sessionId: id, lockedRepos, priorAuthorizedPaths: z.array(filePath).max(4096).optional(),
-  analysisHint: z.string().max(MEKA_REVIEW_ANALYSIS_HINT_MAX_LENGTH).transform(value => value.trim() || undefined).optional(), jira: z.object({
-  key, summary: z.string().max(4096), status: z.string().max(512), issueType: z.string().max(512).nullish(),
-  description: z.string().max(65_536).nullish(),
+  analysisHint: optionalString(z.string().max(MEKA_REVIEW_ANALYSIS_HINT_MAX_LENGTH).trim()), jira: z.object({
+  key, summary: z.string().max(4096), status: z.string().max(512), issueType: nullishString(z.string().max(512)),
+  description: nullishString(z.string().max(65_536)),
 }), candidates: z.array(z.object(repository)).max(256), extraRemoteProjectIds })
   .transform(({ lockedRepos, ...input }) => lockedRepos?.length ? { ...input, lockedRepos } : input);
 const analyzeErrorCode = z.enum(['NO_MODEL', 'TIMEOUT', 'PARSE_ERROR', 'ABORTED', 'FAILED']);
 const cancel = z.strictObject({ requestId: id });
-const diagnostics = z.strictObject({ sessionId: id.nullish(), runId: z.string().max(128).regex(/^[A-Za-z0-9_:-]+$/u).nullish(), jiraKey: z.string().max(80)
-  .regex(/^[A-Z][A-Z0-9_]*-[1-9]\d*$/iu).nullish(), includeLogs: z.boolean().optional(), ownerApprovalRequested: z.boolean().optional(), requestId });
+const diagnostics = z.strictObject({ sessionId: optionalSessionId, runId: nullishString(z.string().max(128).regex(/^[A-Za-z0-9_:-]+$/u)),
+  jiraKey: nullishString(z.string().max(80).regex(/^[A-Z][A-Z0-9_]*-[1-9]\d*$/iu)),
+  includeLogs: z.boolean().optional(), ownerApprovalRequested: z.boolean().optional(), requestId });
 const reviewRequestSession = new AsyncLocalStorage<string | undefined>();
 const managedKey = z.literal('local_check');
 const localDiagnostics = diagnostics.extend({ managedAutomation: z.discriminatedUnion('action', [
@@ -159,21 +166,21 @@ const localDiagnostics = diagnostics.extend({ managedAutomation: z.discriminated
   z.strictObject({ action: z.literal('open_managed_automation_runs'), managedKey }),
 ]).optional() });
 const saveDiagnostics = z.strictObject({ format: z.enum(['markdown', 'json']), content: z.string().min(1).max(1_000_000),
-  suggestedFileName: z.string().max(160).optional() });
+  suggestedFileName: optionalString(z.string().max(160)) });
 const batch = z.strictObject({
-  originSessionId: id, jiraKey: key, jiraTitle: z.string().max(1000).optional(), submitSummary: z.string().max(1000).optional(), requestId,
+  originSessionId: id, jiraKey: key, jiraTitle: optionalString(z.string().max(1000)), submitSummary: optionalString(z.string().max(1000)), requestId,
   reviewers: z.array(z.string().max(254)).max(20).optional(), autoMerge: z.boolean().optional(),
   extraRemoteProjectIds, ownerApprovalRequested, revertP4AfterShelve: z.boolean().optional(),
-  items: z.array(z.strictObject({ ...repository, sessionId: id, sourceKind, displayName: key.optional(),
+  items: z.array(z.strictObject({ ...repository, sessionId: id, sourceKind, displayName: optionalString(key),
     rootCheckout: z.boolean().optional(), selectedPaths: z.array(filePath).min(1).max(4096),
-    submitSummary: z.string().max(200).transform(summary => summary.replace(/\s+/gu, ' ').replace(/[\p{Cc}\p{Cf}]/gu, '').trim()).optional(),
-    description: z.string().max(4000).transform(value => cleanReviewScopeDetail(value, 4000)).optional(),
+    submitSummary: optionalString(z.string().max(200).transform(summary => summary.replace(/\s+/gu, ' ').replace(/[\p{Cc}\p{Cf}]/gu, '').trim())),
+    description: optionalString(z.string().max(4000).transform(value => cleanReviewScopeDetail(value, 4000))),
     allowReopenFromChangelists: z.array(z.number().int().positive()).max(4096).optional(),
-    submissionMode: z.enum(['create', 'update']).optional(), updateRunId: id.optional(),
+    submissionMode: optionalString(z.enum(['create', 'update'])), updateRunId: optionalString(id),
     expectedRevision: z.number().int().nonnegative().optional(),
     localCheckAssignee: z.strictObject({
       email: z.string().trim().toLowerCase().pipe(z.email().max(254)),
-      name: z.string().max(512).transform(value => value.replace(/\p{Cc}/gu, '').trim() || undefined).optional(),
+      name: optionalString(z.string().max(512).transform(value => value.replace(/\p{Cc}/gu, '').trim() || undefined)),
     }).nullish(),
   }).refine(item => item.submissionMode !== 'update' || item.updateRunId !== undefined, { path: ['updateRunId'] })
     .transform(({ updateRunId, expectedRevision, ...item }) => item.submissionMode === 'update'
@@ -735,11 +742,7 @@ export async function collectMekaReviewDiagnostics(input: MekaReviewDiagnosticsR
   } finally { review.dispose(); }
 }
 const operation = <T>(schema: z.ZodType<T>, invoke: (service: ReviewService, input: T) => Promise<unknown>) => ({
-  parse(raw: unknown): T {
-    const parsed = schema.safeParse(raw);
-    if (!parsed.success) throwReviewError('MEKA_REVIEW_INVALID_INPUT');
-    return parsed.data;
-  },
+  parse(raw: unknown): T { return schema.parse(raw); },
   call(service: ReviewService, raw: unknown) { return invoke(service, this.parse(raw)); },
 });
 const operations = {
@@ -763,9 +766,9 @@ const operations = {
 
 async function observeReviewCall<T>(source: 'ipc' | 'shared-proxy', action: string, sessionId: unknown, call: () => Promise<T>) {
   const start = performance.now();
-  const record = (ok: boolean, errorCode?: string, message?: string, timedOut = false) => recordMekaReviewEvent({
+  const record = (ok: boolean, errorCode?: string, message?: string, timedOut = false, includeSession = true) => recordMekaReviewEvent({
     ts: new Date().toISOString(), source, action, durationMs: Math.round(performance.now() - start), ok, errorCode, message, timedOut,
-    sessionId: typeof sessionId === 'string' ? sessionId : undefined,
+    sessionId: includeSession && typeof sessionId === 'string' ? sessionId : undefined,
   });
   try {
     const result = await reviewRequestSession.run(typeof sessionId === 'string' ? sessionId : undefined, call);
@@ -776,6 +779,16 @@ async function observeReviewCall<T>(source: 'ipc' | 'shared-proxy', action: stri
     record(status?.ok !== false && status?.available !== false && !timedOut, errorCode, undefined, timedOut);
     return result;
   } catch (error) {
+    if (error instanceof z.ZodError) {
+      const issues = error.issues.slice(0, 8).map(issue => {
+        const field = issue.path.map(segment => typeof segment === 'number' || typeof segment === 'string' &&
+          /^[A-Za-z][A-Za-z0-9_]{0,63}$/u.test(segment) ? String(segment) : '?').join('.');
+        return (field || '<input>') + ': ' + issue.code;
+      });
+      log.warn('Review IPC validation failed', { action, issues });
+      record(false, 'MEKA_REVIEW_INVALID_INPUT', issues.join(', '), false, false);
+      throwReviewError('MEKA_REVIEW_INVALID_INPUT');
+    }
     const row = mekaObject(error);
     const errorCode = row?.code;
     const code = isMekaReviewOwnerApprovalErrorCode(errorCode) ? errorCode : reviewErrorCode(errorCode);
@@ -819,7 +832,10 @@ export async function invokeMekaReviewService(service: ReviewService, action: Sh
   const sessionId = mekaReviewActionSessionId(action, mekaObject(input) ?? {});
   return observeReviewCall('shared-proxy', action, sessionId, async () => {
     try { return await operations[action].call(service, input); }
-    catch (error) { rethrowReviewError(error); }
+    catch (error) {
+      if (error instanceof z.ZodError) throw error;
+      rethrowReviewError(error);
+    }
   });
 }
 
@@ -932,7 +948,7 @@ export function registerMekaReviewSubmitIpc(): void {
       return { cancelled: true };
     }
     const sessionId = mekaReviewActionSessionId(action, input);
-    if (typeof sessionId !== 'string') throwReviewError('MEKA_REVIEW_INVALID_INPUT', '共享提审需要指定任务。');
+    if (typeof sessionId !== 'string') throwReviewError('MEKA_REVIEW_UNAVAILABLE', '共享提审需要指定任务。');
     const requestingHostLogs = action === 'diagnose' && input.includeLogs === true;
     if ((requestingHostLogs || action === 'unshelve-review') && input.ownerApprovalRequested !== true) {
       throw createMekaReviewOwnerApprovalError('MEKA_REVIEW_APPROVAL_REQUIRED');
@@ -1020,22 +1036,19 @@ export function registerMekaReviewSubmitIpc(): void {
       assertTrustedAppRendererEvent(event);
       if (quitting) throwReviewError('MEKA_REVIEW_UNAVAILABLE');
       const value = raw === undefined && (action === 'list-reviewers' || action === 'diagnose') ? {} : raw;
-      if (!value || typeof value !== 'object' || Array.isArray(value)) throwReviewError('MEKA_REVIEW_INVALID_INPUT');
-      const { deviceId, ...body } = value as Record<string, unknown>;
-      if (deviceId != null && (typeof deviceId !== 'string' || deviceId.length > 512))
-        throwReviewError('MEKA_REVIEW_INVALID_INPUT');
-      const localDiagnosticsRequest = action === 'diagnose' && deviceId == null ? localDiagnostics.safeParse(body) : undefined;
-      if (localDiagnosticsRequest && !localDiagnosticsRequest.success) throwReviewError('MEKA_REVIEW_INVALID_INPUT');
-      const input = localDiagnosticsRequest?.data ?? operations[action].parse(body);
-      return observeReviewCall('ipc', action, mekaReviewActionSessionId(action, input), async () => {
+      const sessionId = id.safeParse(mekaReviewActionSessionId(action, mekaObject(value) ?? {})).data;
+      return observeReviewCall('ipc', action, sessionId, async () => {
+        const { deviceId, ...body } = z.looseObject({ deviceId: nullishString(z.string().max(512)) }).parse(value);
+        const localDiagnosticsRequest = action === 'diagnose' && deviceId == null ? localDiagnostics.parse(body) : undefined;
+        const input = localDiagnosticsRequest ?? operations[action].parse(body);
         try {
           if (typeof deviceId === 'string') {
             if (action === 'diagnose') return await proxy(event, deviceId, action, input);
             return await observeReviewCall('shared-proxy', action, mekaReviewActionSessionId(action, input),
               () => proxy(event, deviceId, action, input));
           }
-          if (localDiagnosticsRequest?.success) {
-            const { managedAutomation, ...diagnosticInput } = localDiagnosticsRequest.data;
+          if (localDiagnosticsRequest) {
+            const { managedAutomation, ...diagnosticInput } = localDiagnosticsRequest;
             const controller = new AbortController();
             const key = diagnosticInput.requestId && JSON.stringify([event.sender.id, diagnosticInput.requestId]);
             if (key && diagnosticRequests.has(key)) throwReviewError('MEKA_REVIEW_INVALID_INPUT');

@@ -456,7 +456,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
       discoveries.remote?.candidates.some(repo => repo.targetType === 'psb_remote_git' && repo.remoteProjectId)
     ))
   );
-  const projectKey = discoveries.local?.projectKey || discoveries.remote?.projectKey;
+  const projectKey = discoveries.local?.projectKey?.trim() || discoveries.remote?.projectKey?.trim() || undefined;
   const [{ selection, manualFilesRepos }, setFileSelection] = useState<FileSelectionState>(() => ({
     selection: new Map(), manualFilesRepos: new Set(),
   }));

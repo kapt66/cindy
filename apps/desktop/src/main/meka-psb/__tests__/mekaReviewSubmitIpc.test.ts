@@ -24,6 +24,7 @@ const mocks = vi.hoisted(() => ({
   querySessions: vi.fn(), sessionSummary: vi.fn(), explicit: vi.fn(), utility: vi.fn(), ownerSnapshot: vi.fn(),
   requestApproval: vi.fn(), respondApproval: vi.fn(), unshelveP4: vi.fn(),
   runLocalCheckAutomation: vi.fn(), notifyAutomationChanged: vi.fn(), gitlabHosts: vi.fn(), gitlabToken: vi.fn(), mcprStatus: vi.fn(),
+  reviewWarn: vi.fn(),
   invalidate: () => {},
 }));
 
@@ -90,6 +91,13 @@ vi.mock('@earendil-works/pi-ai/api/openai-completions', () => ({ streamSimple: (
 }) }) }));
 vi.mock('../../meka-p4-host/p4ProcessControl.js', () => ({ abortAllActiveP4Processes: mocks.abortP4 }));
 vi.mock('../../remote-workspace/index.js', () => ({ getPsbRemoteService: mocks.remoteService }));
+vi.mock('../../logger.js', async importOriginal => {
+  const actual = await importOriginal<typeof import('../../logger.js')>();
+  return { ...actual, createLogger: (scope: string) => {
+    const logger = actual.createLogger(scope);
+    return scope === 'meka-review-submit' ? { ...logger, warn: mocks.reviewWarn } : logger;
+  } };
+});
 vi.mock('../../mcp-integrations/plugin-app-registry.js', () => ({ readPluginHostUi: vi.fn() }));
 
 const deviceId = sharedTaskHostPeer('shared-task-1', 'host-device');
@@ -140,6 +148,61 @@ beforeEach(() => {
   registerMekaReviewSubmitIpc();
 });
 afterEach(() => vi.unstubAllGlobals());
+
+it.each([
+  { name: 'Meka local', originScope: { kind: 'local_session' }, mekaProjectId: 'project-without-jira' },
+  { name: 'ordinary local', originScope: { kind: 'local_session' }, mekaProjectId: null },
+  { name: 'PSB remote project', originScope: { kind: 'remote_project', remoteProjectId: 'project-1' }, mekaProjectId: null },
+  { name: 'MCPR remote project', originScope: { kind: 'remote_mcpr_project', remoteProjectId: 'instance-1' }, mekaProjectId: null },
+  { name: 'remote workspace', originScope: { kind: 'remote_workspace', workspaceId: 'work-1', psbSessionId: 'psb-session' }, mekaProjectId: null },
+  { name: 'shared guest', originScope: { kind: 'local_session' }, mekaProjectId: null },
+] as const)('loads candidates and both pickers with no Jira project binding in a $name session', async ({ name, originScope, mekaProjectId }) => {
+  const sessionId = 'picker-' + name.toLowerCase().replaceAll(' ', '-');
+  const shared = name === 'shared guest';
+  const peer = shared ? { deviceId } : {};
+  mocks.auth.mockReturnValue({ isAuthenticated: true, dataOwnerId: 'owner', user: { id: 'member', membershipKind: 'org', orgSlug: 'test-org' } });
+  mocks.readOrigin.mockResolvedValue({ originScope, mekaProjectId });
+  mocks.workspaces.mockResolvedValue({ originSessionId: sessionId, originScope, localCandidates: [], linkedRemoteWorkspaces: [] });
+  const fetch = vi.fn(async (url: URL) => Response.json({ data: url.pathname === '/api/people'
+    ? { items: [{ id: 'person', name: 'Kai', email: 'kai@example.invalid', disciplines: ['program'] }] }
+    : { projectKey: 'SAGA', source: 'live', items: [] } }));
+  vi.stubGlobal('fetch', fetch);
+  const hostService = shared ? createReviewService(() => true) : undefined;
+  if (hostService) mocks.remoteInvoke.mockImplementation(async (_peer, _channel, [hostSessionId, request]) => {
+    expect(hostSessionId).toBe(sessionId);
+    return { ok: true, result: await invokeMekaReviewService(hostService, request.action, request.input) };
+  });
+  try {
+    const listed = await invoke('list-candidates', { ...peer, sessionId, scope: 'local', jiraKey: ' ', requestId: '' });
+    expect(listed).toMatchObject({ candidates: [] });
+    expect(listed).not.toHaveProperty('projectKey');
+    const pickerSession = shared ? sessionId : '';
+    await expect(invoke('search-jira', { ...peer, sessionId: pickerSession, projectKey: '', query: '\t' }))
+      .resolves.toMatchObject({ projectKey: 'SAGA', items: [] });
+    await expect(invoke('list-reviewers', { ...peer, sessionId: pickerSession, requestId: ' ' }))
+      .resolves.toMatchObject({ items: [{ email: 'kai@example.invalid' }] });
+    expect(fetch.mock.calls.map(([url]) => url.pathname)).toEqual(['/api/submissions/jira/issues', '/api/people']);
+    expect(fetch.mock.calls[0][0].search).toBe('');
+    if (shared) {
+      await expect(invoke('list-reviewers', { deviceId, sessionId: ' ' })).rejects.toMatchObject({ code: 'MEKA_REVIEW_UNAVAILABLE' });
+      expect(mocks.remoteInvoke).toHaveBeenCalledTimes(3);
+    }
+  } finally { hostService?.dispose(); }
+});
+
+it('records invalid picker input without including any supplied values in logs or diagnostic events', async () => {
+  const value = 'private-value!https://example.invalid';
+  const sessionId = 'validation-private-session';
+  await expect(invoke('search-jira', { projectKey: value, sessionId })).rejects.toMatchObject({ code: 'MEKA_REVIEW_INVALID_INPUT' });
+  expect(mocks.reviewWarn).toHaveBeenCalledExactlyOnceWith('Review IPC validation failed', {
+    action: 'search-jira', issues: ['projectKey: invalid_format'],
+  });
+  const failure = listMekaReviewEvents({ limit: 1 })[0];
+  expect(failure).toMatchObject({ action: 'search-jira', source: 'ipc', ok: false,
+    errorCode: 'MEKA_REVIEW_INVALID_INPUT', message: 'projectKey: invalid_format' });
+  expect(JSON.stringify([failure, mocks.reviewWarn.mock.calls])).not.toMatch(/private-value|validation-private-session/u);
+  expect(fetch).not.toHaveBeenCalled();
+});
 
 it('routes an MCPR project through the desktop capabilities and preserves a blocked publication message', async () => {
   const sessionId = 'mcpr-session';

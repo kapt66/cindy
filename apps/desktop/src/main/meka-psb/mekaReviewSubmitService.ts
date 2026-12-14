@@ -595,7 +595,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
   const hasProjectGrant = (sessionId: string, backend: RemoteProjectBackend, id: string) =>
     sharedContext?.sessionId === sessionId && Boolean(sharedContext.collabAccessMode()) && deps.scopeKey() === approvedScope &&
     approvedExtraRemoteProjectIds.has(projectGrant(backend, id));
-  type CandidateSnapshot = { candidate: Candidate; projectKey: string; jiraKey?: string };
+  type CandidateSnapshot = { candidate: Candidate; projectKey?: string; jiraKey?: string };
   const discovered = new Map<string, { scope: string; candidates: Map<string, CandidateSnapshot> }>();
   const workspaceDiffReads = new Map<string, Promise<void>>();
   const swarmStates = new Map<string, { terminal: boolean; expiresAt: number }>();
@@ -693,7 +693,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
     } };
   }
 
-  function remember(sessionId: string, scope: string, projectKey: string, candidates: readonly Candidate[], jiraKey?: string) {
+  function remember(sessionId: string, scope: string, projectKey: string | undefined, candidates: readonly Candidate[], jiraKey?: string) {
     const previous = discovered.get(sessionId);
     const merged = previous?.scope === scope ? previous.candidates : new Map<string, CandidateSnapshot>();
     for (const candidate of candidates) merged.set(selectionIdentity(candidate), { candidate, projectKey, jiraKey });
@@ -744,7 +744,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
       () => work({ ...ctx, signal, beforeDispatch() { signal.throwIfAborted(); ctx.beforeDispatch(); } }), undefined, timeoutMs);
   }
 
-  async function fetchOpenReviews(projectKey: string, jiraKey: string, ctx: RequestContext, timeoutMs = 2_500) {
+  async function fetchOpenReviews(projectKey: string | undefined, jiraKey: string, ctx: RequestContext, timeoutMs = 2_500) {
     if (!projectKey || timeoutMs < 1) return;
     const query = new URLSearchParams({ projectKey, jiraKey, updatableOnly: 'true' });
     try {
@@ -849,7 +849,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
   }
 
   async function resolveCandidates(params: CandidateRequest, ctx: RequestContext, mode: 'list' | 'diagnostics' | 'submit',
-    selected: readonly RepoIdentity[] = [], filter?: { projectKey: string },
+    selected: readonly RepoIdentity[] = [], filter?: { projectKey?: string },
     previouslyScanned: readonly MekaReviewCandidateRepo[] = [], verifiedOrigin?: Awaited<ReturnType<MekaReviewSubmitServiceDeps['readOrigin']>>) {
     const { sessionId } = params;
     const jiraKey = params.jiraKey?.trim().toUpperCase() || undefined;
@@ -865,12 +865,12 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
     const origin = verifiedOrigin ?? await stage('collect_workspaces', diagnostics ? 650 : 2_000,
       stageCtx => deps.readOrigin(sessionId, stageCtx), () => ({ message: '已核验提审任务。' }));
     const { originScope } = origin;
-    const originProject = filter?.projectKey || jiraKey?.slice(0, jiraKey.lastIndexOf('-')) || origin.projectKey?.trim().toUpperCase();
+    const originProject = filter?.projectKey || jiraKey?.slice(0, jiraKey.lastIndexOf('-')) || origin.projectKey?.trim().toUpperCase() || undefined;
     const boundProject = originScope.kind === 'remote_project' || originScope.kind === 'remote_mcpr_project' ? originScope.remoteProjectId : undefined;
     if ((candidateScope === 'local' && originScope.kind !== 'local_session') ||
       (requestedProject && ((options?.shared && !hasProjectGrant(sessionId, 'psb', requestedProject) && !hasProjectGrant(sessionId, 'mcpr', requestedProject)) || originScope.kind === 'remote_workspace' ||
         (boundProject && requestedProject !== boundProject)))) {
-      return { deviceId: undefined, projectKey: originProject ?? '', batchId: null, candidates: [] as Candidate[], warnings,
+      return { deviceId: undefined, projectKey: originProject, batchId: null, candidates: [] as Candidate[], warnings,
         wireCandidates: new Map<string, WireCandidate>(), originScope };
     }
     if (originScope.kind === 'remote_project' && options?.shared) {
@@ -955,7 +955,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
     ];
     const resolveLimit = diagnostics ? 4_000 : params.refreshRemoteVcs ? 13_000 : 8_000;
     const psb = candidateScope === 'local' || !filters.length ? undefined : stage('psb_resolve', resolveLimit, async stageCtx => {
-      const projectKey = originProject || readJiraSearch(await deps.request('/api/submissions/jira/issues', stageCtx), sessionId).projectKey;
+      const projectKey = originProject || readJiraSearch(await deps.request('/api/submissions/jira/issues', stageCtx), sessionId).projectKey.trim();
       if (!projectKey) throw createIpcError('MEKA_REVIEW_UNAVAILABLE', '当前任务没有可用的 Jira 项目。');
       const results = await mapWithConcurrency(filters, 4, async filterRemoteProjectId => {
         stageCtx.beforeDispatch();
@@ -1075,7 +1075,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
       for (const candidate of mcprResult.value ?? []) candidates.set(repoIdentity(candidate), candidate);
     }
     const rows = [...candidates.values()];
-    const projectKey = resolved?.projectKey ?? originProject ?? '';
+    const projectKey = resolved?.projectKey ?? originProject;
     if (mode === 'list') {
       const needsLookup = jiraKey && rows.some(row => row.targetType !== 'psb_remote_git' && !resolved?.openReviewCoverage.has(repoIdentity(row)));
       const [additional] = await Promise.all([
@@ -1096,7 +1096,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
 
   function candidateResponse(result: Awaited<ReturnType<typeof resolveCandidates>>): MekaReviewCandidatesResponse {
     const { projectKey, batchId, warnings, candidates, remoteScanPending } = result;
-    return { projectKey, batchId, warnings, candidates: candidates.map(visibleCandidate), ...(remoteScanPending ? { remoteScanPending } : {}) };
+    return { ...(projectKey && { projectKey }), batchId, warnings, candidates: candidates.map(visibleCandidate), ...(remoteScanPending ? { remoteScanPending } : {}) };
   }
 
   async function reviewPeople(ctx: RequestContext, sessionId?: string | null, allDisciplines = false) {
@@ -1487,6 +1487,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
           const { projectKey, batchId: candidateBatchId, candidates, deviceId, wireCandidates } = await resolveCandidates({ sessionId: params.originSessionId, jiraKey,
             extraRemoteProjectIds: params.extraRemoteProjectIds, refreshRemoteVcs: exclusive }, ctx, 'submit', params.items,
             undefined, previouslyScanned);
+          if (!projectKey) throw createIpcError('MEKA_REVIEW_UNAVAILABLE', '当前任务没有可用的 Jira 项目。');
           const batchId = params.items.every(item => item.targetType === 'mcpr_remote_git') ? randomUUID() : candidateBatchId;
           if (!batchId || !batchId.trim()) throw new Error('PSB did not issue a review batch ID');
           const targets = updating ? await fetchOpenReviews(projectKey, jiraKey, ctx) : [];

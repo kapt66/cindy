@@ -378,7 +378,7 @@ export interface MekaReviewCandidateRepo {
 }
 
 export interface MekaReviewCandidatesResponse {
-  projectKey: string;
+  projectKey?: string;
   batchId: string | null;
   candidates: MekaReviewCandidateRepo[];
   warnings?: string[];
