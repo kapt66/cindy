@@ -14,7 +14,9 @@ describe('Meka review event ring', () => {
     ['NETWORK_ERROR', new TypeError('fetch failed')],
   ])('records %s when the PSB request rejects', async (errorCode, error) => {
     await expect(observeMekaPsbRequest('test-psb', 'mk-0123456789abcdef', async () => { throw error; })).rejects.toBe(error);
-    expect(listMekaReviewEvents({ limit: 1 })[0]).toMatchObject({ errorCode, ok: false });
+    expect(listMekaReviewEvents({ limit: 1 })[0]).toMatchObject({
+      errorCode, ok: errorCode === 'ABORTED', ...(errorCode === 'ABORTED' && { cancelled: true }),
+    });
   });
 
   it('records abort signals with custom reasons and distinguishes manual redirects', async () => {

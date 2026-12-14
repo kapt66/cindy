@@ -266,6 +266,9 @@ export type MekaReviewActionConfirmResponse = { requestId: string } & MekaReview
 export type MekaReviewActionRun = Record<string, unknown> & { id: string; revision: number; pipelineStage: string };
 export type MekaReviewActionSubmissionReply = { ok: true; run: MekaReviewActionRun } | {
   ok: false; reason: 'conflict' | 'timeout' | 'forbidden' | 'invalid' | 'unavailable' | 'too_large';
+  message?: string;
+  code?: string;
+  cancelled?: boolean;
 };
 export const MEKA_REVIEW_ACTION_BODY_MAX_BYTES = 4 * 1024 * 1024;
 

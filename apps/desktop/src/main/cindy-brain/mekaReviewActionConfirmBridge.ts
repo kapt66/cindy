@@ -44,7 +44,7 @@ export const mekaReviewMergeOptionsEditorSchema = z.strictObject({
   defaultRemoveSourceBranch: z.boolean().optional(),
 });
 
-const responseSchema = z.strictObject({
+export const mekaReviewActionResponseSchema = z.strictObject({
   requestId: z.uuid(),
   cancelled: z.boolean(),
   reason: z.string().max(MEKA_REVIEW_CONFIRM_REASON_MAX_LENGTH).trim().optional(),
@@ -56,7 +56,7 @@ const responseSchema = z.strictObject({
   expectedRevisions: z.record(mergeRunIdSchema, revision).refine(boundedRunCount).optional(),
   perRunMergeOptions: z.record(mergeRunIdSchema, mergeOptionsSchema).refine(boundedRunCount).optional(),
 });
-type Response = z.infer<typeof responseSchema>;
+type Response = z.infer<typeof mekaReviewActionResponseSchema>;
 
 function resultFor(input: MekaReviewActionConfirmOptions, reply: Response, preview?: MekaReviewMergePreview): MekaReviewActionConfirmResult {
   const reason = input.reason?.visible ? reply.reason : undefined;
@@ -171,7 +171,7 @@ export class MekaReviewActionConfirmBridge {
   }
 
   respond(senderId: number, raw: unknown): boolean {
-    const reply = responseSchema.safeParse(raw);
+    const reply = mekaReviewActionResponseSchema.safeParse(raw);
     const entry = this.pending.get(senderId);
     if (!reply.success || !entry || reply.data.requestId !== entry.requestId || entry.submitting) return false;
     if (entry.input.submitTarget && !reply.data.cancelled) return false;
@@ -182,7 +182,7 @@ export class MekaReviewActionConfirmBridge {
   async submit(senderId: number, raw: unknown, send: (target: MekaReviewMergePreviewTarget,
     action: MekaReviewActionConfirmOptions['reviewAction'], confirmation: Extract<MekaReviewActionConfirmResult, { cancelled: false }>,
     signal: AbortSignal, deadlineAt: number) => Promise<MekaReviewActionSubmissionReply>): Promise<MekaReviewActionSubmissionReply> {
-    const reply = responseSchema.safeParse(raw);
+    const reply = mekaReviewActionResponseSchema.safeParse(raw);
     const entry = this.pending.get(senderId);
     if (!reply.success || !entry?.input.submitTarget || entry.submitting || reply.data.requestId !== entry.requestId) {
       return { ok: false, reason: 'invalid' };

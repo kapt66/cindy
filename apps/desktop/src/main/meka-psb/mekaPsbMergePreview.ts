@@ -8,10 +8,11 @@ import { MEKA_REVIEW_ACTION_BODY_MAX_BYTES, MEKA_REVIEW_MERGE_ACTIONS, MEKA_REVI
 import { createMekaTraceId, mekaBearerHttpFailure, mekaCancelResponse, mekaReadJson,
   readMekaPsbModelScope, requestMekaPsbWithRefresh, type MekaPsbModelAccessDeps } from './mekaPsbModelAccess.js';
 import { observeMekaPsbRequest } from './mekaReviewEventRing.js';
+import { cancelledReviewMessage, readPsbReviewError } from './mekaReviewErrorText.js';
 
 export const mergeRunIdSchema = z.string().regex(/^[A-Za-z0-9_:-]{1,128}$/u).refine(id =>
   id !== '__proto__' && id !== 'constructor' && id !== 'prototype');
-export const mergeFilePathSchema = z.string().min(1).max(4096).regex(/^[^\p{Cc}]+$/u);
+export const mergeFilePathSchema = z.string().min(1).max(4096).regex(/^[^\p{Cc}]+$/u).refine(path => path.trim().length > 0);
 
 const label = z.string().max(1024);
 const detail = z.string().max(4096);
@@ -49,18 +50,18 @@ const mergePreviewSchema = z.object({
 });
 
 type RunTarget = Pick<MekaReviewMergePreviewTarget, 'runId' | 'psbOrigin'>;
-const unavailable = () => createIpcError('MEKA_REVIEW_UNAVAILABLE', 'Could not read the review from PSB');
+const unavailable = () => createIpcError('MEKA_REVIEW_UNAVAILABLE', '暂时无法读取提审信息，请稍后重试。');
 
 async function readRunReviewData(deps: MekaPsbModelAccessDeps, input: RunTarget,
   endpoint: 'merge-preview' | 'file-diff', query: Record<string, string>, budget: number, cancelSignal: AbortSignal): Promise<unknown> {
   const scope = readMekaPsbModelScope(deps);
-  const authRequired = () => createIpcError('MEKA_REVIEW_AUTH_REQUIRED', 'Sign in to view the review');
+  const authRequired = () => createIpcError('MEKA_REVIEW_AUTH_REQUIRED', '请先登录并授权 Meka 提审。');
   if (!('key' in scope)) throw authRequired();
   if (input.psbOrigin !== undefined && input.psbOrigin !== scope.origin) {
-    throw createIpcError('MEKA_REVIEW_INVALID_INPUT', 'Review account or server changed');
+    throw createIpcError('MEKA_REVIEW_INVALID_INPUT', '当前提审账号或服务地址已变化，请重新打开。');
   }
   const parsedRunId = mergeRunIdSchema.safeParse(input.runId);
-  if (!parsedRunId.success) throw createIpcError('MEKA_REVIEW_INVALID_INPUT', 'Invalid review run ID');
+  if (!parsedRunId.success) throw createIpcError('MEKA_REVIEW_INVALID_INPUT', '提审编号无效。');
   const runId = parsedRunId.data;
   const url = new URL('/api/auto-review/runs/' + encodeURIComponent(runId) + '/' + endpoint, scope.origin);
   url.search = new URLSearchParams(query).toString();
@@ -77,14 +78,22 @@ async function readRunReviewData(deps: MekaPsbModelAccessDeps, input: RunTarget,
     try {
       const failure = mekaBearerHttpFailure(response, url);
       if (failure) {
-        if (failure === 'forbidden' || failure === 'unauthorized') throw authRequired();
-        throw unavailable();
+        if (failure === 'redirect') throw unavailable();
+        const details = await readPsbReviewError(response);
+        signal.throwIfAborted();
+        if (!isCurrent()) throw unavailable();
+        const error = failure === 'forbidden' || failure === 'unauthorized' ? authRequired() : unavailable();
+        throw Object.assign(details?.message ? createIpcError(error.code, details.message) : error, {
+          psbCode: details?.psbCode, detailsCode: details?.detailsCode,
+        });
       }
       const payload = await mekaReadJson(response, budget);
       if (!isCurrent()) throw unavailable();
       return payload;
     } finally { mekaCancelResponse(response); }
   } catch (error) {
+    if (cancelSignal.aborted) throw createIpcError('MEKA_REVIEW_UNAVAILABLE', cancelledReviewMessage);
+    if (signal.aborted && signal.reason?.name === 'TimeoutError') throw createIpcError('MEKA_REVIEW_TIMEOUT', '读取提审信息超时，请重试。');
     if (isIpcError(error)) throw error;
   }
   throw unavailable();
@@ -130,7 +139,8 @@ export async function submitMekaReviewAction(deps: MekaPsbModelAccessDeps,
   cancelSignal: AbortSignal, deadlineAt: number): Promise<MekaReviewActionSubmissionReply> {
   const scope = readMekaPsbModelScope(deps);
   if (!('key' in scope) || (target.psbOrigin !== undefined && target.psbOrigin !== scope.origin)) return { ok: false, reason: 'forbidden' };
-  if (deadlineAt <= Date.now() || cancelSignal.aborted) return { ok: false, reason: 'timeout' };
+  if (cancelSignal.aborted) return { ok: false, reason: 'timeout', cancelled: true };
+  if (deadlineAt <= Date.now()) return { ok: false, reason: 'timeout' };
   const parsedRunId = mergeRunIdSchema.safeParse(target.runId);
   if (!parsedRunId.success) return { ok: false, reason: 'invalid' };
   const signal = AbortSignal.any([cancelSignal, AbortSignal.timeout(Math.max(1, Math.min(20_000, deadlineAt - Date.now())))]);
@@ -149,9 +159,18 @@ export async function submitMekaReviewAction(deps: MekaPsbModelAccessDeps,
     if (!response) return { ok: false, reason: 'forbidden' };
     try {
       const failure = mekaBearerHttpFailure(response, url);
-      if (failure) return { ok: false, reason: failure === 'redirect' ? 'unavailable' : response.status === 409 ? 'conflict'
-        : response.status === 413 ? 'too_large' : response.status === 400 || response.status === 422 ? 'invalid'
-          : response.status === 401 || response.status === 403 ? 'forbidden' : 'unavailable' };
+      if (failure === 'redirect') return { ok: false, reason: 'unavailable' };
+      if (failure) {
+        const details = await readPsbReviewError(response);
+        signal.throwIfAborted();
+        const latest = readMekaPsbModelScope(deps);
+        if (!('key' in latest) || latest.key !== scope.key) return { ok: false, reason: 'unavailable' };
+        const code = details?.detailsCode ?? details?.psbCode;
+        return { ok: false, reason: response.status === 409 ? 'conflict' : response.status === 413 ? 'too_large'
+          : response.status === 400 || response.status === 422 ? 'invalid'
+            : response.status === 401 || response.status === 403 ? 'forbidden' : 'unavailable',
+          ...(details?.message && { message: details.message }), ...(code && { code }) };
+      }
       const parsed = actionResultSchema.safeParse(await mekaReadJson(response, 2 * 1024 * 1024));
       const latest = readMekaPsbModelScope(deps);
       if (signal.aborted || !('key' in latest) || latest.key !== scope.key) return { ok: false, reason: 'unavailable' };
@@ -159,6 +178,7 @@ export async function submitMekaReviewAction(deps: MekaPsbModelAccessDeps,
       return { ok: true, run: parsed.data.data.run };
     } finally { mekaCancelResponse(response); }
   } catch {
+    if (cancelSignal.aborted) return { ok: false, reason: 'timeout', cancelled: true };
     return { ok: false, reason: signal.aborted || Date.now() >= deadlineAt ? 'timeout' : 'unavailable' };
   }
 }

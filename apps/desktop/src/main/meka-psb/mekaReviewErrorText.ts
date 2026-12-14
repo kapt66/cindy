@@ -1,4 +1,8 @@
 import type { MekaReviewErrorCode } from '../../shared/ipc-errors.js';
+import { redact } from '../log-upload/redact.js';
+import { mekaObject, mekaReadJson } from './mekaPsbModelAccess.js';
+
+export const cancelledReviewMessage = '提审请求已取消。';
 
 export const fallbackMessages: Record<MekaReviewErrorCode, string> = {
   MEKA_REVIEW_AUTH_REQUIRED: '请先登录并授权 Meka 提审。',
@@ -33,7 +37,32 @@ export const fallbackMessages: Record<MekaReviewErrorCode, string> = {
 
 export function safeReviewText(message: unknown) {
   const text = typeof message === 'string' ? message.trim() : '';
-  return text.length <= 512 &&
-    !/[\p{Cc}\p{Cf}\\/<>{}=@]|\b(?:Bearer|Basic|Cookie|P4PASSWD|P4TICKETS|leaseToken)\b|\b(?:token|password|secret|api[-_ ]?key)\b\s*[:：]|\beyJ[A-Za-z0-9_-]+|\b[A-Za-z0-9_-]{32,}\b/iu.test(text)
-    ? text.replaceAll('工单', 'Jira Issue').replaceAll('会话', '任务') : '';
+  if (text.length > 2048 || /(?:^|[\r\n])\s*(?:\w*Error:|at\s+\S.*\()|<\s*(?:!DOCTYPE|html|script)\b/iu.test(text)) return '';
+  const clean = redact(text, undefined, { preserveEmail: true })
+    .replace(/-----BEGIN[^\r\n]*PRIVATE KEY-----[\s\S]*?(?:-----END[^\r\n]*PRIVATE KEY-----|$)/giu, '<redacted:private-key>')
+    .replace(/\b(?:p4passwd|p4tickets|lease[ _-]?token|token|password|secret|api[-_ ]?key)["']?\s*[:：=]\s*(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"',;，。]+)/giu, '<redacted:credential>')
+    .replace(/\b(?:Bearer|Basic)\s+(?!<redacted:)[^\s"',;，。]+|\bglpat-[A-Za-z0-9_-]{16,}|\beyJ[A-Za-z0-9_-]{12,}(?:\.[A-Za-z0-9_-]+){0,2}/giu, '<redacted:credential>')
+    .replace(/(\b[a-z][a-z0-9+.-]*:\/\/)[^/\s@]+@/giu, '$1<redacted:credential>@')
+    .replace(/(?:(?<![A-Za-z0-9_.:/-])[A-Z]:[\\/]|\\{2}|(?<![\p{L}\p{N}_.:/-])\/(?![/*]))[^\r\n"'<>|,;，。}\])]+/giu, '<path>')
+    .replace(/[\p{Cc}\p{Cf}]+/gu, ' ').trim();
+  if (/<(?:redacted:|path>)/u.test(clean) && !/\p{Script=Han}/u.test(clean)) return '';
+  return Array.from(clean).slice(0, 512).join('').replaceAll('工单', 'Jira Issue').replaceAll('会话', '任务');
+}
+
+export const safePsbCode = (value: unknown) => typeof value === 'string' && /^[A-Z][A-Z0-9_]{1,63}$/u.test(value) ? value : undefined;
+
+export function readPsbReviewFailure(error: Record<string, unknown>) {
+  const details = mekaObject(error.details);
+  const failure = mekaObject(error.failure);
+  const psbCode = safePsbCode(error.code ?? failure?.code);
+  const detailsCode = safePsbCode(error.detailsCode ?? details?.code);
+  const messages = [details?.messageZh, details?.message, error.message, failure?.message].map(safeReviewText);
+  const message = messages.find(text => /\p{Script=Han}/u.test(text)) || messages.find(Boolean);
+  return { psbCode, detailsCode, message };
+}
+
+export async function readPsbReviewError(response: Response) {
+  const body = mekaObject(await mekaReadJson(response, 16 * 1024).catch(() => null));
+  const error = mekaObject(body?.error);
+  return error ? readPsbReviewFailure(error) : undefined;
 }

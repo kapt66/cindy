@@ -331,7 +331,7 @@ function projectEvents(value: unknown, sessionId: string | null | undefined, gue
   if (guest && !sessionId) return [];
   return rows(value, 100).flatMap(event => {
     if (guest && event.sessionId !== sessionId) return [];
-    const { ts, source, action, ok, durationMs, timedOut, errorCode } = event;
+    const { ts, source, action, ok, durationMs, timedOut, cancelled, errorCode } = event;
     if ((source !== 'ipc' && source !== 'meka-p4' && source !== 'shared-proxy' && source !== 'plugin') ||
       typeof ts !== 'string' || typeof action !== 'string' || !/^[a-z0-9_./:-]{1,128}$/iu.test(action) || typeof ok !== 'boolean') return [];
     const timestamp = Date.parse(ts);
@@ -339,6 +339,7 @@ function projectEvents(value: unknown, sessionId: string | null | undefined, gue
     const item: MekaReviewDiagnosticEventEntry = { ts: new Date(timestamp).toISOString(), source, action, ok };
     if (typeof durationMs === 'number' && Number.isFinite(durationMs) && durationMs >= 0) item.durationMs = durationMs;
     if (typeof timedOut === 'boolean') item.timedOut = timedOut;
+    if (cancelled === true) item.cancelled = true;
     if (typeof errorCode === 'string' && /^[a-z0-9_.:-]{1,96}$/iu.test(errorCode)) item.errorCode = errorCode;
     if (isMekaTraceId(event.traceId)) item.traceId = event.traceId;
     if (typeof event.sessionId === 'string' && /^[a-z0-9_.:-]{1,128}$/iu.test(event.sessionId)) item.sessionId = event.sessionId;

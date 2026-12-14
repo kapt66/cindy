@@ -3,9 +3,24 @@ import { expect, it, vi } from 'vitest';
 import type { AuthState } from '../../authManager.js';
 import { fetchMekaReviewFileDiff, fetchMekaReviewMergePreview, submitMekaReviewAction } from '../mekaPsbMergePreview.js';
 import { listMekaReviewEvents } from '../mekaReviewEventRing.js';
+import { safeReviewText } from '../mekaReviewErrorText.js';
 
 const origin = 'https://psb.example.invalid';
 const input = { runId: 'review:one', action: 'force_merge' } as const;
+
+it('preserves business identifiers while masking credentials and local paths in PSB errors', async () => {
+  const business = '分支 feature/fix_login（gitlab:group/repo）由 user@example.invalid 处理，编号 00000000-0000-4000-8000-000000000000，提交 ' + 'b'.repeat(40);
+  expect(safeReviewText(business)).toBe(business);
+  const detail = business + '，路径 C:\\private\\workspace，token: fixture-secret';
+  const { read, fetch, deps, controller } = fixture();
+  const error = { error: { code: 'CONFLICT', details: { code: 'SHELF_CHANGED', messageZh: detail } } };
+  fetch.mockImplementation(async () => Response.json(error, { status: 409 }));
+  await expect(read()).rejects.toMatchObject({ detailsCode: 'SHELF_CHANGED', message: expect.stringContaining(business) });
+  const result = await submitMekaReviewAction(deps, { runId: input.runId, expectedRevision: 2 }, input.action,
+    { cancelled: false }, controller.signal, Date.now() + 1000);
+  expect(result).toMatchObject({ ok: false, reason: 'conflict', code: 'SHELF_CHANGED', message: expect.stringContaining(business) });
+  expect(JSON.stringify(result)).not.toMatch(/fixture-secret|private\\\\workspace/u);
+});
 const preview = {
   action: 'force_merge', requestedRunId: input.runId, scopeDefault: 'single', isJointGroup: false, groupId: null, canDetachSingle: false,
   summary: { totalCount: 1, actionableCount: 1, alreadyLandedCount: 0, blockedCount: 0, unreviewedCount: 0, differentAssigneeCount: 0 },

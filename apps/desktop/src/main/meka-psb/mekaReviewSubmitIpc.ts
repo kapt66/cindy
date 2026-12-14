@@ -67,7 +67,8 @@ import { createMcprReviewProvider } from './mcprReviewProvider.js';
 import { createMekaReviewDiagnosticsService, mekaDiagnosticPluginId } from './mekaReviewDiagnosticsService.js';
 import { createDesktopMekaReviewOwnerApprovalGate, type MekaReviewOwnerApprovalGate } from './mekaReviewOwnerApproval.js';
 import { observeMekaPsbRequest, recordMekaReviewEvent, redactMekaReviewDiagnosticText } from './mekaReviewEventRing.js';
-import { fallbackMessages, safeReviewText } from './mekaReviewErrorText.js';
+import { cancelledReviewMessage, fallbackMessages, readPsbReviewError, readPsbReviewFailure, safePsbCode, safeReviewText } from './mekaReviewErrorText.js';
+import { mekaReviewActionResponseSchema } from '../cindy-brain/mekaReviewActionConfirmBridge.js';
 import { listMekaReviewScopeTranscripts, withMekaReviewScopeTranscriptAccess } from './mekaReviewScopeTranscriptStore.js';
 import { cleanReviewScopeDetail, createMekaReviewScopeModelRouter, type MekaReviewScopeModelChoice } from './mekaReviewScopeAgent.js';
 
@@ -127,7 +128,8 @@ const jiraProject = z.string().max(48).regex(/^[A-Za-z][A-Za-z0-9_]*$/u);
 const availability = z.strictObject({ sessionId: id });
 const requestId = optionalString(id);
 const remoteProjectId = z.string().regex(/^[A-Za-z0-9._-]{1,128}$/u);
-const extraRemoteProjectIds = z.array(remoteProjectId).max(32).optional();
+const extraRemoteProjectIds = z.preprocess(value => Array.isArray(value) && value.length <= 32
+  ? value.filter(item => blankAsUndefined(item) !== undefined || typeof item !== 'string') : value, z.array(remoteProjectId).max(32).optional());
 const search = z.strictObject({ query: optionalString(z.string().max(512)), projectKey: optionalString(jiraProject), requestId, sessionId: optionalSessionId });
 const reviewers = z.strictObject({ sessionId: optionalSessionId, requestId, purpose: optionalString(z.literal('local_check_assignee')) });
 const candidates = z.strictObject({ sessionId: id, jiraKey: optionalString(key), refreshRemoteVcs: z.boolean().optional(), requestId,
@@ -151,7 +153,8 @@ const lockedRepos = z.preprocess(blankAsUndefined, z.array(z.strictObject({
 })).max(256).refine(rows => new Set(rows.map(row => row.targetKey)).size === rows.length).optional());
 const analyze = z.strictObject({ requestId, sessionId: id, lockedRepos, priorAuthorizedPaths: z.array(filePath).max(4096).optional(),
   analysisHint: optionalString(z.string().max(MEKA_REVIEW_ANALYSIS_HINT_MAX_LENGTH).trim()), jira: z.object({
-  key, summary: z.string().max(4096), status: z.string().max(512), issueType: nullishString(z.string().max(512)),
+  key, summary: nullishString(z.string().max(4096)).transform(value => value ?? ''),
+  status: nullishString(z.string().max(512)).transform(value => value ?? ''), issueType: nullishString(z.string().max(512)),
   description: nullishString(z.string().max(65_536)),
 }), candidates: z.array(z.object(repository)).max(256), extraRemoteProjectIds })
   .transform(({ lockedRepos, ...input }) => lockedRepos?.length ? { ...input, lockedRepos } : input);
@@ -167,7 +170,8 @@ const localDiagnostics = diagnostics.extend({ managedAutomation: z.discriminated
   z.strictObject({ action: z.literal('toggle_managed_automation'), managedKey, enabled: z.boolean() }),
   z.strictObject({ action: z.literal('open_managed_automation_runs'), managedKey }),
 ]).optional() });
-const saveDiagnostics = z.strictObject({ format: z.enum(['markdown', 'json']), content: z.string().min(1).max(1_000_000),
+const saveDiagnostics = z.strictObject({ format: z.enum(['markdown', 'json']),
+  content: z.string().min(1).max(1_000_000).refine(value => Buffer.byteLength(value) <= 1_000_000),
   suggestedFileName: optionalString(z.string().max(160)) });
 const batch = z.strictObject({
   originSessionId: id, jiraKey: key, jiraTitle: optionalString(z.string().max(1000)), submitSummary: optionalString(z.string().max(1000)), requestId,
@@ -223,6 +227,8 @@ const reviewErrorAliases = new Map<string, MekaReviewErrorCode>([
   ['LINK_NOT_OPEN', 'MEKA_REVIEW_NODE_OFFLINE'], ['PEER_OFFLINE', 'MEKA_REVIEW_NODE_OFFLINE'],
   ['INVOKE_TIMEOUT', 'MEKA_REVIEW_TIMEOUT'], ['EXECUTOR_UNAVAILABLE', 'MEKA_REVIEW_UNAVAILABLE'],
   ['MCP_APP_SOURCE_UNAVAILABLE', 'MEKA_REVIEW_UNAVAILABLE'], ['ACCESS_REVOKED', 'MEKA_REVIEW_UNAVAILABLE'],
+  ['REVISION_CONFLICT', 'MEKA_REVIEW_STALE_SNAPSHOT'], ['REVIEW_CHANGED', 'MEKA_REVIEW_SELECTION_CHANGED'],
+  ['SHELF_CHANGED', 'MEKA_REVIEW_STALE_SNAPSHOT'],
 ]);
 
 function reviewErrorCode(value: unknown): MekaReviewErrorCode | undefined {
@@ -233,7 +239,6 @@ function reviewErrorCode(value: unknown): MekaReviewErrorCode | undefined {
 }
 
 type PsbErrorCodes = { psbCode?: string; detailsCode?: string };
-const safePsbCode = (value: unknown) => typeof value === 'string' && /^[A-Z][A-Z0-9_]{1,63}$/u.test(value) ? value : undefined;
 
 function throwReviewError(code: MekaReviewErrorCode, message?: unknown, upstream?: PsbErrorCodes): never {
   const text = (code !== 'MEKA_REVIEW_INTERNAL' || upstream ? safeReviewText(message) : '') ||
@@ -242,30 +247,22 @@ function throwReviewError(code: MekaReviewErrorCode, message?: unknown, upstream
 }
 
 function throwPsbFailure(error: Record<string, unknown>, fallback: MekaReviewErrorCode): never {
-  const details = mekaObject(error.details);
-  const failure = mekaObject(error.failure);
-  const psbCode = safePsbCode(error.code ?? failure?.code);
-  const detailsCode = safePsbCode(error.detailsCode ?? details?.code);
+  const { psbCode, detailsCode, message } = readPsbReviewFailure(error);
   const code = reviewErrorCode(detailsCode) ?? reviewErrorCode(psbCode) ?? fallback;
-  const messages = [details?.messageZh, details?.message, error.message, failure?.message].map(safeReviewText);
-  const message = messages.find(text => /\p{Script=Han}/u.test(text)) || messages.find(Boolean);
   throwReviewError(code, message, { psbCode, detailsCode });
 }
 
 async function throwPsbReviewError(response: Response, ctx: Parameters<MekaReviewSubmitServiceDeps['request']>[1]): Promise<never> {
-  const body = mekaObject(await mekaReadJson(response, 16 * 1024).catch(() => null));
+  const details = await readPsbReviewError(response);
   ctx.beforeDispatch();
-  const error = mekaObject(body?.error);
-  const fallback = response.status === 400 ? 'MEKA_REVIEW_INVALID_INPUT'
+  const fallback = response.status === 400 || response.status === 422 ? 'MEKA_REVIEW_INVALID_INPUT'
     : response.status === 401 || response.status === 403 ? 'MEKA_REVIEW_AUTH_REQUIRED'
-    : response.status === 409 ? 'MEKA_REVIEW_ACTIVE_RUN_CONFLICT'
+    : response.status === 409 ? 'MEKA_REVIEW_SELECTION_CHANGED'
     : response.status === 503 || response.status === 429 ? 'MEKA_REVIEW_UNAVAILABLE'
     : 'MEKA_REVIEW_INTERNAL';
-  if (error) throwPsbFailure(error, fallback);
-  throwReviewError(fallback);
+  const { detailsCode, psbCode, message } = details ?? {};
+  throwReviewError(reviewErrorCode(detailsCode) ?? reviewErrorCode(psbCode) ?? fallback, message, details && { detailsCode, psbCode });
 }
-
-const cancelledReviewMessage = '提审请求已取消。';
 
 function rethrowReviewError(error: unknown, fromDeviceLink = false): never {
   if (error instanceof P4CliDiagnostic) throwReviewError(mekaReviewP4ErrorCode(error), error.message);
@@ -756,22 +753,25 @@ const operations = {
 
 async function observeReviewCall<T>(source: 'ipc' | 'shared-proxy', action: string, sessionId: unknown, call: () => Promise<T>) {
   const start = performance.now();
-  const record = (ok: boolean, errorCode?: string, message?: string, timedOut = false, includeSession = true) => recordMekaReviewEvent({
-    ts: new Date().toISOString(), source, action, durationMs: Math.round(performance.now() - start), ok, errorCode, message, timedOut,
+  const record = (ok: boolean, errorCode?: string, message?: string, timedOut = false, includeSession = true, cancelled = false) => recordMekaReviewEvent({
+    ts: new Date().toISOString(), source, action, durationMs: Math.round(performance.now() - start), ok, errorCode, message, timedOut, cancelled,
     sessionId: includeSession && typeof sessionId === 'string' ? sessionId : undefined,
   });
   try {
     const result = await reviewRequestSession.run(typeof sessionId === 'string' ? sessionId : undefined, call);
     const status = mekaObject(result);
-    const timedOut = status?.timedOut === true;
+    const cancelled = action !== 'cancel' && status?.cancelled === true;
+    const timedOut = !cancelled && (status?.timedOut === true || status?.reason === 'timeout');
     const errorCode = action === 'analyze-scope' ? analyzeErrorCode.safeParse(status?.errorCode).data
-      : typeof status?.errorCode === 'string' ? status.errorCode : undefined;
-    record(status?.ok !== false && status?.available !== false && !timedOut, errorCode, undefined, timedOut);
+      : safePsbCode(status?.errorCode ?? status?.code);
+    record(cancelled || (status?.ok !== false && status?.available !== false && status?.accepted !== false && !timedOut),
+      cancelled ? 'ABORTED' : errorCode, safeReviewText(status?.message) || undefined, timedOut, true, cancelled);
     return result;
   } catch (error) {
     if (error instanceof z.ZodError) {
       const issues = error.issues.slice(0, 8).map(issue => {
-        const field = issue.path.map(segment => typeof segment === 'number' || typeof segment === 'string' &&
+        const field = issue.path.map((segment, index) => issue.path[index - 1] === 'expectedRevisions' || issue.path[index - 1] === 'perRunMergeOptions'
+          ? '?' : typeof segment === 'number' || typeof segment === 'string' &&
           /^[A-Za-z][A-Za-z0-9_]{0,63}$/u.test(segment) ? String(segment) : '?').join('.');
         return (field || '<input>') + ': ' + issue.code;
       });
@@ -783,7 +783,7 @@ async function observeReviewCall<T>(source: 'ipc' | 'shared-proxy', action: stri
     const errorCode = row?.code;
     if (row?.name === 'AbortError' || (errorCode === 'MEKA_REVIEW_UNAVAILABLE' &&
         row?.message === '[MEKA_REVIEW_UNAVAILABLE] ' + cancelledReviewMessage)) {
-      record(false, 'ABORTED');
+      record(true, 'ABORTED', undefined, false, true, true);
       throw error;
     }
     const code = isMekaReviewOwnerApprovalErrorCode(errorCode) ? errorCode : reviewErrorCode(errorCode);
@@ -1093,59 +1093,56 @@ export function registerMekaReviewSubmitIpc(): void {
   registerAction('meka-review-submit:list-addable-repos', 'list-addable-repos');
   registerAction('meka-review-submit:add-repo', 'add-repo');
   registerAction('meka-review-submit:unshelve-review', 'unshelve-review');
-  ipcMain.handle('meka-review-submit:fetch-merge-preview', async (event, raw: unknown) => {
-    assertTrustedAppRendererEvent(event);
-    const input = z.strictObject({ requestId: z.uuid(), refresh: z.boolean().optional() }).safeParse(raw);
-    if (!input.success) throwReviewError('MEKA_REVIEW_INVALID_INPUT');
-    const pending = beginMekaReviewMergePreview(event.sender.id, input.data.requestId, input.data.refresh);
+  const observeLocal = (action: string, call: (event: IpcMainInvokeEvent, raw: unknown) => unknown) =>
+    async (event: IpcMainInvokeEvent, raw: unknown) => {
+      assertTrustedAppRendererEvent(event);
+      return observeReviewCall('ipc', action, undefined, async () => {
+        try { return await call(event, raw); }
+        catch (error) {
+          if (error instanceof z.ZodError) throw error;
+          rethrowReviewError(error);
+        }
+      });
+    };
+  ipcMain.handle('meka-review-submit:fetch-merge-preview', observeLocal('fetch-merge-preview', async (event, raw) => {
+    const input = z.strictObject({ requestId: z.uuid(), refresh: z.boolean().optional() }).parse(raw);
+    const pending = beginMekaReviewMergePreview(event.sender.id, input.requestId, input.refresh);
     if (!pending) throwReviewError('MEKA_REVIEW_UNAVAILABLE');
     const preview = await fetchMekaReviewMergePreview(reviewPsbAccess(), pending.input, pending.signal);
     if (!pending.accept(preview)) throwReviewError('MEKA_REVIEW_UNAVAILABLE');
     return preview;
-  });
-  ipcMain.handle('meka-review-submit:submit-review-action', (event, raw: unknown) => {
-    assertTrustedAppRendererEvent(event);
+  }));
+  ipcMain.handle('meka-review-submit:submit-review-action', observeLocal('submit-review-action', (event, raw) => {
+    const input = mekaReviewActionResponseSchema.parse(raw);
     if (isAppSessionBoundaryPending()) throwReviewError('MEKA_REVIEW_UNAVAILABLE');
     const psb = reviewPsbAccess();
-    return submitPendingMekaReviewAction(event.sender.id, raw,
+    return submitPendingMekaReviewAction(event.sender.id, input,
       (target, action, confirmation, signal, deadlineAt) => submitMekaReviewAction(psb, target, action, confirmation, signal, deadlineAt));
-  });
-  ipcMain.handle('meka-review-submit:fetch-file-diff', async (event, raw: unknown) => {
-    assertTrustedAppRendererEvent(event);
-    const input = z.strictObject({ requestId: z.uuid(), runId: mergeRunIdSchema, path: mergeFilePathSchema }).safeParse(raw);
-    if (!input.success) throwReviewError('MEKA_REVIEW_INVALID_INPUT');
-    const target = getMekaReviewFileDiffTarget(event.sender.id, input.data);
+  }));
+  ipcMain.handle('meka-review-submit:fetch-file-diff', observeLocal('fetch-file-diff', async (event, raw) => {
+    const input = z.strictObject({ requestId: z.uuid(), runId: mergeRunIdSchema, path: mergeFilePathSchema }).parse(raw);
+    const target = getMekaReviewFileDiffTarget(event.sender.id, input);
     if (!target) throwReviewError('MEKA_REVIEW_UNAVAILABLE');
     return fetchMekaReviewFileDiff(reviewPsbAccess(), target.input, target.signal);
-  });
-  ipcMain.handle('meka-review-submit:owner-approval-respond', async (event, raw: unknown) => {
-    assertTrustedAppRendererEvent(event);
+  }));
+  ipcMain.handle('meka-review-submit:owner-approval-respond', observeLocal('owner-approval-respond', (event, raw) => {
     if (quitting) throwReviewError('MEKA_REVIEW_UNAVAILABLE');
-    const input = approvalDecision.safeParse(raw);
-    if (!input.success) throwReviewError('MEKA_REVIEW_INVALID_INPUT');
-    return { accepted: gate.respond(input.data, event.sender.id) };
-  });
-  ipcMain.handle('meka-review-submit:save-diagnostics', async (event, raw: unknown) => {
-    assertTrustedAppRendererEvent(event);
-    const parsed = saveDiagnostics.safeParse(raw);
-    if (!parsed.success || Buffer.byteLength(parsed.data.content) > 1_000_000) throwReviewError('MEKA_REVIEW_INVALID_INPUT');
-    return observeReviewCall('ipc', 'save-diagnostics', undefined, async () => {
-      const { format, content, suggestedFileName } = parsed.data;
+    return { accepted: gate.respond(approvalDecision.parse(raw), event.sender.id) };
+  }));
+  ipcMain.handle('meka-review-submit:save-diagnostics', observeLocal('save-diagnostics', async (event, raw) => {
+      const { format, content, suggestedFileName } = saveDiagnostics.parse(raw);
       const extension = format === 'markdown' ? 'md' : 'json';
       const safeName = suggestedFileName && /^[\p{L}\p{N}_ -]+(?:\.(?:md|json))?$/iu.test(suggestedFileName)
         ? suggestedFileName.replace(/\.(?:md|json)$/iu, '') : 'meka-review-diagnostics';
       const options = { defaultPath: safeName + '.' + extension, filters: [{ name: format === 'markdown' ? 'Markdown' : 'JSON', extensions: [extension] }] };
       const parent = BrowserWindow.fromWebContents(event.sender);
       const account = getActiveAppSession();
-      try {
-        const picked = parent ? await dialog.showSaveDialog(parent, options) : await dialog.showSaveDialog(options);
-        if (picked.canceled || !picked.filePath) return { saved: false, cancelled: true };
-        assertTrustedAppRendererEvent(event);
-        if (isAppSessionBoundaryPending() || account.generation !== getActiveAppSession().generation || !path.isAbsolute(picked.filePath) ||
-            path.extname(picked.filePath).toLowerCase() !== '.' + extension) throwReviewError('MEKA_REVIEW_INVALID_INPUT');
-        await writeFile(picked.filePath, content, 'utf8');
-        return { saved: true };
-      } catch (error) { rethrowReviewError(error); }
-    });
-  });
+      const picked = parent ? await dialog.showSaveDialog(parent, options) : await dialog.showSaveDialog(options);
+      if (picked.canceled || !picked.filePath) return { saved: false, cancelled: true };
+      assertTrustedAppRendererEvent(event);
+      if (isAppSessionBoundaryPending() || account.generation !== getActiveAppSession().generation || !path.isAbsolute(picked.filePath) ||
+          path.extname(picked.filePath).toLowerCase() !== '.' + extension) throwReviewError('MEKA_REVIEW_INVALID_INPUT');
+      await writeFile(picked.filePath, content, 'utf8');
+      return { saved: true };
+  }));
 }

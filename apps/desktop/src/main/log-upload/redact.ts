@@ -113,9 +113,10 @@ const RULES: readonly RedactRule[] = [
   },
 ];
 
-export function redact(text: string, homeDir?: string): string {
+export function redact(text: string, homeDir?: string, { preserveEmail = false } = {}): string {
   let out = text;
   for (const rule of RULES) {
+    if (preserveEmail && rule.name === 'email') continue;
     out = out.replace(new RegExp(rule.pattern.source, rule.pattern.flags), rule.replace as never);
   }
   const userName = homeUserName(homeDir);

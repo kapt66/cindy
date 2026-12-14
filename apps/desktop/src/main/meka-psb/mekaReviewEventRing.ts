@@ -90,16 +90,17 @@ export function recordMekaReviewScopeTrace(trace: MekaReviewScopeTrace, sessionI
   const remaining = MEKA_REVIEW_SCOPE_TRACE_MAX_LENGTH - JSON.stringify({ ...summary, route: '' }).length;
   const message = JSON.stringify({ ...summary, route: trace.route && remaining > 0 ? trace.route.slice(0, remaining) : undefined });
   recordMekaReviewEvent({ ts: new Date().toISOString(), source: 'ipc', action: 'analyze-scope-trace', sessionId, durationMs,
-    ok: status === 'OK', timedOut: status === 'TIMEOUT', errorCode: status === 'OK' ? undefined : status, message });
+    ok: status === 'OK', cancelled: status === 'ABORTED', timedOut: status === 'TIMEOUT', errorCode: status === 'OK' ? undefined : status, message });
 }
 
 export function recordMekaReviewEvent(entry: MekaReviewDiagnosticEventEntry): void {
   if (!eventSources.has(entry.source) || !/^[a-z0-9_./:-]{1,128}$/iu.test(entry.action)) return;
   const time = Date.parse(entry.ts);
   const event: MekaReviewDiagnosticEventEntry = {
-    ts: new Date(Number.isFinite(time) ? time : Date.now()).toISOString(), source: entry.source, action: entry.action, ok: entry.ok === true,
+    ts: new Date(Number.isFinite(time) ? time : Date.now()).toISOString(), source: entry.source, action: entry.action,
+    ok: entry.ok === true || entry.cancelled === true,
     ...(Number.isFinite(entry.durationMs) && entry.durationMs! >= 0 ? { durationMs: entry.durationMs } : {}),
-    ...(entry.timedOut === true ? { timedOut: true } : {}),
+    ...(entry.cancelled === true ? { cancelled: true } : entry.timedOut === true ? { timedOut: true } : {}),
     ...(typeof entry.errorCode === 'string' && /^[a-z0-9_.:-]{1,96}$/iu.test(entry.errorCode) ? { errorCode: entry.errorCode } : {}),
     ...(typeof entry.message === 'string' ? { message: redactMekaReviewDiagnosticText(entry.message) } : {}),
     ...(typeof entry.sessionId === 'string' && /^[a-z0-9_.:-]{1,128}$/iu.test(entry.sessionId) ? { sessionId: entry.sessionId } : {}),
@@ -139,7 +140,7 @@ export async function observeMekaPsbRequest<T extends Response | null>(action: s
     const redirected = response && (response.redirected || response.type === 'opaqueredirect' ||
       (response.status >= 300 && response.status < 400));
     recordMekaReviewEvent({ ...eventContext, ts: new Date().toISOString(), source: 'ipc', action, traceId,
-      durationMs: Math.round(performance.now() - start), ok: response?.ok === true && !redirected, timedOut,
+      durationMs: Math.round(performance.now() - start), ok: response?.ok === true && !redirected, timedOut, cancelled: errorCode === 'ABORTED',
       errorCode: errorCode ?? (redirected ? 'HTTP_REDIRECT' : response && !response.ok ? 'HTTP_' + response.status : undefined) });
   }
 }

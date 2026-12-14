@@ -107,6 +107,22 @@ const sender = Object.assign(new EventEmitter(), { id: 42, isDestroyed: vi.fn(()
 const event = { sender } as unknown as IpcMainInvokeEvent;
 const invoke = (action: string, data?: unknown) => mocks.handlers.get('meka-review-submit:' + action)!(event, data);
 
+it.each([
+  ['fetch-merge-preview', { requestId: 'fixture-invalid' }, 'requestId'],
+  ['submit-review-action', { requestId: 'fixture-invalid', cancelled: false }, 'requestId'],
+  ['fetch-file-diff', { requestId: '37c963f8-450b-4264-8e4a-82493f0de2fc', runId: 'run', path: ' ' }, 'path'],
+  ['owner-approval-respond', { approvalId: 'fixture-invalid', approved: true }, 'approvalId'],
+  ['save-diagnostics', { format: 'json', content: '界'.repeat(400_000) }, 'content'],
+] as const)('observes validation failures in %s without logging the input', async (action, raw, field) => {
+  await expect(invoke(action, raw)).rejects.toMatchObject({ code: 'MEKA_REVIEW_INVALID_INPUT' });
+  expect(mocks.reviewWarn).toHaveBeenCalledWith('Review IPC validation failed', {
+    action, issues: [expect.stringContaining(field)],
+  });
+  expect(listMekaReviewEvents({ limit: 1 })[0]).toMatchObject({
+    action, ok: false, errorCode: 'MEKA_REVIEW_INVALID_INPUT', message: expect.stringContaining(field),
+  });
+});
+
 it('only reads a merge preview for an outstanding request in the trusted window', async () => {
   const requestId = '37c963f8-450b-4264-8e4a-82493f0de2fc';
   await expect(invoke('fetch-merge-preview', { requestId, runId: 'another-run' }))
@@ -224,12 +240,36 @@ it('keeps picker cancellation distinct from unavailability in local and shared d
   await result;
   expect(listMekaReviewEvents({ sessionId: local }).map(row => [row.action, row.errorCode]))
     .toEqual([['search-jira', 'ABORTED'], ['psb-review-request', 'ABORTED']]);
+  expect(listMekaReviewEvents({ sessionId: local }).every(row => row.cancelled && row.ok)).toBe(true);
 
   const shared = 'cancelled-picker-shared';
   mocks.remoteInvoke.mockResolvedValueOnce({ ok: false, error: { code: 'MEKA_REVIEW_UNAVAILABLE', message: '提审请求已取消。' } });
   await expect(invoke('search-jira', { sessionId: shared, deviceId })).rejects.toMatchObject({ code: 'MEKA_REVIEW_UNAVAILABLE' });
   expect(listMekaReviewEvents({ sessionId: shared }).map(row => [row.source, row.errorCode]))
     .toEqual([['ipc', 'ABORTED'], ['shared-proxy', 'ABORTED']]);
+});
+
+it.each([
+  ['REVISION_CONFLICT', 'MEKA_REVIEW_STALE_SNAPSHOT'],
+  ['REVIEW_CHANGED', 'MEKA_REVIEW_SELECTION_CHANGED'],
+  ['SHELF_CHANGED', 'MEKA_REVIEW_STALE_SNAPSHOT'],
+  ['PSB_NEW_CONFLICT', 'MEKA_REVIEW_SELECTION_CHANGED'],
+] as const)('preserves the safe PSB message for %s', async (psbCode, code) => {
+  mocks.auth.mockReturnValue({ isAuthenticated: true, dataOwnerId: 'owner', user: { id: 'member', membershipKind: 'org', orgSlug: 'test-org' } });
+  const message = '分支 feature/fix_login 已变化，请刷新。';
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ error: { code: psbCode, details: { messageZh: message } } }, { status: 409 })));
+  await expect(invoke('search-jira', {})).rejects.toMatchObject({ code, psbCode, message: '[' + code + '] ' + message });
+});
+
+it('normalizes nullable Jira labels and blank project IDs before the shared analysis call', async () => {
+  const sessionId = 'analysis-optional-labels';
+  mocks.remoteInvoke.mockResolvedValueOnce({ ok: true, result: { ok: false, cancelled: true, errorCode: 'ABORTED', repos: [] } });
+  await expect(invoke('analyze-scope', { deviceId, sessionId, jira: { key: 'SAGA-1', summary: null, status: ' ' },
+    candidates: [], extraRemoteProjectIds: ['', '  ', 'project-1'] })).resolves.toMatchObject({ cancelled: true });
+  expect(mocks.remoteInvoke).toHaveBeenCalledWith(deviceId, MCP_APPS_INVOKE, [sessionId, expect.objectContaining({
+    input: expect.objectContaining({ jira: { key: 'SAGA-1', summary: '', status: '' }, extraRemoteProjectIds: ['project-1'] }),
+  })], expect.anything());
+  expect(listMekaReviewEvents({ sessionId }).every(row => row.cancelled && row.ok)).toBe(true);
 });
 
 it.each(['search-jira', 'list-reviewers'])('returns an actionable auth error for %s if neither audience can issue a token', async action => {

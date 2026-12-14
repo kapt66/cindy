@@ -32,6 +32,7 @@ export interface MekaReviewDiagnosticEventEntry {
   durationMs?: number;
   ok: boolean;
   timedOut?: boolean;
+  cancelled?: boolean;
   errorCode?: string | null;
   message?: string | null;
   sessionId?: string | null;
