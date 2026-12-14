@@ -1357,7 +1357,7 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
       const writes = ['add', 'edit', 'delete', 'reconcile', 'reopen', 'revert', 'sync', 'shelve', 'unshelve'].includes(subcommand) && !preview;
       return operation(input, async (workspace, run) => {
         const who = await identity(run);
-        const scopes = await Promise.all(uniquePaths(files ?? []).map(async file => {
+        const scopes = await Promise.all((files === undefined ? [] : uniquePaths(files)).map(async file => {
           if (file.includes('...') || file.includes('*')) throw new Error('P4 wildcards are unavailable in explicit files');
           const disk = await workspace.pathFor(file);
           const mapping = await run(['where', spec(disk)]);
