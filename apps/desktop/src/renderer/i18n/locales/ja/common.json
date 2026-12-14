@@ -27124,6 +27124,7 @@
     "title": "レビュー依頼",
     "reviewBoard": "レビュー管理ボード",
     "brandLabel": "Meka ワークスペース",
+    "remoteProjectScope": "リモートプロジェクト（ローカルリポジトリは対象外）",
     "fieldJira": "Jira Issue",
     "fieldRepos": "リポジトリ",
     "fieldReviewers": "レビュアー",

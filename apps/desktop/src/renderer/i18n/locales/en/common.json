@@ -27132,6 +27132,7 @@
     "title": "Submit for review",
     "reviewBoard": "Review Board",
     "brandLabel": "Meka Workspace",
+    "remoteProjectScope": "Remote project (local repositories excluded)",
     "fieldJira": "Jira issue",
     "fieldRepos": "Repositories",
     "fieldReviewers": "Reviewers",

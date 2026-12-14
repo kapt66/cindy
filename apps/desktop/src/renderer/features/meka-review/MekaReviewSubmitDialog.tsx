@@ -19,6 +19,7 @@ import { getDataOwnerGeneration, subscribeDataOwnerGeneration } from '@/contexts
 import { useRemoteProjectSessionById } from '@/features/device-link/remoteProjectsStore';
 import { SessionCollabClientContext, type SessionCollabState } from '@/features/session-collab/sessionCollab';
 import { useSessionCollabAccess, useSessionCollabViewerEmail } from '@/features/session-collab/SessionCollabHostProvider';
+import { useCCSessionById } from '@/hooks/useCCSessions';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import { extractIpcError } from '@/utils/ipcError';
@@ -39,7 +40,9 @@ import type {
   MekaReviewUnshelveResult,
   MekaReviewUpdateTarget,
 } from '../../../shared/meka-review-submit';
-import { MEKA_REVIEW_ANALYSIS_HINT_MAX_LENGTH } from '../../../shared/meka-review-submit';
+import { isMekaReviewRemoteHostId, MEKA_REVIEW_ANALYSIS_HINT_MAX_LENGTH } from '../../../shared/meka-review-submit';
+import { parseMcprRemoteHostId } from '../../../shared/meka-router';
+import { parsePsbRemoteHostId } from '../../../shared/psb-remote-workspace';
 import { MekaReviewAddRepoDialog } from './MekaReviewAddRepoDialog';
 import { MekaReviewJiraPickerDialog } from './MekaReviewJiraPickerDialog';
 import { MekaReviewRepoFilesDialog } from './MekaReviewRepoFilesDialog';
@@ -346,6 +349,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
   const assigneeTasks = useMekaReviewAsyncTasks(cancelRequest);
   const task = useMekaReviewTaskStates(tasks);
   const sharedHost = parseSharedTaskPeer(deviceId)?.role === 'host';
+  const session = useCCSessionById(deviceId ? undefined : sessionId ?? undefined);
   const collabAccess = useSessionCollabAccess(sharedHost ? sessionId ?? undefined : undefined);
   const sharedSession = useRemoteProjectSessionById(sharedHost ? sessionId ?? undefined : undefined);
   const collabClosed = sharedHost && collabAccess.available && collabAccess.accessMode === 'off';
@@ -444,6 +448,14 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
   const [showEmptyRepos, setShowEmptyRepos] = useState(false);
   const [showSubmittedRepos, setShowSubmittedRepos] = useState(false);
   const repos = useMemo(() => SCOPES.flatMap((scope) => discoveries[scope]?.candidates ?? []), [discoveries]);
+  const remoteHostId = session?.remoteHostId;
+  const remoteProject = !deviceId && isMekaReviewRemoteHostId(remoteHostId) && (
+    parseMcprRemoteHostId(remoteHostId) !== null ||
+    (parsePsbRemoteHostId(remoteHostId) !== null && (
+      session?.workingDir?.startsWith('/psb-project/') ||
+      discoveries.remote?.candidates.some(repo => repo.targetType === 'psb_remote_git' && repo.remoteProjectId)
+    ))
+  );
   const projectKey = discoveries.local?.projectKey || discoveries.remote?.projectKey;
   const [{ selection, manualFilesRepos }, setFileSelection] = useState<FileSelectionState>(() => ({
     selection: new Map(), manualFilesRepos: new Set(),
@@ -588,6 +600,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
       onDiscovered?.(result.candidates);
       if (rescan) {
         for (const repo of result.candidates) {
+          if (!deviceId && repo.targetType === 'mcpr_remote_git' && repo.vcsState === 'ready' && !repo.scanError) continue;
           const scan = scanRepo(repo);
           if (scan) scans.push(scan);
         }
@@ -1274,7 +1287,8 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
                   : t('mekaReviewSubmit.updateTitle', '更新提审 · {{jira}}', { jira: updateTarget.jiraKey })
                 : t('mekaReviewSubmit.title', '提审')}</Dialog.Title>
               <Dialog.Description className="mt-1 text-12 text-[var(--text-secondary)]">
-                {t('mekaReviewSubmit.brandLabel', 'Meka 工作区')}
+                {remoteProject ? t('mekaReviewSubmit.remoteProjectScope', '远程项目（不含本机仓库）')
+                  : t('mekaReviewSubmit.brandLabel', 'Meka 工作区')}
               </Dialog.Description>
             </div>
             {onOpenDiagnostics && (!sharedAvailabilityIssue || receipt) && (

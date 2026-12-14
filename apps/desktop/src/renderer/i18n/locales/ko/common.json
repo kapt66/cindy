@@ -27124,6 +27124,7 @@
     "title": "검토 요청",
     "reviewBoard": "검토 보드",
     "brandLabel": "Meka 작업 공간",
+    "remoteProjectScope": "원격 프로젝트(로컬 저장소 제외)",
     "fieldJira": "Jira 이슈",
     "fieldRepos": "저장소",
     "fieldReviewers": "검토자",

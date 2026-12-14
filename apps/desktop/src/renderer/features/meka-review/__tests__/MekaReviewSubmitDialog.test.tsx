@@ -41,8 +41,15 @@ const collab = vi.hoisted(() => ({
   email: 'self@example.com',
   name: '登录用户',
 }));
+const sessionBinding = vi.hoisted(() => ({
+  session: null as { remoteHostId: string | null; workingDir: string | null } | null,
+}));
 
 vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuthUser: () => ({ email: collab.email, name: collab.name }) }));
+vi.mock('@/hooks/useCCSessions', async importOriginal => ({
+  ...await importOriginal<typeof import('@/hooks/useCCSessions')>(),
+  useCCSessionById: (id?: string) => id ? sessionBinding.session : null,
+}));
 vi.mock('@/features/session-collab/SessionCollabHostProvider', () => ({
   useSessionCollabAccess: () => collab.access,
   useSessionCollabViewerEmail: () => undefined,
@@ -144,6 +151,7 @@ beforeEach(() => {
   draftTesting.reset();
   collab.access = { accessMode: 'off', available: false, members: [], refresh: vi.fn() };
   collab.remoteSession = null;
+  sessionBinding.session = null;
   collab.email = 'self@example.com';
   collab.name = '登录用户';
   bridge = setupBridge();
@@ -381,6 +389,64 @@ describe('scoped review updates', () => {
 });
 
 describe('MekaReviewSubmitDialog', () => {
+  it.each([
+    ['MCPR project', 'mcpr:project', '/mcpr/project', false, true],
+    ['PSB project', 'psb:session', '/psb-project/project', false, true],
+    ['PSB workspace', 'psb:session', '/psb-remote/checkout', false, false],
+    ['local session with remote candidates', null, '/local/checkout', false, false],
+    ['shared guest', 'mcpr:project', '/mcpr/project', true, false],
+  ] as const)('shows the applicable scope in the dialog description for %s', async (_name, remoteHostId, workingDir, shared, remote) => {
+    sessionBinding.session = { remoteHostId, workingDir };
+    await act(async () => { renderDialog(shared ? sharedTaskHostPeer('task', 'host') : undefined); });
+    const dialog = screen.getByRole('dialog', { name: '提审' });
+    expect(document.getElementById(dialog.getAttribute('aria-describedby')!)?.textContent)
+      .toBe(remote ? zh.mekaReviewSubmit.remoteProjectScope : zh.mekaReviewSubmit.brandLabel);
+  });
+
+  it('uses newly discovered remote Git changes without immediately scanning the same repository again', async () => {
+    sessionBinding.session = { remoteHostId: 'mcpr:project', workingDir: '/mcpr/project' };
+    const remote: MekaReviewCandidateRepo = {
+      ...root, targetType: 'mcpr_remote_git', repoKey: 'mcpr:project', targetKey: 'mcpr:project',
+      displayName: 'Remote app', workspaceId: undefined, remoteProjectId: 'project',
+      sourceKind: 'main_session', sessionId: 'session-1', vcsState: 'ready',
+    };
+    let latest = remote;
+    bridge.listCandidates.mockImplementation(async ({ scope }) => ({
+      ...candidates, candidates: scope === 'remote' ? [latest] : [],
+    }));
+    const { user } = renderDialog();
+    await screen.findByText(remote.displayName);
+
+    latest = { ...remote, changedFiles: [{ path: 'new-from-discovery.ts', action: 'add' }] };
+    await user.click(screen.getByRole('button', { name: '刷新仓库' }));
+    expect(bridge.listCandidates.mock.calls.filter(([request]) => request.scope === 'remote')).toHaveLength(2);
+    expect(bridge.scanRepo).not.toHaveBeenCalled();
+    const repo = within(repoRow(remote.displayName));
+    await user.click(repo.getByRole('button', { name: '选择文件' }));
+    expect(screen.getByRole('checkbox', { name: 'new-from-discovery.ts' })).toBeTruthy();
+    expect(screen.queryByRole('checkbox', { name: 'auth/token.ts' })).toBeNull();
+    await user.keyboard('{Escape}');
+
+    bridge.scanRepo.mockResolvedValueOnce({ candidate: latest });
+    await user.click(repo.getByRole('button', { name: '刷新该仓库修改文件' }));
+    expect(bridge.scanRepo).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ targetKey: remote.targetKey }));
+  });
+
+  it.each(['failed remote scan', 'shared ready result'] as const)('retains repository refresh for a %s', async mode => {
+    const shared = mode === 'shared ready result';
+    const remote: MekaReviewCandidateRepo = {
+      ...root, targetType: 'mcpr_remote_git', repoKey: 'mcpr:project', targetKey: 'mcpr:project',
+      displayName: 'Remote app', workspaceId: undefined, remoteProjectId: 'project', vcsState: shared ? 'ready' : 'error',
+      scanError: shared ? undefined : '远程仓库扫描失败。',
+    };
+    bridge.listCandidates.mockImplementation(async ({ scope }) => ({ ...candidates, candidates: scope === 'remote' ? [remote] : [] }));
+    bridge.scanRepo.mockResolvedValue({ candidate: { ...remote, vcsState: 'ready', scanError: undefined } });
+    const { user } = renderDialog(shared ? sharedTaskHostPeer('task', 'host') : undefined);
+    await screen.findByText(remote.displayName);
+    await user.click(screen.getByRole('button', { name: '刷新仓库' }));
+    expect(bridge.scanRepo).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ targetKey: remote.targetKey }));
+  });
+
   it('clears an old review lookup warning while loading repositories for a different Jira issue', async () => {
     const pending = Promise.withResolvers<void>();
     bridge.listCandidates.mockImplementation(async ({ scope, jiraKey }) => {

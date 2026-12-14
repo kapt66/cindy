@@ -27121,6 +27121,7 @@
     "title": "Ajukan peninjauan",
     "reviewBoard": "Papan tinjauan",
     "brandLabel": "Ruang Kerja Meka",
+    "remoteProjectScope": "Proyek jarak jauh (tanpa repositori lokal)",
     "fieldJira": "Isu Jira",
     "fieldRepos": "Repositori",
     "fieldReviewers": "Peninjau",

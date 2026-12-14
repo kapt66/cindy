@@ -27147,6 +27147,7 @@
     "title": "Solicitar revisión",
     "reviewBoard": "Tablero de revisiones",
     "brandLabel": "Espacio de trabajo de Meka",
+    "remoteProjectScope": "Proyecto remoto (sin repositorios locales)",
     "fieldJira": "Incidencia de Jira",
     "fieldRepos": "Repositorios",
     "fieldReviewers": "Revisores",

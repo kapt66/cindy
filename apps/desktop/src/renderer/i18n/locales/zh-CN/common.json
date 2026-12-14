@@ -27124,6 +27124,7 @@
     "title": "提审",
     "reviewBoard": "提审看板",
     "brandLabel": "Meka 工作区",
+    "remoteProjectScope": "远程项目（不含本机仓库）",
     "fieldJira": "Jira 单",
     "fieldRepos": "仓库",
     "fieldReviewers": "评审人",

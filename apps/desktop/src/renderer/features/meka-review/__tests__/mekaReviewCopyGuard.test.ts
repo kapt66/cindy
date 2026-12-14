@@ -28,7 +28,7 @@ const reviewCopyKeys = [
   'diagSummary', 'diagNoBottlenecks', 'diagEvidence', 'diagP4',
   'diagHostLogs', 'diagPlugin', 'diagCopyMarkdown', 'diagCopyJson',
   'diagCopiedMarkdown', 'diagCopiedJson',
-  'reviewTargetRevision',
+  'reviewTargetRevision', 'remoteProjectScope',
   'noRepos', 'noReposAddGuidance', 'sharedCollaborationClosed', 'sharedOwnerOffline', 'sharedReviewUnsupported',
   ...modelCopyKeys,
 ];
@@ -52,6 +52,9 @@ it.each(SUPPORTED_LOCALES)('keeps the updated review labels and their placeholde
     if (locale !== 'en') expect(value, key).not.toMatch(staleReviewTerms);
     if (locale !== 'en' && modelCopyKeys.includes(key)) expect(value, key).not.toBe(english.mekaReviewSubmit[key]);
   }
+  const scopeLabel = translated.mekaReviewSubmit.remoteProjectScope;
+  expect(scopeLabel).not.toMatch(englishJargon);
+  if (locale !== 'en') expect(scopeLabel).not.toBe(english.mekaReviewSubmit.remoteProjectScope);
   if (['es', 'pt-BR', 'pt-PT', 'id'].includes(locale)) {
     expect(translated.mekaReviewSubmit.reviewTargetRevision).not.toBe(english.mekaReviewSubmit.reviewTargetRevision);
   }

@@ -27147,6 +27147,7 @@
     "title": "Demander une relecture",
     "reviewBoard": "Tableau des revues",
     "brandLabel": "Espace de travail Meka",
+    "remoteProjectScope": "Projet distant (hors dépôts locaux)",
     "fieldJira": "Ticket Jira",
     "fieldRepos": "Dépôts",
     "fieldReviewers": "Relecteurs",

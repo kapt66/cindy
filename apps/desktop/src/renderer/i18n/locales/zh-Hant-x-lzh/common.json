@@ -28979,6 +28979,7 @@
     "title": "送審",
     "reviewBoard": "呈審榜",
     "brandLabel": "Meka 工作區",
+    "remoteProjectScope": "遠端專案（不及本機諸庫）",
     "fieldJira": "Jira 單",
     "fieldRepos": "儲存庫",
     "fieldReviewers": "審查人員",

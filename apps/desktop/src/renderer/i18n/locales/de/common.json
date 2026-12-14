@@ -27132,6 +27132,7 @@
     "title": "Review anfordern",
     "reviewBoard": "Übersicht der Reviews",
     "brandLabel": "Meka-Arbeitsbereich",
+    "remoteProjectScope": "Remote-Projekt (ohne lokale Repositorys)",
     "fieldJira": "Jira-Vorgang",
     "fieldRepos": "Repositorys",
     "fieldReviewers": "Prüfende",
