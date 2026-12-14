@@ -727,7 +727,7 @@ describe('Meka runtime project references (progressive disclosure)', () => {
     const root = await makeRoot('cindy-meka-catalog-');
     useSaga2();
     const catalog = await catalogIds();
-    expect(catalog).toEqual(['platform-capabilities']);
+    expect(catalog).toEqual(['meka-submit-flow', 'platform-capabilities']);
 
     await useCustomRole(root, {
       id: 'catalog-role',
@@ -832,6 +832,7 @@ describe('Meka runtime project references (progressive disclosure)', () => {
       switchedOnly.skills.find((skill) => skill.id === 'platform-capabilities')?.derivedOnly,
     ).toBe(true);
     expect(switchedOnly.skills.map((skill) => skill.id).sort()).toEqual([
+      'meka-submit-flow',
       'platform-capabilities',
       'vendor-skill',
     ]);
@@ -921,7 +922,7 @@ describe('Meka runtime tolerance for retired bundled role assets (T1/T4)', () =>
 
     expect([...(await listBundledSkills()).keys()]).not.toContain('combat-skill-configuration');
     const platformSkills = await resolveMekaPlatformRuntimeSkills();
-    expect(platformSkills.map((skill) => skill.id)).toEqual(['platform-capabilities']);
+    expect(platformSkills.map((skill) => skill.id)).toEqual(['platform-capabilities', 'meka-submit-flow']);
 
     await writeProject(
       root,
@@ -940,8 +941,7 @@ describe('Meka runtime tolerance for retired bundled role assets (T1/T4)', () =>
     const resolved = await resolveMekaRuntimeConfig('saga2', 'combat-development');
 
     expect(resolved).toMatchObject({ roleId: 'combat-development', roleDisplayName: '战斗开发' });
-    expect(resolved.skills.map((skill) => skill.id)).toEqual(['platform-capabilities']);
-    expect(resolved.skills).toEqual(platformSkills);
+    expect(resolved.skills).toEqual(platformSkills.filter(skill => skill.id === 'platform-capabilities'));
     expect(
       logging.warnings.some(
         (warning) =>

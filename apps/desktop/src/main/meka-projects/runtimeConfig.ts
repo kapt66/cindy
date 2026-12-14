@@ -34,7 +34,7 @@ const log = createLogger('meka-projects:runtime-config');
 const SAFE_SKILL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const SAFE_DISCOVERED_SKILL_ID_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const KNOWN_POLICY_PROVIDER_REFS = new Set(['meka-host-risk-policy', 'meka-p4-boundary-policy']);
-const MEKA_PLATFORM_SKILL_IDS = ['platform-capabilities'] as const;
+const MEKA_PLATFORM_SKILL_IDS = ['platform-capabilities', 'meka-submit-flow'] as const;
 function isMekaPlatformSkillId(skillId: string): boolean {
   return (MEKA_PLATFORM_SKILL_IDS as readonly string[]).includes(skillId);
 }

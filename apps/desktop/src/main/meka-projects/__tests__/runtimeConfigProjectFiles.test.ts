@@ -58,7 +58,7 @@ describe('Meka runtime project/role resolution', () => {
   it('loads Host platform Skills independently from project and role configuration', async () => {
     const skills = await resolveMekaPlatformRuntimeSkills();
 
-    expect(skills.map((skill) => skill.id)).toEqual(['platform-capabilities']);
+    expect(skills.map((skill) => skill.id)).toEqual(['platform-capabilities', 'meka-submit-flow']);
     expect(skills[0]?.content).toContain('# 平台外部能力');
     expect(skills[0]?.content).toContain('Host 动态注入的平台默认能力');
   });
@@ -74,7 +74,7 @@ describe('Meka runtime project/role resolution', () => {
     });
     expect(resolved.promptText).toContain('Establish the relevant contracts first');
     expect(resolved.promptText).toContain('safe diagnostics and recovery actions');
-    expect(resolved.skills.map((skill) => skill.id).sort()).toEqual(['platform-capabilities']);
+    expect(resolved.skills.map((skill) => skill.id).sort()).toEqual(['meka-submit-flow', 'platform-capabilities']);
     expect(resolved.mcp.map((entry) => entry.id)).toEqual(['meka-design']);
     expect(resolved.projectReferences).toEqual([]);
   });
@@ -89,7 +89,7 @@ describe('Meka runtime project/role resolution', () => {
       policyProviderRefs: ['meka-host-risk-policy', 'meka-p4-boundary-policy'],
     });
     expect(resolved.promptText).toContain('Establish the relevant contracts first');
-    expect(resolved.skills.map((skill) => skill.id).sort()).toEqual(['platform-capabilities']);
+    expect(resolved.skills.map((skill) => skill.id).sort()).toEqual(['meka-submit-flow', 'platform-capabilities']);
     expect(resolved.mcp.map((entry) => entry.id)).toEqual(['meka-design']);
     expect(resolved.projectReferences).toEqual([]);
   });
@@ -138,8 +138,8 @@ describe('Meka runtime project/role resolution', () => {
       expect(resolved.promptText).toContain('Establish the relevant contracts first');
       expect(resolved.promptText).toContain('safe diagnostics and recovery actions');
       expect(resolved.promptText).toContain('# Project default rule');
-      expect(resolved.skills.map((skill) => skill.id).sort()).toEqual(['platform-capabilities']);
-      expect(resolved.skills[0]?.derivedOnly).toBeUndefined();
+      expect(resolved.skills.map((skill) => skill.id).sort()).toEqual(['meka-submit-flow', 'platform-capabilities']);
+      expect(resolved.skills.find(skill => skill.id === 'platform-capabilities')?.derivedOnly).toBeUndefined();
       expect(resolved.mcp.map((entry) => entry.id)).toEqual(['project-agent', 'meka-design']);
       expect(resolved.projectReferences).toEqual([]);
     } finally {
@@ -198,7 +198,7 @@ describe('Meka runtime project/role resolution', () => {
       expect(resolved.promptText).toContain('# Project framework');
       expect(resolved.promptText).toContain('Establish the relevant contracts first');
       expect(resolved.promptText).not.toContain('# Hijacked default prompt');
-      expect(resolved.skills.map((skill) => skill.id).sort()).toEqual(['platform-capabilities']);
+      expect(resolved.skills.map((skill) => skill.id).sort()).toEqual(['meka-submit-flow', 'platform-capabilities']);
       expect(resolved.mcp.map((entry) => entry.id)).toEqual(['meka-design']);
     } finally {
       environment.p4RootPath = null;

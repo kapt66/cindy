@@ -289,7 +289,7 @@ describe('Meka role manifest read expansion', () => {
 
     const { listBundledSkills } = await import('../runtimeConfig.js');
     const catalog = [...(await listBundledSkills()).keys()].sort();
-    expect(catalog).toEqual(['platform-capabilities']);
+    expect(catalog).toEqual(['meka-submit-flow', 'platform-capabilities']);
     const entries = manifest.skills as Array<{ skillId: string; enabled: boolean }>;
     expect(entries.map((entry) => entry.skillId).sort()).toEqual(catalog);
     for (const entry of entries) {
