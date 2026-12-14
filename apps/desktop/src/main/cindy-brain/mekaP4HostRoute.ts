@@ -84,7 +84,7 @@ export function isMekaP4ReviewOrigin(session: Session | null): session is Sessio
 
 export function isMekaNativeReviewOrigin<T extends Session>(session: T | null): session is T {
   return session?.status === 'active' && !session.deviceLinkDeviceId && !session.executionDeviceId &&
-    (isMekaReviewRemoteHostId(session.remoteHostId) || isMekaAssistantSession(session));
+    (!session.remoteHostId || isMekaReviewRemoteHostId(session.remoteHostId));
 }
 
 function mcprReviewInstanceId(host: string | null | undefined) {
@@ -299,12 +299,15 @@ function mergeCandidate<T extends { sessionId: string; sourceSessionIds: string[
 type CandidateDeps = Pick<MekaP4HostRouteDeps, 'session' | 'orcaCandidateMembers' | 'psbSessionStatus' | 'deviceId' | 'cli' | 'execP4'>;
 
 export async function collectCandidateWorkspaces(deps: CandidateDeps, originSessionId: string, assertCurrent: () => void,
-  includeRemote: boolean, nativeOrigin = false, includeLocal = true, resolvedScope?: MekaReviewOriginScope,
+  includeRemote: boolean, nativeOrigin: boolean | 'plugin' = false, includeLocal = true, resolvedScope?: MekaReviewOriginScope,
   includePsbProjects = true): Promise<MekaP4CandidateWorkspaces | null> {
+  const allowsOrigin = (session: Session | null): session is Session => nativeOrigin === 'plugin'
+    ? isMekaNativeReviewOrigin(session) && (isMekaAssistantSession(session) || isMekaReviewRemoteHostId(session.remoteHostId))
+    : nativeOrigin ? isMekaNativeReviewOrigin(session) : isMekaP4ReviewOrigin(session);
   assertCurrent();
   const origin = await deps.session(originSessionId);
   assertCurrent();
-  if (!origin || !(nativeOrigin ? isMekaNativeReviewOrigin(origin) : isMekaP4ReviewOrigin(origin))) return null;
+  if (!allowsOrigin(origin)) return null;
 
   const originScope = resolvedScope ?? await resolveMekaReviewOriginScope(origin.remoteHostId, deps.psbSessionStatus);
   assertCurrent();
@@ -316,7 +319,7 @@ export async function collectCandidateWorkspaces(deps: CandidateDeps, originSess
   const originStillMatches = async () => {
     const fresh = await deps.session(originSessionId);
     assertCurrent();
-    return fresh && (nativeOrigin ? isMekaNativeReviewOrigin(fresh) : isMekaP4ReviewOrigin(fresh)) &&
+    return allowsOrigin(fresh) &&
       fresh.remoteHostId === origin.remoteHostId && fresh.workingDir === origin.workingDir;
   };
   const result: MekaP4CandidateWorkspaces = { originSessionId, originScope, deviceId: deps.deviceId(),
@@ -326,7 +329,8 @@ export async function collectCandidateWorkspaces(deps: CandidateDeps, originSess
       sourceSessionIds: [originSessionId], ...(origin.title ? { title: origin.title } : {}),
       psbSessionId: originScope.psbSessionId, workspaceId: originScope.workspaceId });
   }
-  if (originScope.kind !== 'local_session' || (!includeLocal && !includeRemote)) return await originStillMatches() ? result : null;
+  const includeLocalDirectories = includeLocal && (nativeOrigin !== true || !!origin.workingDir);
+  if (originScope.kind !== 'local_session' || (!includeLocalDirectories && !includeRemote)) return await originStillMatches() ? result : null;
 
   const members = await deps.orcaCandidateMembers(originSessionId);
   assertCurrent();
@@ -349,7 +353,7 @@ export async function collectCandidateWorkspaces(deps: CandidateDeps, originSess
       ...(session.title ? { title: session.title } : {}),
       ...(workerLabel ? { workerLabel } : {}),
     };
-    if (!session.remoteHostId && includeLocal && session.workingDir) {
+    if (!session.remoteHostId && includeLocalDirectories && session.workingDir) {
       const canonicalDir = await workspaceDirectory(session.workingDir).catch(() => undefined);
       assertCurrent();
       if (canonicalDir) mergeCandidate(local, directoryKey(canonicalDir), { ...source, canonicalDir });
@@ -831,12 +835,12 @@ export async function dispatchMekaP4HostRequest(deps: MekaP4HostRouteDeps, insta
         return candidateCurrent() && (!input.sessionId || reviewScopeCurrent(input.sessionId)) ? result : { cancelled: true };
       } : undefined,
     readReviewOriginCapability: approved.id === 'meka-workspace' ? async (sessionId, callId) => {
-      const canStartReview = (await readReviewOrigin(sessionId, callId, deps.nativeReviewCapability)) !== null;
+      const canStartReview = (await readReviewOrigin(sessionId, callId, callId === undefined && deps.nativeReviewCapability)) !== null;
       return callId !== undefined && !isReviewSource(sessionId, callId) ? null : { sessionId, canStartReview };
     } : undefined,
     collectCandidateWorkspaces: approved.id === 'meka-workspace' ? async sessionId => {
       if (!isReviewSource(sessionId)) return null;
-      const result = await collectCandidateWorkspaces(deps, sessionId, () => assertReviewScope(sessionId), true, true);
+      const result = await collectCandidateWorkspaces(deps, sessionId, () => assertReviewScope(sessionId), true, 'plugin');
       return result && reviewScopeCurrent(sessionId) ? result : null;
     } : undefined,
     scanCandidateChanges: approved.id === 'meka-workspace' ? async (sessionId, directories) => {

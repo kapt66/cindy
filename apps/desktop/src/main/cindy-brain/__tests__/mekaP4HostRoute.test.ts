@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createGhostPageBridge } from '../../../shared/ghostPageBridge.js';
-import { handleMekaP4ElectronRequest, mekaReviewStartSession, readApprovedMekaP4Plugin, dispatchMekaP4HostRequest, collectCandidateWorkspaces, scanCandidateChanges, publishNativeP4Review, isMekaNativeReviewOrigin, invalidateMekaP4SubmittedReview, readMekaP4SwarmReviewState, type MekaP4HostRouteDeps, type MekaP4Run } from '../mekaP4HostRoute.js';
+import { handleMekaP4ElectronRequest, mekaReviewStartSession, readApprovedMekaP4Plugin, dispatchMekaP4HostRequest, collectCandidateWorkspaces, scanCandidateChanges, publishNativeP4Review, isMekaNativeReviewOrigin, isMekaP4ReviewOrigin, invalidateMekaP4SubmittedReview, readMekaP4SwarmReviewState, type MekaP4HostRouteDeps, type MekaP4Run } from '../mekaP4HostRoute.js';
 import { findActiveP4SubmittedReviews, recordP4SubmittedReview, type ExecP4, type P4Record } from '../../meka-p4-host/index.js';
 import { snapshotWritableRoots, withReviewJournal, type ReviewReceipt } from '../../meka-p4-host/p4ReviewJournal.js';
 import { P4CliDiagnostic } from '../../meka-p4-host/p4CliDiscovery.js';
@@ -593,6 +593,60 @@ describe('Meka workspace candidate discovery and scan', () => {
 describe('Meka review origin authorization', () => {
   const request = (action: string, sessionId: string) => ({ kind: 'meka-p4', action, sessionId });
   const capability = (sessionId: string) => request('review_origin_capability', sessionId);
+
+  it.each(['project', 'dialogue'] as const)('opens the native dialog from an ordinary %s without granting autonomous P4 access', async workspaceKind => {
+    const workingDir = workspaceKind === 'project' ? directory : null;
+    const origin = { status: 'active', workingDir, workspaceKind, mekaProjectId: null };
+    const openReviewDialog = vi.fn(() => true);
+    const h = fixture({ session: async () => origin, openReviewDialog, nativeReviewCapability: true,
+      reviewCallSession: () => 'focused' });
+    expect(isMekaNativeReviewOrigin(origin)).toBe(true);
+    expect(isMekaP4ReviewOrigin(origin)).toBe(false);
+    await expect(h.bridge.request(capability('focused'))).resolves.toMatchObject({ ok: true, result: { canStartReview: true } });
+    await expect(h.bridge.request({ ...capability('focused'), callId: 'live' })).resolves.toMatchObject({ ok: true, result: { canStartReview: false } });
+    await expect(h.bridge.request(request('open_review_dialog', 'focused'))).resolves.toMatchObject({ ok: true });
+    expect(openReviewDialog).toHaveBeenCalledExactlyOnceWith('focused');
+    await expect(h.bridge.request({ ...request('session_binding', 'focused'), callId: 'live' })).resolves.toMatchObject({ ok: false });
+    await expect(h.bridge.request(request('collect_candidate_workspaces', 'focused'))).resolves.toMatchObject({ code: 'PERMISSION_DENIED' });
+    expect(h.execP4).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { status: 'archived' }, { deviceLinkDeviceId: 'guest' }, { executionDeviceId: 'executor' },
+    { remoteHostId: 'ssh:another-host', workspaceKind: 'meka' },
+  ])('rejects native dialogs and candidate collection for %o', async fields => {
+    const origin = { workingDir: directory, status: 'active', ...fields };
+    const openReviewDialog = vi.fn(() => true);
+    const h = fixture({ session: async () => origin, openReviewDialog });
+    expect(isMekaNativeReviewOrigin(origin)).toBe(false);
+    await expect(h.bridge.request(request('open_review_dialog', 'focused'))).resolves.toMatchObject({ code: 'PERMISSION_DENIED' });
+    await expect(collectCandidateWorkspaces(h.deps, 'focused', () => {}, true, true)).resolves.toBeNull();
+    expect(openReviewDialog).not.toHaveBeenCalled();
+    expect(h.execP4).not.toHaveBeenCalled();
+  });
+
+  it.each(['project', 'dialogue'] as const)('limits native candidate directories for an ordinary %s', async workspaceKind => {
+    const worker = path.join(directory, 'worker');
+    const other = path.join(directory, 'unrelated');
+    await Promise.all([mkdir(worker), mkdir(other)]);
+    const workingDir = workspaceKind === 'project' ? directory : null;
+    const sessions = new Map([
+      ['focused', { status: 'active', workingDir, workspaceKind }],
+      ['worker', { status: 'active', workingDir: worker, workspaceKind: 'project' }],
+      ['unrelated', { status: 'active', workingDir: other, workspaceKind: 'project' }],
+    ]);
+    const session = vi.fn(async (id: string) => sessions.get(id) ?? null);
+    const h = fixture({ session, orcaCandidateMembers: async () => [{ sessionId: 'worker' }] });
+    const allowed = workingDir ? [{ sessionId: 'focused', canonicalDir: workingDir }, { sessionId: 'worker', canonicalDir: worker }] : [];
+    await expect(collectCandidateWorkspaces(h.deps, 'focused', () => {}, true, true))
+      .resolves.toMatchObject({ originScope: { kind: 'local_session' }, localCandidates: allowed });
+    for (const forbidden of workingDir ? [other] : [directory, worker, other]) {
+      await expect(scanCandidateChanges(h.deps, 'focused', [forbidden], () => true, () => {}, async () => {},
+        new AbortController().signal, true)).resolves.toBeNull();
+    }
+    expect(session).not.toHaveBeenCalledWith('unrelated');
+    expect(h.execP4).not.toHaveBeenCalled();
+  });
 
   it.each([
     { mekaProjectId: 'project', mekaRoleId: 'role' },

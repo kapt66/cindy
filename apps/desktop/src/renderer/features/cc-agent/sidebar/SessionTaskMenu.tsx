@@ -50,7 +50,7 @@ import { MENU_ITEM_CLASS, MENU_ROW_CLASS } from './menuStyles';
 import { PluginUiSessionMenuItems, usePluginUiEntries } from '@/cindy-brain/PluginUiContributions';
 import { useAppShortcutDisplay } from '@/hooks/useAppShortcut';
 import { openMekaReviewDiagnostics } from '@/features/meka-review/openMekaReviewDialog';
-import { useSessionCollabAccess } from '@/features/session-collab/SessionCollabHostProvider';
+import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 
 const TASK_MENU_COLLISION_PADDING = { top: 58, right: 8, bottom: 8, left: 8 };
 
@@ -150,11 +150,6 @@ function ActiveSessionTaskMenu({
   const ownerGeneration = getDataOwnerGeneration().generation;
   const peer = parseSharedTaskPeer(session.deviceLinkDeviceId ?? '');
   const guest = peer?.role === 'host';
-  const sharedHost = guest ? session.deviceLinkDeviceId : undefined;
-  const collabAccess = useSessionCollabAccess(showMekaReviewDiagnostics && sharedHost ? session.id : undefined);
-  const canOpenReviewDiagnostics = showMekaReviewDiagnostics && session.status === 'active' && (
-    sharedHost ? !collabAccess.available || collabAccess.accessMode !== 'off' : !session.deviceLinkDeviceId
-  );
   const [sharing, setSharing] = useState<SharedTaskHostState | null>(null);
   const [copying, setCopying] = useState(false);
   const copyPending = useRef(false);
@@ -414,9 +409,10 @@ function ActiveSessionTaskMenu({
             </DropdownMenuItem>
           )}
           {typeof copy === 'function' ? copy(effectiveCopyShortcut) : copy}
-          {canOpenReviewDiagnostics && <DropdownMenuItem className={MENU_ITEM_CLASS} onSelect={() => {
+          {showMekaReviewDiagnostics && <DropdownMenuItem className={MENU_ITEM_CLASS} onSelect={() => {
             suppressCloseAutoFocusRef.current = true;
-            openMekaReviewDiagnostics({ sessionId: session.id, ...(sharedHost && { deviceId: sharedHost }), returnFocus });
+            const deviceId = session.deviceLinkDeviceId ?? getStickySessionDeviceId(session.id);
+            openMekaReviewDiagnostics({ sessionId: session.id, ...(deviceId && { deviceId }), returnFocus });
           }}>
             <Activity size={14} aria-hidden="true" />{t('mekaReviewSubmit.diagTitle')}
           </DropdownMenuItem>}

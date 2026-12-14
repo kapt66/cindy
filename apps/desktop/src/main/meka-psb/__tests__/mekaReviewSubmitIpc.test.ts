@@ -650,6 +650,72 @@ it('queries the account project list for a trusted local session', async () => {
     expect.objectContaining({ method: 'GET' }));
 });
 
+it.each(['project', 'dialogue'] as const)('submits a selected remote repository from an ordinary %s without a Meka project binding', async workspaceKind => {
+  const sessionId = `ordinary-${workspaceKind}`;
+  const originScope = { kind: 'local_session' };
+  const workingDir = workspaceKind === 'project' ? 'C:/workspace/non-p4' : null;
+  const localCandidates = workingDir ? [{ canonicalDir: workingDir, sessionId, sourceSessionIds: [sessionId], sourceKind: 'main_session' }] : [];
+  const remoteProjectId = 'personal-game';
+  const jiraKey = 'GAME-42';
+  const jira = { key: jiraKey, summary: 'Game update', status: 'Open' };
+  const candidate = { sessionId, targetType: 'psb_remote_git', targetKey: `psb-proj:${remoteProjectId}`, repoKey: 'gitlab:team/game',
+    sourceKind: 'account_remote_project', workspaceId: `proj:${remoteProjectId}`, repositoryId: 'git:.', rootCheckout: true,
+    displayName: 'Game', vcsState: 'ready', changedFiles: [{ path: 'game.ts', action: 'edit' }] };
+  mocks.auth.mockReturnValue({ isAuthenticated: true, dataOwnerId: 'owner', user: { id: 'member', membershipKind: 'org', orgSlug: 'test-org' } });
+  mocks.readOrigin.mockResolvedValue({ status: 'active', workspaceKind, mekaProjectId: null, workingDir, originScope });
+  mocks.workspaces.mockImplementation(async (_host, _sessionId, _check, _remote, _native, includeLocal) => ({
+    originSessionId: sessionId, originScope, localCandidates: includeLocal ? localCandidates : [], linkedRemoteWorkspaces: [], linkedRemoteProjects: [],
+  }));
+  mocks.scan.mockResolvedValue({ originSessionId: sessionId, results: [{ directory: workingDir, hasChanges: false, files: [],
+    vcsState: 'error', errorCode: 'P4_NOT_IN_CLIENT_VIEW', error: 'This directory is not in a Perforce client view.' }] });
+  const fetch = vi.fn(async (input: URL | string, init?: RequestInit) => {
+    const url = new URL(input);
+    if (url.pathname === '/api/health') return Response.json({ version: 'fixture' });
+    switch (url.pathname) {
+      case '/api/submissions/jira/issues':
+        return Response.json({ data: { projectKey: 'GAME', source: 'live', items: [jira] } });
+      case '/api/cindy/remote/projects':
+        return Response.json({ data: { projects: [{ id: remoteProjectId, name: 'Game', state: 'ready', templateKey: 'team/game' }] } });
+      case '/api/auto-review/candidates/resolve': {
+        const request = JSON.parse(String(init?.body));
+        expect(request).toMatchObject({ projectKey: 'GAME', originSessionId: sessionId });
+        return Response.json({ data: { projectKey: 'GAME', jiraKey: request.jiraKey ?? null, batchId: 'batch-1',
+          candidates: request.filterRemoteProjectId === remoteProjectId ? [candidate] : [] } });
+      }
+      case '/api/people':
+        return Response.json({ data: { items: [{ id: 'kai', name: 'Kai', email: 'kai@example.invalid', disciplines: ['program'] }] } });
+      case '/api/auto-review/runs':
+        return Response.json({ data: { items: [] } });
+      case '/api/auto-review/runs/batch':
+        return Response.json({ data: { batchId: 'batch-1', runs: [{ attached: false, run: { id: 'run-1',
+          repoKey: candidate.repoKey, targetKey: candidate.targetKey, pipelineStage: 'collecting' } }] } });
+      default: throw new Error('Unexpected fixture endpoint ' + url.pathname);
+    }
+  });
+  vi.stubGlobal('fetch', fetch);
+  await expect(invoke('availability', { sessionId })).resolves.toEqual({ available: true });
+  await expect(invoke('search-jira', { sessionId, query: jiraKey })).resolves.toMatchObject({ projectKey: 'GAME', items: [jira] });
+  await expect(invoke('list-candidates', { sessionId, jiraKey })).resolves.toMatchObject({ projectKey: 'GAME',
+    candidates: workingDir ? [{ targetType: 'local_p4', targetKey: workingDir, scanError: expect.any(String) }] : [] });
+  await expect(invoke('list-addable-repos', { sessionId })).resolves.toMatchObject({ supported: true, items: [{ remoteProjectId, alreadyIncluded: false }] });
+  await expect(invoke('add-repo', { sessionId, jiraKey, remoteProjectId })).resolves.toMatchObject({ remoteProjectId, candidates: [candidate] });
+  const { targetType, targetKey, repoKey, sourceKind } = candidate;
+  await expect(invoke('submit-batch', { originSessionId: sessionId, jiraKey, reviewers: ['kai@example.invalid'], extraRemoteProjectIds: [remoteProjectId],
+    items: [{ sessionId, targetType, targetKey, repoKey, sourceKind, selectedPaths: ['game.ts'] }] }))
+    .resolves.toMatchObject({ batchId: 'batch-1', psbStatus: 'queued', runs: [{ runId: 'run-1' }] });
+  const submitted = fetch.mock.calls.find(([url]) => new URL(url).pathname.endsWith('/runs/batch'))?.[1];
+  expect(JSON.parse(String(submitted?.body))).toMatchObject({ projectKey: 'GAME', originSessionId: sessionId,
+    items: [{ sourceKind, sessionId, selectedPaths: ['game.ts'] }] });
+  await expect(invoke('diagnose', { sessionId, jiraKey })).resolves.toMatchObject({ sections: {
+    sessionAndRepos: { data: { eligible: true, reviewScope: 'local_session' } },
+  } });
+  if (workingDir) {
+    expect(mocks.scan).toHaveBeenCalled();
+    expect(mocks.scan.mock.calls.every(([, , dirs]) => JSON.stringify(dirs) === JSON.stringify([workingDir]))).toBe(true);
+  } else expect(mocks.scan).not.toHaveBeenCalled();
+  expect(mocks.publishP4).not.toHaveBeenCalled();
+});
+
 it('proxies both repository approval actions with strict inputs and a host request ID', async () => {
   const input = { sessionId: 'shared-session', deviceId, requestId: 'guest-request', ownerApprovalRequested: true };
   const added = { remoteProjectId: 'ready', candidates: [] };

@@ -70,7 +70,6 @@ import { RemoteWorkspaceAdminButton } from '@/features/remote-workspace/admin/Re
 import { SessionProjectMoveSubmenu } from './sidebar/SessionProjectMoveSubmenu';
 import { sessionMoveFailureFeedback } from '../../../shared/worktreeMoveGuardError';
 import { isMekaAssistantSession } from '../../../shared/mekaAssistantSession';
-import { isMekaReviewRemoteHostId } from '../../../shared/meka-review-submit';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { NewProjectFromTaskDialog } from './sidebar/NewProjectFromTaskDialog';
 import {
@@ -186,12 +185,7 @@ export function SessionContentHeader({
   const isEmpty = isEmptyDraftSession(session);
   const remoteWritesBlocked =
     readOnly || sharedGuest || remoteSessionUnavailable || isRemoteSessionWriteBlocked(session);
-  const isPlanMode = session.planModeEnabled || session.permissionMode === 'plan';
-  const canCheckMekaReview = !readOnly && !remoteSessionUnavailable &&
-    !isPlanMode && !isRemoteSessionWriteBlocked(session) && (sharedGuest || (
-      !session.deviceLinkDeviceId && !getStickySessionDeviceId(session.id) &&
-      (session.remoteHostId == null ? isMekaSession : isMekaReviewRemoteHostId(session.remoteHostId))
-    ));
+  const sessionDeviceId = session.deviceLinkDeviceId ?? getStickySessionDeviceId(session.id);
   const offlineInboxIntent = useOfflineInboxIntent(session.deviceLinkDeviceId, session.id);
   const canOfflineInboxQueue =
     taskListMode === 'inbox' &&
@@ -339,7 +333,7 @@ export function SessionContentHeader({
     }
   }, [session.deviceLinkDeviceId, session.id, t]);
 
-  const canShowTaskMenu = !isEditing && !readOnly && (!sharedGuest || session.status === 'active');
+  const canShowTaskMenu = !isEditing && !readOnly;
   useAppShortcut('copy-session-link', () => {
     void handleCopyDeepLink();
     return true;
@@ -848,7 +842,7 @@ export function SessionContentHeader({
             session={session}
             open={menuOpen}
             writeBlocked={remoteWritesBlocked}
-            showMekaReviewDiagnostics={isMekaSession || sharedGuest}
+            showMekaReviewDiagnostics={!readOnly}
             snoozeAction={!isArchived && !sharedGuest && !isInboxWorking ? snoozeAction : undefined}
             allowSnoozeWhenWriteBlocked={canOfflineInboxQueue && !isInboxWorking}
             allowUnarchiveWhenWriteBlocked={canUndoOfflineComplete}
@@ -901,10 +895,9 @@ export function SessionContentHeader({
         </DropdownMenu>
       )}
 
-      {!isEditing && (
+      {!isEditing && !readOnly && !sessionDeviceId && (
         <RemoteWorkspaceAdminButton
           sessionId={session.id}
-          remoteHostId={session.remoteHostId}
           session={session}
           className="ml-1"
         />
@@ -912,7 +905,7 @@ export function SessionContentHeader({
 
       <GitContextBadge session={session} />
       <span className="ml-0.5 inline-flex shrink-0 items-center empty:hidden">
-        {canCheckMekaReview && <MekaReviewHeaderButton session={session} remoteSyncing={remoteSyncing}
+        {!isEditing && !readOnly && (!sessionDeviceId || session.deviceLinkDeviceId) && <MekaReviewHeaderButton session={session}
           onOpen={openMekaReviewDialog} />}
         <PluginUiSlot
           position="session.header"

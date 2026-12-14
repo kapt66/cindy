@@ -1,7 +1,7 @@
 import * as Dialog from '@radix-ui/react-dialog';
 import { parseSharedTaskPeer } from '@cindy/device-link';
 import { Activity, ChevronDown, ChevronRight, Plus, RefreshCw, Sparkles, X } from 'lucide-react';
-import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type JSX } from 'react';
+import { useCallback, useContext, useEffect, useEffectEvent, useId, useMemo, useRef, useState, useSyncExternalStore, type JSX } from 'react';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
 
@@ -16,6 +16,7 @@ import { Spinner } from '@/components/ui/spinner';
 import { Tip } from '@/components/ui/tooltip';
 import { useOptionalAuthUser } from '@/contexts/AuthContext';
 import { getDataOwnerGeneration, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { useRemoteProjectSessionById } from '@/features/device-link/remoteProjectsStore';
 import { SessionCollabClientContext, type SessionCollabState } from '@/features/session-collab/sessionCollab';
 import { useSessionCollabAccess, useSessionCollabViewerEmail } from '@/features/session-collab/SessionCollabHostProvider';
 import { toast } from '@/lib/toast';
@@ -345,19 +346,36 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
   const assigneeTasks = useMekaReviewAsyncTasks(cancelRequest);
   const task = useMekaReviewTaskStates(tasks);
   const sharedHost = parseSharedTaskPeer(deviceId)?.role === 'host';
-  const [availability, setAvailability] = useState<MekaReviewAvailabilityResult>();
+  const collabAccess = useSessionCollabAccess(sharedHost ? sessionId ?? undefined : undefined);
+  const sharedSession = useRemoteProjectSessionById(sharedHost ? sessionId ?? undefined : undefined);
+  const collabClosed = sharedHost && collabAccess.available && collabAccess.accessMode === 'off';
+  const ownerOffline = sharedHost && sharedSession?.deviceLinkDeviceId === deviceId &&
+    sharedSession?.deviceLinkConnectionStatus === 'disconnected';
+  const [availability, setAvailability] = useState<MekaReviewAvailabilityResult & { requestFailed?: boolean }>();
   const [availabilityAttempt, setAvailabilityAttempt] = useState(0);
   useEffect(() => {
     if (!sharedHost || !bridge || !sessionId) return;
     let active = true;
+    setAvailability(undefined);
     void bridge.availability({ sessionId, deviceId }).then((result) => {
       if (active) setAvailability(result);
-    }, () => {
-      if (active) setAvailability({ available: false });
+    }, (error: unknown) => {
+      if (active) setAvailability({ available: false, requestFailed: true, reason: extractIpcError(error)?.code });
     });
     return () => { active = false; };
-  }, [availabilityAttempt, bridge, deviceId, sessionId, sharedHost]);
-  const permissionsReady = !sharedHost || availability?.available === true;
+  }, [availabilityAttempt, bridge, collabClosed, deviceId, ownerOffline, sessionId, sharedHost]);
+  const permissionsReady = !sharedHost || (!collabClosed && !ownerOffline && availability?.available === true);
+  const offlineReply = availability?.available === false && (
+    availability.reason === 'DEVICE_LINK_DEVICE_OFFLINE' || availability.reason === 'DEVICE_LINK_NOT_CONNECTED' ||
+    availability.reason === 'DEVICE_LINK_UNAVAILABLE' || availability.reason === 'DEVICE_LINK_DEVICE_UNRESPONSIVE');
+  const sharedAvailabilityIssue = collabClosed
+    ? t('mekaReviewSubmit.sharedCollaborationClosed', '房主已关闭协同权限。')
+    : ownerOffline || offlineReply
+      ? t('mekaReviewSubmit.sharedOwnerOffline', '房主设备当前离线。')
+      : availability?.available === false
+        ? availability.requestFailed ? t('mekaReviewSubmit.sharedAvailabilityFailed')
+          : t('mekaReviewSubmit.sharedReviewUnsupported', '当前任务暂不支持共享提审。')
+        : undefined;
   const addNeedsApproval = sharedHost && availability?.addRepoRequiresApproval === true;
   const submitNeedsApproval = sharedHost && (availability?.submitRequiresApproval ?? availability?.collabAccessMode === 'exclusive');
   const submitSlot = submitNeedsApproval ? 'approveSubmit' : 'submit';
@@ -367,6 +385,8 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
   const approvalTrigger = useRef<HTMLButtonElement | null>(null);
   const cancelApprovalButton = useRef<HTMLButtonElement>(null);
   const [addable, setAddable] = useState<MekaReviewListAddableReposResult>();
+  const canAddRepos = !updateTarget && permissionsReady &&
+    (addNeedsApproval ? Boolean(bridge?.listAddableRepos && bridge.addRepo) : addable?.supported);
   const [extraRemoteProjectIds, setExtraRemoteProjectIds] = useState<string[]>([]);
   const manualRepoKeys = useRef(new Map<string, Set<string>>());
   const [refreshingRepos, setRefreshingRepos] = useState(false);
@@ -545,7 +565,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
 
   const loadRepos = useCallback(async (scope: RepoScope, rescan = false, extraProjectIds: string[] = [],
     onDiscovered?: (candidates: MekaReviewCandidateRepo[]) => void) => {
-    if (!bridge || !sessionId) return;
+    if (!bridge || !sessionId || !permissionsReady) return;
     const jiraKey = jiraScope.current.key;
     const scans: Promise<void>[] = [];
     await tasks.run(REPO_SCOPES[scope], ({ request }) => request((requestId) => bridge.listCandidates({
@@ -574,12 +594,18 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
       }
     });
     await Promise.all(scans);
-  }, [allowedShelfCl, bridge, deviceId, sessionId, scanRepo, tasks, updateTarget]);
+  }, [allowedShelfCl, bridge, deviceId, permissionsReady, sessionId, scanRepo, tasks, updateTarget]);
 
-  useEffect(() => { for (const scope of repoScopes) void loadRepos(scope); }, [loadRepos, repoScopes]);
+  const loadCurrentRepos = useEffectEvent(() => {
+    for (const scope of repoScopes) {
+      if (permissionsReady) void loadRepos(scope, false, extraRemoteProjectIds);
+      else tasks.cancel(REPO_SCOPES[scope]);
+    }
+  });
+  useEffect(() => { loadCurrentRepos(); }, [loadRepos, repoScopes]);
 
   const refreshRepos = async (rescan = true) => {
-    if (!bridge || !sessionId || hasAnyLoading || tasks.hasAnyLoading()) return;
+    if (!bridge || !sessionId || !permissionsReady || hasAnyLoading || tasks.hasAnyLoading()) return;
     const scopeAtRefresh = jiraScope.current;
     const targets = new Map(rows.flatMap(({ key, reviewTarget }) => reviewTarget ? [[key, reviewTarget.runId] as const] : []));
     const closed = new Map<string, boolean>();
@@ -1251,19 +1277,22 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
                 {t('mekaReviewSubmit.brandLabel', 'Meka 工作区')}
               </Dialog.Description>
             </div>
-            {onOpenDiagnostics && (
+            {onOpenDiagnostics && (!sharedAvailabilityIssue || receipt) && (
               <Button variant="secondary" tone="quiet" size="sm" compact onClick={onOpenDiagnostics}>
                 <Activity size={14} aria-hidden="true" />{t('mekaReviewSubmit.diagOpen', '诊断')}
               </Button>
             )}
           </header>
           {receipt ? <MekaReviewSubmitReceiptView receipt={receipt} onClose={onClose} /> : <>
-          {sharedHost && availability?.available === false && <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-[var(--border-default)] bg-[var(--warning-bg-soft)] px-4 py-2 sm:px-5">
-            <p role="alert" className="min-w-0 flex-1 text-13 text-[var(--warning-fg)]">{t('mekaReviewSubmit.sharedAvailabilityFailed')}</p>
+          {sharedAvailabilityIssue && <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-[var(--border-default)] bg-[var(--warning-bg-soft)] px-4 py-2 sm:px-5">
+            <p role="alert" className="min-w-0 flex-1 text-13 text-[var(--warning-fg)]">{sharedAvailabilityIssue}</p>
             <Button variant="secondary" tone="quiet" size="sm" compact onClick={() => {
-              setAvailability(undefined);
+              collabAccess.refresh();
               setAvailabilityAttempt(value => value + 1);
             }}>{t('mekaReviewSubmit.retry', '重试')}</Button>
+            {onOpenDiagnostics && <Button variant="secondary" tone="quiet" size="sm" compact onClick={onOpenDiagnostics}>
+              <Activity size={14} aria-hidden="true" />{t('mekaReviewSubmit.diagOpen', '诊断')}
+            </Button>}
           </div>}
           <div className="min-h-0 space-y-4 overflow-y-auto px-4 py-4 sm:space-y-5 sm:px-5" aria-busy={submitting}>
             {failureSummary && <div className="rounded-lg bg-[var(--warning-bg-soft)] px-3 py-2 text-12 text-[var(--warning-fg)]">
@@ -1358,14 +1387,14 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
               <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
                 <h3 id={reposHeadingId} className={FIELD_LABEL}>{t('mekaReviewSubmit.fieldRepos', '仓库')}</h3>
                 <div className="ml-auto flex flex-wrap items-center justify-end gap-1">
-                  {!updateTarget && permissionsReady && (addNeedsApproval ? Boolean(bridge?.listAddableRepos && bridge.addRepo) : addable?.supported) && (
+                  {canAddRepos && (
                     <Button variant="secondary" tone="quiet" size="sm" compact disabled={hasAnyLoading}
                       onClick={(event) => openAddRepoPicker(event.currentTarget)}>
                       <Plus size={14} aria-hidden="true" />{t('mekaReviewSubmit.addRepo', '添加仓库')}
                     </Button>
                   )}
                   <Button variant="secondary" tone="quiet" size="sm" compact aria-busy={refreshingRepos || undefined}
-                    disabled={!bridge || !sessionId || hasAnyLoading} onClick={() => void refreshRepos()}>
+                    disabled={!bridge || !sessionId || !permissionsReady || hasAnyLoading} onClick={() => void refreshRepos()}>
                     <span className={cn('inline-flex', refreshingRepos && 'motion-safe:animate-spin')}>
                       <RefreshCw size={14} aria-hidden="true" />
                     </span>
@@ -1373,14 +1402,16 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
                   </Button>
                 </div>
               </div>
-              <div>
+              {permissionsReady && <div>
                 {scopedIssue && <p role="alert" className={cn('rounded-lg px-3 py-2', MISSING_FIELD, FIELD_HINT)}>{scopedIssue}</p>}
                 {!scopedIssue && repos.length === 0 && (loadingRepos && !refreshingRepos ? (
                   <p role="status" className="flex items-center gap-2 py-1.5 text-13 text-[var(--text-secondary)]">
                     <Spinner size={12} />{t('mekaReviewSubmit.loadingRepos', '正在扫描关联仓库…')}
                   </p>
                 ) : discoveryIssues.length === 0 && (
-                  <p className="py-1.5 text-13 text-[var(--text-secondary)]">{t('mekaReviewSubmit.noRepos', '暂无关联仓库')}</p>
+                  <p className="py-1.5 text-13 text-[var(--text-secondary)]">{canAddRepos
+                    ? t('mekaReviewSubmit.noReposAddGuidance', '当前任务未关联仓库。点击上方「添加仓库」选择个人远程项目，或打开项目目录中的任务提审本地修改。')
+                    : t('mekaReviewSubmit.noRepos', '当前任务未关联仓库。打开项目目录中的任务可提审本地修改。')}</p>
                 ))}
                 {rows.length > 0 && (
                   <ul className="space-y-2">
@@ -1418,7 +1449,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
                     </Button>
                   </div>
                 ))}
-              </div>
+              </div>}
             </section>
             <label className="flex cursor-pointer items-start gap-2 text-13 text-[var(--text-primary)]">
               <Checkbox aria-label={autoMergeLabel} aria-describedby={autoMergeHintId} className="mt-0.5" checked={autoMerge} disabled={submitting} onChange={(event) => setAutoMerge(event.currentTarget.checked)} />

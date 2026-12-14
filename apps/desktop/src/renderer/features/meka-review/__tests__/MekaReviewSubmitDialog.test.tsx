@@ -37,6 +37,7 @@ import {
 
 const collab = vi.hoisted(() => ({
   access: { accessMode: 'off' as CollabAccessMode, available: false, members: [] as CollabPerson[], refresh: vi.fn() },
+  remoteSession: null as { deviceLinkDeviceId: string; deviceLinkConnectionStatus: 'disconnected' } | null,
   email: 'self@example.com',
   name: '登录用户',
 }));
@@ -45,6 +46,10 @@ vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuthUser: () => ({ email: 
 vi.mock('@/features/session-collab/SessionCollabHostProvider', () => ({
   useSessionCollabAccess: () => collab.access,
   useSessionCollabViewerEmail: () => undefined,
+}));
+vi.mock('@/features/device-link/remoteProjectsStore', async importOriginal => ({
+  ...await importOriginal<typeof import('@/features/device-link/remoteProjectsStore')>(),
+  useRemoteProjectSessionById: () => collab.remoteSession,
 }));
 
 vi.mock('@/lib/toast', () => ({ toast: { success: vi.fn(), warning: vi.fn(), error: vi.fn() } }));
@@ -138,6 +143,7 @@ beforeEach(() => {
   localStorage.clear();
   draftTesting.reset();
   collab.access = { accessMode: 'off', available: false, members: [], refresh: vi.fn() };
+  collab.remoteSession = null;
   collab.email = 'self@example.com';
   collab.name = '登录用户';
   bridge = setupBridge();
@@ -155,17 +161,18 @@ afterEach(() => {
 function renderDialog(deviceId?: string) {
   const onSubmitted = vi.fn();
   const onClose = vi.fn();
+  const onOpenDiagnostics = vi.fn();
   function Harness() {
     const [open, setOpen] = useState(true);
     return <>
       <button onClick={() => setOpen(true)}>打开提审</button>
-      <MekaReviewSubmitDialog open={open} sessionId="session-1" deviceId={deviceId} onSubmitted={onSubmitted} onClose={() => {
+      <MekaReviewSubmitDialog open={open} sessionId="session-1" deviceId={deviceId} onSubmitted={onSubmitted} onOpenDiagnostics={onOpenDiagnostics} onClose={() => {
         onClose();
         setOpen(false);
       }} />
     </>;
   }
-  return { ...render(<Harness />), onClose, onSubmitted, user: userEvent.setup() };
+  return { ...render(<Harness />), onClose, onSubmitted, onOpenDiagnostics, user: userEvent.setup() };
 }
 
 function expectToast(kind: 'success' | 'warning' | 'error', message: string) {
@@ -447,16 +454,49 @@ describe('MekaReviewSubmitDialog', () => {
       .mockResolvedValueOnce({ available: true, addRepoRequiresApproval: true });
     const { user } = renderDialog(deviceId);
     expect((await screen.findByRole('alert')).textContent).toBe('mekaReviewSubmit.sharedAvailabilityFailed');
+    expect(bridge.listCandidates).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: '添加仓库' })).toBeNull();
+    await user.click(screen.getByRole('button', { name: '重试' }));
+    expect(await screen.findByRole('button', { name: '添加仓库' })).toBeDefined();
+    await screen.findByText('GameDepot');
     await selectJira(user);
     await selectReviewer(user);
     await selectLocalFile(user);
     const submit = screen.getByRole<HTMLButtonElement>('button', { name: '发起提审' });
-    expect(submit.disabled).toBe(true);
-    expect(screen.queryByRole('button', { name: '添加仓库' })).toBeNull();
-    await user.click(screen.getByRole('button', { name: '重试' }));
-    expect(await screen.findByRole('button', { name: '添加仓库' })).toBeDefined();
     expect(submit.disabled).toBe(false);
     expect(bridge.availability).toHaveBeenNthCalledWith(2, { sessionId: 'session-1', deviceId });
+    expect(collab.access.refresh).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ['closed', '房主已关闭协同权限。'],
+    ['offline', '房主设备当前离线。'],
+    ['unsupported', '当前任务暂不支持共享提审。'],
+  ] as const)('shows one shared-review alert and skips scans when %s', async (state, message) => {
+    const deviceId = sharedTaskHostPeer('task-1', 'host-device');
+    if (state === 'closed') collab.access.available = true;
+    if (state === 'offline') collab.remoteSession = { deviceLinkDeviceId: deviceId, deviceLinkConnectionStatus: 'disconnected' };
+    bridge.availability.mockResolvedValue({ available: state === 'closed' });
+    const { onOpenDiagnostics, user } = renderDialog(deviceId);
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toBe(message);
+    expect(screen.getAllByRole('alert')).toHaveLength(1);
+    expect(bridge.listCandidates).not.toHaveBeenCalled();
+    expect(bridge.listAddableRepos).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: '刷新仓库' })).toHaveProperty('disabled', true);
+    expect(within(alert.parentElement!).getByRole('button', { name: '重试' })).toBeTruthy();
+    await user.click(within(alert.parentElement!).getByRole('button', { name: '诊断' }));
+    expect(onOpenDiagnostics).toHaveBeenCalledOnce();
+  });
+
+  it.each([true, false])('guides an empty session based on whether it can add a personal repository (%s)', async supported => {
+    bridge.listCandidates.mockResolvedValue({ ...candidates, candidates: [] });
+    bridge.listAddableRepos.mockResolvedValue({ supported, items: [] });
+    renderDialog();
+    const guide = await screen.findByText(supported ? zh.mekaReviewSubmit.noReposAddGuidance : zh.mekaReviewSubmit.noRepos);
+    expect(guide).toBeTruthy();
+    expect(Boolean(screen.queryByRole('button', { name: '添加仓库' }))).toBe(supported);
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 
   it('creates a review without rendering a target switcher when there are no open reviews', async () => {

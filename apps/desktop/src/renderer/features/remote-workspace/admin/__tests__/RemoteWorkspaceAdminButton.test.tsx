@@ -2,6 +2,7 @@
 
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { sharedTaskHostPeer } from '@cindy/device-link';
 
 import i18n from '@/i18n';
 import {
@@ -52,7 +53,7 @@ afterEach(() => {
 });
 
 function renderButton() {
-  render(<RemoteWorkspaceAdminButton sessionId="local-1" remoteHostId="psb:abc123" />);
+  render(<RemoteWorkspaceAdminButton sessionId="local-1" />);
   return screen.getByRole('button', { name: i18n.t('remoteWorkspace.admin.mekaManagementTitle') });
 }
 
@@ -68,7 +69,7 @@ it('opens the global admin tab as a titled title-bar button', () => {
   expect(getActiveGlobalTabId()).toBe(REMOTE_WORKSPACE_ADMIN_TAB_ID);
 });
 
-it('opens the same management tab for a bound local Meka task, not a remote or virtual local directory', () => {
+it('opens the same management tab for local and remote tasks with or without a workspace', () => {
   const mekaSession: MekaWorkspaceManagementSession = {
     id: 'local-1',
     workingDir: 'C:/projects/checkout',
@@ -76,18 +77,18 @@ it('opens the same management tab for a bound local Meka task, not a remote or v
     mekaProjectId: 'project-a',
     mekaRoleId: 'role-a',
   };
-  const view = render(<RemoteWorkspaceAdminButton sessionId="local-1" remoteHostId={null} session={mekaSession} />);
-  fireEvent.click(screen.getByRole('button'));
-  expect(getGlobalTabs().filter((tab) => tab.kind === 'remote-workspace-admin')).toHaveLength(1);
-  for (const mekaRemote of [
+  const view = render(<RemoteWorkspaceAdminButton sessionId="local-1" session={mekaSession} />);
+  for (const target of [
+    mekaSession,
+    { ...mekaSession, remoteHostId: 'psb:workspace' },
     { ...mekaSession, remoteHostId: 'mcpr:remote-1' },
     { ...mekaSession, remoteHostId: 'ssh-host' },
-    { ...mekaSession, deviceLinkDeviceId: 'other-device' },
     { ...mekaSession, workingDir: '/mcpr/remote-1' },
-    { ...mekaSession, workingDir: null },
+    { ...mekaSession, workspaceKind: 'dialogue', workingDir: null },
   ]) {
-    view.rerender(<RemoteWorkspaceAdminButton sessionId="local-1" remoteHostId={mekaRemote.remoteHostId} session={mekaRemote} />);
-    expect(screen.queryByRole('button')).toBeNull();
+    view.rerender(<RemoteWorkspaceAdminButton sessionId={target.id} session={target} />);
+    fireEvent.click(screen.getByRole('button'));
+    expect(getGlobalTabs().filter((tab) => tab.kind === 'remote-workspace-admin')).toHaveLength(1);
   }
 });
 
@@ -157,16 +158,19 @@ it('moves an unplaced legacy admin tab out of the right dock on the next open', 
 });
 
 it.each([
-  ['mcpr remote project', 'local-1', 'mcpr:instance-1'],
-  ['ssh host', 'local-1', 'build-box'],
-  ['local task', 'local-1', null],
-  ['task not resolved yet', null, 'psb:abc123'],
-])('stays hidden for a task without a PSB workspace: %s', async (_name, sessionId, remoteHostId) => {
-  render(
-    <RemoteWorkspaceAdminButton sessionId={sessionId} remoteHostId={remoteHostId} />,
-  );
-  await act(async () => {});
+  ['task not resolved yet', null, undefined],
+  ['blank task ID', ' ', undefined],
+  ['device mirror', 'local-1', 'another-device'],
+  ['shared guest', 'local-1', sharedTaskHostPeer('shared', 'host')],
+])('stays hidden for %s', (_name, sessionId, deviceLinkDeviceId) => {
+  render(<RemoteWorkspaceAdminButton sessionId={sessionId} session={{ deviceLinkDeviceId }} />);
   expect(screen.queryByRole('button')).toBeNull();
   expect(getGlobalTabs()).toHaveLength(0);
   expect(visibilityRequests).toHaveLength(0);
+});
+
+it('hides the management entry when the account signs out', () => {
+  renderButton();
+  act(() => setDataOwnerGeneration(null));
+  expect(screen.queryByRole('button')).toBeNull();
 });

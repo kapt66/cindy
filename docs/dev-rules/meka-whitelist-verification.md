@@ -4334,8 +4334,8 @@ Host 拒绝写入时零提交；先打开执行窗口再发切换，仅以原 ID
    会话。旧 PSB 的过渡回退带 `purpose:'internal'`（列表不可见 / 不计数），灰度面收窄后删除。
    工程细节见工程 §11.3 / §11.7。
 
-**工作区管理的共用入口（2026-12-02）**：已确认身份与工作目录的本地 Meka 任务和 PSB 任务都打开同一个
-全局单例。本地不按目录猜项目，不把普通本地、MCPR/SSH 或其他设备任务当成本地 Meka。页头与导航固定，
+**工作区管理的共用入口（2026-12-02）**：由本机操控的会话打开同一个全局面板，入口可见性见 WL-38。
+已确认身份与工作目录的本地 Meka 任务和 PSB 任务显示已绑定的工作区。普通本地、纯聊天、MCPR 和 SSH 会话无有效绑定时显示空态。页头与导航固定，
 本地概览只按明确的项目绑定查询 MCPRouter 实例，缺失不猜、不轮询、不新增 IPC；远程读写仍由 PSB 分支
 负责。共用壳与本地模式在 `apps/desktop/src/renderer/features/remote-workspace/admin/`；
 入口、落点与本地概览可用
@@ -4653,3 +4653,13 @@ PSB 工作区 → Codex → Cindy Meka 型号 → 发送」，确认真实 Conne
 `open_review_dialog` 可携带 `updateTarget`。宿主核验发起插件和会话，再把原提审身份与文件范围透传给提审窗。旧调用仍可省略该字段。范围分析将 `priorAuthorizedPaths` 作为参考，模型只能选择本轮已核验的候选改动。
 
 `meka-review-submit:unshelve-review` 从 PSB 读取原提审，核验会话、账号、工作区、变更单和授权路径。共享请求复用设备互联并逐次要求房主批准。写入前核验当前 P4 用户和客户端、检查文件打开和锁定情况、预览未打开的磁盘改动，并运行 P4 恢复预检。实际恢复只操作已核验的搁置文件，保留远端搁置且禁用强制覆盖。宿主复查原变更单已打开相应文件后清除本地还原标记。
+
+### WL-38 会话页头的工作区与提审入口（2026-12-14）
+
+账号已就绪、会话可操作且未在编辑标题时，页头依据会话和设备归属确定入口。普通目录、纯聊天、Meka 会话及远程会话均无需等待提审可用性探测。工作区管理允许归档会话打开面板。提审看板在存在获批的 Meka 工作区插件面板时独立于会话状态显示。发起提审仅在活跃会话显示。
+
+共享访客的活跃会话显示提审入口。权限关闭、房主离线或会话类型不支持共享提审时，弹窗说明原因并提供重试和诊断。工作区管理和提审看板隐藏于共享访客及异机设备操控会话。异机设备操控会话也隐藏发起提审。可操作会话的更多菜单保留提审诊断。
+
+- **代码锚点**。页头入口见 `apps/desktop/src/renderer/features/cc-agent/SessionContentHeader.tsx`、`apps/desktop/src/renderer/cindy-brain/SharedMekaReviewButton.tsx` 和 `apps/desktop/src/renderer/features/remote-workspace/admin/RemoteWorkspaceAdminButton.tsx`。原生提审来源与目录校验见 `apps/desktop/src/main/cindy-brain/mekaP4HostRoute.ts` 的 `isMekaNativeReviewOrigin` 和 `collectCandidateWorkspaces`。
+- **授权边界**。原生提审接受本机活跃会话及支持的 PSB、MCPR 活跃会话，拒绝归档、设备互联镜像、异机执行和普通 SSH 来源。Agent 的 P4 调用仍由 `isMekaP4ReviewOrigin` 核验 Meka 会话身份。本地提审目录来自会话绑定及同队本机 Orca 成员。无工作目录会话的原生提审不扫描本地目录，用户可从账号已授权项目添加远程仓库。
+- **回归覆盖**。主进程用例覆盖普通目录、纯聊天、无 Meka 项目绑定的 Jira 查询和远程仓库提审，以及越界扫描和无效会话拒绝。远端写入通过测试替身验证。
