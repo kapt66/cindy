@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { MekaAssistantSettingsSection } from '../MekaAssistantSettingsSection';
 
@@ -37,7 +37,7 @@ afterEach(() => {
 function stubSettings(source: 'default' | 'config' | 'env') {
   const p4 = {
     remoteProjectBackend: source === 'default' ? 'mcpr' : 'psb', remoteProjectBackendSource: source, p4RootPath: null,
-    readOnlyBecauseFutureSchema: false, extraDirs: [], subfolders: [],
+    localServerPath: '/saga2-server', readOnlyBecauseFutureSchema: false, extraDirs: [], subfolders: [],
   };
   const setRemoteProjectBackend = vi.fn(async (remoteProjectBackend: 'mcpr' | 'psb') => ({
     ...p4, remoteProjectBackend, remoteProjectBackendSource: 'config',
@@ -48,11 +48,21 @@ function stubSettings(source: 'default' | 'config' | 'env') {
     listTemplates: vi.fn().mockResolvedValue([]),
     listInstances: vi.fn().mockResolvedValue([]),
   };
-  vi.stubGlobal('electronAPI', {
-    mekaSettings: { getP4: vi.fn().mockResolvedValue(p4), setRemoteProjectBackend, router },
-  });
-  return { setRemoteProjectBackend, router };
+  const getP4 = vi.fn().mockResolvedValue(p4);
+  vi.stubGlobal('electronAPI', { mekaSettings: { getP4, setRemoteProjectBackend, router } });
+  return { getP4, setRemoteProjectBackend, router };
 }
+
+it('mounts both searchable workspace paths and shares the initial settings read with the backend selector', async () => {
+  const { getP4 } = stubSettings('default');
+  render(<MekaAssistantSettingsSection />);
+  const p4 = screen.getByRole('region', { name: 'settings.meka.p4.title' });
+  const server = screen.getByRole('region', { name: 'settings.meka.localServer.title' });
+  expect(p4.id).toBe('settings-search-target-meka-assistant-p4');
+  expect(server.id).toBe('settings-search-target-meka-assistant-local-server');
+  expect(await within(server).findByText('/saga2-server')).toBeTruthy();
+  expect(getP4).toHaveBeenCalledOnce();
+});
 
 it('lists MCPRouter first as the default and can switch to PSB', async () => {
   const { setRemoteProjectBackend } = stubSettings('default');

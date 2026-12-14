@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
-import { FolderOpen, Plug, RefreshCw, X } from 'lucide-react';
+import { Plug, RefreshCw, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
-import type { MekaP4Settings } from '../../../shared/meka-settings';
 import type {
   MekaRouterInstance,
   MekaRouterRoute,
@@ -25,6 +24,7 @@ import {
   groupMekaRouterTemplates,
 } from './mekaRouterSettingsModel';
 import { MekaRouterConnectDialog } from './MekaRouterConnectDialog';
+import { MekaWorkspacePathsSection } from './MekaWorkspacePathsSection';
 import { mekaAssistantSettings } from './MekaAssistantSettingsSection.settings-search';
 import { useSettingDefinition } from './useSettingDefinition';
 
@@ -92,7 +92,7 @@ function SettingsModal(props: { title: string; onClose: () => void; children: Re
 
 export function MekaAssistantSettingsSection() {
   const { t } = useTranslation();
-  const { backend, source, loaded: backendLoaded, setBackend } = useRemoteProjectBackend();
+  const { backend, source, loaded: backendLoaded, readOnlyBecauseFutureSchema, setBackend } = useRemoteProjectBackend();
   const [savingBackend, setSavingBackend] = useState(false);
   const showRouter = backend === 'mcpr';
   const routerVisible = useRef(showRouter);
@@ -100,8 +100,6 @@ export function MekaAssistantSettingsSection() {
   const routerSetting = useSettingDefinition(mekaAssistantSettings.router);
   const designSetting = useSettingDefinition(mekaAssistantSettings.design);
   const { confirm } = useConfirmDialog();
-  const [settings, setSettings] = useState<MekaP4Settings | null>(null);
-  const [loading, setLoading] = useState(true);
   const [routerRefreshing, setRouterRefreshing] = useState(false);
   const [router, setRouter] = useState<MekaRouterSettingsView | null>(null);
   const [tools, setTools] = useState<MekaRouterTool[]>([]);
@@ -113,37 +111,6 @@ export function MekaAssistantSettingsSection() {
   const [designUrl, setDesignUrl] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const promptedDesignConflict = useRef<string | null>(null);
-
-  const refresh = useCallback(async () => {
-    setLoading(true);
-    try {
-      setSettings(await window.electronAPI.mekaSettings.getP4());
-    } catch (error) {
-      toast.error(extractIpcError(error)?.message ?? t('settings.meka.p4.loadFailed'));
-    } finally {
-      setLoading(false);
-    }
-  }, [t]);
-
-  useEffect(() => {
-    void refresh();
-  }, [refresh]);
-
-  const chooseDirectory = useCallback(async () => {
-    try {
-      const selected = await window.electronAPI.dialog.showOpenDirectory({
-        ...(settings?.p4RootPath ? { defaultPath: settings.p4RootPath } : {}),
-      });
-      if (!selected.success || !selected.path) return;
-      setLoading(true);
-      setSettings(await window.electronAPI.mekaSettings.setP4Root(selected.path));
-      toast.success(t('settings.meka.p4.saved'));
-    } catch (error) {
-      toast.error(extractIpcError(error)?.message ?? t('settings.meka.p4.saveFailed'));
-    } finally {
-      setLoading(false);
-    }
-  }, [settings?.p4RootPath, t]);
 
   const refreshRouter = useCallback(async () => {
     setRouterRefreshing(true);
@@ -200,10 +167,10 @@ export function MekaAssistantSettingsSection() {
 
   const changeBackend = async (value: string) => {
     if ((value !== 'psb' && value !== 'mcpr') || value === backend || !backendLoaded ||
-        source === 'env' || settings?.readOnlyBecauseFutureSchema || savingBackend || submitting) return;
+        source === 'env' || readOnlyBecauseFutureSchema || savingBackend || submitting) return;
     setSavingBackend(true);
     try {
-      setSettings(await setBackend(value));
+      await setBackend(value);
     } catch {
       toast.error(t('settings.meka.remoteBackend.saveFailed'));
     } finally {
@@ -332,7 +299,7 @@ export function MekaAssistantSettingsSection() {
               { value: 'mcpr', label: t('settings.meka.remoteBackend.mcpr') },
               { value: 'psb', label: t('settings.meka.remoteBackend.psb') },
             ]}
-            disabled={!backendLoaded || source === 'env' || settings?.readOnlyBecauseFutureSchema ||
+            disabled={!backendLoaded || source === 'env' || readOnlyBecauseFutureSchema ||
               savingBackend || submitting}
             onValueChange={changeBackend}
           />
@@ -344,88 +311,7 @@ export function MekaAssistantSettingsSection() {
           </button>
         )}
       </div>
-      <div id="settings-search-target-meka-assistant-p4" className={CARD_CLASS}>
-        <div>
-          <h3 className="text-16 font-medium text-[var(--settings-section-title)]">
-            {t('settings.meka.p4.title')}
-          </h3>
-          <p className="mt-1 text-13 leading-relaxed text-[var(--settings-section-desc)]">
-            {t('settings.meka.p4.description')}
-          </p>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <div
-            className={cn(
-              'flex h-9 min-w-0 flex-1 items-center rounded-md border px-3 text-14',
-              'border-[var(--settings-input-border)] bg-[var(--settings-input-bg)]',
-              settings?.p4RootPath
-                ? 'text-[var(--settings-input-text)]'
-                : 'text-[var(--text-tertiary)]',
-            )}
-            title={settings?.p4RootPath ?? undefined}
-          >
-            <span className="truncate">
-              {settings?.p4RootPath ?? t('settings.meka.p4.placeholder')}
-            </span>
-          </div>
-          <button
-            data-settings-search-action="Choose the P4 project root directory"
-            type="button"
-            className={BUTTON_CLASS}
-            onClick={() => void chooseDirectory()}
-            disabled={loading || settings?.readOnlyBecauseFutureSchema}
-          >
-            <FolderOpen size={16} />
-            {t('settings.meka.p4.browse')}
-          </button>
-          <button
-            data-settings-search-action="Reload the saved P4 project settings"
-            type="button"
-            className={cn(BUTTON_CLASS, 'w-9 px-0')}
-            onClick={() => void refresh()}
-            disabled={loading}
-            aria-label={t('settings.meka.p4.refresh')}
-          >
-            <span
-              className={loading ? 'inline-flex animate-spin motion-reduce:animate-none' : 'inline-flex'}
-              aria-hidden="true"
-            >
-              <RefreshCw size={16} />
-            </span>
-          </button>
-        </div>
-
-        {settings?.readOnlyBecauseFutureSchema && (
-          <p className="text-13 text-[var(--error-fg)]">
-            {t('settings.meka.p4.futureSchemaReadOnly')}
-          </p>
-        )}
-
-        <div className="flex flex-col gap-2">
-          <div className="text-13 font-medium text-[var(--text-secondary)]">
-            {t('settings.meka.p4.matchedTitle')}
-          </div>
-          {!loading && (settings?.subfolders.length ?? 0) === 0 ? (
-            <p className="text-13 text-[var(--text-tertiary)]">{t('settings.meka.p4.noMatches')}</p>
-          ) : (
-            settings?.subfolders.map(({ name }) => (
-              <div
-                key={name}
-                className={cn(
-                  'flex flex-col rounded-md border px-3 py-2',
-                  'border-[var(--settings-theme-card-border)] bg-[var(--surface)]',
-                )}
-              >
-                <span className="text-14 font-medium text-[var(--text-primary)]">{name}</span>
-                <span className="text-12 text-[var(--text-tertiary)]">
-                  {t(`settings.meka.p4.subfolders.${name.replace('saga2_', '')}`)}
-                </span>
-              </div>
-            ))
-          )}
-        </div>
-      </div>
+      <MekaWorkspacePathsSection />
 
       {showRouter && <>
       <div id="settings-search-target-meka-assistant-router" className={CARD_CLASS}>

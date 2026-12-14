@@ -12152,16 +12152,16 @@
         }
       },
       "p4": {
-        "title": "P4 capability path",
-        "description": "Choose the root containing the saga2 repositories. Matched folders are exposed to Meka Assistant as read-only references.",
-        "placeholder": "P4 root is not configured",
-        "browse": "Choose folder",
-        "refresh": "Refresh",
-        "matchedTitle": "Matched capability folders",
+        "title": "Jalur P4 SAGA2",
+        "description": "Pilih folder yang berisi repositori SAGA2. Asisten Meka dapat membaca folder yang ditemukan.",
+        "placeholder": "Jalur P4 SAGA2 belum diatur",
+        "browse": "Pilih folder",
+        "refresh": "Muat ulang",
+        "matchedTitle": "Folder yang ditemukan",
         "noMatches": "No saga2_design, saga2_json, saga2_unity, or saga2_pm folder was found.",
-        "saved": "P4 capability path saved",
+        "saved": "Jalur P4 SAGA2 disimpan",
         "loadFailed": "Could not load Meka Assistant settings",
-        "saveFailed": "Could not save the P4 capability path",
+        "saveFailed": "Tidak dapat menyimpan jalur P4 SAGA2",
         "futureSchemaReadOnly": "These settings were written by a newer Meka version and are read-only here.",
         "subfolders": {
           "design": "Design document repository",
@@ -12169,6 +12169,16 @@
           "unity": "Unity client repository",
           "pm": "Project management: PM governance, dashboards, AI-assisted Skills, and release records"
         }
+      },
+      "localServer": {
+        "title": "Jalur server lokal SAGA2",
+        "optionalBadge": "Opsional",
+        "description": "Pilih folder server lokal SAGA2 (opsional).",
+        "placeholder": "Belum diatur (opsional)",
+        "clear": "Hapus",
+        "saved": "Jalur server lokal SAGA2 disimpan",
+        "cleared": "Jalur server lokal SAGA2 dihapus",
+        "saveFailed": "Tidak dapat menyimpan jalur server lokal SAGA2"
       }
     }
   },
@@ -27576,7 +27586,7 @@
     "openManagement": "Manage Meka projects and roles",
     "gate": {
       "incomplete": {
-        "title": "Configure the Meka P4 path",
+        "title": "Atur jalur P4 SAGA2",
         "description": "Choose the P4 root in Settings and make sure at least one SAGA2 child directory is found before starting a SAGA2 session."
       },
       "goSettings": "Open Settings"

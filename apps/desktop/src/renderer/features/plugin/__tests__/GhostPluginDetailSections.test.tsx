@@ -1,8 +1,4 @@
-/**
- * Regression coverage for Plugin detail sections, optional Host task settings and interaction behavior.
- * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
- * @vitest-environment jsdom
- */
+/** @vitest-environment jsdom */
 
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -219,6 +215,28 @@ describe('detail content defaults', () => {
   };
   const recordRow = (name: string) => within(screen.getByRole('region', { name: 'settings.ghosts.detail.recordTitle' }))
     .getByText(name).closest('details')!;
+
+  it.each([
+    ['meka-workspace', false, 'approved', true],
+    ['meka-dev-meka-workspace-bd4f8b50', false, 'approved', true],
+    ['meka-workspace', true, 'approved', false],
+    ['meka-workspace', false, 'legacy-unapproved', false],
+    ['another-plugin', false, 'approved', false],
+  ] as const)('shows the shared paths for %s (remote=%s, approval=%s)', async (ghostId, remote, approvalState, visible) => {
+    const getP4 = vi.fn(async () => ({ p4RootPath: '/saga2', localServerPath: '/server', subfolders: [] }));
+    Object.assign(window.electronAPI, { mekaSettings: { getP4 } });
+    render(<GhostPluginDetailView {...props} remote={remote} detail={{ ...local, ghostId, approvalState }} />);
+    if (visible) {
+      expect(screen.getByRole('heading', { name: 'settings.ghosts.detail.configurationTitle' })).toBeTruthy();
+      expect(await screen.findByText('/saga2')).toBeTruthy();
+      expect(screen.getByText('/server')).toBeTruthy();
+      expect(getP4).toHaveBeenCalledOnce();
+    } else {
+      expect(screen.queryByRole('region', { name: 'settings.meka.p4.title' })).toBeNull();
+      expect(screen.queryByRole('region', { name: 'settings.meka.localServer.title' })).toBeNull();
+      expect(getP4).not.toHaveBeenCalled();
+    }
+  });
 
   it('opens local plugin storage from the record and reads usage only when expanded', async () => {
     const { ConfirmDialogProvider } = await import('@/components/ui/confirm-dialog-provider');

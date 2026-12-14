@@ -12162,16 +12162,16 @@
         }
       },
       "p4": {
-        "title": "P4 功能路徑",
-        "description": "選擇包含 saga2 功能倉庫的根目錄。匹配到的目錄會作為 Meka 助理的只讀參考目錄。",
-        "placeholder": "尚未配置 P4 根目錄",
-        "browse": "選擇目錄",
+        "title": "SAGA2 P4 路徑",
+        "description": "擇 SAGA2 諸庫之根目錄。所獲目錄，Meka 助理可參而不可改。",
+        "placeholder": "SAGA2 P4 路徑未設",
+        "browse": "擇目錄",
         "refresh": "重新整理",
-        "matchedTitle": "已匹配的功能目錄",
+        "matchedTitle": "已得之目錄",
         "noMatches": "未匹配到 saga2_design、saga2_json、saga2_unity 或 saga2_pm。",
-        "saved": "P4 功能路徑已儲存",
+        "saved": "SAGA2 P4 路徑已存",
         "loadFailed": "無法讀取 Meka 助理設定",
-        "saveFailed": "無法儲存 P4 功能路徑",
+        "saveFailed": "未能存 SAGA2 P4 路徑",
         "futureSchemaReadOnly": "該設定由更新版本的 Meka 寫入，當前版本僅可讀取。",
         "subfolders": {
           "design": "策劃文件倉庫",
@@ -12179,6 +12179,16 @@
           "unity": "Unity 客戶端倉庫",
           "pm": "專案管理：PM 規範、專案看板、AI 輔助 Skill 與版本交付記錄"
         }
+      },
+      "localServer": {
+        "title": "SAGA2 本機伺服器路徑",
+        "optionalBadge": "可擇",
+        "description": "擇本機 SAGA2 伺服器之目錄。",
+        "placeholder": "未設（可擇）",
+        "clear": "清除",
+        "saved": "SAGA2 本機伺服器路徑已存",
+        "cleared": "SAGA2 本機伺服器路徑已除",
+        "saveFailed": "未能存 SAGA2 本機伺服器路徑"
       }
     }
   },
@@ -29434,7 +29444,7 @@
     "openManagement": "管理 Meka 專案與角色",
     "gate": {
       "incomplete": {
-        "title": "需要配置 Meka P4 路徑",
+        "title": "須設 SAGA2 P4 路徑",
         "description": "請先在設定中選擇 P4 根目錄，並確保至少發現一個 SAGA2 子目錄，再開啟 SAGA2 對話。"
       },
       "goSettings": "前往設定"

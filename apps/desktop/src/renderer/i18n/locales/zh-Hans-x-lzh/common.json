@@ -12162,16 +12162,16 @@
         }
       },
       "p4": {
-        "title": "P4 功能路径",
-        "description": "选择包含 saga2 功能仓库的根目录。匹配到的目录会作为 Meka 助理的只读参考目录。",
-        "placeholder": "尚未配置 P4 根目录",
-        "browse": "选择目录",
+        "title": "SAGA2 P4 路径",
+        "description": "择 SAGA2 诸库之根目录。所获目录，Meka 助理可参而不可改。",
+        "placeholder": "SAGA2 P4 路径未设",
+        "browse": "择目录",
         "refresh": "刷新",
-        "matchedTitle": "已匹配的功能目录",
+        "matchedTitle": "已得之目录",
         "noMatches": "未匹配到 saga2_design、saga2_json、saga2_unity 或 saga2_pm。",
-        "saved": "P4 功能路径已保存",
+        "saved": "SAGA2 P4 路径已存",
         "loadFailed": "无法读取 Meka 助理设置",
-        "saveFailed": "无法保存 P4 功能路径",
+        "saveFailed": "未能存 SAGA2 P4 路径",
         "futureSchemaReadOnly": "该设置由更新版本的 Meka 写入，当前版本仅可读取。",
         "subfolders": {
           "design": "策划文档仓库",
@@ -12179,6 +12179,16 @@
           "unity": "Unity 客户端仓库",
           "pm": "项目管理：PM 规范、项目看板、AI 辅助 Skill 与版本交付记录"
         }
+      },
+      "localServer": {
+        "title": "SAGA2 本机服务器路径",
+        "optionalBadge": "可择",
+        "description": "择本机 SAGA2 服务器之目录。",
+        "placeholder": "未设（可择）",
+        "clear": "清除",
+        "saved": "SAGA2 本机服务器路径已存",
+        "cleared": "SAGA2 本机服务器路径已除",
+        "saveFailed": "未能存 SAGA2 本机服务器路径"
       }
     }
   },
@@ -29434,7 +29444,7 @@
     "openManagement": "管理 Meka 项目与角色",
     "gate": {
       "incomplete": {
-        "title": "需要配置 Meka P4 路径",
+        "title": "须设 SAGA2 P4 路径",
         "description": "请先在设置中选择 P4 根目录，并确保至少发现一个 SAGA2 子目录，再开启 SAGA2 对话。"
       },
       "goSettings": "前往设置"

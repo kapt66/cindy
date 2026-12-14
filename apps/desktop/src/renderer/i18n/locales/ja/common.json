@@ -12162,16 +12162,16 @@
         }
       },
       "p4": {
-        "title": "P4 機能パス",
-        "description": "saga2 リポジトリを含むルートを選択します。一致したフォルダーは読み取り専用の参照として使用されます。",
-        "placeholder": "P4 ルートが設定されていません",
+        "title": "SAGA2 P4 パス",
+        "description": "SAGA2 のリポジトリがあるフォルダーを選択します。Meka アシスタントは、見つかったフォルダーを参照できます。",
+        "placeholder": "SAGA2 P4 パスが設定されていません",
         "browse": "フォルダーを選択",
         "refresh": "更新",
-        "matchedTitle": "一致した機能フォルダー",
+        "matchedTitle": "見つかったフォルダー",
         "noMatches": "saga2_design、saga2_json、saga2_unity、saga2_pm が見つかりません。",
-        "saved": "P4 機能パスを保存しました",
+        "saved": "SAGA2 P4 パスを保存しました",
         "loadFailed": "Meka アシスタント設定を読み込めません",
-        "saveFailed": "P4 機能パスを保存できません",
+        "saveFailed": "SAGA2 P4 パスを保存できませんでした",
         "futureSchemaReadOnly": "この設定は新しい Meka バージョンで作成されたため、現在は読み取り専用です。",
         "subfolders": {
           "design": "企画ドキュメントリポジトリ",
@@ -12179,6 +12179,16 @@
           "unity": "Unity クライアントリポジトリ",
           "pm": "プロジェクト管理：PM 規約、ダッシュボード、AI 支援 Skill、リリース記録"
         }
+      },
+      "localServer": {
+        "title": "SAGA2 ローカルサーバーのパス",
+        "optionalBadge": "任意",
+        "description": "SAGA2 ローカルサーバーのフォルダーを選択します（任意）。",
+        "placeholder": "未設定（任意）",
+        "clear": "クリア",
+        "saved": "SAGA2 ローカルサーバーのパスを保存しました",
+        "cleared": "SAGA2 ローカルサーバーのパスをクリアしました",
+        "saveFailed": "SAGA2 ローカルサーバーのパスを保存できませんでした"
       }
     }
   },
@@ -27579,7 +27589,7 @@
     "openManagement": "Meka プロジェクトとロールを管理",
     "gate": {
       "incomplete": {
-        "title": "Meka の P4 パスを設定してください",
+        "title": "SAGA2 P4 パスを設定してください",
         "description": "SAGA2 タスクを開始する前に、設定で P4 ルートを選択し、少なくとも 1 つの SAGA2 サブディレクトリが検出されていることを確認してください。"
       },
       "goSettings": "設定を開く"

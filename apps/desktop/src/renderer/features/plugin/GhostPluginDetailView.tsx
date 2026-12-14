@@ -47,6 +47,7 @@ import { providerShareGate } from '@/features/provider-share/providerShareFormat
 import { ProviderShareManagePage } from '@/features/provider-share/ProviderShareManagePage';
 import { useRemoteControlEnabled } from '@/hooks/useRemoteControlEnabled';
 import { PluginTaskPrefs } from '@/cindy-brain/PluginTaskPrefs';
+import { MekaWorkspacePathsSection } from '@/components/settings/MekaWorkspacePathsSection';
 import { PluginFileOpenerSwitch } from './PluginFileOpenerSwitch';
 import { GhostSettingsWebview } from '@/cindy-brain/GhostSettingsWebview';
 import {
@@ -84,7 +85,7 @@ import {
 } from '@/features/right-sidebar/pluginPlacement';
 import { useTabGroupAssignments } from '@/features/right-sidebar/tabGroups';
 import { useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
-import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
+import { installedGhostStoragePart, isMekaWorkspaceGhostId } from '../../../shared/pluginIdentity';
 import { ghostPluginSummary } from './lib/ghostPluginDetailModel';
 import { ghostPrimaryAction } from './lib/ghostPluginViewModel';
 import { PluginLimitedList, PluginPermissionList, usePluginPermissionFacts, usePluginDetailPermissionFacts, type PluginPermissionFact } from './PluginPermissionList';
@@ -237,7 +238,9 @@ export function GhostPluginDetailView({
   const shareManageEngine = !remote && shareManageSelection?.ghostId === detail.id
     ? remoteUseEngines.find((engine) => engine.key === shareManageSelection.engineKey && engine.remoteUse?.shareSupported === true) ?? null
     : null;
+  const showWorkspacePaths = !remote && !needsReapproval && !installationPending && isMekaWorkspaceGhostId(detail.ghostId);
   const hasConfiguration =
+    showWorkspacePaths ||
     (hasGithubConnection && Boolean(ghost?.manifest.routineEvents)) ||
     Boolean(ghost?.manifest.browserExtension) ||
     Boolean(ghost?.manifest.fileOpener) ||
@@ -613,6 +616,7 @@ export function GhostPluginDetailView({
                   {t('routines.pluginCapability')}
                 </p>
               ) : null}
+              {showWorkspacePaths && <MekaWorkspacePathsSection appearance="plugin" />}
               {detail.hasTaskPreferences ? (
                 <PluginTaskPrefs ghostId={detail.id} appearance="plugin"
                   showTaskRows={detail.hasPluginTasks}

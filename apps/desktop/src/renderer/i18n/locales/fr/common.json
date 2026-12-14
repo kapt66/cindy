@@ -12162,16 +12162,16 @@
         }
       },
       "p4": {
-        "title": "P4 capability path",
-        "description": "Choose the root containing the saga2 repositories. Matched folders are exposed to Meka Assistant as read-only references.",
-        "placeholder": "P4 root is not configured",
-        "browse": "Choose folder",
-        "refresh": "Refresh",
-        "matchedTitle": "Matched capability folders",
+        "title": "Chemin P4 de SAGA2",
+        "description": "Choisissez le dossier contenant les dépôts SAGA2. L’assistant Meka peut consulter les dossiers détectés.",
+        "placeholder": "Le chemin P4 de SAGA2 n’est pas configuré",
+        "browse": "Choisir un dossier",
+        "refresh": "Actualiser",
+        "matchedTitle": "Dossiers détectés",
         "noMatches": "No saga2_design, saga2_json, saga2_unity, or saga2_pm folder was found.",
-        "saved": "P4 capability path saved",
+        "saved": "Chemin P4 de SAGA2 enregistré",
         "loadFailed": "Could not load Meka Assistant settings",
-        "saveFailed": "Could not save the P4 capability path",
+        "saveFailed": "Impossible d’enregistrer le chemin P4 de SAGA2",
         "futureSchemaReadOnly": "These settings were written by a newer Meka version and are read-only here.",
         "subfolders": {
           "design": "Design document repository",
@@ -12179,6 +12179,16 @@
           "unity": "Unity client repository",
           "pm": "Project management: PM governance, dashboards, AI-assisted Skills, and release records"
         }
+      },
+      "localServer": {
+        "title": "Chemin du serveur local SAGA2",
+        "optionalBadge": "Facultatif",
+        "description": "Choisissez le dossier du serveur local SAGA2 (facultatif).",
+        "placeholder": "Non configuré (facultatif)",
+        "clear": "Effacer",
+        "saved": "Chemin du serveur local SAGA2 enregistré",
+        "cleared": "Chemin du serveur local SAGA2 effacé",
+        "saveFailed": "Impossible d’enregistrer le chemin du serveur local SAGA2"
       }
     }
   },
@@ -27602,7 +27612,7 @@
     "openManagement": "Manage Meka projects and roles",
     "gate": {
       "incomplete": {
-        "title": "Configure the Meka P4 path",
+        "title": "Configurez le chemin P4 de SAGA2",
         "description": "Dans les paramètres, sélectionnez la racine P4 et vérifiez qu’au moins un sous-répertoire SAGA2 est détecté avant de démarrer une tâche SAGA2."
       },
       "goSettings": "Open Settings"

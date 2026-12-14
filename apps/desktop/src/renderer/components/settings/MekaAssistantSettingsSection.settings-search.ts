@@ -20,7 +20,17 @@ export const mekaAssistantSettings = defineSettings({
     sectionKey: 'settings.tabs.mekaAssistant',
     descriptionKey: 'settings.meka.p4.description',
     keywordKeys: ['settings.meka.p4.matchedTitle'],
-    aliases: ['p4', 'saga2', '功能路径', '项目根'],
+    aliases: ['p4', 'saga2', '功能路径', '项目根', 'SAGA2 P4 路径', 'P4 路径'],
+  },
+  localServer: {
+    id: 'settings.meka.localServer.title',
+    fallbackTargetId: 'settings-panel-meka-assistant',
+    tab: 'meka-assistant',
+    targetId: 'settings-search-target-meka-assistant-local-server',
+    titleKey: 'settings.meka.localServer.title',
+    sectionKey: 'settings.tabs.mekaAssistant',
+    descriptionKey: 'settings.meka.localServer.description',
+    aliases: ['saga2', 'server', '本地服务器', '服务器路径'],
   },
   router: {
     id: 'settings.meka.router.title',

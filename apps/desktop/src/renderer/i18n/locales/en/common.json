@@ -12162,16 +12162,16 @@
         }
       },
       "p4": {
-        "title": "P4 capability path",
-        "description": "Choose the root containing the saga2 repositories. Matched folders are exposed to Meka Assistant as read-only references.",
-        "placeholder": "P4 root is not configured",
+        "title": "SAGA2 P4 Path",
+        "description": "Choose the folder that contains the SAGA2 repositories. Meka Assistant can read the folders it finds.",
+        "placeholder": "SAGA2 P4 path is not configured",
         "browse": "Choose folder",
         "refresh": "Refresh",
-        "matchedTitle": "Matched capability folders",
+        "matchedTitle": "Matched folders",
         "noMatches": "No saga2_design, saga2_json, saga2_unity, or saga2_pm folder was found.",
-        "saved": "P4 capability path saved",
+        "saved": "SAGA2 P4 path saved",
         "loadFailed": "Could not load Meka Assistant settings",
-        "saveFailed": "Could not save the P4 capability path",
+        "saveFailed": "Could not save the SAGA2 P4 path",
         "futureSchemaReadOnly": "These settings were written by a newer Meka version and are read-only here.",
         "subfolders": {
           "design": "Design document repository",
@@ -12179,6 +12179,16 @@
           "unity": "Unity client repository",
           "pm": "Project management: PM governance, dashboards, AI-assisted skills, and release records"
         }
+      },
+      "localServer": {
+        "title": "SAGA2 Local Server Path",
+        "optionalBadge": "Optional",
+        "description": "Choose the local SAGA2 server directory (optional).",
+        "placeholder": "Not configured (optional)",
+        "clear": "Clear",
+        "saved": "SAGA2 local server path saved",
+        "cleared": "SAGA2 local server path cleared",
+        "saveFailed": "Could not save the SAGA2 local server path"
       }
     }
   },
@@ -27587,7 +27597,7 @@
     "openManagement": "Manage Meka projects and roles",
     "gate": {
       "incomplete": {
-        "title": "Configure the Meka P4 path",
+        "title": "Configure the SAGA2 P4 path",
         "description": "Choose the P4 root in Settings and make sure at least one SAGA2 child directory is found before starting a SAGA2 session."
       },
       "goSettings": "Open Settings"
