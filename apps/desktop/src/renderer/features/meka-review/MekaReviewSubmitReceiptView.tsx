@@ -1,6 +1,6 @@
 import type { TFunction } from 'i18next';
 import { CheckCircle2, ExternalLink, TriangleAlert } from 'lucide-react';
-import { useLayoutEffect, useRef, type MouseEvent } from 'react';
+import { useLayoutEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { Badge } from '@/components/ui/badge';
@@ -174,14 +174,10 @@ function RunReceipt({ run, fallback, batchTitle, batchPsbFailed, batchErrorDetai
   </li>;
 }
 
-export function MekaReviewSubmitReceiptView({ receipt: { response, fallback }, onClose, onReturn, onRetryRegistration, retrying = false, retryDisabled = false, cancelApproval }: {
+export function MekaReviewSubmitReceiptView({ receipt: { response, fallback }, onClose, onReturn }: {
   receipt: MekaReviewSubmitReceipt;
   onClose: () => void;
   onReturn?: () => void;
-  onRetryRegistration?: (event: MouseEvent<HTMLButtonElement>) => void;
-  retrying?: boolean;
-  retryDisabled?: boolean;
-  cancelApproval?: () => void;
 }) {
   const { t } = useTranslation();
   const closeButton = useRef<HTMLButtonElement>(null);
@@ -215,7 +211,7 @@ export function MekaReviewSubmitReceiptView({ receipt: { response, fallback }, o
   const batchUrl = batchPsbFailed || !batchId ? null : safeExternalHttpUrl(response.psbBatchUrl);
   const repoCount = response.runs.length || fallback.repos.length;
   return <>
-    <div className="min-h-0 space-y-4 overflow-y-auto px-4 py-4 sm:px-5" aria-busy={retrying}>
+    <div className="min-h-0 space-y-4 overflow-y-auto px-4 py-4 sm:px-5">
       <section className={CARD}>
         <h3 className="flex items-center gap-2 text-14 font-medium text-[var(--text-primary)]">
           {hasFailure ? <TriangleAlert size={16} aria-hidden="true" className="shrink-0 text-[var(--warning-fg)]" />
@@ -254,18 +250,11 @@ export function MekaReviewSubmitReceiptView({ receipt: { response, fallback }, o
           : t('mekaReviewSubmit.receiptRepoCount', '已提交 {{count}} 个仓库', { count: repoCount })}
       </p>
       <div className="ml-auto flex flex-wrap items-center gap-2">
-        <Button ref={closeButton} variant={hasFailure && onRetryRegistration ? 'secondary' : 'cta'} compact disabled={retrying} onClick={onClose}>
+        <Button ref={closeButton} variant="cta" compact onClick={onClose}>
           {t('mekaReviewSubmit.receiptClose', '关闭')}
         </Button>
-        {hasFailure && onReturn && <Button variant="secondary" compact disabled={retrying} onClick={onReturn}>
+        {hasFailure && onReturn && <Button variant="secondary" compact onClick={onReturn}>
           {t('mekaReviewSubmit.receiptReturnToEdit', '返回修改')}
-        </Button>}
-        {cancelApproval && <Button variant="secondary" compact onClick={cancelApproval}>
-          {t('mekaReviewSubmit.approvalCancelRequest', '取消请求')}
-        </Button>}
-        {onRetryRegistration && <Button variant="cta" compact loading={retrying} disabled={retryDisabled || retrying} onClick={onRetryRegistration}>
-          {retrying ? t('mekaReviewSubmit.receiptRetryingRegistration', '正在登记到 PSB…')
-            : t('mekaReviewSubmit.receiptRetryRegistration', '重试登记到 PSB')}
         </Button>}
       </div>
     </footer>

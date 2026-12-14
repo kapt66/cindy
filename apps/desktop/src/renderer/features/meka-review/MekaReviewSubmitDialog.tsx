@@ -30,7 +30,6 @@ import type {
   MekaReviewCandidatesResponse,
   MekaReviewJiraIssue,
   MekaReviewListAddableReposResult,
-  MekaReviewLocalCheckAssignee,
   MekaReviewOpenTarget,
   MekaReviewReviewerOption,
   MekaReviewScopeLockedRepo,
@@ -47,14 +46,14 @@ import { parsePsbRemoteHostId } from '../../../shared/psb-remote-workspace';
 import { MekaReviewAddRepoDialog } from './MekaReviewAddRepoDialog';
 import { MekaReviewJiraPickerDialog } from './MekaReviewJiraPickerDialog';
 import { MekaReviewRepoFilesDialog } from './MekaReviewRepoFilesDialog';
-import { MekaPersonPickerDialog, MekaReviewReviewerPickerDialog, reviewerEmail } from './MekaReviewReviewerPickerDialog';
+import { MekaReviewReviewerPickerDialog, reviewerEmail } from './MekaReviewReviewerPickerDialog';
 import { MekaReviewSubmitReceiptView, type MekaReviewSubmitReceipt } from './MekaReviewSubmitReceiptView';
 import { isTaskFailure, REPO_SCAN_DELAYS_MS, useMekaReviewAsyncTasks, useMekaReviewTaskStates, type TaskSlot } from './asyncTasks';
 import { formatMekaReviewApprovalFailure, formatMekaReviewError, formatMekaReviewScanDetail,
   MekaReviewAnalysisError, MekaReviewRemoteRootMissingError } from './errorFormatting';
 import { readP4RevertPreference, writeP4RevertPreference } from './p4RevertPreference';
 import { readReviewSubmitSessionDraft, saveReviewSubmitSessionDraft, type ReviewSubmitSessionDraft } from './reviewSubmitSessionDraft';
-import { captureFileSelection, hasIncompleteP4RegistrationSelection, isFileBlocked, isPendingP4Registration, isShelvedChangelistBlocked, numberedChangelist, resolveFileSelection, retainFileSelection, selectedReopenChangelists, shelvedChangelists } from './selectionPolicy';
+import { captureFileSelection, isFileBlocked, isShelvedChangelistBlocked, numberedChangelist, resolveFileSelection, retainFileSelection, selectedReopenChangelists, shelvedChangelists } from './selectionPolicy';
 import { repoKindLabel, REVIEWERS_MAX } from './types';
 
 export interface MekaReviewSubmitDialogProps {
@@ -67,8 +66,8 @@ export interface MekaReviewSubmitDialogProps {
   onOpenDiagnostics?: () => void;
 }
 
-type ApprovalAction = { type: 'list' | 'submit' | 'retry-registration' } | { type: 'add'; projectId: string } | { type: 'unshelve'; repo: MekaReviewCandidateRepo };
-type Picker = { type: 'jira' | 'reviewers' | 'localCheckAssignee' | 'addRepo' } | { type: 'files'; repoKey: string };
+type ApprovalAction = { type: 'list' | 'submit' } | { type: 'add'; projectId: string } | { type: 'unshelve'; repo: MekaReviewCandidateRepo };
+type Picker = { type: 'jira' | 'reviewers' | 'addRepo' } | { type: 'files'; repoKey: string };
 type FileSelection = Map<string, ReadonlyMap<string, string | null>>;
 type RepoDraft = { summary?: string; detail?: string };
 type FileSelectionState = { selection: FileSelection; manualFilesRepos: Set<string> };
@@ -346,7 +345,6 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
   const unshelveReview = api?.unshelveReview;
   const cancelRequest = useCallback((requestId: string) => bridge?.cancel({ requestId }) ?? Promise.resolve(), [bridge]);
   const tasks = useMekaReviewAsyncTasks(cancelRequest);
-  const assigneeTasks = useMekaReviewAsyncTasks(cancelRequest);
   const task = useMekaReviewTaskStates(tasks);
   const sharedHost = parseSharedTaskPeer(deviceId)?.role === 'host';
   const session = useCCSessionById(deviceId ? undefined : sessionId ?? undefined);
@@ -438,17 +436,6 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
   }));
   const [expandedDetails, setExpandedDetails] = useState(() => new Set<string>());
   const [reviewerOptions, setReviewerOptions] = useState<MekaReviewReviewerOption[]>();
-  const [assigneeOptions, setAssigneeOptions] = useState<MekaReviewReviewerOption[]>();
-  const [assigneeSelection, setAssigneeSelection] = useState<MekaReviewLocalCheckAssignee | null | undefined>(() => updateTarget?.localCheckAssignee);
-  const user = useOptionalAuthUser();
-  const selfEmail = user?.email?.trim().toLowerCase();
-  const accountName = user?.name?.trim();
-  const directoryName = (assigneeOptions ?? []).concat(reviewerOptions ?? [], reviewerSelection ?? [])
-    .find(person => reviewerEmail(person) === selfEmail)?.name?.trim();
-  const selfName = !accountName || accountName.toLowerCase() === selfEmail?.split('@')[0] || accountName.toLowerCase() === selfEmail
-    ? directoryName || accountName : accountName;
-  const selfAssignee = selfEmail ? { email: selfEmail, ...(selfName && { name: selfName }) } : undefined;
-  const [autoMerge, setAutoMerge] = useState(false);
   const isLocalSession = !deviceId;
   const [revertP4AfterShelve, setRevertP4AfterShelve] = useState(() => isLocalSession && readP4RevertPreference());
   const [discoveries, setDiscoveries] = useState<Partial<Record<RepoScope, MekaReviewCandidatesResponse>>>({});
@@ -470,13 +457,10 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
   const [picker, setPicker] = useState<Picker>();
   const opener = useRef<HTMLElement | null>(null);
   const pickerTrigger = useRef<HTMLButtonElement | null>(null);
-  const autoMergeHintId = useId();
   const jiraHintId = useId();
   const reviewerHintId = useId();
-  const assigneeHeadingId = useId();
   const reposHeadingId = useId();
   const repoFieldId = useId();
-  const autoMergeLabel = t('mekaReviewSubmit.autoMerge', '自动合并');
   const p4RevertLabel = isLocalSession
     ? t('mekaReviewSubmit.p4RevertOption', 'P4 提审后还原本地文件（仅保留搁置文件）')
     : t('mekaReviewSubmit.p4RevertRemoteOption', 'P4 提审后还原远程设备上的文件（仅保留搁置文件）');
@@ -525,23 +509,6 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
   useEffect(() => {
     if (shouldLoadReviewers && tasks.getSnapshot().reviewers.status === 'idle') loadReviewers();
   }, [loadReviewers, shouldLoadReviewers, tasks]);
-  const loadAssignees = useCallback(() => {
-    if (!api || !sessionId) return;
-    void assigneeTasks.run('reviewers', ({ request }) => request(requestId => api.listReviewers({
-      requestId, sessionId, ...(deviceId && { deviceId }), purpose: 'local_check_assignee',
-    })), ({ items }) => {
-      const byEmail = new Map<string, MekaReviewReviewerOption>();
-      for (const person of items) {
-        const email = reviewerEmail(person);
-        if (email && !byEmail.has(email)) byEmail.set(email, person);
-      }
-      setAssigneeOptions([...byEmail.values()]);
-    });
-  }, [api, deviceId, sessionId, assigneeTasks]);
-  useEffect(() => {
-    if (picker?.type === 'localCheckAssignee' && assigneeTasks.getSnapshot().reviewers.status === 'idle') loadAssignees();
-  }, [assigneeTasks, loadAssignees, picker?.type]);
-
   const defaultReviewers = useMemo(() => reviewerOptions
     ?.filter((person) => collabEmails.has(reviewerEmail(person))).slice(0, REVIEWERS_MAX) ?? [], [collabEmails, reviewerOptions]);
   const reviewers = updateTarget && reviewerSelection && reviewerOptions
@@ -726,7 +693,6 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
     if (issue?.key !== jira?.key) {
       jiraScope.current = { key: issue?.key };
       setReviewChoices(new Map());
-      if (jira) setAssigneeSelection(undefined);
       setDiscoveries((previous) => Object.fromEntries(SCOPES.map((scope) => {
         const discovery = previous[scope];
         return [scope, discovery && { ...discovery, candidates: discovery.candidates.map((repo) => ({
@@ -775,14 +741,12 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
     const shelvedClIds = shelvedChangelists(repo, shelfCl);
     const changelists = repo.repoKind === 'p4'
       ? new Set(repo.changedFiles.flatMap((file) => file.submittedReview ? [] : numberedChangelist(file) ?? [])).size : 0;
-    const registrationCount = repo.changedFiles.filter(isPendingP4Registration).length;
-    const submittedCount = repo.changedFiles.filter((file) => file.submittedReview && !isPendingP4Registration(file)).length;
-    const pendingCount = repo.changedFiles.length - submittedCount - registrationCount;
-    const submittedOnly = !failed && !pending && pendingCount === 0 && registrationCount === 0 && submittedCount > 0 && paths.length === 0;
+    const submittedCount = repo.changedFiles.filter((file) => file.submittedReview).length;
+    const pendingCount = repo.changedFiles.length - submittedCount;
+    const submittedOnly = !failed && !pending && pendingCount === 0 && submittedCount > 0 && paths.length === 0;
     const reviewTarget = reviewFor(repo);
-    const registrationSelectionInvalid = hasIncompleteP4RegistrationSelection(repo, paths, jira?.key, Boolean(reviewTarget));
     return { repo, key, index, paths, error, failed, confirmedEmpty, pending, waitingForScan, conflicts, changelists, shelvedClIds,
-      submittedCount, pendingCount, submittedOnly, reviewTarget, shelfCl, registrationCount, registrationSelectionInvalid,
+      submittedCount, pendingCount, submittedOnly, reviewTarget, shelfCl,
       localP4: repo.targetType === 'local_p4' };
   });
   const scopedIssue = updateScope && discoveries[updateScope] && !loadingRepos && !refreshingRepos && (
@@ -911,20 +875,12 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
   };
 
   const included = rows.filter(({ paths }) => paths.length > 0);
-  const assigneeFor = (target: MekaReviewOpenTarget | undefined) => assigneeSelection !== undefined
-    ? assigneeSelection
-    : target?.localCheckAssignee === undefined ? selfAssignee : target.localCheckAssignee;
-  const assigneeRows = included.length ? included : rows.filter(({ reviewTarget }) => reviewTarget);
-  const currentAssignee = assigneeFor(assigneeRows[0]?.reviewTarget);
-  const mixedAssignees = assigneeRows.some(({ reviewTarget }) =>
-    assigneeFor(reviewTarget)?.email.toLowerCase() !== currentAssignee?.email.toLowerCase());
-  const selectAssigneeLabel = t('mekaReviewSubmit.selectLocalCheckAssignee', '选择经办人');
   const includesLocalP4 = included.some(({ localP4 }) => localP4);
   const selectedRepoCount = included.length;
   const selectedFileCount = included.reduce((total, { paths }) => total + paths.length, 0);
   const unverifiedReviewRows = included.filter(({ repo, key }) => repo.openReviewsUnavailable && reviewChoices.get(key) !== null);
   const canSubmit = Boolean(permissionsReady && bridge && sessionId && jira && reviewers.length > 0 && selectedRepoCount > 0 && !scopedIssue &&
-    selectedFileCount > 0 && !hasAnyLoading && !rows.some(({ waitingForScan, registrationSelectionInvalid }) => waitingForScan || registrationSelectionInvalid) &&
+    selectedFileCount > 0 && !hasAnyLoading && !rows.some(({ waitingForScan }) => waitingForScan) &&
     unverifiedReviewRows.length === 0);
   const submit = (ownerApprovalRequested = false) => {
     if (!canSubmit || !bridge || !sessionId || !jira || tasks.hasAnyLoading()) return;
@@ -937,7 +893,6 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
       jiraKey: jira.key,
       jiraTitle: jira.summary,
       reviewers: reviewerEmails,
-      autoMerge,
       repos: included.map(({ repo, key, paths }) => ({
         repoKey: repo.repoKey,
         targetKey: repo.targetKey,
@@ -954,7 +909,6 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
         jiraTitle: jira.summary,
         ...(deviceId && { deviceId }),
         ...(extraRemoteProjectIds.length > 0 && { extraRemoteProjectIds }),
-        autoMerge,
         ...(includesLocalP4 && { revertP4AfterShelve }),
         ...(ownerApprovalRequested && { ownerApprovalRequested }),
         reviewers: reviewerEmails,
@@ -963,7 +917,6 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
           const draft = repoDrafts.get(key);
           const submitSummary = draft?.summary?.trim();
           const description = draft?.detail?.trim();
-          const localCheckAssignee = assigneeFor(reviewTarget);
           return {
             targetType: repo.targetType,
             repoKey: repo.repoKey,
@@ -976,7 +929,6 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
             repositoryId: repo.repositoryId,
             remoteProjectId: repo.remoteProjectId,
             selectedPaths: paths,
-            ...(localCheckAssignee !== undefined ? { localCheckAssignee } : {}),
             ...(updateTarget ? { submissionMode: 'update', updateRunId: updateTarget.runId, expectedRevision: reviewTarget?.revision ?? updateTarget.expectedRevision }
               : reviewTarget ? { submissionMode: 'update', updateRunId: reviewTarget.runId, expectedRevision: reviewTarget.revision }
               : { submissionMode: 'create' }),
@@ -1001,60 +953,9 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
     });
   };
 
-  const failedRegistrationRuns = receipt?.response.runs.filter(run => run.psbStatus === 'failed') ?? [];
-  const gitRegistrationItems = receipt?.request.items.flatMap(item => {
-    if (item.targetType !== 'mcpr_remote_git') return [];
-    const retryGitRegistration = failedRegistrationRuns.find(run => run.targetKey === item.targetKey &&
-      run.targetType === item.targetType)?.retryGitRegistration;
-    return retryGitRegistration ? [{ ...item, retryGitRegistration }] : [];
-  }) ?? [];
-  const retryGitBatchId = gitRegistrationItems[0]?.retryGitRegistration.batchId;
-  const retryRegistrationItems = retryGitBatchId
-    ? gitRegistrationItems.filter(item => item.retryGitRegistration.batchId === retryGitBatchId)
-    : receipt?.request.items.flatMap(item => {
-      if (item.targetType !== 'local_p4') return [];
-      const retryP4Registration = failedRegistrationRuns.find(run => run.targetKey === item.targetKey && run.retryP4Registration)?.retryP4Registration;
-      return retryP4Registration ? [{ ...item, retryP4Registration }] : [];
-    });
-
-  const retryRegistration = (ownerApprovalRequested = false) => {
-    if (!receipt || !retryRegistrationItems?.length || !bridge || !permissionsReady || tasks.hasAnyLoading()) return;
-    if (submitNeedsApproval && !ownerApprovalRequested && !receipt.request.ownerApprovalRequested) {
-      setApprovalAction({ type: 'retry-registration' });
-      return;
-    }
-    const submission = { ...receipt.request, items: retryRegistrationItems, ...(ownerApprovalRequested && { ownerApprovalRequested }) };
-    let received = false;
-    void tasks.run(submitSlot, ({ request }) => request(requestId => bridge.submitBatch({ ...submission, requestId })), result => {
-      received = true;
-      const targets = new Set(retryRegistrationItems.map(item => item.targetKey));
-      const runs = receipt.response.runs.map(run => {
-        if (run.psbStatus !== 'failed' || (!retryGitBatchId && (!targets.has(run.targetKey) || !run.retryP4Registration))) return run;
-        const next = result.runs.find(next => next.targetKey === run.targetKey && next.targetType === run.targetType);
-        if (!next) return run;
-        return next.psbStatus === 'queued' ? next : {
-          ...run, psbError: next.psbError ?? next.publishError ?? result.psbError ?? run.psbError,
-          retryP4Registration: next.retryP4Registration ?? run.retryP4Registration,
-          retryGitRegistration: next.retryGitRegistration ?? run.retryGitRegistration,
-        };
-      });
-      const failedRun = runs.find(run => run.psbStatus === 'failed');
-      const wholeBatch = Boolean(retryGitBatchId) || runs.length === targets.size;
-      setReceipt({ ...receipt, request: { ...receipt.request, ownerApprovalRequested: submission.ownerApprovalRequested }, response: {
-        ...result, runs, psbStatus: failedRun ? 'failed' : result.psbStatus, psbError: failedRun?.psbError ?? result.psbError,
-        batchId: wholeBatch ? result.batchId : '', psbBatchUrl: wholeBatch ? result.psbBatchUrl : undefined,
-      } });
-      onSubmitted?.(result);
-    }).then(() => {
-      if (received) void refreshRepos(false);
-      else toastTaskFailure(submitSlot);
-    });
-  };
-
   const returnToForm = () => {
     if (!receipt || tasks.getSnapshot()[submitSlot].status === 'loading') return;
-    const finished = new Set(receipt.response.runs.filter(run => run.publishStatus !== 'failed' &&
-      (run.psbStatus === 'queued' || (receipt.response.psbStatus !== 'failed' && run.psbStatus !== 'failed'))).map(run => run.targetKey));
+    const finished = new Set(receipt.response.runs.filter(run => run.publishStatus !== 'failed').map(run => run.targetKey));
     const submittedKeys = new Set(receipt.request.items.filter(item => finished.has(item.targetKey)).map(repoIdentity));
     setFileSelection(previous => ({
       selection: new Map([...previous.selection].filter(([key]) => !submittedKeys.has(key))),
@@ -1115,7 +1016,6 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
       void loadAddableRepos(jira?.key, extraRemoteProjectIds, true)?.then(() => toastTaskFailure('approveListAddableRepos'));
     } else if (approvalAction.type === 'add') addRepo(approvalAction.projectId, true);
     else if (approvalAction.type === 'unshelve') restoreShelf(approvalAction.repo, true);
-    else if (approvalAction.type === 'retry-registration') retryRegistration(true);
     else submit(true);
   };
 
@@ -1185,7 +1085,6 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
         <Button variant="secondary" tone="quiet" size="sm" compact disabled={hasAnyLoading}
           onClick={() => void refreshRepos(false)}>{t('mekaReviewSubmit.retryOpenReviewLookup')}</Button>
         <Button variant="secondary" tone="quiet" size="sm" compact disabled={hasAnyLoading} onClick={() => {
-          if (blocked.some(({ reviewTarget }) => reviewTarget)) setAssigneeSelection(undefined);
           setReviewChoices(previous => {
             const next = new Map(previous);
             for (const { key } of blocked) next.set(key, null);
@@ -1198,7 +1097,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
 
   const renderRepoRow = (row: typeof rows[number]) => {
     const { key, index, repo, paths, error, failed, confirmedEmpty, pending, conflicts, changelists, localP4, pendingCount, submittedCount,
-      reviewTarget, shelvedClIds, registrationCount, registrationSelectionInvalid } = row;
+      reviewTarget, shelvedClIds } = row;
     const missingFiles = highlightFileSelection && !failed && pendingCount > 0;
     const summary = repoDrafts.get(key)?.summary ?? '';
     const missingSummary = paths.length > 0 && !summary.trim();
@@ -1223,9 +1122,6 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
             {submittedCount > 0 && <Badge tone="outline" className="tabular-nums">
               {t('mekaReviewSubmit.submittedFileCount', '已提审 · {{submitted}}', { submitted: submittedCount })}
             </Badge>}
-            {registrationCount > 0 && <Badge tone="outline" className="tabular-nums text-[var(--warning-fg)]">
-              {t('mekaReviewSubmit.pendingP4RegistrationCount', '待补登 PSB · {{count}}', { count: registrationCount })}
-            </Badge>}
             {!localP4 && repo.sourceKind === 'account_remote_workspace' && (
               <Badge tone="outline">{t('mekaReviewSubmit.sourceRemoteWorkspace', '远程工作区')}</Badge>
             )}
@@ -1244,9 +1140,6 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
             </Badge>}
           </div>
           {repo.branch && <p title={repo.branch} className="truncate font-mono text-11 text-[var(--text-secondary)]">{repo.branch}</p>}
-          {registrationSelectionInvalid && <p role="alert" className="text-12 text-[var(--warning-fg)]">
-            {t('mekaReviewSubmit.pendingP4RegistrationSelection', '补登需要选择原 Jira 单和新建评审，并仅勾选同一个搁置变更单的全部文件。')}
-          </p>}
           {failed && <p className="break-words text-12 text-[var(--text-danger)]" role="alert">
             {t('mekaReviewSubmit.scanFailed', '扫描失败')}{error && !isDuplicateScanWarning(error) && <> · {formatMekaReviewScanDetail(t, error)}</>}
           </p>}
@@ -1260,7 +1153,6 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
               : t('mekaReviewSubmit.updateReviewLocked', '更新原评审')}
           </Badge> : jira && !!repo.openReviews?.length && <ReviewTargetMenu reviews={repo.openReviews} target={reviewTarget}
             disabled={hasAnyLoading} onSelect={(runId) => {
-              if (runId !== (reviewTarget?.runId ?? null)) setAssigneeSelection(undefined);
               setReviewChoices((previous) => new Map(previous).set(key, runId));
             }} />}
           {!updateTarget && jira && repo.openReviewsUnavailable && reviewChoices.get(key) === null && !repo.openReviews?.length &&
@@ -1395,12 +1287,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
             )}
           </header>
           {receipt ? <MekaReviewSubmitReceiptView receipt={receipt} onClose={onClose} onReturn={returnToForm}
-            retrying={submitting} retryDisabled={!permissionsReady || hasAnyLoading}
-            onRetryRegistration={retryRegistrationItems?.length ? (event) => {
-              approvalTrigger.current = event.currentTarget;
-              retryRegistration();
-            } : undefined}
-            cancelApproval={approvalWaiting === 'approveSubmit' ? () => tasks.cancel(approvalWaiting) : undefined} /> : <>
+          /> : <>
           {sharedAvailabilityIssue && <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-[var(--border-default)] bg-[var(--warning-bg-soft)] px-4 py-2 sm:px-5">
             <p role="alert" className="min-w-0 flex-1 text-13 text-[var(--warning-fg)]">{sharedAvailabilityIssue}</p>
             <Button variant="secondary" tone="quiet" size="sm" compact onClick={() => {
@@ -1476,30 +1363,6 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
               </div>
             </section>
 
-            <section aria-labelledby={assigneeHeadingId} className={FIELD_ROW}>
-              <div className="min-w-0 space-y-0.5">
-                <h3 id={assigneeHeadingId} className={FIELD_LABEL}>{t('mekaReviewSubmit.fieldLocalCheckAssignee', '本地初检经办人')}</h3>
-                <p className="max-w-full truncate text-13 text-[var(--text-secondary)]" title={mixedAssignees ? undefined : currentAssignee?.email}>
-                  {mixedAssignees ? t('mekaReviewSubmit.mixedLocalCheckAssignees', '按各仓库的经办人提交')
-                     : currentAssignee === null ? t('mekaReviewSubmit.localCheckUnassigned', '未指派（待认领）')
-                    : currentAssignee?.name || currentAssignee?.email || t('mekaReviewSubmit.localCheckSubmitter', '提交人')}
-                </p>
-              </div>
-              <div className="flex flex-wrap justify-end gap-1">
-                {currentAssignee === null && !mixedAssignees
-                  ? <Button tone="quiet" size="sm" compact disabled={!selfAssignee || submitting} onClick={() => setAssigneeSelection(selfAssignee)}>
-                      {t('mekaReviewSubmit.assignLocalCheckToMe', '指派给我')}
-                    </Button>
-                  : <Button tone="quiet" size="sm" compact disabled={submitting} onClick={() => setAssigneeSelection(null)}>
-                       {t('mekaReviewSubmit.leaveLocalCheckUnassigned', '取消指派')}
-                    </Button>}
-                <Button variant="secondary" tone="quiet" size="sm" compact disabled={!bridge || !sessionId || submitting}
-                  onClick={(event) => openPicker({ type: 'localCheckAssignee' }, event.currentTarget)}>
-                  {currentAssignee || mixedAssignees ? t('mekaReviewSubmit.changeLocalCheckAssignee', '更换经办人') : selectAssigneeLabel}
-                </Button>
-              </div>
-            </section>
-
             <section aria-labelledby={reposHeadingId} className="min-w-0 space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
                 <h3 id={reposHeadingId} className={FIELD_LABEL}>{t('mekaReviewSubmit.fieldRepos', '仓库')}</h3>
@@ -1568,15 +1431,6 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
                 ))}
               </div>}
             </section>
-            <label className="flex cursor-pointer items-start gap-2 text-13 text-[var(--text-primary)]">
-              <Checkbox aria-label={autoMergeLabel} aria-describedby={autoMergeHintId} className="mt-0.5" checked={autoMerge} disabled={submitting} onChange={(event) => setAutoMerge(event.currentTarget.checked)} />
-              <span>
-                <span className="block font-medium">{autoMergeLabel}</span>
-                <span id={autoMergeHintId} className="mt-0.5 block text-12 text-[var(--text-secondary)]">
-                  {t('mekaReviewSubmit.autoMergeHint', '勾选后，本地与远程审查通过且为低风险时自动合并；未勾选则进入人工审查')}
-                </span>
-              </span>
-            </label>
             {rows.some(({ localP4 }) => localP4) && (
               <label className="flex cursor-pointer items-start gap-2 text-13 text-[var(--text-primary)]">
                 <Checkbox className="mt-0.5" checked={revertP4AfterShelve} disabled={submitting} onChange={(event) => {
@@ -1659,15 +1513,6 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
             setReviewerSelection(people);
             setPicker(undefined);
           }} />}
-          {pickerProps && picker?.type === 'localCheckAssignee' && <MekaPersonPickerDialog {...pickerProps} tasks={assigneeTasks}
-            mode="single" title={selectAssigneeLabel} people={assigneeOptions} onRetry={loadAssignees}
-            currentEmail={mixedAssignees ? undefined : currentAssignee?.email}
-            selectedEmails={mixedAssignees || !currentAssignee ? [] : [currentAssignee.email]}
-            onConfirm={([person]) => {
-              if (!person) return;
-              setAssigneeSelection({ email: reviewerEmail(person), ...(person.name && { name: person.name }) });
-              setPicker(undefined);
-            }} />}
           {pickerProps && filePicker && namedFilePickerRepo && sessionId && <MekaReviewRepoFilesDialog
             {...pickerProps}
             key={filePicker.key}

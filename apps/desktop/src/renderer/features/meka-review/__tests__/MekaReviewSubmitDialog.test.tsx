@@ -232,9 +232,6 @@ function listLocalCandidate(candidate: MekaReviewCandidateRepo) {
   }));
 }
 
-function localCheckAssigneeField() {
-  return within(screen.getByRole('region', { name: '本地初检经办人' }));
-}
 
 describe('scoped review updates', () => {
   const updateTarget: MekaReviewUpdateTarget = {
@@ -269,7 +266,6 @@ describe('scoped review updates', () => {
     await screen.findByText('GameDepot');
     expect(screen.getByText('更新原评审 · CL #42')).toBeTruthy();
     expect(screen.getByText('修复权限检查')).toBeTruthy();
-    expect(screen.getByText('初检经办人')).toBeTruthy();
     expect(screen.getByText('林岚')).toBeTruthy();
     expect(screen.queryByRole('button', { name: /^(更换|添加仓库|新建评审)$/ })).toBeNull();
     expect(screen.queryByText('Other P4 client')).toBeNull();
@@ -291,7 +287,7 @@ describe('scoped review updates', () => {
     await user.click(screen.getByRole('button', { name: '更新提审' }));
     expect(bridge.submitBatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ jiraKey: jira.key,
       reviewers: ['lin@example.com'], items: [expect.objectContaining({ submissionMode: 'update', updateRunId: 'scoped-run',
-        expectedRevision: 7, selectedPaths: ['assets/map.bin'], localCheckAssignee: updateTarget.localCheckAssignee })] }));
+        expectedRevision: 7, selectedPaths: ['assets/map.bin'] })] }));
     expect(storageRead.mock.calls.some(([key]) => key === REVIEW_SUBMIT_SESSION_DRAFT_KEY)).toBe(false);
     expect(storageWrite.mock.calls.some(([key]) => key === REVIEW_SUBMIT_SESSION_DRAFT_KEY)).toBe(false);
     expect(localStorage.getItem(REVIEW_SUBMIT_SESSION_DRAFT_KEY)).toBe(original);
@@ -613,7 +609,6 @@ describe('MekaReviewSubmitDialog', () => {
     collab.email = 'design@example.com';
     collab.name = '丁宁';
     const { user } = renderDialog();
-    expect(localCheckAssigneeField().getByText('丁宁')).toBeTruthy();
     expect(bridge.listReviewers).not.toHaveBeenCalled();
     await selectJira(user);
     await selectReviewer(user);
@@ -622,80 +617,8 @@ describe('MekaReviewSubmitDialog', () => {
     await user.click(screen.getByRole('button', { name: '发起提审' }));
     const item = bridge.submitBatch.mock.calls[0][0].items[0];
     expect(item.submissionMode).toBe('create');
-    expect(item.localCheckAssignee).toEqual({ email: 'design@example.com', name: '丁宁' });
     expect(item).not.toHaveProperty('updateRunId');
     expect(item).not.toHaveProperty('expectedRevision');
-  });
-
-  it('submits an explicit null after leaving the local check unassigned', async () => {
-    const { user } = renderDialog();
-    await user.click(localCheckAssigneeField().getByRole('button', { name: '取消指派' }));
-    await selectJira(user);
-    await selectReviewer(user);
-    await selectLocalFile(user);
-    expect(localCheckAssigneeField().getByText('未指派（待认领）')).toBeTruthy();
-    expect(localCheckAssigneeField().getByRole('button', { name: '指派给我' })).toHaveProperty('disabled', false);
-    expect(localCheckAssigneeField().getByRole('button', { name: '选择经办人' })).toHaveProperty('disabled', false);
-    await user.click(screen.getByRole('button', { name: '发起提审' }));
-    expect(bridge.submitBatch.mock.calls[0][0].items[0].localCheckAssignee).toBeNull();
-  });
-
-  it('uses the directory display name when the account name is only its email prefix', async () => {
-    collab.name = 'self';
-    const { user } = renderDialog();
-    expect(localCheckAssigneeField().getByText('self')).toBeTruthy();
-    await selectReviewer(user);
-    expect(localCheckAssigneeField().getByText('登录用户')).toBeTruthy();
-  });
-
-  it('uses the single-select member picker to assign a non-program colleague', async () => {
-    const { user } = renderDialog();
-    await selectJira(user);
-    await selectReviewer(user);
-    await selectLocalFile(user);
-    await user.click(localCheckAssigneeField().getByRole('button', { name: '更换经办人' }));
-    const picker = within(await screen.findByRole('dialog', { name: '选择经办人' }));
-    expect((await picker.findByRole('button', { name: /登录用户/ })).getAttribute('aria-pressed')).toBe('true');
-    await user.click(picker.getByRole('button', { name: /丁宁/ }));
-    expect(picker.getByRole('button', { name: /登录用户/ }).getAttribute('aria-pressed')).toBe('false');
-    await user.click(picker.getByRole('button', { name: '确定' }));
-    expect(bridge.listReviewers).toHaveBeenCalledWith({ requestId: expect.any(String), sessionId: 'session-1', purpose: 'local_check_assignee' });
-    expect(localCheckAssigneeField().getByText('丁宁')).toBeTruthy();
-    await user.click(screen.getByRole('button', { name: '发起提审' }));
-    expect(bridge.submitBatch.mock.calls[0][0]).toMatchObject({
-      reviewers: ['lin@example.com'],
-      items: [expect.objectContaining({ localCheckAssignee: { email: 'design@example.com', name: '丁宁' } })],
-    });
-  });
-
-  it.each([
-    { existing: { email: 'chen@example.com', name: '陈晨' }, label: '陈晨' },
-    { existing: null, label: '未指派（待认领）' },
-  ])('uses the open review assignee $label on update', async ({ existing, label }) => {
-    listGitReviews((key) => key === jira.key ? [{ ...newestReview, localCheckAssignee: existing }] : undefined);
-    const { user } = renderDialog();
-    await selectJira(user);
-    await screen.findByRole('button', { name: '更新 !42' });
-    expect(localCheckAssigneeField().getByText(label)).toBeTruthy();
-    await selectReviewer(user);
-    await selectGitFile(user);
-    await user.click(screen.getByRole('button', { name: '发起提审' }));
-    expect(bridge.submitBatch.mock.calls[0][0].items[0]).toMatchObject({
-      updateRunId: newestReview.runId, localCheckAssignee: existing,
-    });
-  });
-
-  it('assigns a previously unassigned local check to the current login in one click', async () => {
-    listGitReviews((key) => key === jira.key ? [{ ...newestReview, localCheckAssignee: null }] : undefined);
-    const { user } = renderDialog();
-    await selectJira(user);
-    await screen.findByRole('button', { name: '更新 !42' });
-    await selectReviewer(user);
-    await selectGitFile(user);
-    await user.click(localCheckAssigneeField().getByRole('button', { name: '指派给我' }));
-    expect(localCheckAssigneeField().getByText('登录用户')).toBeTruthy();
-    await user.click(screen.getByRole('button', { name: '发起提审' }));
-    expect(bridge.submitBatch.mock.calls[0][0].items[0].localCheckAssignee).toEqual({ email: 'self@example.com', name: '登录用户' });
   });
 
   it.each([[newestReview], [newestReview, olderReview]].map((reviews) => ({ count: reviews.length, reviews })))
@@ -752,11 +675,10 @@ describe('MekaReviewSubmitDialog', () => {
     await selectReviewer(user);
     await selectLocalFile(user);
     await selectGitFile(user);
-    expect(localCheckAssigneeField().getByText('按各仓库的经办人提交')).toBeTruthy();
     await user.click(screen.getByRole('button', { name: '发起提审' }));
     expect(bridge.submitBatch.mock.calls[0][0].items).toEqual([
-      expect.objectContaining({ repoKey: local.repoKey, submissionMode: 'create', localCheckAssignee: { email: collab.email, name: collab.name } }),
-      expect.objectContaining({ repoKey: root.repoKey, submissionMode: 'update', updateRunId: newestReview.runId, expectedRevision: 8, localCheckAssignee: null }),
+      expect.objectContaining({ repoKey: local.repoKey, submissionMode: 'create' }),
+      expect.objectContaining({ repoKey: root.repoKey, submissionMode: 'update', updateRunId: newestReview.runId, expectedRevision: 8 }),
     ]);
     const updated = within((await screen.findByRole('heading', { name: root.displayName })).closest('li')!);
     const created = within(screen.getByRole('heading', { name: local.displayName }).closest('li')!);
@@ -1111,10 +1033,8 @@ describe('MekaReviewSubmitDialog', () => {
     const jiraField = screen.getByRole('region', { name: 'Jira 单' });
     const reviewerField = screen.getByRole('region', { name: '评审人' });
     const reposField = screen.getByRole('region', { name: '仓库' });
-    const autoMerge = screen.getByRole('checkbox', { name: '自动合并' });
     expect(jiraField.compareDocumentPosition(reviewerField) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(reviewerField.compareDocumentPosition(reposField) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(reposField.compareDocumentPosition(autoMerge) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     const missingStyle = 'ring-[color:color-mix(in_srgb,var(--text-danger)_25%,transparent)]';
     const primaryStyle = '[--button-face-bg:var(--accent-cta-bg-pure)]';
     const secondaryStyle = '[--button-face-bg:var(--surface-elevated)]';
@@ -1220,7 +1140,6 @@ describe('MekaReviewSubmitDialog', () => {
     await selectJira(user);
     await selectReviewer(user);
     await user.type(screen.getByRole('textbox', { name: 'AI 分析提示' }), '检查仓库范围');
-    await user.click(screen.getByRole('checkbox', { name: '自动合并' }));
     const repos = within(screen.getByRole('region', { name: '仓库' }));
     const openAdd = repos.getByRole('button', { name: '添加仓库' });
     const refresh = repos.getByRole('button', { name: '刷新仓库' });
@@ -1275,7 +1194,6 @@ describe('MekaReviewSubmitDialog', () => {
     expect(screen.getByText(jira.summary)).toBeTruthy();
     expect(screen.getByRole('textbox', { name: 'AI 分析提示' })).toHaveProperty('value', '检查仓库范围');
     expect(screen.getByRole('button', { name: /林岚/ })).toBeTruthy();
-    expect(screen.getByRole('checkbox', { name: '自动合并' })).toHaveProperty('checked', false);
     expect(screen.queryByText(project.displayName)).toBeNull();
     expect(screen.queryByText(childName)).toBeNull();
     const app = within(repoRow('App'));
@@ -1326,7 +1244,7 @@ describe('MekaReviewSubmitDialog', () => {
     await waitFor(() => expect(onSubmitted).toHaveBeenCalledWith(submitted));
     expect(onClose).not.toHaveBeenCalled();
     expect(bridge.submitBatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      originSessionId: 'session-1', jiraKey: jira.key, jiraTitle: jira.summary, autoMerge: false, reviewers: ['lin@example.com'],
+      originSessionId: 'session-1', jiraKey: jira.key, jiraTitle: jira.summary, reviewers: ['lin@example.com'],
       items: [
         expect.objectContaining({ targetKey: local.targetKey, selectedPaths: ['auth/login.ts'] }),
       ],
@@ -1375,7 +1293,6 @@ describe('MekaReviewSubmitDialog', () => {
     await selectReviewer(user);
     await selectLocalFile(user);
     await user.type(within(repoRow(local.displayName)).getByRole('textbox', { name: '提交概览' }), '修复登录');
-    await user.click(screen.getByRole('checkbox', { name: '自动合并' }));
     await user.click(screen.getByRole('button', { name: '发起提审' }));
 
     expect(await screen.findByRole('heading', { name: '提审已提交' })).toBeTruthy();
@@ -1419,100 +1336,6 @@ describe('MekaReviewSubmitDialog', () => {
     expect(onClose).toHaveBeenCalledOnce();
   });
 
-  it('replays only the failed P4 registration with its original options and keeps the other receipt results', async () => {
-    const deviceId = sharedTaskHostPeer('task-1', 'host-device');
-    bridge.availability.mockResolvedValue({ available: true, collabAccessMode: 'exclusive', submitRequiresApproval: true });
-    const target = { changelistId: '42', reviewId: '99', shelfRevision: 'a'.repeat(64) };
-    const p4 = { runId: '', repoKey: local.repoKey, targetKey: local.targetKey, targetType: 'local_p4' as const, attached: false,
-      pipelineStage: 'published', psbStatus: 'failed' as const, publishStatus: 'created' as const, retryP4Registration: target };
-    const git = { runId: 'git-1', repoKey: root.repoKey, targetKey: root.targetKey, targetType: root.targetType, attached: false,
-      pipelineStage: 'submitted', psbStatus: 'queued' as const };
-    const pending = Promise.withResolvers<MekaReviewSubmitBatchResponse>();
-    bridge.submitBatch.mockResolvedValueOnce({ ...submitted, runs: [p4, git] }).mockReturnValueOnce(pending.promise);
-    const { user, onClose } = renderDialog(deviceId);
-    await screen.findByText(local.displayName);
-    await selectJira(user);
-    await selectReviewer(user);
-    await selectLocalFile(user);
-    await selectGitFile(user);
-    await user.type(within(repoRow(local.displayName)).getByRole('textbox', { name: '提交概览' }), 'Fix login');
-    await user.click(screen.getByRole('button', { name: '发起提审' }));
-    await user.click(screen.getByRole('button', { name: '发送请求' }));
-    const retry = await screen.findByRole('button', { name: '重试登记到 PSB' });
-    const original = bridge.submitBatch.mock.calls[0][0];
-    expect(original.ownerApprovalRequested).toBe(true);
-    await user.click(retry);
-    const retried = bridge.submitBatch.mock.calls[1][0];
-    expect(retried).toEqual({ ...original, requestId: expect.any(String),
-      items: [{ ...original.items[0], retryP4Registration: target }] });
-    expect(retried.requestId).not.toBe(original.requestId);
-    expect(screen.getByRole('button', { name: '正在登记到 PSB…' })).toHaveProperty('disabled', true);
-    expect(screen.getByRole('button', { name: '返回修改' })).toHaveProperty('disabled', true);
-    expect(screen.getByRole('button', { name: '关闭' })).toHaveProperty('disabled', true);
-    await user.keyboard('{Escape}');
-    expect(onClose).not.toHaveBeenCalled();
-    const scans = bridge.listCandidates.mock.calls.length;
-    await act(() => pending.resolve({ ...submitted, runs: [{ ...p4, runId: 'p4-1', psbStatus: 'queued', retryP4Registration: undefined }] }));
-    expect(await screen.findByRole('heading', { name: '提审已提交' })).toBeTruthy();
-    expect(screen.getByRole('heading', { name: root.displayName })).toBeTruthy();
-    expect(screen.queryByRole('button', { name: '重试登记到 PSB' })).toBeNull();
-    expect(bridge.listCandidates.mock.calls.length).toBeGreaterThan(scans);
-    expect(bridge.submitBatch).toHaveBeenCalledTimes(2);
-  });
-
-  it('retries the original mixed batch using only the remote Git reference and keeps the receipt locked until acknowledgment', async () => {
-    const deviceId = sharedTaskHostPeer('task-1', 'host-device');
-    bridge.availability.mockResolvedValue({ available: true, collabAccessMode: 'exclusive', submitRequiresApproval: true });
-    const remote: MekaReviewCandidateRepo = { ...root, targetType: 'mcpr_remote_git', remoteProjectId: 'project' };
-    bridge.listCandidates.mockImplementation(async ({ scope }) => ({ ...candidates, candidates: scope === 'local' ? [local] : [remote] }));
-    const retryP4Registration = { changelistId: '42', reviewId: '99', shelfRevision: 'a'.repeat(64) };
-    const retryGitRegistration = { batchId: submitted.batchId, externalReview: {
-      mergeRequestIid: 52, mergeRequestUrl: 'https://git.example.com/group/app/-/merge_requests/52',
-      sourceBranch: 'review/login', targetBranch: 'main', commitSha: 'b'.repeat(40),
-    } };
-    const publication = { runId: '', attached: false, pipelineStage: 'published', publishStatus: 'created' as const, psbStatus: 'failed' as const };
-    const p4 = { ...publication, targetType: local.targetType, repoKey: local.repoKey, targetKey: local.targetKey, retryP4Registration };
-    const git = { ...publication, targetType: remote.targetType, repoKey: remote.repoKey, targetKey: remote.targetKey, retryGitRegistration };
-    const pending = Promise.withResolvers<MekaReviewSubmitBatchResponse>();
-    bridge.submitBatch.mockResolvedValueOnce({ ...submitted, psbStatus: 'failed', runs: [p4, git] }).mockReturnValueOnce(pending.promise);
-    const { user, onClose, onSubmitted } = renderDialog(deviceId);
-    await selectJira(user);
-    await selectReviewer(user);
-    await selectLocalFile(user);
-    await selectGitFile(user);
-    await user.click(screen.getByRole('button', { name: '发起提审' }));
-    await user.click(screen.getByRole('button', { name: '发送请求' }));
-    const retry = await screen.findByRole('button', { name: '重试登记到 PSB' });
-    await user.click(retry);
-    const [original, retried] = bridge.submitBatch.mock.calls.map(([request]) => request);
-    expect(original.ownerApprovalRequested).toBe(true);
-    expect(retried).toEqual({ ...original, requestId: expect.any(String),
-      items: [{ ...original.items.find(item => item.targetType === 'mcpr_remote_git'), retryGitRegistration }] });
-    expect(retried.requestId).not.toBe(original.requestId);
-    expect(screen.getByRole('button', { name: '正在登记到 PSB…' })).toHaveProperty('disabled', true);
-    expect(screen.getByRole('button', { name: '返回修改' })).toHaveProperty('disabled', true);
-    expect(screen.getByRole('button', { name: '关闭' })).toHaveProperty('disabled', true);
-    await user.keyboard('{Escape}');
-    expect(onClose).not.toHaveBeenCalled();
-    const result: MekaReviewSubmitBatchResponse = { ...submitted, psbStatus: 'queued',
-      psbBatchUrl: 'https://psb.example.com/batches/batch-1', runs: [
-        { ...p4, runId: 'p4-run', psbStatus: 'queued', psbRunUrl: 'https://psb.example.com/runs/p4-run' },
-        { ...git, runId: 'git-run', psbStatus: 'queued', psbRunUrl: 'https://psb.example.com/runs/git-run', retryGitRegistration: undefined },
-      ] };
-    const scans = bridge.listCandidates.mock.calls.length;
-    await act(() => pending.resolve(result));
-    expect(await screen.findByRole('heading', { name: '提审已提交' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: '查看批次进度' })).toBeTruthy();
-    for (const name of [local.displayName, remote.displayName]) {
-      const repository = within(screen.getByRole('heading', { name }).closest('li')!);
-      expect(repository.getByRole('button', { name: '查看提审进度' })).toBeTruthy();
-    }
-    expect(screen.queryByRole('button', { name: '重试登记到 PSB' })).toBeNull();
-    expect(bridge.listCandidates.mock.calls.length).toBeGreaterThan(scans);
-    expect(bridge.submitBatch).toHaveBeenCalledTimes(2);
-    expect(onSubmitted).toHaveBeenLastCalledWith(result);
-  });
-
   it('returns from a failed receipt with the Jira, summary, and selection still editable', async () => {
     bridge.submitBatch.mockResolvedValueOnce({ ...submitted, psbStatus: 'failed', runs: [{
       runId: '', repoKey: local.repoKey, targetKey: local.targetKey, targetType: 'local_p4', attached: false,
@@ -1531,30 +1354,6 @@ describe('MekaReviewSubmitDialog', () => {
     expect(within(repoRow(local.displayName)).getByRole('textbox', { name: '提交概览' })).toHaveProperty('value', 'Keep this draft');
     expect(screen.getByRole('button', { name: '发起提审' })).toHaveProperty('disabled', false);
     expect(onClose).not.toHaveBeenCalled();
-  });
-
-  it('labels a shelf awaiting registration and requires its full file selection', async () => {
-    const review = { kind: 'p4' as const, changelistId: '42', reviewId: '99', shelfRevision: 'a'.repeat(64),
-      reviewUrl: 'https://swarm.example.com/reviews/99', jiraKey: jira.key, psbRegistered: false };
-    const pending = { ...local, changedFiles: local.changedFiles.map(file => ({ ...file,
-      changelist: '42', shelved: true, submittedReview: review })) };
-    bridge.listCandidates.mockImplementation(async ({ scope }) => ({ ...candidates, candidates: scope === 'local' ? [pending] : [] }));
-    const { user } = renderDialog();
-    await selectJira(user);
-    await selectReviewer(user);
-    const repo = within(repoRow(local.displayName));
-    expect(repo.getByText('待补登 PSB · 2')).toBeTruthy();
-    expect(repo.queryByText(/已提审 ·/)).toBeNull();
-    await user.click(repo.getByRole('button', { name: '选择文件' }));
-    await user.click(screen.getByRole('button', { name: '待补登 PSB · CL #42' }));
-    await user.click(screen.getByRole('checkbox', { name: 'auth/login.ts' }));
-    await user.click(screen.getByRole('button', { name: '确认选择（1 / 2）' }));
-    expect(repo.getByRole('alert').textContent).toContain('全部文件');
-    expect(screen.getByRole('button', { name: '发起提审' })).toHaveProperty('disabled', true);
-    await user.click(repo.getByRole('button', { name: '选择文件' }));
-    await user.click(screen.getByRole('checkbox', { name: '待补登 PSB · CL #42' }));
-    await user.click(screen.getByRole('button', { name: '确认选择（2 / 2）' }));
-    expect(screen.getByRole('button', { name: '发起提审' })).toHaveProperty('disabled', false);
   });
 
   it.each([
@@ -2630,23 +2429,6 @@ describe('MekaReviewSubmitDialog', () => {
     expect(screen.queryByRole('button', { name: /无修改的仓库/ })).toBeNull();
   });
 
-  it('sends autoMerge when checked and resets the checkbox on the next open', async () => {
-    const { user, onSubmitted } = renderDialog();
-    await screen.findByText('GameDepot');
-    const autoMerge = screen.getByRole<HTMLInputElement>('checkbox', { name: '自动合并' });
-    expect(autoMerge.checked).toBe(false);
-    await user.click(autoMerge);
-    await selectJira(user);
-    await selectReviewer(user);
-    await selectLocalFile(user);
-    await user.click(screen.getByRole('button', { name: '发起提审' }));
-    await waitFor(() => expect(onSubmitted).toHaveBeenCalledOnce());
-    expect(bridge.submitBatch).toHaveBeenCalledWith(expect.objectContaining({ autoMerge: true }));
-    await user.click(screen.getByRole('button', { name: '关闭' }));
-    await user.click(screen.getByRole('button', { name: '打开提审' }));
-    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: '自动合并' }).checked).toBe(false);
-  });
-
   it('routes shared guest lookup, diff, analysis, cancellation and submission to the same device', async () => {
     const deviceId = sharedTaskHostPeer('task-1', 'host-device');
     const { user } = renderDialog(deviceId);
@@ -2675,7 +2457,7 @@ describe('MekaReviewSubmitDialog', () => {
     await user.click(screen.getByRole('button', { name: '取消分析' }));
     expect(bridge.cancel).toHaveBeenCalledExactlyOnceWith({ deviceId, requestId: bridge.analyzeScope.mock.calls[0][0].requestId });
     await user.click(screen.getByRole('button', { name: '发起提审' }));
-    expect(bridge.submitBatch).toHaveBeenCalledWith(expect.objectContaining({ deviceId, autoMerge: false }));
+    expect(bridge.submitBatch).toHaveBeenCalledWith(expect.objectContaining({ deviceId }));
   });
 
   it('confirms listing and adding separately, cancels pending requests, and adds the approved repository', async () => {

@@ -21,13 +21,7 @@ export function shelvedChangelists(repo: MekaReviewCandidateRepo, allowedShelfCl
 export function isShelvedChangelistBlocked(file: MekaReviewChangedFile, shelvedClIds: ReadonlySet<string>): boolean {
   const changelist = numberedChangelist(file);
   if (!changelist) return file.shelved === true;
-  return shelvedClIds.has(changelist) && !isPendingP4Registration(file);
-}
-
-export function isPendingP4Registration(file: MekaReviewChangedFile): boolean {
-  const review = file.submittedReview;
-  return Boolean(review && isP4SubmittedReview(review) && review.psbRegistered === false &&
-    review.changelistId === numberedChangelist(file));
+  return shelvedClIds.has(changelist);
 }
 
 export function submittedReviewKey(file: MekaReviewChangedFile): string | undefined {
@@ -36,19 +30,6 @@ export function submittedReviewKey(file: MekaReviewChangedFile): string | undefi
   return isP4SubmittedReview(review)
     ? JSON.stringify(['p4', review.changelistId, review.reviewId ?? null, review.shelfRevision ?? null])
     : JSON.stringify(['git', review.branch, review.commitSha]);
-}
-
-export function hasIncompleteP4RegistrationSelection(repo: MekaReviewCandidateRepo, paths: readonly string[], jiraKey?: string, updating = false) {
-  const selected = repo.changedFiles.filter(file => paths.includes(file.path));
-  const pending = selected.find(isPendingP4Registration);
-  if (!pending) return false;
-  const review = pending.submittedReview;
-  if (!review || !isP4SubmittedReview(review) || updating || !jiraKey || jiraKey !== review.jiraKey ||
-      !review.reviewId || !review.shelfRevision || !review.reviewUrl) return true;
-  const key = submittedReviewKey(pending);
-  return selected.length !== repo.changedFiles.filter(file => file.changelist === review.changelistId).length ||
-    selected.some(file => !file.shelved || !isPendingP4Registration(file) || submittedReviewKey(file) !== key ||
-      (file.submittedReview && isP4SubmittedReview(file.submittedReview) && file.submittedReview.jiraKey !== jiraKey));
 }
 
 function fileSelectionSlot(repo: MekaReviewCandidateRepo, file: MekaReviewChangedFile): string | null {
