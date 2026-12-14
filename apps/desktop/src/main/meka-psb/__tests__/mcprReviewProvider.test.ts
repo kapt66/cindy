@@ -124,7 +124,7 @@ describe('MCPRouter remote project review provider', () => {
         rootCheckout: false, vcsState: 'ready', detachedHead: true, targetBranch: 'module-main',
         changedFiles: [{ path: 'new.ts', action: 'add' }],
       },
-      { targetKey: 'mcpr:instance-1#modules/broken', vcsState: 'error', scanError: '无法读取远程仓库改动', changedFiles: [] },
+      { targetKey: 'mcpr:instance-1#modules/broken', vcsState: 'error', scanError: expect.any(String), scanErrorDetails: { layer: 'mcpr_gateway' }, changedFiles: [] },
       { targetKey: 'mcpr:instance-1#modules/missing', vcsState: 'uninitialized', changedFiles: [] },
     ]);
     expect(peakPreviews).toBe(3);
@@ -259,7 +259,7 @@ describe('MCPRouter remote project review provider', () => {
       status: 'blocked', reason: 'session-open', message: 'Internal status detail', retryable: true,
     }));
     await expect(provider.publishReview([rootItem, { ...rootItem, submodulePath: childPath, submoduleTargetBranch: 'module-main' }]))
-      .rejects.toThrow('请先结束该远程项目上的活跃 Worker 后再提审');
+      .rejects.toMatchObject({ details: { suggestedActions: ['请先结束该远程项目上的活跃 Worker 后再提审'] } });
     expect(callPluginCapability).toHaveBeenCalledTimes(1);
   });
 
@@ -304,17 +304,33 @@ describe('MCPRouter remote project review provider', () => {
     expect(callPluginCapability.mock.lastCall![0].input).not.toHaveProperty('submoduleTargetBranch');
   });
 
-  it.each([
-    ['branch-required', '当前分支不是提审分支，请指定提交类型或提审分支'],
-    ['future-blocker', '远程项目当前无法提审（future-blocker）'],
-    ['single', '远程项目当前无法提审'],
-    ['secret-private-material', '远程项目当前无法提审'],
-    ['C:/private/path', '远程项目当前无法提审'],
-  ])('localizes nested submit blockers and only displays safe reason codes', async (reason, expected) => {
+  it('retains the capability error and diagnostics after redacting the authorization value', async () => {
     const { provider } = fixture(request => ok(request, {
-      status: 'blocked', blocked: { reason, message: 'Authorization: Bearer private-value at C:/private/path' },
+      status: 'blocked', error: { code: 'branch-required', message: 'Missing Jira key for src/game.ts\nAuthorization: Bearer private-value',
+        details: { remoteNotices: ['remote: Jira key required'], stderrTail: 'hook declined', exitCode: 1, conflictingPaths: ['src/game.ts'] } },
     }));
-    await expect(provider.publishReview([rootItem])).rejects.toThrow(new Error(expected));
+    await expect(provider.publishReview([rootItem])).rejects.toMatchObject({
+      details: { code: 'branch-required', summary: 'Missing Jira key for src/game.ts\nAuthorization: [redacted]',
+        cause: { exitCode: 1, remoteNotices: ['remote: Jira key required'], stderrTail: 'hook declined', conflictingPaths: ['src/game.ts'] },
+        suggestedActions: ['当前分支不是提审分支，请指定提交类型或提审分支'] },
+    });
+  });
+
+  it('calls the instance-scoped compare, fetch, range diff, and execution routes', async () => {
+    const { provider, callPluginCapability } = fixture(request => ok(request, {}));
+    const selection = { instanceId, submodulePath: childPath };
+    await provider.compare({ ...selection, targetBranch: 'release' });
+    await provider.fetch(selection);
+    await provider.diff({ ...selection, baseRef: 'release', headRef: 'HEAD', mode: 'stat' });
+    await provider.execRead({ ...selection, subcommand: 'status', args: ['--short'] });
+    await provider.execWrite({ ...selection, subcommand: 'fetch' });
+    expect(callPluginCapability.mock.calls.map(([request]) => [request.route, request.scope, request.input])).toEqual([
+      ['git.compare', 'selected-instance', { ...selection, targetBranch: 'release' }],
+      ['git.fetch', 'selected-instance', selection],
+      ['git.diff', 'selected-instance', { ...selection, baseRef: 'release', headRef: 'HEAD', mode: 'stat' }],
+      ['git.exec.read', 'selected-instance', { ...selection, subcommand: 'status', args: ['--short'] }],
+      ['git.exec.write', 'selected-instance', { ...selection, subcommand: 'fetch' }],
+    ]);
   });
 
   it('reads nested preview and diff failures, including the safe session-open message signature', async () => {
@@ -324,8 +340,8 @@ describe('MCPRouter remote project review provider', () => {
       return ok(request, { blocked: { message: 'Close the active Cindy remote task before continuing at C:/private/path' } });
     });
     const { candidates } = await provider.scanProjectRepos(instanceId);
-    expect(candidates[0]).toMatchObject({ vcsState: 'error', scanError: '子模块仍有未提交的改动，请先提审子模块' });
-    await expect(provider.readFileDiff(instanceId, 'game.ts')).rejects.toThrow(new Error('请先结束该远程项目上的活跃 Worker 后再提审'));
+    expect(candidates[0]).toMatchObject({ vcsState: 'error', scanError: expect.stringContaining('submodule-dirty') });
+    await expect(provider.readFileDiff(instanceId, 'game.ts')).rejects.toMatchObject({ message: expect.stringContaining('C:/private/path'), details: { suggestedActions: ['请先结束该远程项目上的活跃 Worker 后再提审'] } });
   });
 
   it('validates every selected scope before publishing and refuses to use a parent MR as a child receipt', async () => {

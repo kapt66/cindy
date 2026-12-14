@@ -1,3 +1,4 @@
+import { readSubmitErrorBody, submitErrorBodyRecord, submitErrorMessage, toStructuredSubmitError } from '../../shared/meka-submit-error.js';
 import { isIP } from 'node:net';
 import { AsyncLocalStorage } from 'node:async_hooks';
 
@@ -298,7 +299,20 @@ export function createMekaRouterClient(deps: RouterClientDeps = {}) {
           ...(callId ? { requestId: callId } : {}),
         }),
       });
-      if (!response.ok) throw await readError(response, 'call Plugin capability');
+      if (!response.ok) {
+        const body = await readSubmitErrorBody(response).catch(submitErrorMessage);
+        const failure = submitErrorBodyRecord(body);
+        const stage = ['git.submit', 'git.exec.write'].includes(capabilityRequest.route) ? 'publish' : 'preflight';
+        const details = toStructuredSubmitError({
+          ...failure, message: failure?.message ?? body, status: response.status,
+        }, {
+          code: 'MCPR_HTTP_' + response.status, layer: 'mcpr_gateway', stage,
+          summary: 'MCPRouter returned HTTP ' + response.status + ' for ' + capabilityRequest.route,
+          cause: { command: capabilityRequest.route, stderrTail: body },
+          recoveryStrategy: stage === 'publish' && response.status >= 500 ? 'readonly_reconcile' : 'user_action',
+        });
+        throw Object.assign(new MekaRouterRequestError(details.summary, response.status, details.summary), { details });
+      }
       return (await response.json()) as McprCallResponse;
     },
 

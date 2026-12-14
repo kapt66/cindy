@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { createMekaRouterClient } from '../routerClient';
+import { createMekaRouterClient, MekaRouterRequestError } from '../routerClient';
 
 describe('MekaRouterClient', () => {
   it('normalizes credential-free HTTPS URLs and migrates HTTP to production', () => {
@@ -94,6 +94,24 @@ describe('MekaRouterClient', () => {
         }),
       }),
     );
+  });
+
+  it('preserves the capability HTTP error contract and carries redacted diagnostics', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({ error: {
+      code: 'GIT_PROVIDER_FAILED', message: 'Git server disconnected',
+      details: { exitCode: 128, stderrTail: 'Authorization: Bearer fixture-secret', remoteNotices: ['Remote closed the connection'] },
+    } }, { status: 502 }));
+    const client = createMekaRouterClient({ fetchImpl });
+    const error = await client.callPluginCapability('https://router.example', 'session-token', {
+      contractVersion: 1, route: 'git.exec.write', scope: 'selected-instance', input: { instanceId: 'instance-1' },
+    }).catch((failure: unknown) => failure);
+    expect(error).toBeInstanceOf(MekaRouterRequestError);
+    expect(error).toMatchObject({ status: 502, errorText: 'Git server disconnected', details: {
+      code: 'GIT_PROVIDER_FAILED', layer: 'mcpr_gateway', recoveryStrategy: 'readonly_reconcile',
+      cause: { httpStatus: 502, exitCode: 128, stderrTail: 'Authorization: [redacted]', remoteNotices: ['Remote closed the connection'] },
+    } });
+    expect(JSON.stringify(error)).not.toContain('fixture-secret');
+    expect(fetchImpl).toHaveBeenCalledOnce();
   });
 
   it('downloads a build artifact through the session-authenticated project proxy', async () => {

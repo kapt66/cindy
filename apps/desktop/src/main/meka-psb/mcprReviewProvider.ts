@@ -1,3 +1,4 @@
+import { SubmitError, readSubmitErrorCause, readStructuredSubmitError, redactSubmitErrorText, toStructuredSubmitError, type StructuredSubmitError } from '../../shared/meka-submit-error.js';
 import { StringDecoder } from 'node:string_decoder';
 import {
   MCPR_CAPABILITY_CONTRACT_VERSION,
@@ -41,9 +42,22 @@ interface McprReviewReceipt extends RemoteProjectReviewReceipt {
   snapshot?: McprReviewSnapshot;
 }
 
+export type McprGitTarget = { instanceId: string; submodulePath?: string };
+export type McprGitCompareInput = McprGitTarget & { targetBranch?: string };
+export type McprGitDiffInput = McprGitTarget & {
+  path?: string; paths?: readonly string[]; baseRef?: string; headRef?: string; fullFile?: boolean;
+  mode?: 'patch' | 'stat' | 'numstat'; ignoreWhitespace?: boolean;
+};
+export type McprGitExecInput = McprGitTarget & { subcommand: string; args?: readonly string[]; timeoutMs?: number };
+
 export type McprReviewProvider = Omit<RemoteProjectReviewProvider<'mcpr_remote_git'>, 'publishReview' | 'scanProjectRepos'> & {
   publishReview(items: readonly McprReviewPublishItem[]): Promise<McprReviewReceipt[]>;
   scanProjectRepos(instanceId: string, options?: { requireExactScope?: boolean }): Promise<RemoteProjectReviewScan<'mcpr_remote_git'>>;
+  compare(input: McprGitCompareInput): Promise<Row>;
+  fetch(input: McprGitTarget): Promise<Row>;
+  diff(input: McprGitDiffInput): Promise<Row>;
+  execRead(input: McprGitExecInput): Promise<Row>;
+  execWrite(input: McprGitExecInput): Promise<Row>;
   readFullFileDiff?(instanceId: string, filePath: string, submodulePath?: string): Promise<MekaReviewFileDiffResponse>;
   readHeadFile?(instanceId: string, filePath: string, headSha: string, submodulePath?: string): Promise<Buffer>;
 };
@@ -190,42 +204,64 @@ function normalizeChanges(changes: unknown[], requireKnownKind = false): MekaRev
   return [...files.values()];
 }
 
-function capabilityError(code: unknown, message: unknown, fallback: string): Error {
+function capabilityGuidance(code: unknown, message: unknown, fallback: string): string {
   if (code === 'session-open' || (typeof message === 'string'
-    && /^Close the active Cindy remote task before\b/u.test(message))) return new Error(WORKER_ACTIVE);
+    && /^Close the active Cindy remote task before\b/u.test(message))) return WORKER_ACTIVE;
   switch (code) {
     case 'AUTH_REQUIRED':
     case 'AUTH_EXPIRED':
-    case 'AUTH_UNAVAILABLE': return new Error('请重新登录 MCPRouter 后重试');
-    case 'FORBIDDEN': return new Error('当前账号无权访问该远程项目');
-    case 'TIMEOUT': return new Error('远程项目操作超时');
-    case 'workspace-busy': return new Error('远程项目正在执行其他仓库操作，请稍后重试');
-    case 'branch-required': return new Error('当前分支不是提审分支，请指定提交类型或提审分支');
-    case 'append-branch-required': return new Error('请指定现有合并请求的源分支后重试');
-    case 'append-branch-missing': return new Error('远程源分支不存在，请核对合并请求的源分支');
-    case 'append-target-mismatch': return new Error('源分支与合并请求不匹配，请核对后重试');
-    case 'branch-refs-unavailable': return new Error('无法确认远程分支，请刷新远程分支后重试');
+    case 'AUTH_UNAVAILABLE': return '请重新登录 MCPRouter 后重试';
+    case 'FORBIDDEN': return '当前账号无权访问该远程项目';
+    case 'TIMEOUT': return '远程项目操作超时';
+    case 'workspace-busy': return '远程项目正在执行其他仓库操作，请稍后重试';
+    case 'branch-required': return '当前分支不是提审分支，请指定提交类型或提审分支';
+    case 'append-branch-required': return '请指定现有合并请求的源分支后重试';
+    case 'append-branch-missing': return '远程源分支不存在，请核对合并请求的源分支';
+    case 'append-target-mismatch': return '源分支与合并请求不匹配，请核对后重试';
+    case 'branch-refs-unavailable': return '无法确认远程分支，请刷新远程分支后重试';
     case 'branch-namespace-occupied':
     case 'branch-name-exhausted':
-    case 'branch-already-exists': return new Error('无法使用当前提审分支，请指定其他提审分支');
-    case 'nothing-to-submit': return new Error('所选文件没有可提交的改动');
-    case 'target-missing': return new Error('远程仓库中找不到提审目标分支，请检查项目的提审策略');
-    case 'remote-ahead': return new Error('远程分支已有更新，请同步分支后重新提审');
-    case 'submodule-not-initialized': return new Error('子模块尚未初始化，请初始化后重新扫描');
-    case 'submodule-target-branch-missing': return new Error('找不到子模块的提审目标分支，请检查子模块默认分支或指定目标分支');
-    case 'submodule-dirty': return new Error('子模块仍有未提交的改动，请先提审子模块');
-    case 'submodule-commit-unpublished': return new Error('请先提交子模块，再提交包含其引用的父仓');
-    case 'submodule-push-denied': return new Error('无法推送子模块，请检查子模块仓库的写权限');
-    case 'submodule-host-not-allowed': return new Error('子模块仓库所在的 Git 服务不允许提审，请检查项目配置');
+    case 'branch-already-exists': return '无法使用当前提审分支，请指定其他提审分支';
+    case 'nothing-to-submit': return '所选文件没有可提交的改动';
+    case 'target-missing': return '远程仓库中找不到提审目标分支，请检查项目的提审策略';
+    case 'remote-ahead': return '远程分支已有更新，请同步分支后重新提审';
+    case 'submodule-not-initialized': return '子模块尚未初始化，请初始化后重新扫描';
+    case 'submodule-target-branch-missing': return '找不到子模块的提审目标分支，请检查子模块默认分支或指定目标分支';
+    case 'submodule-dirty': return '子模块仍有未提交的改动，请先提审子模块';
+    case 'submodule-commit-unpublished': return '请先提交子模块，再提交包含其引用的父仓';
+    case 'submodule-push-denied': return '无法推送子模块，请检查子模块仓库的写权限';
+    case 'submodule-host-not-allowed': return '子模块仓库所在的 Git 服务不允许提审，请检查项目配置';
     case 'submodule-unsupported':
-    case 'submodule-nested-unsupported': return new Error('当前远程环境不支持此子模块提审');
-    case 'submodule-unregistered': return new Error('找不到已登记的子模块，请检查仓库的子模块配置');
+    case 'submodule-nested-unsupported': return '当前远程环境不支持此子模块提审';
+    case 'submodule-unregistered': return '找不到已登记的子模块，请检查仓库的子模块配置';
     default: {
       const safeReason = typeof code === 'string' && code.length <= 48 && /^[a-z]{2,16}(?:-[a-z]{2,16}){1,4}$/u.test(code)
         && !/(?:^|-)(?:token|secret|password|bearer|credential|authorization|apikey|sk|glpat|ghp)(?:-|$)/u.test(code) ? code : undefined;
-      return new Error(safeReason ? fallback + '（' + safeReason + '）' : fallback);
+      return safeReason ? fallback + '（' + safeReason + '）' : fallback;
     }
   }
+}
+
+function capabilityError(route: string, failure: Row, fallback: string, boundary: 'mcpr_gateway' | 'mcpr_runtime', traceId?: string) {
+  const original = readStructuredSubmitError(failure);
+  if (original) return new SubmitError(original);
+  const details = record(failure.details);
+  const rawCode = redactSubmitErrorText(failure.code, 128);
+  const code = /^[A-Za-z0-9_-]+$/u.test(rawCode) ? rawCode : 'MCPR_CAPABILITY_FAILED';
+  const stage: StructuredSubmitError['stage'] = route === 'git.submit' || route === 'git.exec.write' ? 'publish'
+    : route === 'git.preview' || route === 'git.diff' ? 'scan' : 'preflight';
+  const guidance = capabilityGuidance(code, failure.message, '');
+  const summary = redactSubmitErrorText(details?.message) || redactSubmitErrorText(failure.message)
+    || redactSubmitErrorText(failure.stderr) || (guidance || fallback) + ' [' + code + ']';
+  const uncertain = stage === 'publish' && (boundary === 'mcpr_gateway' || /timeout|outcome.unknown/i.test(code));
+  return new SubmitError(toStructuredSubmitError({ ...failure, code, message: summary }, {
+    code, layer: boundary, stage, summary,
+    cause: { command: route, upstreamCode: code, traceId,
+      httpStatus: typeof details?.statusCode === 'number' ? details.statusCode : undefined,
+      stderrTail: redactSubmitErrorText(failure.stderr), stdoutTail: redactSubmitErrorText(failure.stdout), ...readSubmitErrorCause(details) },
+    recoveryStrategy: uncertain ? 'readonly_reconcile' : 'user_action',
+    suggestedActions: guidance && guidance !== summary ? [guidance] : [],
+  }));
 }
 
 function submitPolicy(status: Row): RemoteProjectReviewScan['policy'] {
@@ -388,18 +424,40 @@ export function createMcprReviewProvider(router: Pick<MekaRouterService, 'callPl
         contractVersion: MCPR_CAPABILITY_CONTRACT_VERSION, route, input,
         scope: route === 'project-instances.list' ? 'account' : 'selected-instance',
       });
-    } catch {
-      throw new Error(fallback);
+    } catch (error) {
+      const original = readStructuredSubmitError(error);
+      if (original) throw new SubmitError(original);
+      const cause = error instanceof Error ? error : new Error(String(error));
+      throw new SubmitError(toStructuredSubmitError(cause, {
+        code: 'MCPR_TRANSPORT_FAILED', layer: 'mcpr_gateway',
+        stage: route === 'git.submit' || route === 'git.exec.write' ? 'publish' : 'preflight',
+        summary: fallback, cause: { command: route },
+        recoveryStrategy: route === 'git.submit' || route === 'git.exec.write' ? 'readonly_reconcile' : 'user_action',
+      }));
     }
-    if (!response.ok) throw capabilityError(response.code, response.message, fallback);
+    if (!response.ok) {
+      const row = record(response)!;
+      throw capabilityError(route, record(row.error) ?? row, fallback, 'mcpr_gateway', response.requestId);
+    }
     const output = record(response.output);
-    if (response.route !== route || response.contractVersion !== MCPR_CAPABILITY_CONTRACT_VERSION || !output) throw new Error(fallback);
+    if (response.route !== route || response.contractVersion !== MCPR_CAPABILITY_CONTRACT_VERSION || !output) {
+      throw capabilityError(route, { code: 'MCPR_INVALID_RESPONSE', message: 'Invalid MCPR response for ' + route }, fallback, 'mcpr_gateway');
+    }
     const blocked = record(output.blocked);
-    if (output.status === 'blocked' || output.ok === false || blocked) {
-      throw capabilityError(string(blocked?.reason) || string(output.reason) || output.code,
-        string(blocked?.message) || output.message, output.status === 'blocked' && route === 'git.submit' ? '远程项目当前无法提审' : fallback);
+    const failure = record(output.error);
+    if (output.status === 'blocked' || output.ok === false || blocked || failure) {
+      throw capabilityError(route, { ...output, ...blocked, ...failure,
+        code: failure?.code ?? blocked?.code ?? blocked?.reason ?? output.code ?? output.reason
+          ?? (output.executed === true ? 'GIT_EXIT_NONZERO' : undefined),
+      }, fallback, 'mcpr_runtime', response.requestId);
     }
     return output;
+  }
+
+  function callGit(route: string, input: McprGitTarget & Record<string, unknown>) {
+    assertInstanceId(input.instanceId);
+    if (input.submodulePath !== undefined) assertPath(input.submodulePath, 512);
+    return call(route, input, 'MCPR did not complete ' + route);
   }
 
   function readSubmitStatus(instanceId: string) {
@@ -426,6 +484,11 @@ export function createMcprReviewProvider(router: Pick<MekaRouterService, 'callPl
   }
 
   return {
+    compare: input => callGit('git.compare', input),
+    fetch: input => callGit('git.fetch', input),
+    diff: input => callGit('git.diff', input),
+    execRead: input => callGit('git.exec.read', input),
+    execWrite: input => callGit('git.exec.write', input),
     async listAddableRoots() {
       const failure = '无法读取 MCPRouter 远程项目列表';
       const output = await call('project-instances.list', {}, failure);
@@ -490,7 +553,10 @@ export function createMcprReviewProvider(router: Pick<MekaRouterService, 'callPl
               (requireExactScope && preview.mekaTotal !== preview.changes.length),
           };
         } catch (error) {
-          return { ...base, vcsState: 'error', scanError: error instanceof Error ? error.message : failure };
+          const scanErrorDetails = toStructuredSubmitError(error, {
+            code: 'MCPR_SCAN_FAILED', layer: 'mcpr_runtime', stage: 'scan', summary: failure,
+          });
+          return { ...base, vcsState: 'error', scanError: scanErrorDetails.summary, scanErrorDetails };
         }
       });
       return { policy, candidates };
