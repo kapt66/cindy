@@ -53,12 +53,16 @@ export function getPluginModelPickerAgents(): readonly string[] {
   return agentProvider();
 }
 
-let pluginEnginesProvider: () => readonly PluginEngineView[] = () => [];
+let pluginEnginesProvider: (() => readonly PluginEngineView[]) | undefined;
 export function setPluginModelPickerPluginEnginesProvider(provider: () => readonly PluginEngineView[]): void {
   pluginEnginesProvider = provider;
 }
 export function getPluginModelPickerPluginEngines(): readonly PluginEngineView[] {
-  return pluginEnginesProvider();
+  return pluginEnginesProvider?.() ?? [];
+}
+
+export function isPluginModelPickerPluginEnginesConfigured(): boolean {
+  return pluginEnginesProvider !== undefined;
 }
 
 export function chooseModelPickerWindow<W>(

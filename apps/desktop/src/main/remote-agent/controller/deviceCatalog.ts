@@ -120,13 +120,18 @@ interface RemoteProviderRoute {
   model: string;
 }
 
+export class RemoteProviderModelUnavailableError extends Error {}
+
 export function resolveRemoteProviderRoute(route: RemoteProviderRoute, catalog: DeviceProviderCatalogRead) {
   const providers = catalog.views;
   const providerId = route.providerId ?? effectiveSourceIdForModel(providers, null, route.model, route.agentKind);
   const provider = providers.find((p) => p.id === providerId && p.connected && !p.suspended && p.agents.includes(route.agentKind));
   const model = provider && getModel(provider, route.model, route.agentKind);
   if (!provider || !model || !isModelSelectableForNewRoute(model, { userProvider: provider.source === 'user' })) {
-    throw new Error('[REMOTE_AGENT_UNAVAILABLE] Selected remote provider or model is unavailable.');
+    const message = '[REMOTE_AGENT_UNAVAILABLE] Selected remote provider or model is unavailable.';
+    if (catalog.stale || providers.some(p => p.id === providerId && !p.connected && !p.suspended &&
+      p.agents.includes(route.agentKind) && getModel(p, route.model, route.agentKind))) throw new Error(message);
+    throw new RemoteProviderModelUnavailableError(message);
   }
   return {
     provider, model,
@@ -134,6 +139,9 @@ export function resolveRemoteProviderRoute(route: RemoteProviderRoute, catalog: 
   };
 }
 
-export async function readRemoteProviderRoute(route: RemoteProviderRoute, invoke: RemoteInvoke) {
-  return resolveRemoteProviderRoute(route, await readDeviceProviderCatalog(invoke, route.agentDeviceId));
+export async function readRemoteProviderRoute(route: RemoteProviderRoute, invoke: RemoteInvoke,
+  options?: { live?: boolean; preSend?: () => void }) {
+  const catalog = await readDeviceProviderCatalog(invoke, route.agentDeviceId, options);
+  if (options?.live && catalog.stale) throw new Error('[REMOTE_AGENT_UNAVAILABLE] Remote model catalog is stale.');
+  return resolveRemoteProviderRoute(route, catalog);
 }

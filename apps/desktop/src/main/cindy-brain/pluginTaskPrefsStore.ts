@@ -67,6 +67,10 @@ export function normalizePluginTaskAgentDeviceId(deviceId: string | null | undef
   return typeof deviceId === 'string' && deviceId === readSelfDeviceId() ? null : deviceId;
 }
 
+export function isPluginTaskDeviceIdentityReady(): boolean {
+  return Boolean(readSelfDeviceId());
+}
+
 export function projectPluginTaskConfig(config: PluginTaskConfig): PluginTaskConfig {
   if (!config?.agentKind || !config.model || !config.providerId) return config;
   const agentDeviceId = normalizePluginTaskAgentDeviceId(config.agentDeviceId);

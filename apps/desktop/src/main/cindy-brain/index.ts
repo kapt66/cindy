@@ -135,12 +135,13 @@ import {
   readPluginModelRouteCatalog,
   getPluginModelPickerAgents,
   getPluginModelPickerPluginEngines,
+  isPluginModelPickerPluginEnginesConfigured,
   isPluginEngineModelRouteAvailable,
   isPluginModelPickerRouteAvailable,
   isPluginRouteHarnessInstalled,
   type RemotePluginRouteAgentStatus,
 } from './ghostModelPicker.js';
-import type { PluginEngineView } from '../../shared/pluginEngines.js';
+import { pluginEngineHostProviderIdFromProviderId, pluginEngineKeyFromProviderId, type PluginEngineView } from '../../shared/pluginEngines.js';
 import { createGhostNewTaskRouter } from './ghostNewTaskRouteCore.js';
 import { installGhostPageModelPicker } from './ghostPageModelPicker.js';
 import {
@@ -150,6 +151,10 @@ import {
 import { getDesktopProviderService } from '../maker-host/createDesktopProviderService.js';
 import { hasModelGroup, readModelGroupsConfig } from '../model-groups/store.js';
 import { admitPluginEngineSwitchTarget } from '../maker-ipc/pluginEngineSessionAdmission.js';
+import { SessionModelUnavailableError } from '../maker-ipc/sessionExecutionSelection.js';
+import { resolveScheduledModelSelectionLive } from '../maker-host/model-route-guard-live.js';
+import { readRemotePluginEngines, readRemoteProviderRoute } from '../remote-agent/controller/deviceCatalog.desktop.js';
+import { RemoteProviderModelUnavailableError } from '../remote-agent/controller/deviceCatalog.js';
 import { localRouteCandidatesInPickOrder } from '../utility-model/auxiliaryRouteRefs.js';
 import { PluginDownloadSlot } from './downloadSlot.js';
 import { createDownloader } from '../downloader/index.js';
@@ -538,6 +543,7 @@ import { handleGhostHarnessesRequest } from './runtime/ghostHarnessesEndpoint.js
 import { handleGhostEngineSettingsRequest } from './runtime/ghostEngineSettingsEndpoint.js';
 import {
   configurePluginHarnessRegistry,
+  isPluginHarnessRegistryConfigured,
   getPluginHarnessRegistry,
   hasRunningPluginEngineTurn,
   onPluginEngineTurnActivity,
@@ -690,7 +696,7 @@ import {
 import { GhostAgentSlot, type GhostAgentTurnRunner } from './agentSlot.js';
 import { createGhostExecutorSlot, type GhostExecutorSlot } from './ghostExecutorSlot.js';
 import { GhostErrandSlot, type GhostErrandRunner } from './errandSlot.js';
-import { readPluginTaskConfig, writePluginTaskConfig, validatePluginTaskConfig, relocateGhostErrandPrefs } from './pluginTaskPrefsStore.js';
+import { isPluginTaskDeviceIdentityReady, readPluginTaskConfig, writePluginTaskConfig, validatePluginTaskConfig, relocateGhostErrandPrefs } from './pluginTaskPrefsStore.js';
 import {
   createUtilityNodeWorkerProcess,
   GhostNodeRuntimeBroker,
@@ -3499,6 +3505,7 @@ type LocalCheckAutomationRuntime = Pick<MekaManagedAutomationDeps,
 };
 
 let localCheckAutomationRuntime: LocalCheckAutomationRuntime | undefined;
+let localCheckRetryTimer: ReturnType<typeof setTimeout> | undefined;
 const localCheckExecutions = new MekaLocalCheckExecutions((pluginId, execution) => {
   try {
     if (!isAppSessionBoundaryPending() && approvedLocalCheckPlugin(pluginId))
@@ -3509,6 +3516,8 @@ let localCheckScheduler: Scheduler | undefined;
 let unsubscribeLocalCheckScheduler: (() => void) | undefined;
 
 onAppSessionInvalidated(() => {
+  clearTimeout(localCheckRetryTimer);
+  localCheckRetryTimer = undefined;
   unsubscribeLocalCheckScheduler?.();
   unsubscribeLocalCheckScheduler = undefined;
   localCheckScheduler = undefined;
@@ -3551,6 +3560,10 @@ onPluginScheduleDelivery(delivery => {
 });
 
 export function setLocalCheckAutomationRuntime(runtime: LocalCheckAutomationRuntime): void {
+  if (localCheckAutomationRuntime !== runtime) {
+    clearTimeout(localCheckRetryTimer);
+    localCheckRetryTimer = undefined;
+  }
   localCheckAutomationRuntime = runtime;
   reconcileLocalCheckAutomationAtStartup();
 }
@@ -3607,9 +3620,42 @@ export async function runLocalCheckAutomation(request: MekaManagedAutomationRequ
     assertCurrent, scheduler,
     readRecord: () => readManagedAutomationRecord(file),
     writeRecord: record => { assertCurrent(); writeManagedAutomationRecord(file, record); },
-    readPluginModel: async () => { assertCurrent(); return readPluginTaskConfig(pluginId, { allowMigrate: !readOnly }); },
+    readPluginModel: async () => { assertCurrent(); return readPluginTaskConfig(pluginId, { allowMigrate: false }); },
+    isDeviceIdentityReady: isPluginTaskDeviceIdentityReady,
     hasModelGroup,
-    admitPluginEngine: route => { admitPluginEngineSwitchTarget(route, getPluginModelPickerPluginEngines(), readModelDisableOverrides()); },
+    admitPluginEngine: async route => {
+      const { agentDeviceId, providerId } = route;
+      const key = pluginEngineKeyFromProviderId(providerId);
+      if (!key || (agentDeviceId && pluginEngineHostProviderIdFromProviderId(providerId)?.startsWith('byok-'))) return 'unavailable';
+      if (!agentDeviceId && (!isPluginHarnessRegistryConfigured() || !isPluginModelPickerPluginEnginesConfigured())) return 'pending';
+      const engines = agentDeviceId ? await readRemotePluginEngines(agentDeviceId, { live: true, preSend: assertCurrent })
+        : getPluginModelPickerPluginEngines();
+      assertCurrent();
+      if (engines.some(engine => engine.key === key && !engine.suspended && engine.availability.state === 'unknown')) return 'pending';
+      try {
+        admitPluginEngineSwitchTarget({ ...route, providerId }, engines, agentDeviceId ? undefined : readModelDisableOverrides());
+      } catch (error) {
+        if (error instanceof SessionModelUnavailableError) return 'unavailable';
+        throw error;
+      }
+    },
+    admitRemoteModel: async route => {
+      let provider;
+      try {
+        ({ provider } = await readRemoteProviderRoute(route, { live: true, preSend: assertCurrent }));
+      } catch (error) {
+        if (error instanceof RemoteProviderModelUnavailableError) return 'unavailable';
+        throw error;
+      }
+      assertCurrent();
+      try {
+        await resolveScheduledModelSelectionLive({ ...route,
+          effort: route.effort ?? null, fastMode: route.fastMode ?? false,
+        }, async () => [provider]);
+      } catch {
+        return 'unavailable';
+      }
+    },
     resolveDefault: runtime.resolveDefault,
     modelVerdict: runtime.modelVerdict,
     syncSubscriptions: runtime.syncSubscriptions,
@@ -3626,12 +3672,35 @@ export async function runLocalCheckAutomation(request: MekaManagedAutomationRequ
     },
     summarizeRunError: error => redactMekaReviewDiagnosticText(error, undefined, 300),
     reportReconcileFailure: warning => log.warn('Meka 自动初检静默修复失败', warning),
+    setReconcileRetry: retryAt => {
+      clearTimeout(localCheckRetryTimer);
+      localCheckRetryTimer = undefined;
+      if (retryAt === null) return;
+      const current = () => !isAppSessionBoundaryPending() && ghostOwnerScope.isStable(owner) &&
+        getCurrentDbClientSnapshot() === db && localCheckAutomationRuntime === runtime && runtime.getScheduler() === scheduler;
+      localCheckRetryTimer = setTimeout(() => {
+        localCheckRetryTimer = undefined;
+        if (!current() || !approvedLocalCheckPlugin(pluginId)) return;
+        void runLocalCheckAutomation({ action: 'inspect_managed_automation', managedKey: 'local_check' }, current, pluginId)
+          .then(() => notifyMekaWorkspaceManagedAutomationChanged(current)).catch(() => {});
+      }, Math.max(0, retryAt - Date.now()));
+      localCheckRetryTimer.unref();
+    },
     broadcast: runtime.broadcast,
     openRuns: scheduleId => {
       assertCurrent();
       if (!sendWindowDeepLink(getDeepLinkMainWindow(), { type: 'schedule-history', scheduleId })) return false;
       focusMainWindow();
       return true;
+    },
+    openSettings: action => {
+      assertCurrent();
+      const window = getDeepLinkMainWindow();
+      const opened = action === 'open_plugin_settings'
+        ? sendWindowDeepLink(window, { type: 'installed-plugin', ghostId: pluginId })
+        : sendWindowDeepLink(window, { type: 'settings', tab: 'providers' });
+      if (opened) focusMainWindow();
+      return opened;
     },
   }, request, readOnly);
 }

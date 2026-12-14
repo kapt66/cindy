@@ -2,7 +2,7 @@ import { remoteProviderDisableKey } from '@cindy/model-providers';
 import { CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2 } from '@cindy/device-link';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { parseDeviceProviderViews, readDeviceProviderViews } from '../controller/deviceCatalog';
+import { parseDeviceProviderViews, readDeviceProviderViews, RemoteProviderModelUnavailableError } from '../controller/deviceCatalog';
 import {
   readRemotePluginEngines,
   readRemoteProviderRoute,
@@ -58,6 +58,20 @@ describe('parseDeviceProviderViews', () => {
 });
 
 describe('readDeviceProviderViews', () => {
+  it('distinguishes a missing remote model from offline, stale and disconnected catalog probes', async () => {
+    const route = { agentDeviceId: 'device-b', providerId: 'spark', agentKind: 'pi', model: 'spark/qwen' } as const;
+    deviceLink.remoteBackgroundInvoke
+      .mockResolvedValueOnce({ ok: false, error: { code: 'DEVICE_OFFLINE' } })
+      .mockResolvedValueOnce({ ok: true, result: { providers: [], providerContinuity: { stale: true, remainingMs: 1000 } } })
+      .mockResolvedValueOnce({ ok: true, result: { providers: [provider({ remoteInvocationEnabled: true, connected: false })] } })
+      .mockResolvedValueOnce({ ok: true, result: { providers: [] } });
+    const probe = () => readRemoteProviderRoute(route, { live: true });
+    for (let attempt = 0; attempt < 3; attempt++) await expect(probe()).rejects.not.toBeInstanceOf(RemoteProviderModelUnavailableError);
+    await expect(probe()).rejects.toBeInstanceOf(RemoteProviderModelUnavailableError);
+    expect(deviceLink.remoteBackgroundInvoke).toHaveBeenLastCalledWith('device-b', 'maker:provider:list', expect.any(Array),
+      { liveProviderMetadata: true });
+  });
+
   it('resolves an implicit Claude source from the target catalog and rejects an unknown route', async () => {
     const model = 'claude-opus-5-5';
     deviceLink.remoteBackgroundInvoke.mockResolvedValue({ ok: true, result: { providers: [

@@ -90,7 +90,8 @@ function readReviewPluginModel(): MekaReviewScopeModelChoice {
   const model = config.model?.trim();
   if (!providerId || !model) return 'unconfigured';
   const agentKind = config.agentKind && dbToMakerEngineKind(config.agentKind);
-  if (normalizePluginTaskAgentDeviceId(config.agentDeviceId) || agentKind === 'acp') return 'unsupported';
+  if (normalizePluginTaskAgentDeviceId(config.agentDeviceId)) return 'remote-device';
+  if (agentKind === 'acp') return 'local-acp-unsupported';
   return { providerId, model, agentKind };
 }
 
@@ -102,7 +103,9 @@ async function readReviewSessionModel(owner: ReturnType<typeof getCurrentDbClien
   const model = row?.model?.trim();
   if (!row || !model) return 'unconfigured';
   const agentKind = dbToMakerEngineKind(row.agentKind);
-  if (row.remoteHostId || normalizePluginTaskAgentDeviceId(row.agentDeviceId) || agentKind === 'acp') return 'unsupported';
+  if (normalizePluginTaskAgentDeviceId(row.agentDeviceId)) return 'remote-device';
+  if (row.remoteHostId) return 'unsupported';
+  if (agentKind === 'acp') return 'local-acp-unsupported';
   const selected = (hasSessionProvider(sessionId) ? getSessionProvider(sessionId) : row.providerId)?.trim();
   if (selected) return { providerId: selected, model, agentKind };
   const providers = getDesktopSelectableCatalog().providers.filter(provider =>
@@ -170,6 +173,7 @@ const localDiagnostics = diagnostics.extend({ managedAutomation: z.discriminated
   z.strictObject({ action: z.literal('ensure_managed_automation'), managedKey, syncDefaultModel: z.boolean().optional() }),
   z.strictObject({ action: z.literal('toggle_managed_automation'), managedKey, enabled: z.boolean() }),
   z.strictObject({ action: z.literal('open_managed_automation_runs'), managedKey }),
+  z.strictObject({ action: z.enum(['open_plugin_settings', 'open_model_settings']), managedKey }),
 ]).optional() });
 const saveDiagnostics = z.strictObject({ format: z.enum(['markdown', 'json']),
   content: z.string().min(1).max(1_000_000).refine(value => Buffer.byteLength(value) <= 1_000_000),
@@ -1068,7 +1072,8 @@ export function registerMekaReviewSubmitIpc(): void {
               if (managedAutomation) {
                 try {
                   await runLocalCheckAutomation(managedAutomation, current);
-                  if (managedAutomation.action !== 'open_managed_automation_runs') notifyMekaWorkspaceManagedAutomationChanged(current);
+                  if (managedAutomation.action === 'ensure_managed_automation' || managedAutomation.action === 'toggle_managed_automation')
+                    notifyMekaWorkspaceManagedAutomationChanged(current);
                 }
                 catch (error) {
                   managedAutomationError = error instanceof MekaManagedAutomationError ? error.code : 'MANAGED_AUTOMATION_UNAVAILABLE';

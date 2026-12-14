@@ -141,7 +141,7 @@ function createToolTurn(route: AuxiliaryToolRoute): MekaReviewScopeTurn | undefi
 }
 
 export type MekaReviewScopeModelChoice = (Pick<UtilityTextDispatchRoute, 'providerId' | 'model'> &
-  Partial<Pick<UtilityTextDispatchRoute, 'agentKind'>>) | 'unconfigured' | 'unsupported' | 'unavailable';
+  Partial<Pick<UtilityTextDispatchRoute, 'agentKind'>>) | Exclude<MekaReviewScopeRouteSkipReason, 'failed' | 'duplicate'>;
 
 export interface MekaReviewScopeRouteObserver {
   onRoute(providerId: string, model: string, source?: MekaReviewScopeRouteSource): void;

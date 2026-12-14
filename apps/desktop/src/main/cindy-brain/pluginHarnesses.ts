@@ -642,6 +642,10 @@ export function configurePluginHarnessRegistry(deps: PluginHarnessRegistryDeps):
   registry.invalidate();
 }
 
+export function isPluginHarnessRegistryConfigured(): boolean {
+  return registryDeps !== UNCONFIGURED;
+}
+
 export function reconcilePluginHarnesses(ghosts?: InstalledGhost[]): void {
   registry.reconcile(ghosts);
 }

@@ -49,7 +49,8 @@ export function redactMekaReviewDiagnosticText(value: string, home = homedir(), 
 const eventSources = new Set<MekaReviewDiagnosticEventEntry['source']>(['ipc', 'meka-p4', 'shared-proxy', 'plugin']);
 
 export type MekaReviewScopeRouteSource = 'plugin' | 'session' | 'utility';
-export type MekaReviewScopeRouteSkipReason = 'unconfigured' | 'unavailable' | 'unsupported' | 'failed' | 'duplicate';
+export type MekaReviewScopeRouteSkipReason =
+  | 'unconfigured' | 'unavailable' | 'unsupported' | 'remote-device' | 'local-acp-unsupported' | 'failed' | 'duplicate';
 export type MekaReviewScopeRouteSkip = `${Exclude<MekaReviewScopeRouteSource, 'utility'>}:${MekaReviewScopeRouteSkipReason}`;
 export const MEKA_REVIEW_SCOPE_TRACE_MAX_LENGTH = 640;
 

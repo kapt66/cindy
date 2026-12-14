@@ -2,9 +2,12 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import type { CreateScheduleInput, Schedule, ScheduleRun, UpdateScheduleInput } from '@cindy/maker-scheduler';
 import type { ModelRouteVerdict } from '../maker-host/model-route-guard.js';
+import { isDisallowedPluginEngineDeviceId } from '../maker-ipc/pluginEngineSessionAdmission.js';
+import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile.js';
-import type { MekaManagedAutomationErrorCode, MekaManagedAutomationHealth, MekaManagedAutomationRequest } from '../../shared/meka-managed-automation.js';
-import type { PluginTaskConfig } from './pluginTaskPrefsStore.js';
+import type { MekaManagedAutomationErrorCode, MekaManagedAutomationHealth, MekaManagedAutomationRecoveryAction,
+  MekaManagedAutomationRequest } from '../../shared/meka-managed-automation.js';
+import { normalizePluginTaskAgentDeviceId, type PluginTaskConfig } from './pluginTaskPrefsStore.js';
 
 export const LOCAL_CHECK_EVENT = 'local_check.pending';
 export function mekaWorkspaceInstancePriority(id: string, listening: boolean, runtime?: string): number {
@@ -19,6 +22,7 @@ const recordSchema = z.strictObject({
   scheduleId: z.string().min(1).max(128), pluginId: z.string().min(1).max(512),
   presetVersion: z.number().int().positive(), promptSha256: z.string().regex(/^[a-f0-9]{64}$/u),
   blockedModelRevision: z.number().int().nonnegative().optional(),
+  pausedBy: z.enum(['model_blocked', 'user']).optional(),
 });
 type RecordEntry = z.infer<typeof recordSchema>;
 export const readManagedAutomationRecord = (file: string): RecordEntry | null => {
@@ -72,7 +76,9 @@ export interface MekaManagedAutomationDeps {
   resolveDefault(agent: AgentKind): Promise<{ model: string; providerId: string | null } | null>;
   readPluginModel(): Promise<Pick<PluginTaskConfig, 'agentKind' | 'model' | 'providerId' | 'effort' | 'fastMode' | 'modelGroup' | 'agentDeviceId'>>;
   hasModelGroup(group: string): boolean;
-  admitPluginEngine(route: { model: string; providerId: string | undefined; effort?: string }): void;
+  admitPluginEngine(route: ModelRoute): Promise<ModelProbeVerdict> | ModelProbeVerdict;
+  admitRemoteModel(route: RemoteModelRoute): Promise<ModelProbeVerdict>;
+  isDeviceIdentityReady?(): boolean;
   modelVerdict(agent: AgentKind, model: string, providerId: string | null): Promise<ModelRouteVerdict>;
   eventSource(): MekaManagedAutomationHealth['eventSource'];
   syncSubscriptions?(): Promise<void>;
@@ -80,8 +86,10 @@ export interface MekaManagedAutomationDeps {
   recoverEventSource?(): Promise<void>;
   summarizeRunError?(error: string): string;
   reportReconcileFailure?(warning: string): void;
+  setReconcileRetry?(retryAt: number | null): void;
   broadcast(id: string): void;
   openRuns(id: string): boolean;
+  openSettings?(action: 'open_plugin_settings' | 'open_model_settings'): boolean;
 }
 
 function sha256(prompt: string) {
@@ -121,7 +129,7 @@ export function isManagedLocalCheckSchedule(schedule: Schedule, record: RecordEn
 
 function matchesPreset(schedule: Schedule): boolean {
   return (schedule.executionMode ?? 'agent') === 'agent' && schedule.kind === 'cron' && schedule.cronExpr === EVENT_ONLY_CRON && schedule.recurring &&
-    !schedule.intervalMs && schedule.manual && !schedule.agentDeviceId && schedule.workspaceKind === 'dialogue' &&
+    !schedule.intervalMs && schedule.manual && schedule.workspaceKind === 'dialogue' &&
     !schedule.workingDir && !schedule.useWorktree && !schedule.targetSessionId && !schedule.persistentSession &&
     schedule.silentWhenIdle === true && !schedule.prTrigger && !schedule.preRunHook && !schedule.preRunPlugin &&
     !schedule.primaryHostKey && !schedule.groupDelivery && !schedule.expireAt && Object.values(schedule.notify).every(value => !value);
@@ -147,45 +155,90 @@ async function chooseSchedule(deps: MekaManagedAutomationDeps) {
   return { schedule: matching[0] ?? null, record: null };
 }
 
-type ModelRoute = Pick<Schedule, 'agentKind' | 'model' | 'providerId' | 'effort' | 'fastMode' | 'modelGroup'> & { model: string };
+type ModelRoute = Pick<Schedule, 'agentKind' | 'agentDeviceId' | 'providerId' | 'fastMode' | 'modelGroup'> &
+  Pick<PluginTaskConfig, 'effort'> & { model: string };
+type RemoteModelRoute = ModelRoute & { agentKind: AgentKind; agentDeviceId: string; providerId: string };
+type ModelProbeVerdict = 'pending' | 'unavailable' | void;
 type ModelHealth = NonNullable<MekaManagedAutomationHealth['model']>;
-type ModelSelection = { health: ModelHealth & { source: 'plugin' | 'default' }; route: ModelRoute | null };
+type ModelSelection = { health: ModelHealth & { source: 'plugin' | 'default' }; route: ModelRoute | null; pending?: true };
+type ModelWarning = { warningCode: string; warning: string };
 
 function modelHealth(route: Pick<Schedule, 'agentKind' | 'model' | 'providerId' | 'modelGroup'>, source: 'plugin' | 'default',
-  warning?: string): ModelSelection['health'] {
+  warning?: ModelWarning): ModelSelection['health'] {
   return { agentKind: route.agentKind, model: route.model ?? null, providerId: route.providerId ?? null,
-    modelGroup: route.modelGroup ?? null, source, valid: !warning, ...(warning && { warning }) };
+    modelGroup: route.modelGroup ?? null, source, valid: !warning, ...warning };
 }
+
+const modelProbePending = { warningCode: 'model-probe-pending', warning: '正在核验自动初检的模型设置，稍后会自动重试。' };
+const remoteModelProbePending = { warningCode: 'remote-model-probe-pending', warning: '暂时无法核验所选设备上的模型。设备重新连通后可继续检查。' };
+const pluginModelWarnings: Record<string, string> = {
+  'model-disabled': '所选本机模型已停用，请在插件设置中重新选择。',
+  'explicit-source-disabled': '所选本机模型的供应商已停用，请检查供应商设置或重新选择。',
+  'explicit-source-unavailable': '所选本机模型的供应商暂不可用，请检查连接或重新选择。',
+  'exclusive-source-unavailable': '所选本机模型需要可用的专属供应商，请检查连接或重新选择。',
+  'capability-model': '所选本机模型无法执行自动初检，请重新选择。',
+  'model-retired': '所选本机模型已下线，请重新选择。',
+  'payment-required': '所选本机模型需要付费权限，请检查供应商授权或重新选择。',
+  'upstream-application-required': '所选本机模型需要申请供应商授权，请申请权限或重新选择。',
+  'stale-explicit-provider': '所选本机模型的供应商已变化，请重新选择。',
+};
 
 async function readModel(deps: MekaManagedAutomationDeps): Promise<ModelSelection> {
   const config = await deps.readPluginModel();
   deps.assertCurrent();
-  if (!config.agentKind && !config.model && !config.providerId && !config.modelGroup && !config.agentDeviceId) {
+  const agentDeviceId = normalizePluginTaskAgentDeviceId(config.agentDeviceId?.trim()) || undefined;
+  const defaultRoute = { agentKind: AGENTS.find(agent => agent === deps.preferredAgent) ?? AGENTS[0] };
+  if (!agentDeviceId && !config.agentKind && !config.model && !config.providerId && !config.modelGroup) {
     const route = await defaultModel(deps);
-    return { route, health: modelHealth(route ?? { agentKind: AGENTS.find(agent => agent === deps.preferredAgent) ?? AGENTS[0] }, 'default',
-      route ? undefined : '当前没有可用于自动初检的默认模型。') };
+    if (route === undefined) return { route: null, pending: true, health: modelHealth(defaultRoute, 'default', modelProbePending) };
+    const warning = { warningCode: 'no-local-default-model', warning: '当前没有可用于自动初检的默认模型。' };
+    return { route, health: modelHealth(route ?? defaultRoute, 'default', route ? undefined : warning) };
   }
   const agentKind = config.agentKind === 'cc' ? 'claude-code' : config.agentKind;
-  const route: ModelRoute = { agentKind: agentKind ?? 'claude-code', model: config.model?.trim() ?? '',
-    providerId: config.providerId?.trim() || undefined, effort: config.effort, fastMode: config.fastMode ?? false, modelGroup: config.modelGroup };
-  let warning: string | undefined;
-  if (config.agentDeviceId) warning = '自动初检需要使用本机模型。请在 Meka 工作区插件设置中选择本机模型。';
-  else if (!agentKind || !route.model || !route.providerId) warning = 'Meka 工作区插件的模型设置不完整，请重新选择。';
-  else if (route.modelGroup && !deps.hasModelGroup(route.modelGroup)) warning = 'Meka 工作区插件选择的模型组不可用，请重新选择。';
-  else if (agentKind === 'acp') {
-    try { deps.admitPluginEngine({ ...route, providerId: route.providerId }); }
-    catch { warning = 'Meka 工作区插件选择的本机引擎或模型不可用，请重新选择。'; }
-  } else {
-    const verdict = await deps.modelVerdict(agentKind, route.model, route.providerId).catch(() => null);
-    if (verdict?.kind !== 'pass') warning = 'Meka 工作区插件选择的模型不可用，请检查供应商连接或重新选择模型。';
+  const providerId = config.providerId?.trim() || undefined;
+  const route: ModelRoute = { agentKind: agentKind ?? defaultRoute.agentKind, agentDeviceId, model: config.model?.trim() ?? '',
+    providerId, effort: config.effort, fastMode: config.fastMode ?? false, modelGroup: config.modelGroup };
+  let warning: ModelWarning | undefined;
+  const health = (detail?: ModelWarning) => modelHealth({ ...route, model: route.model || undefined }, 'plugin', detail);
+  const pending = (): ModelSelection => ({ route: null, pending: true, health: health(agentDeviceId ? remoteModelProbePending : modelProbePending) });
+  try {
+    if (isDisallowedPluginEngineDeviceId(agentDeviceId) || isProviderShareAgentDeviceId(agentDeviceId)) warning = { warningCode: 'disallowed-remote-device',
+      warning: '自动初检可在本机或你的联动设备上运行。请在插件设置中更换当前共享设备或借用的供应商。' };
+    else if (agentDeviceId && deps.isDeviceIdentityReady?.() === false) return pending();
+    else if (!agentKind || !route.model || !providerId) warning = { warningCode: 'model-config-incomplete',
+      warning: 'Meka 工作区插件的模型设置不完整，请重新选择。' };
+    else if (route.modelGroup && !deps.hasModelGroup(route.modelGroup)) warning = { warningCode: 'model-group-unavailable',
+      warning: 'Meka 工作区插件选择的模型组不可用，请重新选择。' };
+    else if (agentKind === 'acp') {
+      const verdict = await deps.admitPluginEngine(route);
+      if (verdict === 'pending') return pending();
+      if (verdict === 'unavailable') warning = { warningCode: 'plugin-engine-unavailable',
+        warning: 'Meka 工作区插件选择的引擎或模型在所选设备上不可用，请重新选择。' };
+    } else if (agentDeviceId) {
+      const verdict = await deps.admitRemoteModel({ ...route, agentKind, agentDeviceId, providerId });
+      if (verdict === 'pending') return pending();
+      if (verdict === 'unavailable') warning = { warningCode: 'remote-model-unavailable',
+        warning: '所选模型在这台联动设备上不可用，请检查设备的模型设置或重新选择。' };
+    } else {
+      const verdict = await deps.modelVerdict(agentKind, route.model, providerId);
+      if (verdict.kind !== 'pass') {
+        const warningCode = verdict.reason ?? 'model-route-unavailable';
+        warning = { warningCode, warning: pluginModelWarnings[warningCode] ?? '所选本机模型不可用，请检查供应商连接或重新选择。' };
+      }
+    }
+  } catch {
+    deps.assertCurrent();
+    return pending();
   }
   deps.assertCurrent();
-  return { route: warning ? null : route, health: modelHealth({ ...route, model: route.model || undefined }, 'plugin', warning) };
+  return { route: warning ? null : route, health: health(warning) };
 }
 
 function modelPatch(route: ModelRoute) {
-  return { ...route, effort: route.effort, fastMode: route.fastMode ?? false, modelGroup: route.modelGroup,
-    modelAgentKind: undefined, modelAgentDeviceId: undefined, agentDeviceId: undefined };
+  return { ...route, agentDeviceId: route.agentDeviceId, fastMode: route.fastMode ?? false,
+    effort: route.effort, modelGroup: route.modelGroup,
+    modelAgentKind: route.agentDeviceId || route.agentKind === 'acp' ? route.agentKind : undefined,
+    modelAgentDeviceId: route.agentDeviceId };
 }
 
 function matchesModel(schedule: Schedule, route: ModelRoute): boolean {
@@ -195,31 +248,47 @@ function matchesModel(schedule: Schedule, route: ModelRoute): boolean {
 }
 
 function blockedByModel(schedule: Schedule, record: RecordEntry | null): boolean {
-  return schedule.status === 'paused' && record?.scheduleId === schedule.id && record.blockedModelRevision === (schedule.scheduleRevision ?? 0);
+  return schedule.status === 'paused' && record?.scheduleId === schedule.id &&
+    (record.pausedBy === 'model_blocked' || (record.pausedBy === undefined && record.blockedModelRevision !== undefined));
+}
+
+function recordPauseReason(record: RecordEntry, pausedBy: RecordEntry['pausedBy']): RecordEntry {
+  return { ...record, pausedBy, blockedModelRevision: undefined };
 }
 
 function requireModel(selection: ModelSelection): ModelRoute {
   if (selection.route) return selection.route;
-  throw new MekaManagedAutomationError(selection.health.source === 'plugin' ? 'MODEL_UNAVAILABLE' : 'NO_AVAILABLE_MODEL', selection.health.warning);
+  throw new MekaManagedAutomationError(selection.pending ? 'MANAGED_AUTOMATION_UNAVAILABLE' :
+    selection.health.source === 'plugin' ? 'MODEL_UNAVAILABLE' : 'NO_AVAILABLE_MODEL', selection.health.warning);
 }
 
-async function inspect(deps: MekaManagedAutomationDeps, selected: Awaited<ReturnType<typeof chooseSchedule>>,
+export function mekaManagedAutomationRecoveryAction(health: MekaManagedAutomationHealth): MekaManagedAutomationRecoveryAction | null {
+  if (health.status === 'healthy') return null;
+  if (health.issues.includes('MODEL_UNAVAILABLE')) {
+    return { kind: health.model?.source === 'plugin' ? 'open_plugin_settings' : 'open_model_settings' };
+  }
+  return health.status === 'missing' && health.model?.valid === true ? { kind: 'ensure_managed_automation' } : null;
+}
+
+async function inspectHealth(deps: MekaManagedAutomationDeps, selected: Awaited<ReturnType<typeof chooseSchedule>>,
   selection?: ModelSelection): Promise<MekaManagedAutomationHealth> {
   const { record, schedule } = selected;
   const base = { name: schedule?.name ?? NAME, scheduleId: schedule?.id ?? null,
     presetVersion: record?.presetVersion ?? null, expectedPresetVersion: PRESET_VERSION, eventSource: deps.eventSource() };
   if (!schedule) {
     const chosen = selection ?? await readModel(deps);
-    const invalidPlugin = chosen.health.source === 'plugin' && !chosen.route;
-    return { ...base, status: 'missing', issues: invalidPlugin ? ['MODEL_UNAVAILABLE'] : [],
-      model: invalidPlugin ? chosen.health : null, recentRuns: [], consecutiveFailures: 0 };
+    const invalid = !chosen.route && !chosen.pending;
+    return { ...base, status: 'missing', issues: invalid ? ['MODEL_UNAVAILABLE'] : [],
+      model: chosen.health, recentRuns: [], consecutiveFailures: 0 };
   }
   if (!isManagedTarget(deps, schedule, record)) return { ...base, name: NAME, scheduleId: null, status: 'unhealthy',
     issues: ['TRIGGER_MISMATCH'], model: null, recentRuns: [], consecutiveFailures: 0 };
   const [chosen, history] = await Promise.all([selection ?? readModel(deps), deps.scheduler.listRuns(schedule.id, 3)]);
   deps.assertCurrent();
-  const model = chosen.route && !matchesModel(schedule, chosen.route)
-    ? modelHealth(schedule, chosen.health.source, '自动初检尚未同步当前模型设置。') : chosen.health;
+  const modelPendingSync = chosen.route && !matchesModel(schedule, chosen.route);
+  const model = modelPendingSync ? { ...modelHealth(schedule, chosen.health.source), warningCode: 'model-sync-pending',
+    warning: '自动初检尚未同步当前模型设置。' }
+    : chosen.health;
   const recentRuns = history.toSorted((a, b) => b.firedAt - a.firedAt).slice(0, 3).map(
     ({ id, status, firedAt, finishedAt, errorMsg, sessionId }) => ({
       id, status, firedAt, finishedAt, sessionId,
@@ -230,7 +299,7 @@ async function inspect(deps: MekaManagedAutomationDeps, selected: Awaited<Return
   const firstNonFailure = recentRuns.findIndex(run => run.status !== 'failed');
   const consecutiveFailures = firstNonFailure === -1 ? recentRuns.length : firstNonFailure;
   const issues: MekaManagedAutomationHealth['issues'] = [];
-  if (!model?.valid) issues.push('MODEL_UNAVAILABLE');
+  if (!chosen.route && !chosen.pending) issues.push('MODEL_UNAVAILABLE');
   if (!matchesTrigger(schedule, deps.pluginId)) issues.push('TRIGGER_MISMATCH');
   const promptHash = sha256(managedPrompt(deps));
   if (!matchesManagedPreset(schedule, record, promptHash)) issues.push('PRESET_OUTDATED');
@@ -238,29 +307,43 @@ async function inspect(deps: MekaManagedAutomationDeps, selected: Awaited<Return
     (base.eventSource.state !== 'listening' || !base.eventSource.subscribed)) issues.push('EVENT_SOURCE_ERROR');
   if (consecutiveFailures >= 2) issues.push('RECENT_RUN_FAILURES');
   const pendingEvents = deps.pendingEventCount?.(schedule.id);
-  if (blockedByModel(schedule, record) && !issues.includes('MODEL_UNAVAILABLE')) issues.push('MODEL_UNAVAILABLE');
-  return { ...base, status: schedule.status !== 'active' && !blockedByModel(schedule, record) ? 'disabled' : issues.length ? 'unhealthy' : 'healthy',
+  return { ...base, status: schedule.status !== 'active' && !blockedByModel(schedule, record) ? 'disabled' :
+    issues.length || modelPendingSync || chosen.pending || blockedByModel(schedule, record) ? 'unhealthy' : 'healthy',
     issues, model, recentRuns, consecutiveFailures, ...(pendingEvents !== undefined && { pendingEvents }) };
 }
 
-async function defaultModel(deps: MekaManagedAutomationDeps) {
+function withRecoveryAction(health: MekaManagedAutomationHealth): MekaManagedAutomationHealth {
+  return { ...health, recoveryAction: mekaManagedAutomationRecoveryAction(health) };
+}
+
+async function inspect(...args: Parameters<typeof inspectHealth>) {
+  return withRecoveryAction(await inspectHealth(...args));
+}
+
+async function defaultModel(deps: MekaManagedAutomationDeps): Promise<ModelRoute | null | undefined> {
   const agents = [...new Set<AgentKind>([...AGENTS.filter(agent => agent === deps.preferredAgent), ...AGENTS])];
+  let pending = false;
   for (const agentKind of agents) {
-    const route = await deps.resolveDefault(agentKind);
-    deps.assertCurrent();
-    if (!route) continue;
-    const verdict = await deps.modelVerdict(agentKind, route.model, route.providerId);
-    deps.assertCurrent();
-    if (verdict.kind === 'pass') return { agentKind, model: route.model, providerId: route.providerId ?? undefined };
+    try {
+      const route = await deps.resolveDefault(agentKind);
+      deps.assertCurrent();
+      if (!route) continue;
+      const verdict = await deps.modelVerdict(agentKind, route.model, route.providerId);
+      deps.assertCurrent();
+      if (verdict.kind === 'pass') return { agentKind, model: route.model, providerId: route.providerId ?? undefined };
+    } catch {
+      deps.assertCurrent();
+      pending = true;
+    }
   }
-  return null;
+  return pending ? undefined : null;
 }
 
 function preset(deps: MekaManagedAutomationDeps): Omit<CreateScheduleInput, 'agentKind'> {
   return {
     name: NAME, prompt: managedPrompt(deps), executionMode: 'agent', kind: 'cron', cronExpr: EVENT_ONLY_CRON, recurring: true, manual: true,
     timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC', workspaceKind: 'dialogue', workingDir: '',
-    useWorktree: false, persistentSession: false, silentWhenIdle: true, targetSessionId: undefined, agentDeviceId: undefined,
+    useWorktree: false, persistentSession: false, silentWhenIdle: true, targetSessionId: undefined,
     intervalMs: undefined, inheritedProjectDir: undefined, scriptConfig: null, preRunHook: null, preRunPlugin: null,
     prTrigger: null, groupDelivery: null, primaryHostKey: undefined, expireAt: null,
     webhookTrigger: { events: [], source: { preset: 'plugin', sources: [{ plugin: deps.pluginId, events: [LOCAL_CHECK_EVENT] }] } },
@@ -302,8 +385,15 @@ async function serializeWrite<T>(ownerScopeKey: string, work: () => Promise<T>):
 
 const reconcileDelays = [60_000, 300_000, 900_000] as const;
 const reconcileFailures = new Map<string, { attempt: number; retryAt: number; routeKey?: string; warning?: string }>();
+function clearReconcileRetry(deps: MekaManagedAutomationDeps) {
+  reconcileFailures.delete(deps.ownerScopeKey);
+  deps.setReconcileRetry?.(null);
+}
+
 const canReconcile = ({ status, issues }: MekaManagedAutomationHealth) =>
-  status === 'unhealthy' && issues.some(issue => issue !== 'RECENT_RUN_FAILURES');
+  status === 'unhealthy' && issues.some(issue => issue === 'PRESET_OUTDATED' || issue === 'TRIGGER_MISMATCH' || issue === 'EVENT_SOURCE_ERROR');
+
+const canSuspendPluginModel = (selection: ModelSelection) => !selection.route && !selection.pending && selection.health.source === 'plugin';
 
 async function suspendUnavailablePluginModel(deps: MekaManagedAutomationDeps, schedule: Schedule, record: RecordEntry | null) {
   deps.assertCurrent();
@@ -311,7 +401,7 @@ async function suspendUnavailablePluginModel(deps: MekaManagedAutomationDeps, sc
   deps.assertCurrent();
   const nextRecord = { scheduleId: schedule.id, pluginId: record?.pluginId ?? deps.pluginId,
     presetVersion: record?.presetVersion ?? PRESET_VERSION, promptSha256: record?.promptSha256 ?? sha256(schedule.prompt),
-    blockedModelRevision: updated.scheduleRevision ?? 0 };
+    pausedBy: 'model_blocked' as const };
   deps.writeRecord(nextRecord);
   deps.broadcast(updated.id);
   await syncEventSource(deps, false);
@@ -326,7 +416,9 @@ export async function reconcileActiveManagedAutomation(deps: MekaManagedAutomati
     let snapshot: MekaManagedAutomationHealth | undefined;
     const postpone = (warning?: string) => {
       const attempt = Math.min((previous?.attempt ?? -1) + 1, reconcileDelays.length - 1);
-      reconcileFailures.set(key, { attempt, retryAt: Date.now() + reconcileDelays[attempt]!, routeKey, warning });
+      const retryAt = Date.now() + reconcileDelays[attempt]!;
+      reconcileFailures.set(key, { attempt, retryAt, routeKey, warning });
+      deps.setReconcileRetry?.(retryAt);
       if (warning) deps.reportReconcileFailure?.(warning);
     };
     try {
@@ -338,20 +430,28 @@ export async function reconcileActiveManagedAutomation(deps: MekaManagedAutomati
       const blocked = schedule && blockedByModel(schedule, record);
       const route = schedule && selection?.route && !matchesModel(schedule, selection.route) ? selection.route : null;
       const syncPausedModel = schedule?.status === 'paused' && !blocked && route && record?.pluginId === deps.pluginId;
-      if (!schedule || !owned || !selection || (!syncPausedModel && ((schedule.status !== 'active' && !blocked) || !canReconcile(snapshot)))) {
-        reconcileFailures.delete(key);
+      const pauseForModel = schedule?.status === 'active' && selection && canSuspendPluginModel(selection);
+      if (!schedule || !owned || !selection ||
+          (!syncPausedModel && ((schedule.status !== 'active' && !blocked) ||
+            (!route && !canReconcile(snapshot) && !selection.pending && !pauseForModel && !(blocked && selection.route))))) {
+        clearReconcileRetry(deps);
         return snapshot;
       }
       routeKey = JSON.stringify([deps.pluginId, selection.route, selection.health]);
       if (routeKey !== previous?.routeKey) previous = undefined;
-      if (!selection.route && selection.health.source === 'plugin') {
-        if (blocked) return snapshot;
+      if (previous && previous.retryAt > Date.now()) {
+        deps.setReconcileRetry?.(previous.retryAt);
+        return withRecoveryAction({ ...snapshot, reconcileWarning: previous.warning });
+      }
+      if (canSuspendPluginModel(selection)) {
+        if (blocked) {
+          clearReconcileRetry(deps);
+          return snapshot;
+        }
         const paused = await suspendUnavailablePluginModel(deps, schedule, record);
-        reconcileFailures.delete(key);
+        clearReconcileRetry(deps);
         return inspect(deps, paused, selection);
       }
-      if (previous && previous.retryAt > Date.now()) return { ...snapshot, reconcileWarning: previous.warning };
-
       const needsPreset = !syncPausedModel && (snapshot.issues.includes('PRESET_OUTDATED') || snapshot.issues.includes('TRIGGER_MISMATCH'));
       let updated = schedule;
       let nextRecord = record;
@@ -367,10 +467,9 @@ export async function reconcileActiveManagedAutomation(deps: MekaManagedAutomati
             ...(route && modelPatch(route)) };
         }, schedule);
         deps.assertCurrent();
-        if (needsPreset || blocked) {
-          nextRecord = needsPreset ? { scheduleId: updated.id, presetVersion: PRESET_VERSION, pluginId: deps.pluginId, promptSha256: sha256(config.prompt!) }
-            : { ...record! };
-          if (blocked) nextRecord.blockedModelRevision = updated.scheduleRevision ?? 0;
+        if (needsPreset) {
+          nextRecord = { scheduleId: updated.id, presetVersion: PRESET_VERSION, pluginId: deps.pluginId, promptSha256: sha256(config.prompt!),
+            ...(blocked && { pausedBy: 'model_blocked', blockedModelRevision: record?.blockedModelRevision }) };
           deps.writeRecord(nextRecord);
         }
       }
@@ -378,22 +477,23 @@ export async function reconcileActiveManagedAutomation(deps: MekaManagedAutomati
         deps.assertCurrent();
         updated = await deps.scheduler.resume(updated.id, updated);
         deps.assertCurrent();
+        if (updated.status !== 'active') throw new MekaManagedAutomationError('MANAGED_AUTOMATION_UNAVAILABLE');
         if (nextRecord) {
-          nextRecord = { ...nextRecord, blockedModelRevision: undefined };
+          nextRecord = recordPauseReason(nextRecord, undefined);
           deps.writeRecord(nextRecord);
         }
       }
       if (updated !== schedule) deps.broadcast(updated.id);
       if (updated !== schedule || snapshot.issues.includes('EVENT_SOURCE_ERROR')) await syncEventSource(deps, updated.status === 'active');
       snapshot = await inspect(deps, { schedule: updated, record: nextRecord }, selection);
-      if (canReconcile(snapshot)) {
+      if (canReconcile(snapshot) || (selection.pending && (updated.status === 'active' || blocked))) {
         const warning = snapshot.issues.includes('EVENT_SOURCE_ERROR') ? '自动初检未能恢复事件监听。请在诊断中重试。'
           : snapshot.issues.includes('PRESET_OUTDATED') || snapshot.issues.includes('TRIGGER_MISMATCH')
             ? '自动初检配置更新后仍未生效。请在诊断中重试。' : undefined;
         postpone(warning);
-        return { ...snapshot, reconcileWarning: warning };
+        return withRecoveryAction({ ...snapshot, reconcileWarning: warning });
       }
-      reconcileFailures.delete(key);
+      clearReconcileRetry(deps);
       return snapshot;
     } catch (error) {
       deps.assertCurrent();
@@ -403,7 +503,7 @@ export async function reconcileActiveManagedAutomation(deps: MekaManagedAutomati
         : ['自动初检未能更新任务配置。', detail, '请在诊断中重试。'].filter(Boolean).join(' ');
       if (!previous || previous.retryAt <= Date.now()) postpone(warning);
       if (!snapshot) throw error;
-      return { ...snapshot, reconcileWarning: warning };
+      return withRecoveryAction({ ...snapshot, reconcileWarning: warning });
     }
   });
 }
@@ -413,6 +513,11 @@ export async function runMekaManagedAutomation(deps: MekaManagedAutomationDeps, 
   if (request.action === 'inspect_managed_automation') {
     if (readOnly) return inspect(deps, await chooseSchedule(deps));
     return reconcileActiveManagedAutomation(deps);
+  }
+  if (request.action === 'open_plugin_settings' || request.action === 'open_model_settings') {
+    deps.assertCurrent();
+    if (!deps.openSettings?.(request.action)) throw new MekaManagedAutomationError('MANAGED_AUTOMATION_UNAVAILABLE');
+    return { opened: true };
   }
   return serializeWrite(deps.ownerScopeKey, async () => {
     const { record, schedule } = await chooseSchedule(deps);
@@ -430,7 +535,7 @@ export async function runMekaManagedAutomation(deps: MekaManagedAutomationDeps, 
       let current = schedule;
       if (request.enabled) {
         const selection = await readModel(deps);
-        if (!selection.route && selection.health.source === 'plugin' && schedule.status === 'active')
+        if (canSuspendPluginModel(selection) && schedule.status === 'active')
           await suspendUnavailablePluginModel(deps, schedule, record);
         const route = requireModel(selection);
         if (!matchesModel(schedule, route)) current = await deps.scheduler.updateFromCurrent(schedule.id, async latest => {
@@ -443,16 +548,20 @@ export async function runMekaManagedAutomation(deps: MekaManagedAutomationDeps, 
       const updated = request.enabled ? await deps.scheduler.resume(current.id, current) :
         await deps.scheduler.pause(current.id, { expectedSchedule: current });
       deps.assertCurrent();
-      const nextRecord = record?.blockedModelRevision === undefined ? record : { ...record, blockedModelRevision: undefined };
-      if (nextRecord && nextRecord !== record) deps.writeRecord(nextRecord);
+      if (request.enabled && updated.status !== 'active') throw new MekaManagedAutomationError('MANAGED_AUTOMATION_UNAVAILABLE');
+      const nextRecord = request.enabled
+        ? (record && recordPauseReason(record, undefined))
+        : recordPauseReason(record ?? { scheduleId: updated.id, pluginId: deps.pluginId, presetVersion: PRESET_VERSION,
+          promptSha256: sha256(updated.prompt) }, 'user');
+      if (nextRecord) deps.writeRecord(nextRecord);
       deps.broadcast(updated.id);
       await syncEventSource(deps, request.enabled);
-      reconcileFailures.delete(deps.ownerScopeKey);
+      clearReconcileRetry(deps);
       return inspect(deps, { schedule: updated, record: nextRecord });
     }
     const config = preset(deps);
     const selection = await readModel(deps);
-    if (schedule?.status === 'active' && !selection.route && selection.health.source === 'plugin')
+    if (schedule?.status === 'active' && canSuspendPluginModel(selection))
       await suspendUnavailablePluginModel(deps, schedule, record);
     const route = modelPatch(requireModel(selection));
     deps.assertCurrent();
@@ -467,13 +576,22 @@ export async function runMekaManagedAutomation(deps: MekaManagedAutomationDeps, 
       updated = await deps.scheduler.create({ ...config, ...route });
     }
     deps.assertCurrent();
-    const nextRecord = { scheduleId: updated.id, presetVersion: PRESET_VERSION, pluginId: deps.pluginId, promptSha256: sha256(config.prompt!) };
+    let nextRecord: RecordEntry = { scheduleId: updated.id, presetVersion: PRESET_VERSION, pluginId: deps.pluginId, promptSha256: sha256(config.prompt!),
+      ...(schedule && blockedByModel(schedule, record) && { pausedBy: 'model_blocked', blockedModelRevision: record?.blockedModelRevision }) };
     deps.writeRecord(nextRecord);
-    if (updated.status !== 'active') updated = await deps.scheduler.resume(updated.id, updated);
+    if (updated.status !== 'active') {
+      updated = await deps.scheduler.resume(updated.id, updated);
+      deps.assertCurrent();
+      if (updated.status !== 'active') throw new MekaManagedAutomationError('MANAGED_AUTOMATION_UNAVAILABLE');
+      if (nextRecord.pausedBy) {
+        nextRecord = recordPauseReason(nextRecord, undefined);
+        deps.writeRecord(nextRecord);
+      }
+    }
     deps.assertCurrent();
     deps.broadcast(updated.id);
     await syncEventSource(deps, true);
-    reconcileFailures.delete(deps.ownerScopeKey);
+    clearReconcileRetry(deps);
     return inspect(deps, { schedule: updated, record: nextRecord });
   });
 }

@@ -14,6 +14,7 @@ import {
 import type { MekaManagedAutomationHealth } from '../../shared/meka-managed-automation.js';
 import { MAIN_LOG_RECORD_HEAD_RE } from '../../shared/mainLogRecordFormat.js';
 import { isMekaWorkspaceGhostId } from '../../shared/pluginIdentity.js';
+import { mekaManagedAutomationRecoveryAction } from '../cindy-brain/mekaManagedAutomation.js';
 import { readPluginRuntimeDiagnostics, type HostDiagnosticsCoreDeps } from '../diagnostics/hostDiagnosticsCore.js';
 import { startsWithFormatSentinel, type RandomAccessFile } from '../log-upload/mainLogReader.js';
 import { listMekaReviewEvents, MEKA_REVIEW_SCOPE_TRACE_MAX_LENGTH, redactMekaReviewDiagnosticText } from './mekaReviewEventRing.js';
@@ -352,17 +353,25 @@ function projectEvents(value: unknown, sessionId: string | null | undefined, gue
 
 function projectAutomation(snapshot: MekaManagedAutomationHealth, guest: boolean, homeDir?: string): MekaManagedAutomationHealth {
   const { model, eventSource, recentRuns } = snapshot;
+  const warningCode = model?.warningCode;
+  const modelWarnings = {
+    warning: safeText(model?.warning, homeDir),
+    ...(warningCode === null || (warningCode && /^[a-z][a-z0-9-]{1,63}$/u.test(warningCode)) ? { warningCode } : {}),
+    ...(model?.fallbackReason === 'remote_plugin_model' || model?.fallbackReason === null ? { fallbackReason: model.fallbackReason } : {}),
+  };
   if (!guest) return { ...snapshot, name: safeText(snapshot.name, homeDir) ?? '',
     reconcileWarning: safeText(snapshot.reconcileWarning, homeDir),
-    model: model && { ...model, ...(model.modelGroup !== undefined && { modelGroup: safeText(model.modelGroup, homeDir) ?? null }),
-      warning: safeText(model.warning, homeDir) },
+    recoveryAction: snapshot.recoveryAction === undefined ? mekaManagedAutomationRecoveryAction(snapshot) : snapshot.recoveryAction,
+    model: model && { agentKind: model.agentKind, model: model.model, providerId: model.providerId, valid: model.valid,
+      ...(model.source !== undefined && { source: model.source }),
+      ...(model.modelGroup !== undefined && { modelGroup: safeText(model.modelGroup, homeDir) ?? null }), ...modelWarnings },
     recentRuns: recentRuns.slice(0, 3).map(run => ({ ...run, errorMsg: safeText(run.errorMsg, homeDir) })) };
   return {
     status: snapshot.status, issues: snapshot.issues, presetVersion: snapshot.presetVersion,
     expectedPresetVersion: snapshot.expectedPresetVersion, consecutiveFailures: snapshot.consecutiveFailures,
     pendingEvents: snapshot.pendingEvents, name: '', scheduleId: null,
     model: model && { agentKind: '', model: null, providerId: null, valid: model.valid, source: model.source,
-      warning: safeText(model.warning, homeDir) },
+      ...modelWarnings },
     eventSource: { plugin: '', state: eventSource.state, subscribed: eventSource.subscribed,
       reportedAt: eventSource.reportedAt, lastEventAt: eventSource.lastEventAt },
     recentRuns: recentRuns.slice(0, 3).map(({ status, firedAt, finishedAt, errorMsg }, index) => ({
@@ -425,27 +434,40 @@ export function inferBottlenecks(input: Sections | Pick<MekaReviewDiagnosticsRep
   }
   const automation = sections.managedAutomation?.data;
   if (automation && automation.status !== 'healthy') {
-    const repair = { kind: 'ensure_managed_automation', label: '一键修复' } as const;
-    const model = { kind: 'open_model_settings', label: '打开模型设置' } as const;
-    const pluginModel = { kind: 'open_plugin_settings', label: '打开插件设置' } as const;
-    const history = { kind: 'open_automation_runs', label: '查看运行记录' } as const;
-    const automationFindings: Array<[string, string, string, NonNullable<MekaReviewDiagnosticBottleneck['recoveryAction']>]> = [];
-    if (automation.status === 'missing') automationFindings.push(['AUTOMATION_MISSING', '自动本地初检尚未创建', '当前账号尚未启用自动初检。', repair]);
-    if (automation.status === 'disabled') automationFindings.push(['AUTOMATION_DISABLED', '自动本地初检已停用', '自动初检当前处于暂停状态。', repair]);
+    const recovery = automation.recoveryAction === undefined ? mekaManagedAutomationRecoveryAction(automation) : automation.recoveryAction;
+    const labels = { ensure_managed_automation: '初始化自动初检', open_model_settings: '打开模型设置',
+      open_plugin_settings: '打开插件设置', open_automation_runs: '查看运行记录', retry_diagnostics: '重新诊断' } as const;
+    const kind = recovery?.kind === 'open_diagnostics' ? 'retry_diagnostics' : recovery?.kind;
+    const action: MekaReviewDiagnosticBottleneck['recoveryAction'] = kind ? { kind, label: labels[kind] } : undefined;
+    const automationFindings: Array<[string, string, string]> = [];
+    if (automation.status === 'missing') automationFindings.push(['AUTOMATION_MISSING', '自动本地初检尚未创建', '当前账号尚未启用自动初检。']);
+    if (automation.status === 'disabled') automationFindings.push(['AUTOMATION_DISABLED', '自动本地初检已停用', '自动初检当前处于暂停状态。']);
+    if (automation.model?.warningCode === 'remote-model-probe-pending' || automation.model?.warningCode === 'model-probe-pending') {
+      automationFindings.push(['MODEL_PROBE_PENDING', '正在核验自动初检模型', automation.model.warning ?? '模型设置暂未核验完成。']);
+    }
+    const driftIssues = ['TRIGGER_MISMATCH', 'PRESET_OUTDATED', 'EVENT_SOURCE_ERROR'];
+    if (automation.reconcileWarning && automation.status === 'unhealthy' && !automation.issues.some(issue => driftIssues.includes(issue))) {
+      automationFindings.push(['AUTOMATION_RECONCILE_FAILED', '自动初检暂未恢复', automation.reconcileWarning]);
+    }
     const issues = {
-      MODEL_UNAVAILABLE: ['自动初检模型不可用', automation.model?.warning ?? '当前选择的模型无法运行。',
-        automation.model?.source === 'plugin' ? pluginModel : model],
-      TRIGGER_MISMATCH: ['自动初检的触发设置有误', '自动初检无法收到当前 Meka 工作区的待检查任务。', repair],
-      PRESET_OUTDATED: ['自动初检设置需要更新', '当前设置与这个版本的 Cindy 不兼容。', repair],
-      EVENT_SOURCE_ERROR: ['自动初检无法自动启动', 'Meka 工作区未就绪，或自动初检没有收到任务。', repair],
-      RECENT_RUN_FAILURES: ['自动本地初检连续失败', '最近几次检查连续失败。', history],
+      MODEL_UNAVAILABLE: ['自动初检模型不可用', automation.model?.warning ?? '当前选择的模型无法运行。'],
+      TRIGGER_MISMATCH: ['自动初检的触发设置有误', '自动初检无法收到当前 Meka 工作区的待检查任务。'],
+      PRESET_OUTDATED: ['自动初检设置需要更新', '当前设置与这个版本的 Cindy 不兼容。'],
+      EVENT_SOURCE_ERROR: ['自动初检无法自动启动', 'Meka 工作区未就绪，或自动初检没有收到任务。'],
+      RECENT_RUN_FAILURES: ['自动本地初检连续失败', '最近几次检查连续失败。'],
     } as const;
     for (const issue of automation.issues) {
       if (!Object.hasOwn(issues, issue)) continue;
-      const [title, evidence, action] = issues[issue];
-      automationFindings.push([issue, title, evidence, action]);
+      const [title, evidence] = issues[issue];
+      automationFindings.push([issue, title, evidence]);
     }
-    for (const [code, title, evidence, action] of automationFindings) add('warning', code, title, evidence, action.label + '后复检。', action);
+    for (const [code, title, evidence] of automationFindings) {
+      const diagnosticAction: MekaReviewDiagnosticBottleneck['recoveryAction'] =
+        code === 'RECENT_RUN_FAILURES' && automation.scheduleId ? { kind: 'open_automation_runs', label: labels.open_automation_runs }
+          : automation.status === 'unhealthy' && (code === 'AUTOMATION_RECONCILE_FAILED' || driftIssues.includes(code))
+            ? { kind: 'retry_diagnostics', label: labels.retry_diagnostics } : action;
+      add('warning', code, title, evidence, !guest && diagnosticAction ? diagnosticAction.label + '后复检。' : '稍后重新诊断。', diagnosticAction);
+    }
   }
   const connectivity = sections.mcprAndGit?.data;
   if (connectivity?.mcpr === 'unavailable') add('warning', 'MCPR_OFFLINE', '远程项目服务连接异常', 'Cindy 无法连接远程项目服务。', '检查连接后重新诊断。',

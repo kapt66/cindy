@@ -8,9 +8,9 @@ import {
   type DeviceProviderCatalogRead,
 } from './deviceCatalog.js';
 
-export async function readRemoteProviderRoute(route: Parameters<typeof readProviderRoute>[0]) {
+export async function readRemoteProviderRoute(route: Parameters<typeof readProviderRoute>[0], options?: Parameters<typeof readProviderRoute>[2]) {
   const { remoteBackgroundInvoke } = await import('../../device-link');
-  return readProviderRoute(route, remoteBackgroundInvoke);
+  return readProviderRoute(route, remoteBackgroundInvoke, options);
 }
 
 export async function readRemoteVisibleProviders(

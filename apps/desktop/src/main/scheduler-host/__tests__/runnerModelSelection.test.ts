@@ -193,6 +193,14 @@ function createFireContext(): FireContext {
   };
 }
 
+function localCheckFireContext(): FireContext {
+  const context = createFireContext();
+  return { ...context, webhook: { omitted: 0, events: [{
+    deliveryId: 'local-check-event', event: 'local_check.pending', receivedAt: context.firedAt,
+    source: 'plugin:meka-workspace', fields: { runId: 'review-1', revision: 3 },
+  }] } };
+}
+
 interface RunnerHarness {
   runner: MakerScheduleRunner;
   createSession: ReturnType<typeof vi.fn>;
@@ -325,8 +333,9 @@ async function fireToCompletion(
   harness: RunnerHarness,
   h: FakeSessionHarness,
   schedule: Schedule,
+  context = createFireContext(),
 ): Promise<{ model: string; effort?: string }> {
-  const firePromise = harness.runner.fire(schedule, createFireContext());
+  const firePromise = harness.runner.fire(schedule, context);
   await vi.waitFor(() => expect(h.send).toHaveBeenCalled());
   h.emit({ type: 'done', data: {} });
   await firePromise;
@@ -341,6 +350,7 @@ describe('MakerScheduleRunner model selection', () => {
     mocks.rewindPersistedUserMessageAfterClear.mockResolvedValue(undefined);
     mocks.backfillSessionMeta.mockResolvedValue(undefined);
     mocks.resolveWorkingDir.mockResolvedValue({ ok: true, path: '/work' });
+    mocks.ensureDialogueWorkspaceDir.mockReturnValue('/managed/dialogue/dir');
     mocks.getSessionProvider.mockReturnValue(null);
     mocks.setSessionFastMode.mockReset();
     mocks.isSessionInTurn.mockReturnValue(false);
@@ -721,6 +731,9 @@ describe('MakerScheduleRunner model selection', () => {
       const harness = createRunnerHarness(h, null, { admitPluginEngine });
       const remoteSchedule = {
         ...pluginSchedule(),
+        manual: true,
+        workspaceKind: 'dialogue' as const,
+        workingDir: '',
         agentDeviceId: 'studio',
         modelAgentDeviceId: 'studio',
       };
@@ -731,14 +744,16 @@ describe('MakerScheduleRunner model selection', () => {
         agentDeviceId: 'studio',
       }));
       admitPluginEngine.mockClear();
-      const opts = await fireToCompletion(harness, h, remoteSchedule);
+      const opts = await fireToCompletion(harness, h, remoteSchedule, localCheckFireContext());
       expect(opts).toMatchObject({
         agentKind: 'acp',
         agentDeviceId: 'studio',
         providerId: ENGINE,
         model: 'deepseek-v4',
         effort: 'max',
+        workspaceKind: 'dialogue',
       });
+      expect(JSON.stringify(h.send.mock.calls[0][0])).toContain('local_check.pending');
       expect(admitPluginEngine).toHaveBeenCalledTimes(2);
       expect(admitPluginEngine).toHaveBeenNthCalledWith(1, expect.objectContaining({ agentDeviceId: 'studio' }));
       expect(admitPluginEngine).toHaveBeenNthCalledWith(2, expect.objectContaining({ agentDeviceId: 'studio' }));
@@ -1481,14 +1496,16 @@ describe('MakerScheduleRunner model selection', () => {
       const resolveDefaultModelRoute = vi.fn(async () => null);
       const harness = createRunnerHarness(h, null, { resolveModelSelection, checkModelRoute, resolveDefaultModelRoute,
         isAgentOnOtherDevice: async () => true });
-      const schedule = baseSchedule({ modelAgentKind: 'claude-code', model: 'claude-opus-5-5',
-        providerId: 'remote-sub', agentDeviceId: 'studio' });
+      const schedule = baseSchedule({ manual: true, workspaceKind: 'dialogue', workingDir: '',
+        modelAgentKind: 'claude-code', model: 'claude-opus-5-5', providerId: 'remote-sub', agentDeviceId: 'studio', modelAgentDeviceId: 'studio' });
       if (outcome === 'unavailable') {
-        await expect(harness.runner.fire(schedule, createFireContext())).rejects.toThrow('REMOTE_AGENT_UNAVAILABLE');
+        await expect(harness.runner.fire(schedule, localCheckFireContext())).rejects.toThrow('REMOTE_AGENT_UNAVAILABLE');
         expect(harness.createSession).not.toHaveBeenCalled();
       } else {
-        const opts = await fireToCompletion(harness, h, schedule);
-        expect(opts).toMatchObject({ agentDeviceId: 'studio', providerId: 'remote-sub', model: 'claude-opus-5-5', effort: 'high' });
+        const opts = await fireToCompletion(harness, h, schedule, localCheckFireContext());
+        expect(opts).toMatchObject({ agentDeviceId: 'studio', providerId: 'remote-sub', model: 'claude-opus-5-5', effort: 'high',
+          workspaceKind: 'dialogue' });
+        expect(JSON.stringify(h.send.mock.calls[0][0])).toContain('local_check.pending');
       }
       expect(checkModelRoute).not.toHaveBeenCalled();
       expect(resolveDefaultModelRoute).not.toHaveBeenCalled();

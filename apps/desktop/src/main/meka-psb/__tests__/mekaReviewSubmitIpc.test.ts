@@ -512,7 +512,9 @@ it.each(['listening', 'running', 'market', 'unapproved', 'unconfigured'] as cons
 it.each([
   { plugin: 'configured', session: 'session-model', tried: ['plugin-model'], source: 'plugin', skips: ['plugin:unsupported', 'session:unsupported'] },
   { plugin: 'missing', session: 'session-model', tried: ['session-model'], source: 'session', skips: ['plugin:unconfigured', 'session:unsupported'] },
-  { plugin: 'remote-device', session: 'session-model', tried: ['session-model'], source: 'session', skips: ['plugin:unsupported', 'session:unsupported'] },
+  { plugin: 'remote-device', session: 'session-model', tried: ['session-model'], source: 'session', skips: ['plugin:remote-device', 'session:unsupported'] },
+  { plugin: 'local-acp', session: null, tried: [], source: 'utility', skips: ['plugin:local-acp-unsupported', 'session:unconfigured'] },
+  { plugin: 'remote-device', session: 'remote-session-model', tried: [], source: 'utility', skips: ['plugin:remote-device', 'session:remote-device'] },
   { plugin: 'disabled', session: 'session-model', tried: ['plugin-model', 'session-model'], source: 'session', skips: ['plugin:unavailable', 'session:unsupported'] },
   { plugin: 'failed', session: 'session-model', tried: ['session-model'], source: 'session', skips: ['plugin:failed', 'session:unsupported'] },
   { plugin: 'failed', session: 'plugin-model', tried: [], source: 'utility', skips: ['plugin:failed', 'session:duplicate'] },
@@ -522,7 +524,9 @@ it.each([
   const request = await setupScopeAnalysis();
   if (plugin !== 'missing') configuredPlugin();
   if (plugin === 'remote-device') mocks.config.mockReturnValue({ providerId: 'plugin-model', model: 'chosen-model', agentKind: 'pi', agentDeviceId: 'other' });
-  if (session) mocks.querySessions.mockResolvedValue([{ providerId: session, model: 'chosen-model', agentKind: 'pi' }]);
+  if (plugin === 'local-acp') mocks.config.mockReturnValue({ providerId: 'acp-plugin:fixture:engine', model: 'chosen-model', agentKind: 'acp' });
+  if (session) mocks.querySessions.mockResolvedValue([{ providerId: session, model: 'chosen-model', agentKind: 'pi',
+    ...(session === 'remote-session-model' && { agentDeviceId: 'other' }) }]);
   mocks.explicit.mockImplementation(async (_prompt: string, options: ModelOptions) => {
     if (options.providerId === 'plugin-model') {
       if (plugin === 'failed') throw new Error('private provider error');
@@ -1061,11 +1065,14 @@ it('executes repair before reinspection only from local diagnostics and probes G
 it.each([
   [{ action: 'toggle_managed_automation', enabled: false }, true, true],
   [{ action: 'open_managed_automation_runs' }, true, false],
+  [{ action: 'open_plugin_settings' }, true, false],
+  [{ action: 'open_model_settings' }, true, false],
   [{ action: 'toggle_managed_automation', enabled: true }, false, false],
 ] as const)('notifies the workspace only after a completed automation write (%s)', async (command, succeeds, notifies) => {
   if (!succeeds) mocks.runLocalCheckAutomation.mockRejectedValueOnce(new Error('failed'));
   const report = await invoke('diagnose', { managedAutomation: { managedKey: 'local_check', ...command } });
   expect(mocks.notifyAutomationChanged).toHaveBeenCalledTimes(Number(notifies));
+  expect(mocks.runLocalCheckAutomation).toHaveBeenNthCalledWith(1, { managedKey: 'local_check', ...command }, expect.any(Function));
   if (!succeeds) expect(report).toMatchObject({ managedAutomationError: 'MANAGED_AUTOMATION_UNAVAILABLE' });
 });
 

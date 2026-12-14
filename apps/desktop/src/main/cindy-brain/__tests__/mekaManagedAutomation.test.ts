@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { Scheduler, type Schedule, type ScheduleRun, type ScheduleStorage } from '@cindy/maker-scheduler';
 import { describe, expect, it, vi } from 'vitest';
-import { LOCAL_CHECK_EVENT, reconcileActiveManagedAutomation, recoverManagedEventSource, runMekaManagedAutomation, type MekaManagedAutomationDeps } from '../mekaManagedAutomation.js';
+import { isManagedLocalCheckSchedule, LOCAL_CHECK_EVENT, reconcileActiveManagedAutomation, recoverManagedEventSource, runMekaManagedAutomation, type MekaManagedAutomationDeps } from '../mekaManagedAutomation.js';
+import { setPluginTaskConfigValidator } from '../pluginTaskPrefsStore.js';
 import type { MekaManagedAutomationRequest } from '../../../shared/meka-managed-automation.js';
 
 const inspect = { action: 'inspect_managed_automation', managedKey: 'local_check' } as const;
@@ -70,8 +71,9 @@ function fixture(scope: string) {
   const deps: MekaManagedAutomationDeps = { ownerScopeKey: scope, pluginId: 'meka-workspace', ghostId: 'meka-workspace', preferredAgent: 'codex',
     assertCurrent: vi.fn(), readRecord: () => record, writeRecord: next => { record = next; }, scheduler, resolveDefault: defaults,
     readPluginModel, hasModelGroup: vi.fn(() => true), admitPluginEngine: vi.fn(),
+    admitRemoteModel: vi.fn(async () => undefined),
     modelVerdict: verdict, eventSource, recoverEventSource: vi.fn(async () => undefined),
-    broadcast: vi.fn(), openRuns: vi.fn(() => true) };
+    broadcast: vi.fn(), openRuns: vi.fn(() => true), openSettings: vi.fn(() => true) };
   return { deps, schedules, scheduler, defaults, verdict, readPluginModel, eventSource, setRuns: (next: ScheduleRun[]) => { runs = next; },
     run: (request: MekaManagedAutomationRequest = inspect) => runMekaManagedAutomation(deps, request) };
 }
@@ -93,7 +95,8 @@ describe('Meka managed local check automation', () => {
     const h = fixture('plugin-after-enable');
     await h.run(ensure);
     h.readPluginModel.mockResolvedValue({ ...pluginModel, modelGroup: 'group-a' });
-    await expect(runMekaManagedAutomation(h.deps, inspect, true)).resolves.toMatchObject({ status: 'unhealthy', issues: ['MODEL_UNAVAILABLE'] });
+    await expect(runMekaManagedAutomation(h.deps, inspect, true)).resolves.toMatchObject({ status: 'unhealthy', issues: [],
+      model: { warningCode: 'model-sync-pending' }, recoveryAction: null });
     expect(h.scheduler.updateFromCurrent).not.toHaveBeenCalled();
     await expect(reconcileActiveManagedAutomation(h.deps)).resolves.toMatchObject({ status: 'healthy', model: {
       source: 'plugin', model: 'plugin-model', modelGroup: 'group-a',
@@ -106,9 +109,9 @@ describe('Meka managed local check automation', () => {
     expect(h.deps.broadcast).toHaveBeenCalledTimes(3);
   });
 
-  it.each(['disabled', 'remote', 'missing group'] as const)('blocks an explicit %s route without dispatching the saved default', async mode => {
+  it.each(['disabled', 'shared device', 'missing group'] as const)('blocks an explicit %s route without dispatching the saved default', async mode => {
     const h = fixture(`invalid-explicit-${mode}`);
-    const invalid = mode === 'remote' ? { ...pluginModel, agentDeviceId: 'another-device' }
+    const invalid = mode === 'shared device' ? { ...pluginModel, agentDeviceId: 'share:fixture' }
       : mode === 'missing group' ? { ...pluginModel, modelGroup: 'unavailable-group' } : pluginModel;
     h.readPluginModel.mockResolvedValue(invalid);
     h.deps.hasModelGroup = () => false;
@@ -121,10 +124,14 @@ describe('Meka managed local check automation', () => {
     h.defaults.mockClear();
     h.readPluginModel.mockResolvedValue(invalid);
     await expect(h.run()).resolves.toMatchObject({ status: 'unhealthy', issues: ['MODEL_UNAVAILABLE'],
-      model: { source: 'plugin', model: 'plugin-model', valid: false, warning: expect.any(String) } });
+      recoveryAction: { kind: 'open_plugin_settings' },
+      model: { source: 'plugin', model: 'plugin-model', valid: false, warning: expect.any(String),
+        warningCode: { disabled: 'model-disabled', 'shared device': 'disallowed-remote-device', 'missing group': 'model-group-unavailable' }[mode] } });
     expect(h.schedules.get('schedule-1')?.status).toBe('paused');
+    expect(h.deps.readRecord()).toMatchObject({ pausedBy: 'model_blocked' });
     await expect(h.run({ ...ensure, syncDefaultModel: true })).rejects.toMatchObject({ code: 'MODEL_UNAVAILABLE' });
     expect(h.scheduler.resume).not.toHaveBeenCalled();
+    expect(h.deps.admitRemoteModel).not.toHaveBeenCalled();
     expect(h.defaults).not.toHaveBeenCalled();
     h.readPluginModel.mockResolvedValue({});
     await expect(h.run()).resolves.toMatchObject({ status: 'healthy', model: { source: 'default', model: 'default-model' } });
@@ -140,28 +147,157 @@ describe('Meka managed local check automation', () => {
       modelGroup: 'group-a' } });
     expect(h.deps.hasModelGroup).toHaveBeenCalledWith('group-a');
     expect(h.deps.admitPluginEngine).toHaveBeenCalledWith(expect.objectContaining(route));
-    expect(h.schedules.get('schedule-1')).toMatchObject(route);
+    expect(h.schedules.get('schedule-1')).toMatchObject({ ...route, modelAgentKind: 'acp' });
     expect(h.verdict).not.toHaveBeenCalled();
-    h.deps.admitPluginEngine = () => { throw new Error('private engine detail'); };
+    h.deps.admitPluginEngine = () => 'unavailable';
     const snapshot = await h.run();
     expect(snapshot).toMatchObject({ status: 'unhealthy', issues: ['MODEL_UNAVAILABLE'] });
-    expect(JSON.stringify(snapshot)).not.toContain('private engine detail');
+    expect(h.scheduler.pause).toHaveBeenCalledOnce();
+  });
+
+  it.each(['acp', 'codex'] as const)('resumes a model-blocked task with the selected paired-device %s route', async agentKind => {
+    const h = fixture(`paired-${agentKind}`);
+    await h.run(ensure);
+    const schedule = h.schedules.get('schedule-1')!;
+    h.schedules.set(schedule.id, { ...schedule, status: 'paused', scheduleRevision: 11 });
+    h.deps.writeRecord({ ...h.deps.readRecord()!, blockedModelRevision: 10 });
+    h.defaults.mockClear();
+    h.verdict.mockClear();
+    const route = { agentKind, agentDeviceId: 'paired-device', providerId: agentKind === 'acp' ? 'acp-plugin:fixture:engine' : 'remote-provider',
+      model: 'selected-model', effort: 'high' } as const;
+    h.readPluginModel.mockResolvedValue(route);
+    await expect(h.run()).resolves.toMatchObject({ status: 'healthy', recoveryAction: null,
+      model: { source: 'plugin', model: route.model, valid: true } });
+    const updated = h.schedules.get(schedule.id)!;
+    expect(updated).toMatchObject({ ...route, status: 'active', modelAgentKind: agentKind, modelAgentDeviceId: route.agentDeviceId });
+    expect(isManagedLocalCheckSchedule(updated, h.deps.readRecord(), h.deps.pluginId)).toBe(true);
+    expect(h.deps.readRecord()?.blockedModelRevision).toBeUndefined();
+    expect(h.deps.readRecord()?.pausedBy).toBeUndefined();
+    expect(agentKind === 'acp' ? h.deps.admitPluginEngine : h.deps.admitRemoteModel).toHaveBeenCalledWith(expect.objectContaining(route));
+    expect(h.defaults).not.toHaveBeenCalled();
+    expect(h.verdict).not.toHaveBeenCalled();
+    expect(h.scheduler.resume).toHaveBeenCalledOnce();
+    h.readPluginModel.mockResolvedValue({});
+    await expect(h.run()).resolves.toMatchObject({ status: 'healthy', recoveryAction: null, model: { source: 'default' } });
+    expect(h.schedules.get(schedule.id)).toMatchObject({ agentDeviceId: undefined, modelAgentDeviceId: undefined, modelAgentKind: undefined });
+  });
+
+  it.each(['remote-acp', 'remote-builtin', 'local-acp', 'local-builtin'] as const)('keeps the task active while the %s model probe is pending', async probe => {
+    const h = fixture(probe);
+    await h.run(ensure);
+    const remote = probe.startsWith('remote');
+    const acp = probe.endsWith('acp');
+    h.readPluginModel.mockResolvedValue({ ...pluginModel, agentKind: acp ? 'acp' : 'cc', ...(remote && { agentDeviceId: 'paired-device' }) });
+    const offline = async () => { throw new Error('private connection detail'); };
+    if (probe === 'local-acp') h.deps.admitPluginEngine = () => 'pending';
+    else if (probe === 'local-builtin') h.verdict.mockImplementationOnce(offline);
+    else if (acp) h.deps.admitPluginEngine = offline;
+    else h.deps.admitRemoteModel = offline;
+    const health = await h.run();
+    expect(health).toMatchObject({ issues: [], status: 'unhealthy', recoveryAction: null,
+      model: { source: 'plugin', warningCode: remote ? 'remote-model-probe-pending' : 'model-probe-pending' } });
+    expect(JSON.stringify(health)).not.toContain('private connection detail');
+    expect(h.schedules.get('schedule-1')?.status).toBe('active');
+    expect(h.scheduler.pause).not.toHaveBeenCalled();
+    expect(h.scheduler.updateFromCurrent).not.toHaveBeenCalled();
+  });
+
+  it('normalizes the current device before using the local model route', async () => {
+    setPluginTaskConfigValidator(async () => {}, () => 'this-device');
+    try {
+      const h = fixture('self-device');
+      h.readPluginModel.mockResolvedValue({ ...pluginModel, agentDeviceId: 'this-device' });
+      await expect(h.run(ensure)).resolves.toMatchObject({ status: 'healthy', recoveryAction: null });
+      expect(h.verdict).toHaveBeenCalledWith('claude-code', pluginModel.model, pluginModel.providerId);
+      expect(h.deps.admitRemoteModel).not.toHaveBeenCalled();
+      expect(h.schedules.get('schedule-1')?.agentDeviceId).toBeUndefined();
+    } finally { setPluginTaskConfigValidator(async () => {}); }
+  });
+
+  it('directs a missing task with no available default model to the model settings', async () => {
+    const h = fixture('no-default');
+    h.defaults.mockResolvedValue(null);
+    await expect(h.run()).resolves.toMatchObject({ status: 'missing', issues: ['MODEL_UNAVAILABLE'],
+      model: { source: 'default', warningCode: 'no-local-default-model' }, recoveryAction: { kind: 'open_model_settings' } });
+  });
+
+  it('leaves run history out of the dashboard recovery action', async () => {
+    const h = fixture('recent-run-failures');
+    await h.run(ensure);
+    h.setRuns([1, 2].map(firedAt => ({ id: String(firedAt), scheduleId: 'schedule-1', status: 'failed', firedAt })));
+    await expect(h.run()).resolves.toMatchObject({ status: 'unhealthy', issues: ['RECENT_RUN_FAILURES'],
+      recoveryAction: null });
+    expect(h.scheduler.updateFromCurrent).not.toHaveBeenCalled();
+  });
+
+  it.each(['open_plugin_settings', 'open_model_settings'] as const)('opens %s without changing any schedule', async action => {
+    const h = fixture(action);
+    await expect(h.run({ action, managedKey: 'local_check' })).resolves.toEqual({ opened: true });
+    expect(h.deps.openSettings).toHaveBeenCalledExactlyOnceWith(action);
+    expect(h.scheduler.get).not.toHaveBeenCalled();
+    expect(h.scheduler.create).not.toHaveBeenCalled();
   });
 
   it('updates the model of a bound manually paused schedule and preserves the pause', async () => {
     const h = fixture('paused-model-update');
     await h.run(ensure);
-    await h.run({ action: 'toggle_managed_automation', managedKey: 'local_check', enabled: false });
+    const schedule = h.schedules.get('schedule-1')!;
+    h.schedules.set(schedule.id, { ...schedule, status: 'paused', scheduleRevision: 11 });
+    h.deps.writeRecord({ ...h.deps.readRecord()!, blockedModelRevision: 10 });
+    await expect(h.run({ action: 'toggle_managed_automation', managedKey: 'local_check', enabled: false }))
+      .resolves.toMatchObject({ status: 'disabled', recoveryAction: null });
+    expect(h.deps.readRecord()).toMatchObject({ pausedBy: 'user', blockedModelRevision: undefined });
     h.readPluginModel.mockResolvedValue(pluginModel);
-    await expect(h.run()).resolves.toMatchObject({ status: 'disabled', model: { source: 'plugin', model: 'plugin-model', valid: true } });
+    await expect(h.run()).resolves.toMatchObject({ status: 'disabled', recoveryAction: null, model: { source: 'plugin', model: 'plugin-model', valid: true } });
     expect(h.scheduler.resume).not.toHaveBeenCalled();
     expect(h.schedules.get('schedule-1')).toMatchObject({ status: 'paused', model: 'plugin-model' });
   });
 
+  it('retains the system pause marker and retries in the background if resume fails after a preset update', async () => {
+    vi.useFakeTimers();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const h = fixture('failed-model-resume');
+      await h.run(ensure);
+      const schedule = h.schedules.get('schedule-1')!;
+      h.schedules.set(schedule.id, { ...schedule, status: 'paused', scheduleRevision: 11, manual: false });
+      h.deps.writeRecord({ ...h.deps.readRecord()!, blockedModelRevision: 10 });
+      h.scheduler.resume.mockRejectedValueOnce(new Error('resume failed'));
+      h.deps.setReconcileRetry = retryAt => {
+        clearTimeout(timer);
+        if (retryAt !== null) timer = setTimeout(() => h.run(), retryAt - Date.now());
+      };
+      await expect(h.run()).resolves.toMatchObject({ status: 'unhealthy', recoveryAction: null, reconcileWarning: expect.any(String) });
+      expect(h.deps.readRecord()).toMatchObject({ pausedBy: 'model_blocked', blockedModelRevision: 10 });
+      expect(h.schedules.get(schedule.id)).toMatchObject({ status: 'paused', manual: true });
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(h.scheduler.resume).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(h.scheduler.resume).toHaveBeenCalledTimes(2);
+      expect(h.schedules.get(schedule.id)?.status).toBe('active');
+      expect(h.deps.readRecord()?.pausedBy).toBeUndefined();
+      expect(h.deps.readRecord()?.blockedModelRevision).toBeUndefined();
+      await expect(h.run()).resolves.toMatchObject({ status: 'healthy', recoveryAction: null });
+    } finally {
+      clearTimeout(timer);
+      vi.useRealTimers();
+    }
+  });
+
+  it('waits for a valid model before offering first-time initialization', async () => {
+    const h = fixture('initial-probe');
+    h.readPluginModel.mockResolvedValue(pluginModel);
+    h.verdict.mockRejectedValueOnce(new Error('initial probe failed'));
+    await expect(h.run()).resolves.toMatchObject({ status: 'missing', issues: [], recoveryAction: null,
+      model: { warningCode: 'model-probe-pending', valid: false } });
+    await expect(h.run()).resolves.toMatchObject({ status: 'missing', recoveryAction: { kind: 'ensure_managed_automation' } });
+    expect(h.scheduler.create).not.toHaveBeenCalled();
+  });
+
   it('repairs filters on the still-bound plugin and event', async () => {
     const h = fixture('bound-filter-drift');
-    const initial = await h.run(ensure);
-    const scheduleId = initial.scheduleId!;
+    await h.run(ensure);
+    const scheduleId = h.deps.readRecord()!.scheduleId;
     const selected = h.schedules.get(scheduleId)!;
     const trigger = selected.webhookTrigger!;
     const source = trigger.source;
@@ -266,12 +402,24 @@ describe('Meka managed local check automation', () => {
       scheduleId: schedule.id, presetVersion: 2, promptSha256: createHash('sha256').update(schedule.prompt).digest('hex'),
     });
     expect(repaired?.nextFireAt).toBeUndefined();
+    h.readPluginModel.mockResolvedValue({ agentKind: 'acp', model: 'remote-model',
+      providerId: 'acp-plugin:fixture:engine', agentDeviceId: 'paired-device', effort: 'high' });
+    await expect(h.run()).resolves.toMatchObject({ status: 'healthy' });
+    expect(await scheduler.get(schedule.id)).toMatchObject({ status: 'active', agentKind: 'acp', workspaceKind: 'dialogue',
+      agentDeviceId: 'paired-device', modelAgentKind: 'acp', modelAgentDeviceId: 'paired-device' });
+    h.readPluginModel.mockResolvedValue({});
+    await expect(h.run()).resolves.toMatchObject({ status: 'healthy', model: { source: 'default' } });
+    const local = await scheduler.get(schedule.id);
+    expect(local?.agentDeviceId).toBeUndefined();
+    expect(local?.modelAgentDeviceId).toBeUndefined();
+    expect(local?.modelAgentKind).toBeUndefined();
     expect(saved.size).toBe(1);
   });
 
   it('serializes create requests and uses the versioned local event preset', async () => {
     const h = fixture('create');
-    await expect(h.run()).resolves.toMatchObject({ status: 'missing', scheduleId: null, model: null, issues: [] });
+    await expect(h.run()).resolves.toMatchObject({ status: 'missing', scheduleId: null, model: { valid: true }, issues: [],
+      recoveryAction: { kind: 'ensure_managed_automation' } });
     const receipts = await Promise.all([h.run(ensure), h.run(ensure)]);
     expect(receipts).toEqual(Array(2).fill(expect.objectContaining({ status: 'healthy', scheduleId: 'schedule-1', presetVersion: 2 })));
     expect(h.scheduler.create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
@@ -288,7 +436,8 @@ describe('Meka managed local check automation', () => {
     const h = fixture('adopt');
     const legacy = legacySchedule();
     h.schedules.set(legacy.id, legacy);
-    await expect(h.run()).resolves.toMatchObject({ status: 'disabled', issues: ['MODEL_UNAVAILABLE', 'PRESET_OUTDATED'] });
+    await expect(h.run()).resolves.toMatchObject({ status: 'disabled', issues: ['PRESET_OUTDATED'],
+      model: { warningCode: 'model-sync-pending' }, recoveryAction: null });
     await expect(h.run(ensure)).resolves.toMatchObject({ status: 'healthy', scheduleId: legacy.id, name: legacy.name,
       model: { model: 'default-model', providerId: 'default-provider', valid: true } });
     expect(h.scheduler.create).not.toHaveBeenCalled();
@@ -414,7 +563,7 @@ describe('Meka managed local check automation', () => {
       for (const [now, attempts] of [[0, 1], [59_999, 1], [60_000, 2], [359_999, 2], [360_000, 3], [1_259_999, 3], [1_260_000, 4]]) {
         time.mockReturnValue(now);
         const snapshot = await h.run();
-        expect(snapshot).toMatchObject({ status: 'unhealthy', reconcileWarning: expect.any(String) });
+        expect(snapshot).toMatchObject({ status: 'unhealthy', reconcileWarning: expect.any(String), recoveryAction: null });
         expect(JSON.stringify(snapshot)).not.toContain('sensitive failure');
         expect(h.scheduler.updateFromCurrent).toHaveBeenCalledTimes(attempts);
         expect(report).toHaveBeenCalledTimes(attempts);

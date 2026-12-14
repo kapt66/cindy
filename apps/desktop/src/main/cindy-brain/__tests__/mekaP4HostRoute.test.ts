@@ -257,6 +257,18 @@ describe('Meka managed automation routing', () => {
     expect(managedAutomation).toHaveBeenCalledOnce();
   });
 
+  it.each(['open_plugin_settings', 'open_model_settings'] as const)('requires a fresh panel gesture for %s', async action => {
+    const managedAutomation = vi.fn(async () => ({ opened: true }));
+    const gesture = vi.fn(() => false).mockReturnValueOnce(true);
+    const h = fixture({ managedAutomation, consumeManagedAutomationGesture: gesture, canManageAutomation: () => true });
+    await expect(h.bridge.request({ ...request, action, callId: 'live' })).resolves.toMatchObject({ code: 'PERMISSION_DENIED' });
+    expect(gesture).not.toHaveBeenCalled();
+    await expect(h.bridge.request({ ...request, action })).resolves.toEqual({ ok: true, result: { opened: true } });
+    await expect(h.bridge.request({ ...request, action })).resolves.toMatchObject({ code: 'PERMISSION_DENIED' });
+    expect(managedAutomation).toHaveBeenCalledExactlyOnceWith('verified-instance',
+      { managedKey: 'local_check', action }, expect.any(Function));
+  });
+
   it.each([['meka-p4', true], ['meka-workspace', false]] as const)('rejects missing plugin authority or its own event declaration (%s, %s)', async (id, declared) => {
     const managedAutomation = vi.fn(async () => reply);
     const h = fixture({ managedAutomation, approvedPlugin: () => ({ id, revision: 'receipt' }), canManageAutomation: () => declared });
