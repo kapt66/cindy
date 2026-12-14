@@ -404,8 +404,10 @@ export function inferBottlenecks(input: Sections | Pick<MekaReviewDiagnosticsRep
       { kind: 'retry_diagnostics', label: '重新诊断' });
   }
   const mode = env.collabAccessMode ?? env.accessMode ?? session.collabAccessMode ?? session.accessMode;
-  if ((guest || session.shared === true) && ((typeof mode === 'string' && mode !== 'free') || env.authorized === false || session.authorized === false)) {
-    add('critical', 'SHARED_REVIEW_NOT_FREE', '共享会话缺少提审权限', '会话权限检查未通过或当前为只读共享。', '请房主确认访客权限并将该会话切换到自由模式。');
+  if ((guest || session.shared === true) && ((typeof mode === 'string' && mode !== 'free' && mode !== 'exclusive') ||
+    env.authorized === false || session.authorized === false)) {
+    add('critical', 'SHARED_REVIEW_NOT_FREE', '共享会话缺少提审权限', '会话权限检查未通过或当前共享模式不允许提审。',
+      '请房主确认访客权限，并选择自由模式或需要房主确认的模式。');
   } else if (session.eligible === false || session.canStartReview === false) {
     add('critical', 'SESSION_NOT_ELIGIBLE', '当前会话无法提审', '会话资格检查未通过。', '检查会话状态、项目绑定及工作区归属。');
   }

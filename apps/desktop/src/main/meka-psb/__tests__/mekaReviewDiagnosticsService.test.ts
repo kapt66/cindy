@@ -21,6 +21,17 @@ function hostDiagnosticsFor(directory: string): HostDiagnosticsCoreDeps {
 }
 
 describe('Meka review diagnostics', () => {
+  it.each([
+    ['free', true, false], ['exclusive', true, false], ['read', true, true],
+    ['unrecognized', true, true], ['exclusive', false, true],
+  ] as const)('checks shared review permission in %s mode with authorized=%s', async (collabAccessMode, authorized, blocked) => {
+    const report = await collectMekaReviewDiagnostics({ sessionId: 'shared-review-mode' }, {
+      environment: () => ({ collabAccessMode, authorized }),
+      sessionAndRepos: () => ({ eligible: true, canStartReview: true }),
+    }, { scope: 'shared_guest' });
+    expect(report.bottlenecks.some(row => row.code === 'SHARED_REVIEW_NOT_FREE' && row.severity === 'critical')).toBe(blocked);
+  });
+
   it('reports a failed local check with only its own failure detail and reserves paused for a manual stop', async () => {
     const runtimeError = { ts: event.ts, source: 'meka-p4', action: 'local_check', ok: false, errorCode: 'P4_FAILED' };
     const failed = { id: 'run-1', pipelineStage: 'local_check_failed', localCheckStopKind: 'runtime_error',
