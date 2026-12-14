@@ -29,7 +29,7 @@ const reviewCopyKeys = [
   'diagHostLogs', 'diagPlugin', 'diagCopyMarkdown', 'diagCopyJson',
   'diagCopiedMarkdown', 'diagCopiedJson',
   'reviewTargetRevision', 'remoteProjectScope',
-  'receiptRetryP4Registration', 'receiptRetryingP4Registration', 'receiptReturnToEdit',
+  'receiptRetryRegistration', 'receiptRetryingRegistration', 'receiptReturnToEdit', 'fileSelectionLimit',
   'pendingP4RegistrationCount', 'pendingP4RegistrationGroup', 'pendingP4RegistrationSelection', 'registeredShelfBlocked',
   'noRepos', 'noReposAddGuidance', 'sharedCollaborationClosed', 'sharedOwnerOffline', 'sharedReviewUnsupported',
   ...modelCopyKeys,

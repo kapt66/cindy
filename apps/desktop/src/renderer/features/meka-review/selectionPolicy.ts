@@ -1,4 +1,4 @@
-import { isP4SubmittedReview, type MekaReviewCandidateRepo, type MekaReviewChangedFile } from '../../../shared/meka-review-submit';
+import { isP4SubmittedReview, maxSelectedFilesForTarget, type MekaReviewCandidateRepo, type MekaReviewChangedFile } from '../../../shared/meka-review-submit';
 
 export function isFileBlocked(file: MekaReviewChangedFile, shelvedClIds?: ReadonlySet<string>): boolean {
   return Boolean(file.conflict || file.lockedBy || (shelvedClIds && isShelvedChangelistBlocked(file, shelvedClIds)));
@@ -60,7 +60,8 @@ function fileSelectionSlot(repo: MekaReviewCandidateRepo, file: MekaReviewChange
 
 export function captureFileSelection(repo: MekaReviewCandidateRepo, paths: ReadonlySet<string>, allowedShelfCl?: string) {
   const shelved = shelvedChangelists(repo, allowedShelfCl);
-  return new Map(repo.changedFiles.filter((file) => paths.has(file.path) && !isFileBlocked(file, shelved)).map((file) => [
+  return new Map(repo.changedFiles.filter((file) => paths.has(file.path) && !isFileBlocked(file, shelved))
+    .slice(0, maxSelectedFilesForTarget(repo.targetType)).map((file) => [
     file.path, fileSelectionSlot(repo, file),
   ]));
 }
@@ -68,7 +69,8 @@ export function captureFileSelection(repo: MekaReviewCandidateRepo, paths: Reado
 export function resolveFileSelection(repo: MekaReviewCandidateRepo, selection?: ReadonlyMap<string, string | null>, allowedShelfCl?: string): string[] {
   if (!selection) return defaultSelectedPaths(repo);
   const shelved = shelvedChangelists(repo, allowedShelfCl);
-  return repo.changedFiles.filter((file) => !isFileBlocked(file, shelved) && selection.get(file.path) === fileSelectionSlot(repo, file)).map(({ path }) => path);
+  return repo.changedFiles.filter((file) => !isFileBlocked(file, shelved) && selection.get(file.path) === fileSelectionSlot(repo, file))
+    .slice(0, maxSelectedFilesForTarget(repo.targetType)).map(({ path }) => path);
 }
 
 export function retainFileSelection(repo: MekaReviewCandidateRepo, selection: ReadonlyMap<string, string | null>, allowedShelfCl?: string) {

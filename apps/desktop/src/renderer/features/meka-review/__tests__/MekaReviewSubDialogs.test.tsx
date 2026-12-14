@@ -6,6 +6,7 @@ import { toast } from '@/lib/toast';
 
 import { createIpcError } from '../../../../shared/ipc-errors';
 import type { MekaReviewCandidateRepo, MekaReviewDesktopSubmitBridge, MekaReviewSubmitBridge } from '../../../../shared/meka-review-submit';
+import { maxSelectedFilesForTarget } from '../../../../shared/meka-review-submit';
 import { createMekaReviewAsyncTasks } from '../asyncTasks';
 import { MekaReviewJiraPickerDialog } from '../MekaReviewJiraPickerDialog';
 import { MekaReviewRepoFilesDialog } from '../MekaReviewRepoFilesDialog';
@@ -215,6 +216,30 @@ describe('Meka review pickers', () => {
     expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'src/submitted.ts' }).checked).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: '确认选择（2 / 3）' }));
     expect(confirm).toHaveBeenCalledExactlyOnceWith(['src/submitted.ts', 'src/pending.ts']);
+  });
+
+  it('caps bulk and individual remote selections without dropping an existing choice', () => {
+    const { props } = setup();
+    const confirm = vi.fn();
+    const limit = maxSelectedFilesForTarget('mcpr_remote_git');
+    const paths = Array.from({ length: limit + 2 }, (_, i) => 'src/file-' + String(i).padStart(3, '0') + '.ts');
+    const last = paths.at(-1)!;
+    const candidate: MekaReviewCandidateRepo = { ...repo, targetType: 'mcpr_remote_git', repoKind: 'git_root',
+      changedFiles: paths.map(path => ({ path, action: 'edit', binary: true })) };
+    render(<MekaReviewRepoFilesDialog {...props} sessionId="session-1" repo={candidate} selectedPaths={[last]} onConfirm={confirm} />);
+    const checkbox = (path: string) => screen.getByRole<HTMLInputElement>('checkbox', { name: path });
+    fireEvent.click(screen.getByRole('button', { name: '全选' }));
+    expect(checkbox(last).checked).toBe(true);
+    expect(checkbox(paths[limit]).checked).toBe(false);
+    expect(toast.warning).toHaveBeenLastCalledWith('Game 一次最多可提审 ' + limit + ' 个文件。');
+    fireEvent.click(checkbox(paths[limit]));
+    expect(checkbox(paths[limit]).checked).toBe(false);
+    expect(toast.warning).toHaveBeenCalledTimes(2);
+    fireEvent.click(checkbox(paths[0]));
+    fireEvent.click(checkbox(paths[limit]));
+    expect(checkbox(paths[limit]).checked).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: '确认选择（' + limit + ' / ' + paths.length + '）' }));
+    expect(confirm).toHaveBeenCalledExactlyOnceWith([...paths.slice(1, limit - 1), paths[limit], last]);
   });
 
   it('opens only validated HTTPS MR links and reports open failures through Toast', async () => {

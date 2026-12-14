@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { MekaReviewCandidateRepo, MekaReviewChangedFile } from '../../../../shared/meka-review-submit';
+import { maxSelectedFilesForTarget } from '../../../../shared/meka-review-submit';
 import { captureFileSelection, defaultSelectedPaths, groupRepoFilesByChangelist, resolveFileSelection, retainFileSelection, selectedReopenChangelists, submittedReviewKey } from '../selectionPolicy';
 
 const files: MekaReviewChangedFile[] = [
@@ -22,6 +23,20 @@ describe('Meka review file selection', () => {
   it('defaults to no files for both P4 and Git', () => {
     expect(defaultSelectedPaths(repo)).toEqual([]);
     expect(resolveFileSelection({ ...repo, targetType: 'psb_remote_git', repoKind: 'git_submodule' })).toEqual([]);
+  });
+
+  it.each(['mcpr_remote_git', 'psb_remote_git', 'local_p4'] as const)('caps captured and restored selections for %s', targetType => {
+    const limit = maxSelectedFilesForTarget(targetType);
+    const paths = Array.from({ length: limit + 1 }, (_, i) => 'file-' + i + '.ts');
+    const candidate: MekaReviewCandidateRepo = { ...repo, targetType, changedFiles: [
+      { path: 'blocked.ts', action: 'edit', conflict: true },
+      ...paths.map(path => ({ path, action: 'edit' as const })),
+    ] };
+    const captured = captureFileSelection(candidate, new Set(['blocked.ts', ...paths]));
+    expect([...captured.keys()]).toEqual(paths.slice(0, limit));
+    const restored = new Map(paths.map(path => [path, null]));
+    expect(resolveFileSelection(candidate, restored)).toEqual(paths.slice(0, limit));
+    expect(retainFileSelection(candidate, restored).size).toBe(limit);
   });
 
   it('requires a new Git selection when a file moves into or out of review', () => {

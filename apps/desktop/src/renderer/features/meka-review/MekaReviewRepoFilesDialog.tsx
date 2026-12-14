@@ -22,7 +22,7 @@ import type {
   MekaReviewFileDiffResponse,
   MekaReviewFileSubmittedReview,
 } from '../../../shared/meka-review-submit';
-import { isP4SubmittedReview } from '../../../shared/meka-review-submit';
+import { isP4SubmittedReview, maxSelectedFilesForTarget } from '../../../shared/meka-review-submit';
 import { isTaskFailure, useMekaReviewTaskStates } from './asyncTasks';
 import { formatMekaReviewError, formatMekaReviewScanDetail } from './errorFormatting';
 import { buildFileTree, directorySelection, fileTreeRows } from './fileTreeModel';
@@ -219,14 +219,20 @@ export function MekaReviewRepoFilesDialog({
   };
 
   const changeSelection = (paths: readonly string[], shouldSelect: (selected: boolean) => boolean) => {
-    setSelection((previous) => {
-      const next = new Set(resolveFileSelection(currentRepo, previous, allowedShelfCl));
-      for (const path of paths) {
-        if (shouldSelect(next.has(path))) next.add(path);
-        else next.delete(path);
-      }
-      return captureFileSelection(currentRepo, next, allowedShelfCl);
+    const next = new Set(selected);
+    const additions = paths.filter(path => {
+      const checked = selected.has(path);
+      if (shouldSelect(checked)) return !checked;
+      next.delete(path);
+      return false;
     });
+    const limit = maxSelectedFilesForTarget(currentRepo.targetType);
+    const remaining = limit - next.size;
+    for (const path of additions.slice(0, remaining)) next.add(path);
+    if (additions.length > remaining) toast.warning(t('mekaReviewSubmit.fileSelectionLimit', '{{repo}} 一次最多可提审 {{limit}} 个文件。', {
+      repo: currentRepo.displayName, limit,
+    }));
+    setSelection(captureFileSelection(currentRepo, next, allowedShelfCl));
   };
 
   const searchLabel = t('mekaReviewSubmit.filesSearchPlaceholder', '筛选文件路径…');

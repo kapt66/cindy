@@ -41,7 +41,7 @@ import type {
   MekaReviewUnshelveResult,
   MekaReviewUpdateTarget,
 } from '../../../shared/meka-review-submit';
-import { isMekaReviewRemoteHostId, MEKA_REVIEW_ANALYSIS_HINT_MAX_LENGTH } from '../../../shared/meka-review-submit';
+import { isMekaReviewRemoteHostId, maxSelectedFilesForTarget, MEKA_REVIEW_ANALYSIS_HINT_MAX_LENGTH } from '../../../shared/meka-review-submit';
 import { parseMcprRemoteHostId } from '../../../shared/meka-router';
 import { parsePsbRemoteHostId } from '../../../shared/psb-remote-workspace';
 import { MekaReviewAddRepoDialog } from './MekaReviewAddRepoDialog';
@@ -216,10 +216,8 @@ function retainRepoSelections(previous: FileSelectionState, candidates: readonly
     const current = selection.get(key);
     const allowedShelfCl = shelfFor(candidate);
     if (target && !current && candidate.changedFiles.length > 0) {
-      const prior = new Set(target.authorizedPaths);
-      const available = captureFileSelection(candidate, new Set(candidate.changedFiles.map(file => file.path)), allowedShelfCl);
-      const overlap = new Map([...available].filter(([path]) => prior.has(path)));
-      selection.set(key, overlap.size ? overlap : available);
+      const prior = captureFileSelection(candidate, new Set(target.authorizedPaths), allowedShelfCl);
+      selection.set(key, prior.size ? prior : captureFileSelection(candidate, new Set(candidate.changedFiles.map(file => file.path)), allowedShelfCl));
       changed = true;
       continue;
     }
@@ -416,13 +414,20 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
   const lockedJiraKey = updateTarget?.jiraKey;
   useEffect(() => {
     if (!bridge || !lockedJiraKey) return;
-    let active = true;
-    void bridge.searchJira({ query: lockedJiraKey }).then(({ items }) => {
+    const requestId = crypto.randomUUID();
+    let pending = true;
+    void bridge.searchJira({ query: lockedJiraKey, requestId }).then(({ items }) => {
+      if (!pending) return;
+      pending = false;
       const issue = items.find(({ key }) => key === lockedJiraKey);
-      if (active && issue) setSessionDraft(previous => ({ ...previous, jira: issue }));
-    }, () => undefined);
-    return () => { active = false; };
-  }, [bridge, lockedJiraKey]);
+      if (issue) setSessionDraft(previous => ({ ...previous, jira: issue }));
+    }, () => { pending = false; });
+    return () => {
+      if (!pending) return;
+      pending = false;
+      void cancelRequest(requestId).catch(() => undefined);
+    };
+  }, [bridge, cancelRequest, lockedJiraKey]);
   const jiraScope = useRef({ key: jira?.key });
   const [reviewChoices, setReviewChoices] = useState(() => new Map<string, string | null>());
   const setReviewerSelection = (reviewers: MekaReviewReviewerOption[]) => {
@@ -836,6 +841,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
       let skippedP4BlockedCount = 0;
       let skippedShelvedCount = 0;
       let filteredSubmittedCount = 0;
+      const selectionLimitMessages: string[] = [];
       for (const { repo, key, paths: previousPaths, pendingCount, shelvedClIds, shelfCl } of scannableRows) {
         const suggestion = suggestions.get(JSON.stringify([repo.repoKey, repo.targetKey]));
         if (!protectedKeys.has(key)) {
@@ -857,6 +863,10 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
               paths.add(file.path);
             }
           }
+          const limit = maxSelectedFilesForTarget(repo.targetType);
+          if (paths.size > limit) selectionLimitMessages.push(t('mekaReviewSubmit.fileSelectionLimit', '{{repo}} 一次最多可提审 {{limit}} 个文件。', {
+            repo: repo.displayName, limit,
+          }));
           const applied = captureFileSelection(repo, paths, shelfCl);
           selectedFiles += applied.size;
           if (applied.size > 0) selectedRepos++;
@@ -883,7 +893,9 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
         selectedFiles, selectedRepos, skippedNumberedCount, skippedBlockedCount, skippedP4BlockedCount, skippedShelvedCount, skippedSubmittedCount,
         draftUpdatedCount: suggestedDrafts.size, protectedRepoCount: protectedKeys.size,
       });
-      if (skippedNumberedCount + skippedBlockedCount + skippedP4BlockedCount + skippedShelvedCount + skippedSubmittedCount > 0 ||
+      if (selectionLimitMessages.length > 0) {
+        toast.warning([message, ...selectionLimitMessages].join(' '));
+      } else if (skippedNumberedCount + skippedBlockedCount + skippedP4BlockedCount + skippedShelvedCount + skippedSubmittedCount > 0 ||
         (selectedFiles === 0 && suggestedDrafts.size === 0)) {
         toast.warning(message);
       } else {
@@ -989,11 +1001,21 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
     });
   };
 
-  const retryRegistrationItems = receipt?.request.items.flatMap(item => {
-    if (item.targetType !== 'local_p4') return [];
-    const run = receipt.response.runs.find(run => run.targetKey === item.targetKey && run.psbStatus === 'failed' && run.retryP4Registration);
-    return run ? [{ ...item, retryP4Registration: run.retryP4Registration }] : [];
-  });
+  const failedRegistrationRuns = receipt?.response.runs.filter(run => run.psbStatus === 'failed') ?? [];
+  const gitRegistrationItems = receipt?.request.items.flatMap(item => {
+    if (item.targetType !== 'mcpr_remote_git') return [];
+    const retryGitRegistration = failedRegistrationRuns.find(run => run.targetKey === item.targetKey &&
+      run.targetType === item.targetType)?.retryGitRegistration;
+    return retryGitRegistration ? [{ ...item, retryGitRegistration }] : [];
+  }) ?? [];
+  const retryGitBatchId = gitRegistrationItems[0]?.retryGitRegistration.batchId;
+  const retryRegistrationItems = retryGitBatchId
+    ? gitRegistrationItems.filter(item => item.retryGitRegistration.batchId === retryGitBatchId)
+    : receipt?.request.items.flatMap(item => {
+      if (item.targetType !== 'local_p4') return [];
+      const retryP4Registration = failedRegistrationRuns.find(run => run.targetKey === item.targetKey && run.retryP4Registration)?.retryP4Registration;
+      return retryP4Registration ? [{ ...item, retryP4Registration }] : [];
+    });
 
   const retryRegistration = (ownerApprovalRequested = false) => {
     if (!receipt || !retryRegistrationItems?.length || !bridge || !permissionsReady || tasks.hasAnyLoading()) return;
@@ -1007,16 +1029,17 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
       received = true;
       const targets = new Set(retryRegistrationItems.map(item => item.targetKey));
       const runs = receipt.response.runs.map(run => {
-        if (!targets.has(run.targetKey) || run.psbStatus !== 'failed' || !run.retryP4Registration) return run;
-        const next = result.runs.find(next => next.targetKey === run.targetKey && next.targetType === 'local_p4');
+        if (run.psbStatus !== 'failed' || (!retryGitBatchId && (!targets.has(run.targetKey) || !run.retryP4Registration))) return run;
+        const next = result.runs.find(next => next.targetKey === run.targetKey && next.targetType === run.targetType);
         if (!next) return run;
         return next.psbStatus === 'queued' ? next : {
           ...run, psbError: next.psbError ?? next.publishError ?? result.psbError ?? run.psbError,
           retryP4Registration: next.retryP4Registration ?? run.retryP4Registration,
+          retryGitRegistration: next.retryGitRegistration ?? run.retryGitRegistration,
         };
       });
       const failedRun = runs.find(run => run.psbStatus === 'failed');
-      const wholeBatch = runs.length === targets.size;
+      const wholeBatch = Boolean(retryGitBatchId) || runs.length === targets.size;
       setReceipt({ ...receipt, request: { ...receipt.request, ownerApprovalRequested: submission.ownerApprovalRequested }, response: {
         ...result, runs, psbStatus: failedRun ? 'failed' : result.psbStatus, psbError: failedRun?.psbError ?? result.psbError,
         batchId: wholeBatch ? result.batchId : '', psbBatchUrl: wholeBatch ? result.psbBatchUrl : undefined,

@@ -23,7 +23,7 @@ import type {
   MekaReviewUnshelveResult,
   MekaReviewUpdateTarget,
 } from '../../../../shared/meka-review-submit';
-import { MEKA_REVIEW_ANALYSIS_HINT_MAX_LENGTH } from '../../../../shared/meka-review-submit';
+import { maxSelectedFilesForTarget, MEKA_REVIEW_ANALYSIS_HINT_MAX_LENGTH } from '../../../../shared/meka-review-submit';
 import { MekaReviewSubmitDialog } from '../MekaReviewSubmitDialog';
 import { MekaReviewSubmitDialogHost } from '../MekaReviewSubmitDialogHost';
 import { MekaReviewSubmitReceiptView } from '../MekaReviewSubmitReceiptView';
@@ -321,6 +321,29 @@ describe('scoped review updates', () => {
     expect(hint.isConnected).toBe(false);
   });
 
+  it('cancels locked Jira requests on a shared target change and close and ignores the old reply', async () => {
+    const previous = Promise.withResolvers<Awaited<ReturnType<MekaReviewSubmitBridge['searchJira']>>>();
+    const current = Promise.withResolvers<Awaited<ReturnType<MekaReviewSubmitBridge['searchJira']>>>();
+    bridge.searchJira.mockReturnValueOnce(previous.promise).mockReturnValueOnce(current.promise);
+    bridge.listCandidates.mockResolvedValue({ ...candidates, candidates: [scopedRepo] });
+    const deviceId = sharedTaskHostPeer('task-1', 'host-device');
+    const props = { open: true, sessionId: 'session-1', deviceId, updateTarget, onClose: vi.fn() };
+    const { rerender } = await act(async () => render(<MekaReviewSubmitDialog {...props} />));
+    const first = bridge.searchJira.mock.calls[0][0];
+    expect(first).toEqual({ query: jira.key, sessionId: 'session-1', deviceId, requestId: expect.any(String) });
+    await act(async () => rerender(<MekaReviewSubmitDialog {...props}
+      updateTarget={{ ...updateTarget, expectedRevision: 3, jiraKey: otherJira.key, jiraTitle: otherJira.summary }} />));
+    expect(bridge.cancel).toHaveBeenCalledWith({ deviceId, requestId: first.requestId });
+    const second = bridge.searchJira.mock.calls[1][0];
+    expect(second).toEqual({ query: otherJira.key, sessionId: 'session-1', deviceId, requestId: expect.any(String) });
+    expect(second.requestId).not.toBe(first.requestId);
+    await act(() => previous.resolve({ projectKey: 'SAGA2', source: 'live', items: [{ ...jira, summary: '旧请求晚到的标题' }] }));
+    expect(screen.queryByText('旧请求晚到的标题')).toBeNull();
+    expect(screen.getByText(otherJira.summary)).toBeTruthy();
+    rerender(<MekaReviewSubmitDialog {...props} open={false} />);
+    expect(bridge.cancel).toHaveBeenCalledWith({ deviceId, requestId: second.requestId });
+  });
+
   it('keeps an empty target visible, restores its shelf, and refreshes the selectable files', async () => {
     bridge.listCandidates.mockResolvedValue({ ...candidates, candidates: [{ ...scopedRepo, changedFiles: [], hasChanges: false }] });
     const openedFiles = [{ ...local.changedFiles[0], changelist: '42', shelved: true }, local.changedFiles[1]];
@@ -430,6 +453,27 @@ describe('MekaReviewSubmitDialog', () => {
     bridge.scanRepo.mockResolvedValueOnce({ candidate: latest });
     await user.click(repo.getByRole('button', { name: '刷新该仓库修改文件' }));
     expect(bridge.scanRepo).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ targetKey: remote.targetKey }));
+  });
+
+  it('caps remote files applied by AI analysis before sending the selected paths', async () => {
+    sessionBinding.session = { remoteHostId: 'mcpr:project', workingDir: '/mcpr/project' };
+    const limit = maxSelectedFilesForTarget('mcpr_remote_git');
+    const paths = Array.from({ length: limit + 1 }, (_, i) => 'file-' + i + '.ts');
+    const remote: MekaReviewCandidateRepo = { ...root, targetType: 'mcpr_remote_git', displayName: 'Remote app',
+      sourceKind: 'main_session', remoteProjectId: 'project', changedFiles: paths.map(path => ({ path, action: 'edit' })) };
+    bridge.listCandidates.mockImplementation(async ({ scope }) => ({ ...candidates, candidates: scope === 'remote' ? [remote] : [] }));
+    bridge.analyzeScope.mockResolvedValue({ ok: true, suggestedSummary: '', repos: [
+      { targetKey: remote.targetKey, repoKey: remote.repoKey, selectedPaths: paths, reason: '', suggestedSummary: '更新远程项目' },
+    ] });
+    const { user } = renderDialog();
+    await selectJira(user);
+    await selectReviewer(user);
+    await user.click(screen.getByRole('button', { name: 'AI 自动分析关联文件' }));
+    await waitFor(() => expect(toast.warning).toHaveBeenCalledWith(expect.stringContaining('Remote app 一次最多可提审 ' + limit + ' 个文件。')));
+    await user.click(screen.getByRole('button', { name: '发起提审' }));
+    expect(bridge.submitBatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      items: [expect.objectContaining({ selectedPaths: paths.slice(0, limit) })],
+    }));
   });
 
   it.each(['failed remote scan', 'shared ready result'] as const)('retains repository refresh for a %s', async mode => {
@@ -1414,6 +1458,59 @@ describe('MekaReviewSubmitDialog', () => {
     expect(screen.queryByRole('button', { name: '重试登记到 PSB' })).toBeNull();
     expect(bridge.listCandidates.mock.calls.length).toBeGreaterThan(scans);
     expect(bridge.submitBatch).toHaveBeenCalledTimes(2);
+  });
+
+  it('retries the original mixed batch using only the remote Git reference and keeps the receipt locked until acknowledgment', async () => {
+    const deviceId = sharedTaskHostPeer('task-1', 'host-device');
+    bridge.availability.mockResolvedValue({ available: true, collabAccessMode: 'exclusive', submitRequiresApproval: true });
+    const remote: MekaReviewCandidateRepo = { ...root, targetType: 'mcpr_remote_git', remoteProjectId: 'project' };
+    bridge.listCandidates.mockImplementation(async ({ scope }) => ({ ...candidates, candidates: scope === 'local' ? [local] : [remote] }));
+    const retryP4Registration = { changelistId: '42', reviewId: '99', shelfRevision: 'a'.repeat(64) };
+    const retryGitRegistration = { batchId: submitted.batchId, externalReview: {
+      mergeRequestIid: 52, mergeRequestUrl: 'https://git.example.com/group/app/-/merge_requests/52',
+      sourceBranch: 'review/login', targetBranch: 'main', commitSha: 'b'.repeat(40),
+    } };
+    const publication = { runId: '', attached: false, pipelineStage: 'published', publishStatus: 'created' as const, psbStatus: 'failed' as const };
+    const p4 = { ...publication, targetType: local.targetType, repoKey: local.repoKey, targetKey: local.targetKey, retryP4Registration };
+    const git = { ...publication, targetType: remote.targetType, repoKey: remote.repoKey, targetKey: remote.targetKey, retryGitRegistration };
+    const pending = Promise.withResolvers<MekaReviewSubmitBatchResponse>();
+    bridge.submitBatch.mockResolvedValueOnce({ ...submitted, psbStatus: 'failed', runs: [p4, git] }).mockReturnValueOnce(pending.promise);
+    const { user, onClose, onSubmitted } = renderDialog(deviceId);
+    await selectJira(user);
+    await selectReviewer(user);
+    await selectLocalFile(user);
+    await selectGitFile(user);
+    await user.click(screen.getByRole('button', { name: '发起提审' }));
+    await user.click(screen.getByRole('button', { name: '发送请求' }));
+    const retry = await screen.findByRole('button', { name: '重试登记到 PSB' });
+    await user.click(retry);
+    const [original, retried] = bridge.submitBatch.mock.calls.map(([request]) => request);
+    expect(original.ownerApprovalRequested).toBe(true);
+    expect(retried).toEqual({ ...original, requestId: expect.any(String),
+      items: [{ ...original.items.find(item => item.targetType === 'mcpr_remote_git'), retryGitRegistration }] });
+    expect(retried.requestId).not.toBe(original.requestId);
+    expect(screen.getByRole('button', { name: '正在登记到 PSB…' })).toHaveProperty('disabled', true);
+    expect(screen.getByRole('button', { name: '返回修改' })).toHaveProperty('disabled', true);
+    expect(screen.getByRole('button', { name: '关闭' })).toHaveProperty('disabled', true);
+    await user.keyboard('{Escape}');
+    expect(onClose).not.toHaveBeenCalled();
+    const result: MekaReviewSubmitBatchResponse = { ...submitted, psbStatus: 'queued',
+      psbBatchUrl: 'https://psb.example.com/batches/batch-1', runs: [
+        { ...p4, runId: 'p4-run', psbStatus: 'queued', psbRunUrl: 'https://psb.example.com/runs/p4-run' },
+        { ...git, runId: 'git-run', psbStatus: 'queued', psbRunUrl: 'https://psb.example.com/runs/git-run', retryGitRegistration: undefined },
+      ] };
+    const scans = bridge.listCandidates.mock.calls.length;
+    await act(() => pending.resolve(result));
+    expect(await screen.findByRole('heading', { name: '提审已提交' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '查看批次进度' })).toBeTruthy();
+    for (const name of [local.displayName, remote.displayName]) {
+      const repository = within(screen.getByRole('heading', { name }).closest('li')!);
+      expect(repository.getByRole('button', { name: '查看提审进度' })).toBeTruthy();
+    }
+    expect(screen.queryByRole('button', { name: '重试登记到 PSB' })).toBeNull();
+    expect(bridge.listCandidates.mock.calls.length).toBeGreaterThan(scans);
+    expect(bridge.submitBatch).toHaveBeenCalledTimes(2);
+    expect(onSubmitted).toHaveBeenLastCalledWith(result);
   });
 
   it('returns from a failed receipt with the Jira, summary, and selection still editable', async () => {

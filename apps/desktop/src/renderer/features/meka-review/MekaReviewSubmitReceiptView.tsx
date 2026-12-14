@@ -262,8 +262,8 @@ export function MekaReviewSubmitReceiptView({ receipt: { response, fallback }, o
           {t('mekaReviewSubmit.approvalCancelRequest', '取消请求')}
         </Button>}
         {onRetryRegistration && <Button variant="cta" compact loading={retrying} disabled={retryDisabled || retrying} onClick={onRetryRegistration}>
-          {retrying ? t('mekaReviewSubmit.receiptRetryingP4Registration', '正在登记到 PSB…')
-            : t('mekaReviewSubmit.receiptRetryP4Registration', '重试登记到 PSB')}
+          {retrying ? t('mekaReviewSubmit.receiptRetryingRegistration', '正在登记到 PSB…')
+            : t('mekaReviewSubmit.receiptRetryRegistration', '重试登记到 PSB')}
         </Button>}
       </div>
     </footer>
