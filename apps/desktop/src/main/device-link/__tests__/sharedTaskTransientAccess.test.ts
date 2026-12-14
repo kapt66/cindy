@@ -194,7 +194,7 @@ describe('shared task temporary authority fences preserve membership', () => {
       invalidateSharedTaskCollabAccess('task');
     });
     await expect(invoke('submit-batch', { originSessionId: 'task' })).resolves.toMatchObject({ ok: false });
-    await expect(invoke('availability', { sessionId: 'task' })).resolves.toEqual({ ok: true, result: { available: false } });
+    await expect(invoke('availability', { sessionId: 'task' })).resolves.toEqual({ ok: true, result: { available: true } });
     expect(post).toHaveBeenCalledOnce();
   });
 

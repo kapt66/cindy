@@ -359,7 +359,7 @@ describe('Meka review diagnostics', () => {
       environment: () => ({ psb: { authenticated: false, reachable: false } }),
       sessionAndRepos: () => ({ candidates: [{ targetType: 'local_p4', vcsState: 'scanning' }] }),
       p4Cli: () => ({ found: false }),
-      recentEvents: () => [event],
+      recentEvents: () => [{ ...event, ts: new Date(Date.now() - 1000).toISOString() }],
       psbRuns: () => ({ runs: [{ pipelineStage: 'waiting_human_approval', riskLevel: 'low', autoMerge: false,
         leaseToken: 'test-token', activeLease: { kind: 'repair', leaseToken: 'test-token' }, diff: 'test-diff' }] }),
     });
@@ -368,6 +368,20 @@ describe('Meka review diagnostics', () => {
       ['warning', 'REPO_SCANNING'], ['warning', 'IPC_TIMEOUT'], ['info', 'RUN_AWAITING_MANUAL_REVIEW'],
     ]);
     expect(JSON.stringify(report)).not.toMatch(/test-token|test-diff/u);
+  });
+
+  it('counts only non-cancelled timeouts in the fifteen minutes before collection starts', async () => {
+    const now = Date.now();
+    const entry = (offset: number, cancelled = false) => ({ ...event, ts: new Date(now + offset).toISOString(), cancelled });
+    vi.useFakeTimers({ now });
+    try {
+      const report = await collectMekaReviewDiagnostics({}, {
+        recentEvents: () => [entry(-900_001), entry(-900_000), entry(-500, true), entry(-1), entry(0)],
+      });
+      expect(report.bottlenecks.find(row => row.code === 'IPC_TIMEOUT')).toMatchObject({
+        severity: 'warning', evidence: '2 次提审操作未能及时完成。',
+      });
+    } finally { vi.useRealTimers(); }
   });
 
   it('shows the PSB origin without credentials in the rendered diagnostics', async () => {

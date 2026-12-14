@@ -71,7 +71,7 @@ function collabAccessMode(sessionId: string): CollabAccessMode | undefined {
 }
 
 export function canUseSharedTaskMekaReview(capture: SharedTaskPeerCapture, sessionId: string): boolean {
-  return readSharedTaskMekaReviewAccessMode(capture, sessionId) === 'free';
+  return readSharedTaskMekaReviewAccessMode(capture, sessionId) !== null;
 }
 
 export function readSharedTaskMekaReviewAccessMode(capture: SharedTaskPeerCapture, sessionId: string): 'free' | 'exclusive' | null {

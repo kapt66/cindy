@@ -474,8 +474,12 @@ export function inferBottlenecks(input: Sections | Pick<MekaReviewDiagnosticsRep
   if (blocked) add('warning', 'REPO_FILES_BLOCKED', '候选仓库存在待解决冲突或被他人锁定的文件',
     String(blocked) + ' 个候选仓库含受影响的文件。只有选中这些文件才会影响本次提审。',
     '如需提审这些文件，请先解决冲突或联系锁持有人，再重新扫描。');
-  const ipcTimeouts = sections.recentEvents.data?.filter(event => Date.parse(event.ts) < startedAtMs &&
-    (event.timedOut || /TIMED?_?OUT|TIMEOUT/iu.test(event.errorCode ?? ''))).length ?? 0;
+  const oldestTimeoutMs = Number.isFinite(startedAtMs) ? startedAtMs - 15 * 60_000 : -Infinity;
+  const ipcTimeouts = sections.recentEvents.data?.filter(event => {
+    const eventMs = Date.parse(event.ts);
+    return !event.cancelled && eventMs >= oldestTimeoutMs && eventMs < startedAtMs &&
+      (event.timedOut || /TIMED?_?OUT|TIMEOUT/iu.test(event.errorCode ?? ''));
+  }).length ?? 0;
   if (ipcTimeouts) add('warning', 'IPC_TIMEOUT', '近期提审操作超时', String(ipcTimeouts) + ' 次提审操作未能及时完成。', '检查 Cindy 的连接与仓库扫描状态后重试。');
   const failedCheck = activeRuns.find(run => run.pipelineStage === 'local_check_failed' && run.localCheckStopKind !== 'manual_stop');
   if (failedCheck) {

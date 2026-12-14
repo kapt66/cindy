@@ -2,7 +2,10 @@ import { authorizeSharedTaskOperation, sharedTaskGuestPeer, SHARED_TASK_MEKA_REV
 import { HistoryViewController, historyWorkSummaries, projectHistoryView, type HistoryMessageSource } from '@cindy/maker-shared/message-window';
 import { MCP_APPS_INVOKE } from '@cindy/maker-shared/mcp-apps';
 import { afterEach, describe, expect, it } from 'vitest';
-import { assertSharedTaskInteractionResolveCurrent, assertSharedTaskInvoke, assertSharedTaskReferences, captureSharedTaskPeer, captureSharedTaskPush, readSharedTaskMekaReviewAccessMode, setSharedTaskCollabAccessModeReader, setSharedTaskDispatchHost, setSharedTaskInteractionReader, setSharedTaskQueueReader, type SharedTaskInteractionCapture, type SharedTaskPeerCapture } from '../sharedTaskDispatch.js';
+import { assertSharedTaskInteractionResolveCurrent, assertSharedTaskInvoke, assertSharedTaskReferences, canUseSharedTaskMekaReview,
+  captureSharedTaskPeer, captureSharedTaskPush, readSharedTaskMekaReviewAccessMode, setSharedTaskCollabAccessModeReader,
+  setSharedTaskDispatchHost, setSharedTaskInteractionReader, setSharedTaskQueueReader, type SharedTaskInteractionCapture,
+  type SharedTaskPeerCapture } from '../sharedTaskDispatch.js';
 import type { SharedTaskHost } from '../sharedTaskHost.js';
 import * as subscriptions from '../subscriptions.js';
 
@@ -135,6 +138,8 @@ describe('sharedTask dispatch scope', () => {
     });
     try {
       expect(readSharedTaskMekaReviewAccessMode(captured, 'task')).toBe('exclusive');
+      expect(canUseSharedTaskMekaReview(captured, 'task')).toBe(true);
+      expect(canUseSharedTaskMekaReview(captured, 'other')).toBe(false);
       expect(captured.authorize('input.send')).toBe(false);
       for (const action of ['availability', 'list-candidates', 'list-addable-repos', 'add-repo', 'diagnose']) {
         expect(() => invoke(action)).not.toThrow();
@@ -143,6 +148,7 @@ describe('sharedTask dispatch scope', () => {
       }
       mode = 'off';
       expect(readSharedTaskMekaReviewAccessMode(captured, 'task')).toBeNull();
+      expect(canUseSharedTaskMekaReview(captured, 'task')).toBe(false);
       expect(() => invoke('availability')).toThrow('COLLAB_ACCESS_OFF');
       expect(() => invoke('add-repo')).toThrow('COLLAB_ACCESS_OFF');
     } finally { setSharedTaskCollabAccessModeReader(); }
