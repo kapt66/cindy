@@ -65,16 +65,99 @@ function fixture(scope: string) {
   };
   const defaults = vi.fn<MekaManagedAutomationDeps['resolveDefault']>(async () => ({ model: 'default-model', providerId: 'default-provider' }));
   const verdict = vi.fn<MekaManagedAutomationDeps['modelVerdict']>(async () => ({ kind: 'pass' }));
+  const readPluginModel = vi.fn<MekaManagedAutomationDeps['readPluginModel']>(async () => ({}));
   const eventSource = vi.fn<MekaManagedAutomationDeps['eventSource']>(() => ({ plugin: deps.pluginId, subscribed: true, state: 'listening' }));
   const deps: MekaManagedAutomationDeps = { ownerScopeKey: scope, pluginId: 'meka-workspace', ghostId: 'meka-workspace', preferredAgent: 'codex',
     assertCurrent: vi.fn(), readRecord: () => record, writeRecord: next => { record = next; }, scheduler, resolveDefault: defaults,
+    readPluginModel, hasModelGroup: vi.fn(() => true), admitPluginEngine: vi.fn(),
     modelVerdict: verdict, eventSource, recoverEventSource: vi.fn(async () => undefined),
     broadcast: vi.fn(), openRuns: vi.fn(() => true) };
-  return { deps, schedules, scheduler, defaults, verdict, eventSource, setRuns: (next: ScheduleRun[]) => { runs = next; },
+  return { deps, schedules, scheduler, defaults, verdict, readPluginModel, eventSource, setRuns: (next: ScheduleRun[]) => { runs = next; },
     run: (request: MekaManagedAutomationRequest = inspect) => runMekaManagedAutomation(deps, request) };
 }
 
 describe('Meka managed local check automation', () => {
+  const pluginModel = { agentKind: 'cc', model: 'plugin-model', providerId: 'plugin-provider', effort: 'high', fastMode: true } as const;
+
+  it('creates the schedule with the configured plugin model and its execution options', async () => {
+    const h = fixture('plugin-before-enable');
+    h.readPluginModel.mockResolvedValue(pluginModel);
+    await expect(h.run({ ...ensure, syncDefaultModel: true })).resolves.toMatchObject({ status: 'healthy',
+      model: { agentKind: 'claude-code', model: 'plugin-model', providerId: 'plugin-provider', source: 'plugin', valid: true } });
+    expect(h.scheduler.create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ...pluginModel, agentKind: 'claude-code' }));
+    expect(h.verdict).toHaveBeenCalledWith('claude-code', 'plugin-model', 'plugin-provider');
+    expect(h.defaults).not.toHaveBeenCalled();
+  });
+
+  it('reconciles a healthy old default to the plugin model and clears route options when reset', async () => {
+    const h = fixture('plugin-after-enable');
+    await h.run(ensure);
+    h.readPluginModel.mockResolvedValue({ ...pluginModel, modelGroup: 'group-a' });
+    await expect(runMekaManagedAutomation(h.deps, inspect, true)).resolves.toMatchObject({ status: 'unhealthy', issues: ['MODEL_UNAVAILABLE'] });
+    expect(h.scheduler.updateFromCurrent).not.toHaveBeenCalled();
+    await expect(reconcileActiveManagedAutomation(h.deps)).resolves.toMatchObject({ status: 'healthy', model: {
+      source: 'plugin', model: 'plugin-model', modelGroup: 'group-a',
+    } });
+    expect(h.schedules.get('schedule-1')).toMatchObject({ ...pluginModel, agentKind: 'claude-code', modelGroup: 'group-a' });
+    h.readPluginModel.mockResolvedValue({});
+    await expect(h.run()).resolves.toMatchObject({ status: 'healthy', model: { source: 'default', model: 'default-model', modelGroup: null } });
+    expect(h.schedules.get('schedule-1')).toMatchObject({ agentKind: 'codex', providerId: 'default-provider',
+      model: 'default-model', effort: undefined, modelGroup: undefined, fastMode: false });
+    expect(h.deps.broadcast).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(['disabled', 'remote', 'missing group'] as const)('blocks an explicit %s route without dispatching the saved default', async mode => {
+    const h = fixture(`invalid-explicit-${mode}`);
+    const invalid = mode === 'remote' ? { ...pluginModel, agentDeviceId: 'another-device' }
+      : mode === 'missing group' ? { ...pluginModel, modelGroup: 'unavailable-group' } : pluginModel;
+    h.readPluginModel.mockResolvedValue(invalid);
+    h.deps.hasModelGroup = () => false;
+    h.verdict.mockImplementation(async (_agent, model) => model === 'plugin-model' ? { kind: 'reject', reason: 'model-disabled' } : { kind: 'pass' });
+    await expect(h.run(ensure)).rejects.toMatchObject({ code: 'MODEL_UNAVAILABLE' });
+    expect(h.scheduler.create).not.toHaveBeenCalled();
+    expect(h.defaults).not.toHaveBeenCalled();
+    h.readPluginModel.mockResolvedValue({});
+    await h.run(ensure);
+    h.defaults.mockClear();
+    h.readPluginModel.mockResolvedValue(invalid);
+    await expect(h.run()).resolves.toMatchObject({ status: 'unhealthy', issues: ['MODEL_UNAVAILABLE'],
+      model: { source: 'plugin', model: 'plugin-model', valid: false, warning: expect.any(String) } });
+    expect(h.schedules.get('schedule-1')?.status).toBe('paused');
+    await expect(h.run({ ...ensure, syncDefaultModel: true })).rejects.toMatchObject({ code: 'MODEL_UNAVAILABLE' });
+    expect(h.scheduler.resume).not.toHaveBeenCalled();
+    expect(h.defaults).not.toHaveBeenCalled();
+    h.readPluginModel.mockResolvedValue({});
+    await expect(h.run()).resolves.toMatchObject({ status: 'healthy', model: { source: 'default', model: 'default-model' } });
+    expect(h.schedules.get('schedule-1')?.status).toBe('active');
+  });
+
+  it('uses the local ACP admission and model group checks and preserves both in the schedule', async () => {
+    const h = fixture('plugin-group-acp');
+    const route = { agentKind: 'acp', providerId: 'acp-plugin:fixture', model: 'default', effort: 'high',
+      modelGroup: 'group-a', fastMode: false } as const;
+    h.readPluginModel.mockResolvedValue(route);
+    await expect(h.run(ensure)).resolves.toMatchObject({ status: 'healthy', model: { source: 'plugin', agentKind: 'acp',
+      modelGroup: 'group-a' } });
+    expect(h.deps.hasModelGroup).toHaveBeenCalledWith('group-a');
+    expect(h.deps.admitPluginEngine).toHaveBeenCalledWith(expect.objectContaining(route));
+    expect(h.schedules.get('schedule-1')).toMatchObject(route);
+    expect(h.verdict).not.toHaveBeenCalled();
+    h.deps.admitPluginEngine = () => { throw new Error('private engine detail'); };
+    const snapshot = await h.run();
+    expect(snapshot).toMatchObject({ status: 'unhealthy', issues: ['MODEL_UNAVAILABLE'] });
+    expect(JSON.stringify(snapshot)).not.toContain('private engine detail');
+  });
+
+  it('updates the model of a bound manually paused schedule and preserves the pause', async () => {
+    const h = fixture('paused-model-update');
+    await h.run(ensure);
+    await h.run({ action: 'toggle_managed_automation', managedKey: 'local_check', enabled: false });
+    h.readPluginModel.mockResolvedValue(pluginModel);
+    await expect(h.run()).resolves.toMatchObject({ status: 'disabled', model: { source: 'plugin', model: 'plugin-model', valid: true } });
+    expect(h.scheduler.resume).not.toHaveBeenCalled();
+    expect(h.schedules.get('schedule-1')).toMatchObject({ status: 'paused', model: 'plugin-model' });
+  });
+
   it('repairs filters on the still-bound plugin and event', async () => {
     const h = fixture('bound-filter-drift');
     const initial = await h.run(ensure);
@@ -201,15 +284,14 @@ describe('Meka managed local check automation', () => {
     expect(h.deps.openRuns).toHaveBeenCalledWith('schedule-1');
   });
 
-  it('adopts the single existing task, keeps a valid override, and toggles the same schedule', async () => {
+  it('adopts the single existing task, applies the default, and toggles the same schedule', async () => {
     const h = fixture('adopt');
     const legacy = legacySchedule();
     h.schedules.set(legacy.id, legacy);
-    await expect(h.run()).resolves.toMatchObject({ status: 'disabled', issues: ['PRESET_OUTDATED'] });
+    await expect(h.run()).resolves.toMatchObject({ status: 'disabled', issues: ['MODEL_UNAVAILABLE', 'PRESET_OUTDATED'] });
     await expect(h.run(ensure)).resolves.toMatchObject({ status: 'healthy', scheduleId: legacy.id, name: legacy.name,
-      model: { model: 'custom-model', providerId: 'custom-provider', valid: true } });
+      model: { model: 'default-model', providerId: 'default-provider', valid: true } });
     expect(h.scheduler.create).not.toHaveBeenCalled();
-    expect(h.defaults).not.toHaveBeenCalled();
     const toggle = { action: 'toggle_managed_automation', managedKey: 'local_check' } as const;
     const beforePause = h.schedules.get(legacy.id);
     await expect(h.run({ ...toggle, enabled: false })).resolves.toMatchObject({ status: 'disabled' });
@@ -285,18 +367,17 @@ describe('Meka managed local check automation', () => {
     expect(h.deps.readRecord()).toBeNull();
   });
 
-  it('adopts and upgrades an active task once across concurrent inspections while keeping its name, timezone and usable model', async () => {
+  it('adopts and upgrades an active task once across concurrent inspections while keeping its name and timezone', async () => {
     const h = fixture('active-adopt');
     const legacy = { ...legacySchedule(), status: 'active' as const, timezone: 'Asia/Shanghai' };
     h.schedules.set(legacy.id, legacy);
     const result = await Promise.all([reconcileActiveManagedAutomation(h.deps), h.run(), h.run()]);
     expect(result).toEqual(Array(3).fill(expect.objectContaining({ status: 'healthy', scheduleId: legacy.id })));
     expect(h.scheduler.updateFromCurrent).toHaveBeenCalledOnce();
-    expect(h.schedules.get(legacy.id)).toMatchObject({ name: legacy.name, timezone: legacy.timezone, model: legacy.model });
+    expect(h.schedules.get(legacy.id)).toMatchObject({ name: legacy.name, timezone: legacy.timezone, model: 'default-model' });
     expect(h.deps.readRecord()).toMatchObject({ scheduleId: legacy.id });
     expect(h.scheduler.create).not.toHaveBeenCalled();
     expect(h.scheduler.resume).not.toHaveBeenCalled();
-    expect(h.defaults).not.toHaveBeenCalled();
   });
 
   it('offers a valid fallback model without overwriting a paused task or masking a missing route', async () => {

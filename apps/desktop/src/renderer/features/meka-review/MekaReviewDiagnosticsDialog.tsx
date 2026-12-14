@@ -260,6 +260,10 @@ export function MekaReviewDiagnosticsDialog({ sessionId, deviceId, nested, onClo
     mcprAndGit: t('mekaReviewSubmit.diagConnectivity'),
   } satisfies Record<keyof MekaReviewDiagnosticsReport['sections'], string>;
   const automation = report?.sections.managedAutomation?.data;
+  const model = automation?.model;
+  const modelName = model?.modelGroup?.trim() || model?.model?.trim();
+  const modelSource = model?.source === 'plugin' ? t('mekaReviewSubmit.diagAutomationModelSourcePlugin')
+    : model?.source === 'default' ? t('mekaReviewSubmit.diagAutomationModelSourceDefault') : undefined;
   const automationStatusLabels = {
     missing: t('mekaReviewSubmit.diagAutomationMissing'),
     disabled: t('mekaReviewSubmit.diagAutomationDisabled'),
@@ -283,7 +287,7 @@ export function MekaReviewDiagnosticsDialog({ sessionId, deviceId, nested, onClo
     'explicit-source-disabled': t('settings.auxiliaryModels.health.issues.provider_disabled'),
     'payment-required': t('settings.auxiliaryModels.health.issues.payment_required'),
   };
-  const modelWarning = automation?.model?.warning;
+  const modelWarning = model?.warning;
   const runStatusLabels: Record<string, string> = {
     running: t('scheduler.runs.status.running'),
     success: t('scheduler.runs.status.success'),
@@ -413,9 +417,10 @@ export function MekaReviewDiagnosticsDialog({ sessionId, deviceId, nested, onClo
                 </div>
                 <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-0.5 text-12 text-[var(--text-secondary)]">
                   <dt>{t('mekaReviewSubmit.diagAutomationModel')}</dt>
-                  <dd className={cn('break-words', automation.model?.valid === false && WARNING)}>
-                    {automation.model?.model ?? statusLabels.unavailable}
-                    {automation.model?.model && automation.model.valid === false && ' · ' + statusLabels.unavailable}
+                  <dd className={cn('break-words', model?.valid === false && WARNING)}>
+                    {modelName || statusLabels.unavailable}
+                    {modelSource && ' · ' + modelSource}
+                    {modelName && model?.valid === false && ' · ' + statusLabels.unavailable}
                     {modelWarning && <p className={WARNING}>
                       {Object.hasOwn(modelWarningLabels, modelWarning) ? modelWarningLabels[modelWarning] : t('ipcError.MODEL_SELECTION_UNAVAILABLE')}
                     </p>}

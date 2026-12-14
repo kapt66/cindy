@@ -38,7 +38,8 @@ export interface MekaManagedAutomationHealth {
   presetVersion: number | null;
   expectedPresetVersion: number;
   issues: MekaManagedAutomationIssue[];
-  model: { agentKind: string; model: string | null; providerId: string | null; valid: boolean; warning?: string } | null;
+  model: { agentKind: string; model: string | null; providerId: string | null; valid: boolean; warning?: string;
+    source?: 'plugin' | 'default'; modelGroup?: string | null } | null;
   eventSource: { plugin: string; state: 'listening' | 'disconnected' | 'error' | 'stopped' | 'unknown';
     reportedAt?: number; lastEventAt?: number; subscribed: boolean };
   recentRuns: Array<{ id: string; status: string; firedAt: number; finishedAt?: number; errorMsg?: string; sessionId?: string }>;
@@ -47,4 +48,4 @@ export interface MekaManagedAutomationHealth {
   reconcileWarning?: string;
 }
 
-export type MekaManagedAutomationErrorCode = 'NO_AVAILABLE_MODEL' | 'MANAGED_AUTOMATION_AMBIGUOUS' | 'MANAGED_AUTOMATION_UNAVAILABLE' | 'PERMISSION_DENIED';
+export type MekaManagedAutomationErrorCode = 'NO_AVAILABLE_MODEL' | 'MODEL_UNAVAILABLE' | 'MANAGED_AUTOMATION_AMBIGUOUS' | 'MANAGED_AUTOMATION_UNAVAILABLE' | 'PERMISSION_DENIED';

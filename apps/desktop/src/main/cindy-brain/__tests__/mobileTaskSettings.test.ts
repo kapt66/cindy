@@ -27,9 +27,11 @@ function setup(
   };
   const write = vi.fn((_id, value: PluginTaskConfig) => (config = value));
   const providers = vi.fn(async () => [provider]);
+  const onModelWritten = vi.fn();
   const service = new MobileTaskSettings({
     read: () => config,
     write,
+    onModelWritten,
     validate,
     providers,
     agents: async () => ['codex'],
@@ -38,6 +40,7 @@ function setup(
   return {
     service,
     write,
+    onModelWritten,
     providers,
     change: () => {
       config = { ...config, permissionMode: 'auto' };
@@ -53,6 +56,7 @@ describe('native mobile task preferences', () => {
     const result = await h.service.update('plugin', 'installed-1',
       { expectedRevision: before.revision, permissionMode: 'bypassPermissions' }, () => {});
     expect(result.config.permissionMode).toBe('bypassPermissions');
+    expect(h.onModelWritten).not.toHaveBeenCalled();
     expect(h.get().workingDir).toBe('/private/selected-directory');
   });
   it('never projects the private directory and pins complete validated configuration while preserving it', async () => {
@@ -67,6 +71,8 @@ describe('native mobile task preferences', () => {
       () => {},
     );
     expect(result.config).toEqual({ ...route, permissionMode: 'plan' });
+    expect(h.onModelWritten).toHaveBeenCalledExactlyOnceWith('plugin');
+    expect(h.write.mock.invocationCallOrder[0]).toBeLessThan(h.onModelWritten.mock.invocationCallOrder[0]);
     expect(h.get().workingDir).toBe('/private/selected-directory');
     const reset = await h.service.update(
       'plugin',
@@ -75,6 +81,7 @@ describe('native mobile task preferences', () => {
       () => {},
     );
     expect(reset.config).toEqual({ permissionMode: 'plan' });
+    expect(h.onModelWritten.mock.calls).toEqual([['plugin'], ['plugin']]);
     expect(h.get().workingDir).toBe('/private/selected-directory');
   });
   it('rejects competing settings and changed installation before persistence', async () => {

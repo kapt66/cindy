@@ -12,6 +12,7 @@ const machineValues = /\b(?:OR|AND|pending|low|high|null|undefined|true|false)\b
 const chineseJargon = /消费待办|分离消费|消费端|递增|租约|幂等|快照|回执|状态机|原子事务|同一事务|投影|槽位|指纹|基线|漂移|越界|执行器|终态|审结|回流|拆组|合单|失配|唯一数据源|分离架构|宿主|棚架|占位评审|扩权|上游评审|上游合并|逃生通道|全流程拓扑|门禁配置|分离 HEAD|待 Resolve/u;
 const englishJargon = /\b(?:leases?|idempoten\w*|snapshots?|receipts?|OIDC|CLI|IPC|hosts?|MCPR|JSON|SHA-256|Reconcile|Detached HEAD|Changelist ID|Merge Request ID|Review ID|Commit SHA|Swarm API)\b/iu;
 const commons = import.meta.glob<{ mekaReviewSubmit: Record<string, string> }>('../../../i18n/locales/*/common.json', { import: 'default' });
+const modelCopyKeys = ['diagAutomationModelSourcePlugin', 'diagAutomationModelSourceDefault', 'diagAutomationSyncModel'];
 const reviewCopyKeys = [
   'receiptAttached', 'p4RevertOption', 'p4RevertRemoteOption', 'p4RevertApprovalOn',
   'p4RevertApprovalOff', 'p4RevertWarning', 'p4RevertDone', 'receiptP4Queued',
@@ -25,6 +26,7 @@ const reviewCopyKeys = [
   'diagHostLogs', 'diagPlugin', 'diagCopyMarkdown', 'diagCopyJson',
   'diagCopiedMarkdown', 'diagCopiedJson',
   'reviewTargetRevision',
+  ...modelCopyKeys,
 ];
 const staleReviewTerms = /\b(?:Resolve|Shelv(?:e|ed|ing)|Markdown|JSON|P4 CLI|Host[- ](?:Protokolle|logs?))\b|宿主|ホスト/iu;
 
@@ -37,6 +39,7 @@ it.each(SUPPORTED_LOCALES)('keeps the updated review labels and their placeholde
     expect(value, key).toMatch(/\S/u);
     expect(variables(value), key).toEqual(variables(english.mekaReviewSubmit[key]));
     if (locale !== 'en') expect(value, key).not.toMatch(staleReviewTerms);
+    if (locale !== 'en' && modelCopyKeys.includes(key)) expect(value, key).not.toBe(english.mekaReviewSubmit[key]);
   }
   if (['es', 'pt-BR', 'pt-PT', 'id'].includes(locale)) {
     expect(translated.mekaReviewSubmit.reviewTargetRevision).not.toBe(english.mekaReviewSubmit.reviewTargetRevision);

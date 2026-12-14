@@ -36,7 +36,7 @@ import { getMekaP4SettingsService, getMekaRouterService } from '../meka-settings
 import { collectCandidateWorkspaces, invalidateMekaP4SubmittedReview, publishNativeP4Review, readCandidateP4FileDiff,
   readMekaP4SwarmReviewState, scanCandidateChanges, unshelveNativeP4Review } from '../cindy-brain/mekaP4HostRoute.js';
 import { mekaReviewP4ErrorCode, type MekaReviewPluginSnapshot } from '../cindy-brain/mekaP4Slot.js';
-import { MekaManagedAutomationError } from '../cindy-brain/mekaManagedAutomation.js';
+import { mekaWorkspaceInstancePriority, MekaManagedAutomationError } from '../cindy-brain/mekaManagedAutomation.js';
 import { P4CliDiagnostic } from '../meka-p4-host/p4CliDiscovery.js';
 import { createP4AtomicRunner, trustedExecutable } from '../meka-p4-host/p4AtomicRunner.js';
 import { abortAllActiveP4Processes } from '../meka-p4-host/p4ProcessControl.js';
@@ -54,6 +54,7 @@ import { getPsbRemoteService } from '../remote-workspace/index.js';
 import { resolvePsbEndpoint } from '../remote-workspace/psbEndpoint.js';
 import { getSchedulerIfInitialized } from '../scheduler-host/index.desktop.js';
 import { getScheduleWebhookHost } from '../scheduler-host/webhook/runtime.js';
+import { pluginEventSourceStatus } from '../scheduler-host/webhook/pluginEvents.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import {
   createMekaTraceId, mekaBearerHttpFailure, mekaCancelResponse, mekaObject, mekaReadJson,
@@ -70,25 +71,23 @@ import { cleanReviewScopeDetail, createMekaReviewScopeModelRouter, type MekaRevi
 
 function readReviewPluginModel(): MekaReviewScopeModelChoice {
   const manager = getGhostManager();
-  let unavailable = false;
-  let unsupported = false;
-  for (const ghost of manager.list()) {
-    if (!isMekaWorkspaceGhostId(ghost.manifest.id)) continue;
-    if (!ghost.enabled || ghost.approval.state !== 'approved') { unavailable = true; continue; }
+  const states = getGhostRuntimeStates();
+  const instances = manager.list().filter(ghost => isMekaWorkspaceGhostId(ghost.manifest.id)).map(ghost => {
     const instanceId = installedGhostStoragePart(ghost);
-    if (!isGhostAvailableForActiveSession(instanceId) || !manager.readApprovedInstallReceipt(instanceId, ghost.approval.revision)?.enabled) {
-      unavailable = true;
-      continue;
-    }
-    const config = readPluginTaskConfig(instanceId, { allowMigrate: false });
-    const providerId = config.providerId?.trim();
-    const model = config.model?.trim();
-    if (!providerId || !model) continue;
-    const agentKind = config.agentKind && dbToMakerEngineKind(config.agentKind);
-    if (normalizePluginTaskAgentDeviceId(config.agentDeviceId) || agentKind === 'acp') { unsupported = true; continue; }
-    return { providerId, model, agentKind };
-  }
-  return unsupported ? 'unsupported' : unavailable ? 'unavailable' : 'unconfigured';
+    return { ghost, instanceId, priority: mekaWorkspaceInstancePriority(ghost.manifest.id,
+      pluginEventSourceStatus(instanceId).state === 'listening', states[instanceId]) };
+  });
+  const selected = instances.toSorted((a, b) => b.priority - a.priority).find(({ ghost, instanceId }) =>
+    ghost.enabled && ghost.approval.state === 'approved' && isGhostAvailableForActiveSession(instanceId) &&
+    manager.readApprovedInstallReceipt(instanceId, ghost.approval.revision)?.enabled);
+  if (!selected) return instances.length ? 'unavailable' : 'unconfigured';
+  const config = readPluginTaskConfig(selected.instanceId, { allowMigrate: false });
+  const providerId = config.providerId?.trim();
+  const model = config.model?.trim();
+  if (!providerId || !model) return 'unconfigured';
+  const agentKind = config.agentKind && dbToMakerEngineKind(config.agentKind);
+  if (normalizePluginTaskAgentDeviceId(config.agentDeviceId) || agentKind === 'acp') return 'unsupported';
+  return { providerId, model, agentKind };
 }
 
 async function readReviewSessionModel(owner: ReturnType<typeof getCurrentDbClientSnapshot>, sessionId: string): Promise<MekaReviewScopeModelChoice> {

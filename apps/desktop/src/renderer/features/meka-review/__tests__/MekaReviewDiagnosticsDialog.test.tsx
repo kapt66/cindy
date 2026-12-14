@@ -6,6 +6,7 @@ import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { registerPluginUiDraftEditor } from '@/cindy-brain/pluginUiContext';
+import zh from '@/i18n/locales/zh-CN/common.json';
 import { clearDraft, getDraft, plainTextToTiptapDoc, saveDraft } from '@/lib/composerDraftStore';
 import { composerDocumentToPlainText } from '@/lib/composerListDocument';
 import { toast } from '@/lib/toast';
@@ -18,11 +19,17 @@ import { MekaReviewDiagnosticsDialog } from '../MekaReviewDiagnosticsDialog';
 import { MekaReviewSubmitDialogHost } from '../MekaReviewSubmitDialogHost';
 import { openMekaReviewDiagnostics, openMekaReviewDialog } from '../openMekaReviewDialog';
 
+const modelCopy: Record<string, string> = {
+  'mekaReviewSubmit.diagAutomationModelSourcePlugin': zh.mekaReviewSubmit.diagAutomationModelSourcePlugin,
+  'mekaReviewSubmit.diagAutomationModelSourceDefault': zh.mekaReviewSubmit.diagAutomationModelSourceDefault,
+  'mekaReviewSubmit.diagAutomationSyncModel': zh.mekaReviewSubmit.diagAutomationSyncModel,
+};
+
 vi.mock('react-i18next', async importOriginal => ({
   ...await importOriginal<typeof import('react-i18next')>(),
   useTranslation: () => ({
     t: (key: string, fallback?: string | Record<string, unknown>, values?: Record<string, unknown>) =>
-      (typeof fallback === 'string' ? fallback : key).replace(/\{\{(\w+)\}\}/g,
+      (typeof fallback === 'string' ? fallback : modelCopy[key] ?? key).replace(/\{\{(\w+)\}\}/g,
         (_, name: string) => String((typeof fallback === 'object' ? fallback : values)?.[name] ?? '')),
   }),
 }));
@@ -123,7 +130,7 @@ afterEach(() => {
 describe('MekaReviewDiagnosticsDialog', () => {
   it.each([
     ['mekaReviewSubmit.diagAutomationRepair', { action: 'ensure_managed_automation' }],
-    ['mekaReviewSubmit.diagAutomationSyncModel', { action: 'ensure_managed_automation', syncDefaultModel: true }],
+    ['重新同步模型', { action: 'ensure_managed_automation', syncDefaultModel: true }],
     ['mekaReviewSubmit.diagAutomationPause', { action: 'toggle_managed_automation', enabled: false }],
     ['mekaReviewSubmit.diagAutomationRuns', { action: 'open_managed_automation_runs' }],
   ])('keeps pending checks visible and disables all controls while %s runs', async (label, command) => {
@@ -156,6 +163,23 @@ describe('MekaReviewDiagnosticsDialog', () => {
       expect(toast.warning).toHaveBeenCalledExactlyOnceWith('mekaReviewSubmit.diagAutomationNeedsAttention');
       expect(toast.success).not.toHaveBeenCalled();
     }
+  });
+
+  it.each([
+    ['plugin model', { source: 'plugin' }, 'example-model · 来自 Meka 工作区插件设置'],
+    ['global default', { source: 'default' }, 'example-model · 跟随全局默认'],
+    ['model group', { source: 'plugin', modelGroup: ' Review group ' }, 'Review group · 来自 Meka 工作区插件设置'],
+    ['blank model group', { source: 'default', modelGroup: ' ' }, 'example-model · 跟随全局默认'],
+    ['legacy report', {}, 'example-model'],
+    ['missing model name', { source: 'plugin', model: '', modelGroup: ' ', valid: false }, '不可用 · 来自 Meka 工作区插件设置'],
+  ] as const)('shows the model and source for a %s', async (_case, details, expected) => {
+    const bridge = setup();
+    bridge.diagnose.mockResolvedValueOnce(withAutomation({
+      model: { agentKind: 'codex', model: 'example-model', providerId: 'provider', valid: true, ...details },
+    }));
+    render(<MekaReviewDiagnosticsDialog nested={false} sessionId={null} onClose={vi.fn()} />);
+    const label = await screen.findByText('mekaReviewSubmit.diagAutomationModel');
+    expect(label.nextElementSibling?.textContent).toBe(expected);
   });
 
   it('shows localized automation findings and model warnings with no run history', async () => {

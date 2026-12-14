@@ -20,6 +20,7 @@ const mocks = vi.hoisted(() => ({
   auth: vi.fn(), readOrigin: vi.fn(), capability: vi.fn(), publishP4: vi.fn(), workspaces: vi.fn(), scan: vi.fn(), remoteService: vi.fn(),
   invalidateP4Review: vi.fn(), swarmReviewState: vi.fn(),
   backend: vi.fn(), routerCapability: vi.fn(), ghosts: vi.fn(), receipt: vi.fn(), available: vi.fn(), config: vi.fn(),
+  runtimeStates: vi.fn(), eventSource: vi.fn(),
   querySessions: vi.fn(), sessionSummary: vi.fn(), explicit: vi.fn(), utility: vi.fn(), ownerSnapshot: vi.fn(),
   requestApproval: vi.fn(), respondApproval: vi.fn(), unshelveP4: vi.fn(),
   runLocalCheckAutomation: vi.fn(), notifyAutomationChanged: vi.fn(), gitlabHosts: vi.fn(), gitlabToken: vi.fn(), mcprStatus: vi.fn(),
@@ -45,7 +46,7 @@ vi.mock('../../cindy-brain/index.js', () => ({
   createMekaReviewWorkspaceHost: (current: () => boolean) => ({ current, cli: async () => undefined, readOrigin: mocks.readOrigin, deviceId: () => 'host-device' }),
   getGhostManager: () => ({ list: mocks.ghosts, readApprovedInstallReceipt: mocks.receipt }),
   isGhostAvailableForActiveSession: mocks.available, getGhostNodeRuntimeBroker: () => ({ getDiagnosticsSnapshot: () => null }),
-  getGhostRuntimeStates: () => ({}), getConnectionTokenProvider: () => ({ getToken: async () => 'test-token' }),
+  getGhostRuntimeStates: mocks.runtimeStates, getConnectionTokenProvider: () => ({ getToken: async () => 'test-token' }),
   notifyMekaWorkspaceReviewSubmitted: vi.fn(), readMekaWorkspaceReviewCapability: mocks.capability,
   notifyMekaWorkspaceManagedAutomationChanged: mocks.notifyAutomationChanged,
   requestMekaWorkspaceDiagnosticsSnapshot: mocks.requestSnapshot,
@@ -77,6 +78,7 @@ vi.mock('../../maker-host/newMakerDefaultsCache.js', () => ({ getRemoteNewMakerD
 vi.mock('../../maker-ipc/schedule.js', () => ({ broadcastSchedulerChanged: vi.fn() }));
 vi.mock('../../scheduler-host/index.desktop.js', () => ({ getSchedulerIfInitialized: vi.fn() }));
 vi.mock('../../scheduler-host/webhook/runtime.js', () => ({ getScheduleWebhookHost: vi.fn() }));
+vi.mock('../../scheduler-host/webhook/pluginEvents.js', () => ({ pluginEventSourceStatus: mocks.eventSource }));
 vi.mock('../../maker-host/session-provider-store.js', () => ({ hasSessionProvider: () => false, getSessionProvider: () => null }));
 vi.mock('../../localDb/ipc/mekaProjects.js', () => ({ getMekaProjectById: vi.fn() }));
 vi.mock('../../meka-settings/ipc.js', () => ({ getMekaP4SettingsService: () => ({ getRemoteProjectBackend: mocks.backend }),
@@ -121,6 +123,8 @@ beforeEach(() => {
   mocks.auth.mockReturnValue({ isAuthenticated: false });
   mocks.backend.mockResolvedValue('psb');
   mocks.ghosts.mockReturnValue([]);
+  mocks.runtimeStates.mockReturnValue({});
+  mocks.eventSource.mockReturnValue({ state: 'unknown' });
   mocks.available.mockReturnValue(true);
   mocks.receipt.mockReturnValue({ enabled: true });
   mocks.config.mockReturnValue({});
@@ -326,6 +330,24 @@ it.each(['meka-workspace', 'meka-dev-meka-workspace-01234567'])('uses the approv
       turns: [expect.objectContaining({ toolCalls: [expect.objectContaining({ name: 'submit_review_scope_analysis' })] })],
     })] },
   } });
+});
+
+it.each(['listening', 'running', 'market', 'unapproved', 'unconfigured'] as const)('selects a single plugin instance for %s model routing', async mode => {
+  const request = await setupScopeAnalysis();
+  const official = 'meka-workspace';
+  const dev = 'meka-dev-meka-workspace-01234567';
+  const useDev = mode === 'listening' || mode === 'running' || mode === 'unconfigured';
+  mocks.ghosts.mockReturnValue([dev, official].map(id => ({ enabled: true, manifest: { id }, approval: { state: 'approved', revision: 'r1' } })));
+  mocks.runtimeStates.mockReturnValue(mode === 'running' ? { [dev]: 'running' } : {});
+  mocks.eventSource.mockImplementation(id => ({ state: id === dev && mode !== 'market' && mode !== 'running' ? 'listening' : 'unknown' }));
+  mocks.receipt.mockImplementation(id => ({ enabled: !(id === dev && mode === 'unapproved') }));
+  mocks.config.mockImplementation(id => id === dev && mode === 'unconfigured' ? {} : { providerId: id, model: 'chosen-model', agentKind: 'pi' });
+  mocks.explicit.mockImplementation(async (_prompt: string, options: ModelOptions) => options.executeToolLoop ? unsupportedModel : modelResult(options));
+  mocks.utility.mockImplementation(async (_maker: unknown, _prompt: string, options: ModelOptions) => options.executeToolLoop ? unsupportedModel : utilityText);
+  await expect(invoke('analyze-scope', request)).resolves.toMatchObject({ ok: true });
+  expect(mocks.config).toHaveBeenCalledExactlyOnceWith(useDev ? dev : official, { allowMigrate: false });
+  if (mode === 'unconfigured') expect(mocks.explicit).not.toHaveBeenCalled();
+  else expect(mocks.explicit).toHaveBeenLastCalledWith(expect.any(String), expect.objectContaining({ providerId: useDev ? dev : official }));
 });
 
 it.each([

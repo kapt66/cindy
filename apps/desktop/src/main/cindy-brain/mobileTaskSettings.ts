@@ -21,6 +21,7 @@ export class MobileTaskSettings {
     private readonly deps: {
       read(id: string): PluginTaskConfig;
       write(id: string, value: PluginTaskConfig): PluginTaskConfig;
+      onModelWritten?(id: string): void;
       validate(config: PluginTaskConfig): Promise<void>;
       providers(): Promise<ProviderView[]>;
       agents(): Promise<readonly string[]>;
@@ -151,6 +152,7 @@ export class MobileTaskSettings {
     await this.deps.validate(projectPluginTaskConfig(next));
     checkRevision();
     this.deps.write(id, projectPluginTaskConfig(next));
+    if (input.model !== undefined) this.deps.onModelWritten?.(id);
     return this.read(id, installation);
   }
 }

@@ -44,7 +44,8 @@ describe('Meka review diagnostics', () => {
     const managedAutomation = vi.fn((): MekaManagedAutomationHealth => ({
       status: 'unhealthy', scheduleId: 'schedule-1', name: 'Automatic local check', presetVersion: 1, expectedPresetVersion: 1,
       issues: ['TRIGGER_MISMATCH', 'RECENT_RUN_FAILURES', 'FUTURE_ISSUE', 'constructor'] as MekaManagedAutomationHealth['issues'],
-      model: null, eventSource: { plugin: 'private-install', state: 'listening', subscribed: false },
+      model: { agentKind: 'codex', model: 'private-model', providerId: 'private-provider', source: 'plugin', modelGroup: 'private-model-group',
+        valid: false, warning: '所选模型组不可用。' }, eventSource: { plugin: 'private-install', state: 'listening', subscribed: false },
       reconcileWarning: 'Review setup failed in C:\\Users\\hidden-user\\work; glpat-AbCd12_efGh34-Ij',
       consecutiveFailures: 2, pendingEvents: 3, recentRuns: [
         { id: 'private-schedule-run', sessionId: 'private-session', status: 'failed', firedAt: 1, errorMsg: 'P4PASSWD=private-token' },
@@ -63,6 +64,8 @@ describe('Meka review diagnostics', () => {
     const report = await collectMekaReviewDiagnostics({}, deps);
     expect(report.sections.managedAutomation?.data?.recentRuns[0]?.errorMsg).toBe('<redacted:credential>');
     expect(report.sections.managedAutomation?.data?.reconcileWarning).toBe('Review setup failed in <path>; <redacted:gitlab-token>');
+    expect(report.sections.managedAutomation?.data?.model).toMatchObject({ source: 'plugin', modelGroup: 'private-model-group' });
+    expect(formatMekaReviewDiagnosticsForChat(report)).toContain('private-model-group');
     expect(report.sections.mcprAndGit?.data).toEqual({ mcpr: 'unavailable', gitlab: 'auth_required' });
     expect(report.bottlenecks.map(({ code, recoveryAction }) => [code, recoveryAction?.kind])).toEqual([
       ['PSB_AUTH_REQUIRED', 'relogin'], ['TRIGGER_MISMATCH', 'ensure_managed_automation'], ['RECENT_RUN_FAILURES', 'open_automation_runs'],
@@ -73,6 +76,8 @@ describe('Meka review diagnostics', () => {
     expect(guest.sections.managedAutomation?.data).toMatchObject({ status: 'unhealthy', scheduleId: null,
       pendingEvents: 3, eventSource: { subscribed: false }, recentRuns: [{ status: 'failed', errorMsg: '<redacted:credential>' }] });
     expect(guest.sections.managedAutomation?.data).not.toHaveProperty('reconcileWarning');
+    expect(guest.sections.managedAutomation?.data?.model).toEqual({ agentKind: '', model: null, providerId: null,
+      source: 'plugin', valid: false, warning: '所选模型组不可用。' });
     expect(guest.sections.mcprAndGit?.data).toEqual({ mcpr: 'unavailable', gitlab: 'auth_required' });
     expect(guest.sections.p4Cli.data).toMatchObject({ version: 'Rev. P4/NTX64/2026.1/12345', error: expect.stringContaining('<redacted:p4-env>') });
     expect(guest.sections.pluginRuntime.data?.plugins).toEqual([
@@ -84,6 +89,11 @@ describe('Meka review diagnostics', () => {
     expect(guest.bottlenecks.every(item => item.recoveryAction === undefined)).toBe(true);
     expect(managedAutomation).toHaveBeenCalledTimes(2);
     expect(mcprAndGit).toHaveBeenCalledTimes(2);
+    const modelFailure = await collectMekaReviewDiagnostics({}, {
+      managedAutomation: () => ({ ...managedAutomation(), issues: ['MODEL_UNAVAILABLE'] }),
+    });
+    expect(modelFailure.bottlenecks).toContainEqual(expect.objectContaining({ code: 'MODEL_UNAVAILABLE', evidence: '所选模型组不可用。',
+      recoveryAction: expect.objectContaining({ kind: 'open_plugin_settings' }) }));
   });
 
   it.each(['remote_workspace', 'remote_project'] as const)('keeps %s in the session summary without diagnosing local P4', async reviewScope => {

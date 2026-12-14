@@ -148,7 +148,8 @@ import {
   listDecisionPickerRemoteModels,
 } from '../cindy-evaluate/decisionPickerModels.js';
 import { getDesktopProviderService } from '../maker-host/createDesktopProviderService.js';
-import { readModelGroupsConfig } from '../model-groups/store.js';
+import { hasModelGroup, readModelGroupsConfig } from '../model-groups/store.js';
+import { admitPluginEngineSwitchTarget } from '../maker-ipc/pluginEngineSessionAdmission.js';
 import { localRouteCandidatesInPickOrder } from '../utility-model/auxiliaryRouteRefs.js';
 import { PluginDownloadSlot } from './downloadSlot.js';
 import { createDownloader } from '../downloader/index.js';
@@ -587,7 +588,7 @@ import type { SupportedLocale } from '../../shared/locale.js';
 import { focusMainWindow, getDeepLinkMainWindow, openMainWindowPluginEngineSettings, openMainWindowSession, sendWindowDeepLink } from '../deepLink.js';
 import { redactMekaReviewDiagnosticText } from '../meka-psb/mekaReviewEventRing.js';
 import { MEKA_MANAGED_AUTOMATION_ACTIONS, type MekaLocalCheckExecutionRequest, type MekaManagedAutomationRequest } from '../../shared/meka-managed-automation.js';
-import { LOCAL_CHECK_EVENT, MekaManagedAutomationError, isManagedLocalCheckSchedule, readManagedAutomationRecord, recoverManagedEventSource, runMekaManagedAutomation, writeManagedAutomationRecord,
+import { LOCAL_CHECK_EVENT, MekaManagedAutomationError, isManagedLocalCheckSchedule, mekaWorkspaceInstancePriority, readManagedAutomationRecord, recoverManagedEventSource, runMekaManagedAutomation, writeManagedAutomationRecord,
   type MekaManagedAutomationDeps } from './mekaManagedAutomation.js';
 import { MekaLocalCheckExecutions } from './mekaLocalCheckExecutions.js';
 import { readMcprHeadFileSize } from './mekaReviewGitChecks.js';
@@ -3561,6 +3562,25 @@ export function reconcileLocalCheckAutomationAtStartup(): void {
     () => localCheckAutomationRuntime === runtime).catch(() => {});
 }
 
+function reconcileLocalCheckAutomation(instance: string): void {
+  const owner = ghostOwnerScope.capture();
+  const current = () => ghostOwnerScope.isStable(owner) && !isAppSessionBoundaryPending();
+  const reconcile = async () => {
+    if (!current() || preferredLocalCheckPlugin() !== instance) return;
+    await runLocalCheckAutomation({ action: 'inspect_managed_automation', managedKey: 'local_check' }, current, instance);
+    if (current() && approvedLocalCheckPlugin(instance)) sendToGhostLogic(instance, { type: 'meka-managed-automation-changed' });
+  };
+  setImmediate(() => { void reconcile().catch(() => {}); });
+}
+
+function preferredLocalCheckPlugin() {
+  const states = getGhostRuntimeStates();
+  return getGhostManager().list().map(ghost => {
+    const id = installedGhostStoragePart(ghost);
+    return { id, priority: mekaWorkspaceInstancePriority(ghost.manifest.id, pluginEventSourceStatus(id).state === 'listening', states[id]) };
+  }).toSorted((a, b) => b.priority - a.priority).find(({ id }) => approvedLocalCheckPlugin(id))?.id;
+}
+
 export async function runLocalCheckAutomation(request: MekaManagedAutomationRequest, authorized: () => boolean, instance?: string,
   readOnly = false) {
   const owner = ghostOwnerScope.capture();
@@ -3571,9 +3591,7 @@ export async function runLocalCheckAutomation(request: MekaManagedAutomationRequ
   const scheduler = runtime?.getScheduler();
   const unavailable = () => new MekaManagedAutomationError('MANAGED_AUTOMATION_UNAVAILABLE');
   if (!authorized() || !account.dataOwnerId || !runtime || !scheduler || db?.userId !== account.dataOwnerId || isAppSessionBoundaryPending()) throw unavailable();
-  const pluginId = instance ?? getGhostManager().list().map(installedGhostStoragePart)
-    .toSorted((a, b) => Number(pluginEventSourceStatus(b).state === 'listening') - Number(pluginEventSourceStatus(a).state === 'listening'))
-    .find(id => approvedLocalCheckPlugin(id));
+  const pluginId = instance ?? preferredLocalCheckPlugin();
   const revision = pluginId && approvedLocalCheckPlugin(pluginId)?.revision;
   const ghost = pluginId && findGhostForInstanceId(pluginId);
   if (!pluginId || !revision || !ghost) throw unavailable();
@@ -3589,6 +3607,9 @@ export async function runLocalCheckAutomation(request: MekaManagedAutomationRequ
     assertCurrent, scheduler,
     readRecord: () => readManagedAutomationRecord(file),
     writeRecord: record => { assertCurrent(); writeManagedAutomationRecord(file, record); },
+    readPluginModel: async () => { assertCurrent(); return readPluginTaskConfig(pluginId, { allowMigrate: !readOnly }); },
+    hasModelGroup,
+    admitPluginEngine: route => { admitPluginEngineSwitchTarget(route, getPluginModelPickerPluginEngines(), readModelDisableOverrides()); },
     resolveDefault: runtime.resolveDefault,
     modelVerdict: runtime.modelVerdict,
     syncSubscriptions: runtime.syncSubscriptions,
@@ -11312,6 +11333,7 @@ export function registerGhostIpc(
   });
   const taskSettings = new MobileTaskSettings({
       read: readPluginTaskConfig, write: writePluginTaskConfig, validate: validatePluginTaskConfig,
+      onModelWritten: reconcileLocalCheckAutomation,
       providers: () => getDesktopProviderService({ allowSideEffects: false }).listProviders({ allowSideEffects: false, snapshotOnly: true }),
       agents: async () => { const { getMakerIfReady } = await import('../maker-host/index.js'); return getMakerIfReady()?.listAvailableAgents() ?? []; },
       pluginEngines: getPluginModelPickerPluginEngines,
@@ -12977,7 +12999,10 @@ export function registerGhostIpc(
     try {
       const ghost = findGhostForInstanceId(ghostId);
       if (!ghost) throwIpcError('NOT_FOUND', '插件实例已变化，请刷新后重试');
-      return { config: writePluginTaskConfig(installedGhostStoragePart(ghost), config) };
+      const instance = installedGhostStoragePart(ghost);
+      const saved = writePluginTaskConfig(instance, config);
+      if (ghost.manifest.mekaP4 === true) reconcileLocalCheckAutomation(instance);
+      return { config: saved };
     }
     finally { release(); }
   });
