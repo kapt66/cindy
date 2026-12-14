@@ -395,7 +395,7 @@ it('publishes a local review and wakes PSB without an installed workspace plugin
   expect(bindRun).not.toHaveBeenCalled();
   expect(revertAfterShelve).toHaveBeenCalledOnce();
   expect(JSON.parse(String(fetch.mock.calls.find(([url]) => url.pathname.endsWith('/ingest-hint'))?.[1]?.body)))
-    .toMatchObject({ targetType: 'local_p4', projectKey: 'SAGA', reviewId: '35', repoKey });
+    .toEqual({ targetType: 'local_p4', projectKey: 'SAGA', reviewId: '35' });
 });
 
 it('wires terminal Swarm detection and local index invalidation through scan-repo IPC', async () => {

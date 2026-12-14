@@ -376,7 +376,7 @@ it.each(['success', 'rejected', 'pending'])('returns the upstream receipt when t
     shelfRevision: localPublication.shelfRevision, localRevert: { status: 'reverted' } }]);
   expect(hint).toHaveBeenCalledOnce();
   expect(deps.request).toHaveBeenCalledWith('/api/auto-review/ingest-hint', expect.anything(), {
-    projectKey: 'SAGA', repoKey: 'p4:saga', targetType: 'local_p4', reviewId: '35',
+    projectKey: 'SAGA', targetType: 'local_p4', reviewId: '35',
   });
   expect(deps.bindRun).not.toHaveBeenCalled();
   expect(deps.request.mock.calls.map(([route]) => route)).not.toContain('/api/auto-review/runs/batch');
@@ -560,7 +560,7 @@ describe('MCPR review', () => {
     expect(deps.bindRun).not.toHaveBeenCalled();
     const hints = deps.request.mock.calls.filter(([route]) => route === '/api/auto-review/ingest-hint').map(([, , body]) => body);
     expect(hints).toEqual([
-      ...(mixed ? [{ targetType: 'local_p4', projectKey: 'SAGA', repoKey: localCandidate.repoKey, reviewId: '35' }] : []),
+      ...(mixed ? [{ targetType: 'local_p4', projectKey: 'SAGA', reviewId: '35' }] : []),
       { targetType: 'mcpr_remote_git', projectKey: 'SAGA', repoKey: receipt.repoKey, mrIid: 17, mrUrl: receipt.mergeRequestUrl },
       { targetType: 'mcpr_remote_git', projectKey: 'SAGA', repoKey: moduleReceipt.repoKey, mrIid: 18, mrUrl: moduleReceipt.mergeRequestUrl },
     ]);
@@ -1330,6 +1330,49 @@ describe('Meka review submission', () => {
         'jira_title=Game 50%25 %7C map%3Da%2Cb %2D%2D%2D title | summary=Fix 50%25 %7C map%3Da%2Cb %2D%2D%2D startup ---\n\n' + detail,
     }), expect.anything());
     expect(deps.notifySubmitted).toHaveBeenCalledOnce();
+  });
+
+  it('fits the full Swarm metadata header in the PSB window without splitting escaped or Unicode characters', async () => {
+    const { deps } = fixture();
+    const longReviewers = Array.from({ length: 20 }, (_, index) => 'a'.repeat(210) + index + '@example.invalid');
+    const answer = deps.request.getMockImplementation()!;
+    deps.request.mockImplementation((route, ctx, body) => route.startsWith('/api/people')
+      ? Promise.resolve({ items: longReviewers.map((email, id) => ({ id, name: 'Reviewer ' + id, email, disciplines: ['program'] })) })
+      : answer(route, ctx, body));
+    const service = createMekaReviewSubmitService({ ...deps, localReviewOwner: () => ({ email: 'author@example.invalid' }) });
+    const title = '🎮---%|=,'.repeat(1_000);
+    const summary = 'Keep 50% | startup';
+    const description = 'Review body.\nSecond line.';
+    const response = await service.submitBatch({ originSessionId, jiraKey, jiraTitle: title, submitSummary: summary,
+      reviewers: longReviewers, items: [{ ...item, description }] });
+    expect(response.runs).toMatchObject([{ publishStatus: 'created' }]);
+    const reviewDescription = deps.publishLocalP4Review.mock.lastCall?.[1].reviewDescription ?? '';
+    const [header, body] = reviewDescription.split('\n\n');
+    expect(Buffer.byteLength(header + '\n\n')).toBeLessThanOrEqual(8_192);
+    expect(body).toBe(description);
+    expect(header).toMatch(new RegExp('^Meka-Meta: jira=SAGA-101 \\| reviewers=' + RegExp.escape(longReviewers.join(','))));
+    const metadata = /^.+ \| author=author@example\.invalid \| jira_title=(.*) \| summary=(.*) ---$/u.exec(header);
+    expect(metadata).not.toBeNull();
+    const decodedTitle = decodeURIComponent(metadata![1]);
+    expect(decodedTitle.length).toBeGreaterThan(0);
+    expect(decodedTitle).toBe(decodedTitle.toWellFormed());
+    expect(title.startsWith(decodedTitle)).toBe(true);
+    expect(decodedTitle.length).toBeLessThan(title.length);
+    expect(decodeURIComponent(metadata![2])).toBe(summary);
+  });
+
+  it('rejects identities that cannot fit in the Swarm metadata header before publishing', async () => {
+    const { deps, service } = fixture();
+    const domain = ('a'.repeat(62) + '.').repeat(2) + 'b'.repeat(58) + '.test';
+    const longReviewers = Array.from({ length: 32 }, (_, index) => 'a'.repeat(62) + String(index).padStart(2, '0') + '@' + domain);
+    const answer = deps.request.getMockImplementation()!;
+    deps.request.mockImplementation((route, ctx, body) => route.startsWith('/api/people')
+      ? Promise.resolve({ items: longReviewers.map((email, id) => ({ id, name: 'Reviewer ' + id, email, disciplines: ['program'] })) })
+      : answer(route, ctx, body));
+    const response = await service.submitBatch({ originSessionId, jiraKey, reviewers: longReviewers, items: [item] });
+    expect(response.runs).toMatchObject([{ publishStatus: 'failed',
+      publishErrorDetails: { code: 'MEKA_REVIEW_METADATA_TOO_LARGE', stage: 'preflight' } }]);
+    expect(deps.publishLocalP4Review).not.toHaveBeenCalled();
   });
 
   it('rejects missing or out-of-scope files before publication', async () => {

@@ -445,6 +445,38 @@ function sharedReceiptText(value: string | undefined, localDirectories: readonly
 }
 
 const jiraKeyPattern = /^[A-Z][A-Z0-9_]*-[1-9]\d*$/u;
+const psbReviewHeaderLimit = 8_192;
+
+function encodeReviewMetadata(value: string, budget = Infinity): string {
+  const normalized = value.toWellFormed().replace(/[\p{Cc}\s]+/gu, ' ').trim();
+  const encode = (token: string) => token === '---' ? '%2D%2D%2D' : /[%|=,]/u.test(token) ? encodeURIComponent(token) : token;
+  let encoded = '';
+  for (const [token] of normalized.matchAll(/---|./gu)) {
+    const part = encode(token);
+    budget -= Buffer.byteLength(part);
+    if (budget < 0) break;
+    encoded += part;
+  }
+  return encoded;
+}
+
+function p4ReviewMetadata(jiraKey: string, reviewers: string[], author: string, jiraTitle: string, summary: string): string {
+  const prefix = 'Meka-Meta: jira=' + encodeReviewMetadata(jiraKey) + ' | reviewers=' +
+    reviewers.map(email => encodeReviewMetadata(email)).join(',') + ' | author=' + encodeReviewMetadata(author) + ' | jira_title=';
+  const summaryField = ' | summary=';
+  const terminator = ' ---';
+  const budget = psbReviewHeaderLimit - Buffer.byteLength(prefix + summaryField + terminator + '\n\n');
+  if (budget < 0) {
+    throw new SubmitError(toStructuredSubmitError(undefined, {
+      code: 'MEKA_REVIEW_METADATA_TOO_LARGE', layer: 'scope_policy', stage: 'preflight',
+      summary: 'The reviewer and author metadata exceeds the PSB header limit.',
+      suggestedActions: ['Select fewer reviewers and try again.'],
+    }));
+  }
+  const encodedSummary = encodeReviewMetadata(summary, budget);
+  const encodedTitle = encodeReviewMetadata(jiraTitle, budget - Buffer.byteLength(encodedSummary));
+  return prefix + encodedTitle + summaryField + encodedSummary + terminator;
+}
 const maxDiffBytes = 128 * 1024;
 const approvalText = (text: string, limit: number) => text.replace(/[\p{Cc}\p{Cf}]+/gu, ' ').slice(0, limit).trim();
 const aborted = (): MekaReviewScopeAnalyzeResult => ({ ok: false, cancelled: true, errorCode: 'ABORTED', repos: [] });
@@ -561,8 +593,8 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
   const visibleTarget = (row: RepoIdentity) => options?.shared && row.targetType === 'local_p4'
     ? 'p4:' + createHash('sha256').update(repoIdentity({ ...row, targetKey: directoryKey(row.targetKey) })).digest('hex') : row.targetKey;
   const selectionIdentity = (row: RepoIdentity) => repoIdentity({ ...row, targetKey: visibleTarget(row) });
-  async function sendIngestHint(input: { projectKey: string; repoKey: string } & (
-    { targetType: 'local_p4'; reviewId: string } | { targetType: 'mcpr_remote_git'; mrIid: number; mrUrl: string }
+  async function sendIngestHint(input: { projectKey: string } & (
+    { targetType: 'local_p4'; reviewId: string } | { targetType: 'mcpr_remote_git'; repoKey: string; mrIid: number; mrUrl: string }
   ), scope: string) {
     const signal = AbortSignal.any([lifecycle.signal, AbortSignal.timeout(8_000)]);
     try {
@@ -1614,12 +1646,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
               const title = titleFor(itemSummary);
               const detail = item.description?.trim();
               try {
-                const encodeMeta = (value: string) => value.replace(/[\p{Cc}\s]+/gu, ' ').trim()
-                  .replace(/[%|=,]/gu, character => encodeURIComponent(character)).replaceAll('---', '%2D%2D%2D');
-                const summary = itemSummary ?? title;
-                const head = 'Meka-Meta: jira=' + encodeMeta(jiraKey) + ' | reviewers=' + emails.map(encodeMeta).join(',') +
-                  ' | author=' + encodeMeta(authorEmail ?? '') + ' | jira_title=' + encodeMeta(jiraTitle ?? '') +
-                  ' | summary=' + encodeMeta(summary) + ' ---';
+                const head = p4ReviewMetadata(jiraKey, emails, authorEmail ?? '', jiraTitle ?? '', itemSummary ?? title);
                 const publication = await deps.publishLocalP4Review(candidate, { originSessionId: params.originSessionId, sessionId: candidate.sessionId,
                   directory: candidate.canonicalDir, batchId, projectKey, jiraKey, paths: selectedPaths, depotRoot: candidate.depotRoot ?? undefined,
                   description: [title, detail].filter(Boolean).join('\n\n').slice(0, 4000).toWellFormed(),
@@ -1716,7 +1743,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
                 summary: candidate.targetType === 'psb_remote_git'
                   ? '此远程工作区的提审需要 MCPRouter 项目。'
                   : '发布结束前未收到上游评审回执，请核对 Swarm 或 GitLab 后再尝试。', recoveryStrategy: 'readonly_reconcile' }) : undefined);
-            if (shelf) void sendIngestHint({ targetType: 'local_p4', projectKey, repoKey, reviewId: shelf.reviewId }, ctx.scope);
+            if (shelf) void sendIngestHint({ targetType: 'local_p4', projectKey, reviewId: shelf.reviewId }, ctx.scope);
             if (remote) void sendIngestHint({ targetType: 'mcpr_remote_git', projectKey, repoKey, mrIid: remote.mergeRequestIid,
               mrUrl: remote.mergeRequestUrl }, ctx.scope);
             let localRevert: MekaReviewLocalRevertReceipt | undefined;
