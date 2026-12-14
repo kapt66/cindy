@@ -207,6 +207,31 @@ it('records invalid picker input without including any supplied values in logs o
   expect(fetch).not.toHaveBeenCalled();
 });
 
+it('keeps picker cancellation distinct from unavailability in local and shared diagnostics', async () => {
+  const local = 'cancelled-picker-local';
+  mocks.auth.mockReturnValue({ isAuthenticated: true, dataOwnerId: 'owner', user: { id: 'member', membershipKind: 'org', orgSlug: 'test-org' } });
+  const started = Promise.withResolvers<void>();
+  vi.stubGlobal('fetch', vi.fn(async (_url: URL, options: RequestInit) => {
+    started.resolve();
+    const signal = options.signal!;
+    return new Promise<Response>((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+  }));
+  const result = expect(invoke('search-jira', { sessionId: local, requestId: 'cancelled-lookup' })).rejects.toMatchObject({
+    code: 'MEKA_REVIEW_UNAVAILABLE', message: expect.stringContaining('提审请求已取消。'),
+  });
+  await started.promise;
+  await expect(invoke('cancel', { requestId: 'cancelled-lookup' })).resolves.toEqual({ cancelled: true });
+  await result;
+  expect(listMekaReviewEvents({ sessionId: local }).map(row => [row.action, row.errorCode]))
+    .toEqual([['search-jira', 'ABORTED'], ['psb-review-request', 'ABORTED']]);
+
+  const shared = 'cancelled-picker-shared';
+  mocks.remoteInvoke.mockResolvedValueOnce({ ok: false, error: { code: 'MEKA_REVIEW_UNAVAILABLE', message: '提审请求已取消。' } });
+  await expect(invoke('search-jira', { sessionId: shared, deviceId })).rejects.toMatchObject({ code: 'MEKA_REVIEW_UNAVAILABLE' });
+  expect(listMekaReviewEvents({ sessionId: shared }).map(row => [row.source, row.errorCode]))
+    .toEqual([['ipc', 'ABORTED'], ['shared-proxy', 'ABORTED']]);
+});
+
 it.each(['search-jira', 'list-reviewers'])('returns an actionable auth error for %s if neither audience can issue a token', async action => {
   mocks.auth.mockReturnValue({ isAuthenticated: true, dataOwnerId: 'owner', user: { id: 'member', membershipKind: 'org', orgSlug: 'test-org' } });
   mocks.connectionToken.mockRejectedValue(new Error('secret-token-issuer-detail'));

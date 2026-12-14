@@ -263,6 +263,8 @@ async function throwPsbReviewError(response: Response, ctx: Parameters<MekaRevie
   throwReviewError(fallback);
 }
 
+const cancelledReviewMessage = '提审请求已取消。';
+
 function rethrowReviewError(error: unknown, fromDeviceLink = false): never {
   if (error instanceof P4CliDiagnostic) throwReviewError(mekaReviewP4ErrorCode(error), error.message);
   const row = mekaObject(error);
@@ -282,7 +284,7 @@ function rethrowReviewError(error: unknown, fromDeviceLink = false): never {
     throwPsbFailure(row, code ?? 'MEKA_REVIEW_UNAVAILABLE');
   if (code) throwReviewError(code, tagged?.[2] ?? message);
   if (row?.name === 'TimeoutError') throwReviewError('MEKA_REVIEW_TIMEOUT');
-  if (row?.name === 'AbortError') throwReviewError('MEKA_REVIEW_UNAVAILABLE', '提审请求已取消。');
+  if (row?.name === 'AbortError') throwReviewError('MEKA_REVIEW_UNAVAILABLE', cancelledReviewMessage);
   if (message === 'MCP_APP_SOURCE_UNAVAILABLE' || fromDeviceLink) throwReviewError('MEKA_REVIEW_UNAVAILABLE');
   throwReviewError('MEKA_REVIEW_INTERNAL');
 }
@@ -323,7 +325,7 @@ export function createReviewService(sharedCurrent?: () => boolean, assertCanSubm
     const traceId = createMekaTraceId();
     const response = await observeMekaPsbRequest('psb-review-request', traceId,
       () => requestMekaPsbWithRefresh(psb, scope, url, ctx.signal, () => ctx.beforeDispatch(),
-        body === undefined ? undefined : JSON.stringify(body), traceId), { sessionId: reviewRequestSession.getStore() });
+        body === undefined ? undefined : JSON.stringify(body), traceId), { sessionId: reviewRequestSession.getStore(), signal: ctx.signal });
     if (!response) throwReviewError('MEKA_REVIEW_AUTH_REQUIRED', '无法获取提审身份凭证，请重新登录或检查 Meka 工作区授权。');
     try {
       ctx.beforeDispatch();
@@ -588,7 +590,7 @@ export async function collectMekaReviewDiagnostics(input: MekaReviewDiagnosticsR
             const traceId = createMekaTraceId();
             const response = await observeMekaPsbRequest('psb-health', traceId,
               () => fetch(endpoint.origin + '/api/health', { credentials: 'omit', redirect: 'manual', signal, cache: 'no-store',
-                headers: { 'X-Meka-Trace-Id': traceId } }), { sessionId: request.sessionId });
+                headers: { 'X-Meka-Trace-Id': traceId } }), { sessionId: request.sessionId, signal });
             try {
               const version = response.ok ? mekaObject(await mekaReadJson(response, 4096))?.version : undefined;
               return { reachable: response.ok, statusCode: response.status, version };
@@ -689,7 +691,7 @@ export async function collectMekaReviewDiagnostics(input: MekaReviewDiagnosticsR
           const url = new URL(route, endpoint.origin);
           const traceId = createMekaTraceId();
           const response = await observeMekaPsbRequest('psb-diagnostic-runs', traceId,
-            () => requestMekaPsbWithRefresh(psb, scope, url, signal, assertCurrent, undefined, traceId), { sessionId: request.sessionId });
+            () => requestMekaPsbWithRefresh(psb, scope, url, signal, assertCurrent, undefined, traceId), { sessionId: request.sessionId, signal });
           if (!response) throwReviewError('MEKA_REVIEW_AUTH_REQUIRED');
           try {
             if (mekaBearerHttpFailure(response, url)) throw new Error('读取 PSB 诊断信息失败（状态码 ' + response.status + '）。');
@@ -777,6 +779,11 @@ async function observeReviewCall<T>(source: 'ipc' | 'shared-proxy', action: stri
     }
     const row = mekaObject(error);
     const errorCode = row?.code;
+    if (row?.name === 'AbortError' || (errorCode === 'MEKA_REVIEW_UNAVAILABLE' &&
+        row?.message === '[MEKA_REVIEW_UNAVAILABLE] ' + cancelledReviewMessage)) {
+      record(false, 'ABORTED');
+      throw error;
+    }
     const code = isMekaReviewOwnerApprovalErrorCode(errorCode) ? errorCode : reviewErrorCode(errorCode);
     const timedOut = code === 'MEKA_REVIEW_TIMEOUT' || row?.name === 'TimeoutError';
     if (action === 'analyze-scope') {

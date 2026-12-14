@@ -120,20 +120,26 @@ export function listMekaReviewEvents({ sessionId, limit = MAX_EVENTS }: { sessio
 }
 
 export async function observeMekaPsbRequest<T extends Response | null>(action: string, traceId: string, request: () => Promise<T>,
-  context?: Pick<MekaReviewDiagnosticEventEntry, 'sessionId' | 'reviewRunId'>): Promise<T> {
+  context?: Pick<MekaReviewDiagnosticEventEntry, 'sessionId' | 'reviewRunId'> & { signal?: AbortSignal }): Promise<T> {
   const start = performance.now();
+  const { signal, ...eventContext } = context ?? {};
   let response: Response | null = null;
   let timedOut = false;
+  let errorCode: string | undefined;
   try {
     const result = await request();
     response = result;
     return result;
   } catch (error) {
-    timedOut = error instanceof Error && error.name === 'TimeoutError';
+    const reason = signal?.aborted ? signal.reason : error;
+    timedOut = reason?.name === 'TimeoutError' || reason?.code === 'MEKA_REVIEW_TIMEOUT';
+    errorCode = timedOut ? 'TIMEOUT' : signal?.aborted || reason?.name === 'AbortError' ? 'ABORTED' : 'NETWORK_ERROR';
     throw error;
   } finally {
-    recordMekaReviewEvent({ ...context, ts: new Date().toISOString(), source: 'ipc', action, traceId,
-      durationMs: Math.round(performance.now() - start), ok: response?.ok === true && !response.redirected, timedOut,
-      errorCode: response && !response.ok ? 'HTTP_' + response.status : undefined });
+    const redirected = response && (response.redirected || response.type === 'opaqueredirect' ||
+      (response.status >= 300 && response.status < 400));
+    recordMekaReviewEvent({ ...eventContext, ts: new Date().toISOString(), source: 'ipc', action, traceId,
+      durationMs: Math.round(performance.now() - start), ok: response?.ok === true && !redirected, timedOut,
+      errorCode: errorCode ?? (redirected ? 'HTTP_REDIRECT' : response && !response.ok ? 'HTTP_' + response.status : undefined) });
   }
 }

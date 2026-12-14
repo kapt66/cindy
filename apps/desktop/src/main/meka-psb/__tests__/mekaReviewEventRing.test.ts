@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { listMekaReviewEvents, MEKA_REVIEW_SCOPE_TRACE_MAX_LENGTH, mekaReviewTraceRoute, recordMekaReviewEvent,
+import { listMekaReviewEvents, MEKA_REVIEW_SCOPE_TRACE_MAX_LENGTH, mekaReviewTraceRoute, observeMekaPsbRequest, recordMekaReviewEvent,
   recordMekaReviewScopeTrace, redactMekaReviewDiagnosticText } from '../mekaReviewEventRing.js';
 import type { MekaReviewDiagnosticEventEntry } from '../../../shared/meka-review-diagnostics.js';
 
@@ -8,6 +8,25 @@ const entry: MekaReviewDiagnosticEventEntry = {
 };
 
 describe('Meka review event ring', () => {
+  it.each([
+    ['ABORTED', new DOMException('Cancelled', 'AbortError')],
+    ['TIMEOUT', new DOMException('Timed out', 'TimeoutError')],
+    ['NETWORK_ERROR', new TypeError('fetch failed')],
+  ])('records %s when the PSB request rejects', async (errorCode, error) => {
+    await expect(observeMekaPsbRequest('test-psb', 'mk-0123456789abcdef', async () => { throw error; })).rejects.toBe(error);
+    expect(listMekaReviewEvents({ limit: 1 })[0]).toMatchObject({ errorCode, ok: false });
+  });
+
+  it('records abort signals with custom reasons and distinguishes manual redirects', async () => {
+    const signal = AbortSignal.abort(new Error('Cancelled'));
+    await expect(observeMekaPsbRequest('test-psb', 'mk-0123456789abcdef', async () => {
+      signal.throwIfAborted();
+      return null;
+    }, { signal })).rejects.toBe(signal.reason);
+    expect(listMekaReviewEvents({ limit: 1 })[0].errorCode).toBe('ABORTED');
+    await observeMekaPsbRequest('test-psb', 'mk-0123456789abcdef', async () => new Response(null, { status: 302 }));
+    expect(listMekaReviewEvents({ limit: 1 })[0]).toMatchObject({ errorCode: 'HTTP_REDIRECT', ok: false });
+  });
   it('keeps the newest 100 entries and filters before applying the limit', () => {
     for (let index = 0; index < 105; index++) {
       recordMekaReviewEvent({ ...entry, action: 'request-' + index, sessionId: index % 2 ? 'session-a' : 'session-b' });

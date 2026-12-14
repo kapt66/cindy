@@ -72,7 +72,7 @@ async function readRunReviewData(deps: MekaPsbModelAccessDeps, input: RunTarget,
   try {
     const traceId = createMekaTraceId();
     const response = await observeMekaPsbRequest('psb-' + endpoint, traceId,
-      () => requestMekaPsbWithRefresh(deps, scope, url, signal, () => {}, undefined, traceId), { reviewRunId: runId });
+      () => requestMekaPsbWithRefresh(deps, scope, url, signal, () => {}, undefined, traceId), { reviewRunId: runId, signal });
     if (!response) throw authRequired();
     try {
       const failure = mekaBearerHttpFailure(response, url);
@@ -145,7 +145,7 @@ export async function submitMekaReviewAction(deps: MekaPsbModelAccessDeps,
     const response = await observeMekaPsbRequest('psb-review-action', traceId,
       () => requestMekaPsbWithRefresh(deps, scope, url, signal, () => {
         if (Date.now() >= deadlineAt) throw new Error('Review confirmation expired');
-      }, body, traceId), { reviewRunId: target.runId });
+      }, body, traceId), { reviewRunId: target.runId, signal });
     if (!response) return { ok: false, reason: 'forbidden' };
     try {
       const failure = mekaBearerHttpFailure(response, url);
