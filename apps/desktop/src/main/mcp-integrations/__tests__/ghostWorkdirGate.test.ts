@@ -4575,16 +4575,15 @@ describe('plugin page audience and shared tool execution', () => {
     expect(confirmRequestMock).not.toHaveBeenCalled();
     expect(dirDepositMock).toHaveBeenCalled();
   });
-  it('hides app-only tools and rejects direct model calls before setup or dispatch', async () => {
-    listMock.mockReturnValue([pageGhost()]);
+  it('keeps app-only plugins off the model roster and still serves the page tool', async () => {
+    const ghost = pageGhost();
+    listMock.mockReturnValue([ghost]);
     const deps = makeDeps();
-    const info = await deps.getAwakeGhost('art');
-    expect(info).toMatchObject({ ok: true, ghost: { tools: [] } });
-    const result = await deps.callGhostTool({ ghostId: 'art', tool: 'run', args: {} });
-    expect(result).toMatchObject({ ok: false, errorCode: 'TOOL_NOT_FOUND',
-      message: expect.stringContaining('只供插件页面调用') });
-    expect(result).toHaveProperty('message', expect.stringContaining('模型可见的工具: (无)'));
+    expect(deps.getRosterItems?.()).toEqual([]);
+    await expect(deps.getAwakeGhost('art')).resolves.toMatchObject({ ok: false });
+    await expect(deps.callGhostTool({ ghostId: 'art', tool: 'run', args: {} })).resolves.toMatchObject({ ok: false });
     expect(dispatchMock).not.toHaveBeenCalled();
+    await expect(callPage(ghost)).resolves.toMatchObject({ ok: true });
   });
   it.each(['run', 'missing', 'nested_operation'])('guides model calls to %s without dispatching', async tool => {
     const ghost = pageGhost();

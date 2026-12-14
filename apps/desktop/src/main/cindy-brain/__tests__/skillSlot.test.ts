@@ -148,6 +148,21 @@ describe('skillSlot · checkSkillMdConsistency', () => {
 });
 
 describe('skillSlot · reconcileGhostSkillLinks', () => {
+  it.each(['mcpr-project-manager', 'meka-dev-mcpr-project-01234567'])('unlinks old review skills from %s', async (id) => {
+    await fs.promises.mkdir(sharedDir(), { recursive: true });
+    const ids = ['submit-flow', 'remote-project-submit-flow', 'inspect-flow'];
+    const ghosts = [ghost(id, ids.map(name => ({ name, dir: 'skills/' + name })))];
+    for (const name of ids) {
+      const target = await writeSkillDir(id, 'skills/' + name, name);
+      await fs.promises.symlink(target, path.join(sharedDir(), ghostSkillLinkName(id, name)), process.platform === 'win32' ? 'junction' : 'dir');
+    }
+    await reconcileGhostSkillLinks({ ghosts, brainRoot, approvalStateRoot, homeDir, resolveGhostLogicalId: () => 'mcpr-project-manager' });
+    for (const name of ids.slice(0, 2)) {
+      await expect(fs.promises.lstat(path.join(sharedDir(), ghostSkillLinkName(id, name)))).rejects.toMatchObject({ code: 'ENOENT' });
+    }
+    expect(sameRealPath(path.join(sharedDir(), ghostSkillLinkName(id, ids[2])), path.join(brainRoot, id, 'skills', ids[2]))).toBe(true);
+  });
+
   it('projects root and organization skills separately and reclaims a namespaced dangling link', async () => {
     const root = ghost('my-ghost', [{ dir: 'skills/foo', name: 'foo' }]);
     const organization = {

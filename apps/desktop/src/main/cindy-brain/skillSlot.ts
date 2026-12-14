@@ -206,6 +206,7 @@ async function sweepGhostSkillLinksForRoots(
 
 interface ReconcileOptions {
   ghosts: InstalledGhost[];
+  resolveGhostLogicalId?: (id: string) => string;
   brainRoot: string;
   approvalStateRoot: string;
   validateApprovedSkillSnapshot: (ghost: InstalledGhost) => Promise<boolean>;
@@ -262,6 +263,10 @@ function targetLooksGhostManaged(
     },
   );
 }
+
+const HOST_SUPPRESSED_PLUGIN_SKILLS: Readonly<Record<string, ReadonlySet<string>>> = {
+  'mcpr-project-manager': new Set(['submit-flow', 'remote-project-submit-flow']),
+};
 
 export async function reconcileGhostSkillLinks(
   opts: ReconcileOptions,
@@ -322,7 +327,10 @@ export async function reconcileGhostSkillLinks(
     const sortedItems = [...(ghost.manifest.skill?.items ?? [])].sort((a, b) =>
       a.name.localeCompare(b.name),
     );
+    const logicalId = opts.resolveGhostLogicalId?.(ghost.manifest.id) ?? ghost.manifest.id;
+    const suppressed = Object.hasOwn(HOST_SUPPRESSED_PLUGIN_SKILLS, logicalId) ? HOST_SUPPRESSED_PLUGIN_SKILLS[logicalId] : undefined;
     for (const item of sortedItems) {
+      if (suppressed?.has(item.name) || suppressed?.has(item.dir.replace(/^skills\//u, ''))) continue;
       const linkName = ghostSkillLinkName(
         installedGhostStoragePart(ghost), item.name,
       );

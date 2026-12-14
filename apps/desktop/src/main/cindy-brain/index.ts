@@ -14238,6 +14238,7 @@ function scheduleGhostSkillReconcile(): void {
           const result = await withGhostSkillProjectionReconcile(owner.dataOwnerId, async () => {
             releaseLease = beginGhostMutation(owner);
             return reconcileGhostSkillLinks({
+              resolveGhostLogicalId: id => mekaDevPluginsSingleton?.logicalPluginIdForRuntime(id) ?? id,
               ghosts: getGhostManager().list(),
               brainRoot: brainRootDir(),
               approvalStateRoot: getGhostManager().approvalStateRoot(),
