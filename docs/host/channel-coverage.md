@@ -90,6 +90,7 @@
 | A | Meka 会话协作、邀请与共享任务访问 | `^meka-collab:` | — |
 | A | Meka 提审的仓库扫描、诊断、范围分析与批量提交 | `^meka-review-submit:` | — |
 | A | Meka 账号设置中的远程项目后端偏好 | `^meka:settings:set-remote-project-backend$` | — |
+| W | 可信桌面窗口保存仅用于本机设置的服务器目录，并同步路径设置到本机窗口 | <code>^meka-settings:(set-local-server-path&#124;p4-changed)$</code> | — |
 | A | PSB 个人远程项目的资源、版本控制、构建与任务 | <code>^psb-remote:project(?:s$&#124;-)</code> | — |
 | W | 窗口草稿与默认项归窗口，Host 默认值只经显式 apply 更新 | `^maker:sync-new-maker-draft$` | — |
 | W | 当前可信窗口的浏览器标签与桌面窗口目录 | `^maker:at-context:list$` | — |
@@ -156,6 +157,8 @@
 | A | Cindy Make | <code>^app:(.*cindy-make&#124;cindy-versions)</code> | — |
 
 窗口 API：Electron 导出 `dialog`、`shell`、`clipboard`、`Menu`、`MenuItem`、`screen`、`desktopCapturer`、`Notification`、`globalShortcut`、`systemPreferences`、`nativeTheme`、`Tray`、`TouchBar`、`BrowserView`、`WebContentsView`、`powerSaveBlocker`、`nativeImage`、`autoUpdater`；成员 `BrowserWindow.fromWebContents`、`BrowserWindow.getFocusedWindow`、`BrowserWindow.fromId`、`BrowserWindow.fromBrowserView`、`app.focus`、`app.dock`、`app.setBadgeCount`、`app.relaunch`、`app.quit`、`app.exit`、`app.setLoginItemSettings`、`app.getLoginItemSettings`、`app.show`、`app.hide`、`app.setAsDefaultProtocolClient`、`app.getFileIcon`；以及 `new BrowserWindow`。不计入：发送方校验（`src/main/security/`，客户端模式下由 Host 令牌鉴权），以及发给某个窗口的推送（`webContents.fromId`、`event.sender`，客户端模式下推送走 Host 事件流）。
+
+本机设置推送 `meka-settings:p4-changed`（W）由 `meka-settings/ipc.ts` 在路径或远程项目后端设置保存后，仅向可信应用窗口发送当前 `MekaP4Settings`。Preload 订阅并提供解绑函数。
 
 ## 全部通道
 
@@ -1485,6 +1488,7 @@
 | `meka-settings:router:login-state` | invoke | C-两段式（窗口做界面动作，数据调 Host）（未登记前缀，但处理函数用到窗口 API：BrowserWindow.fromWebContents；窗口做界面动作，数据那一半调 Host） | — | 0 | `meka-settings/ipc.ts` |
 | `meka-settings:router:register` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `meka-settings/ipc.ts` |
 | `meka-settings:router:set-route` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `meka-settings/ipc.ts` |
+| `meka-settings:set-local-server-path` | invoke | W（可信桌面窗口保存仅用于本机设置的服务器目录，并同步路径设置到本机窗口） | 两次快照都未注册（按需注册或未走到） | 0 | `meka-settings/ipc.ts` |
 | `meka-settings:set-p4-root` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `meka-settings/ipc.ts` |
 | `meka-skill-catalog:list` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `localDb/ipc/mekaSkillCatalog.ts` |
 | `meka-skills:delete-published` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `meka-skills/registerIpc.ts` |

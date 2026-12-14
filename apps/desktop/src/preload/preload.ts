@@ -4618,6 +4618,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('meka-settings:get-p4'),
     setP4Root: (directoryPath: string): Promise<import('../shared/meka-settings').MekaP4Settings> =>
       ipcRenderer.invoke('meka-settings:set-p4-root', directoryPath),
+    setLocalServerPath: (directoryPath: string | null): Promise<import('../shared/meka-settings').MekaP4Settings> =>
+      ipcRenderer.invoke('meka-settings:set-local-server-path', directoryPath),
+    onP4Changed: (listener: (settings: import('../shared/meka-settings').MekaP4Settings) => void): (() => void) => {
+      const receive = (_event: Electron.IpcRendererEvent, settings: import('../shared/meka-settings').MekaP4Settings) => listener(settings);
+      ipcRenderer.on('meka-settings:p4-changed', receive);
+      return () => { ipcRenderer.removeListener('meka-settings:p4-changed', receive); };
+    },
     setRemoteProjectBackend: (backend: import('../shared/remoteProjectBackend').RemoteProjectBackend):
       Promise<import('../shared/meka-settings').MekaP4Settings> =>
       ipcRenderer.invoke('meka:settings:set-remote-project-backend', backend),

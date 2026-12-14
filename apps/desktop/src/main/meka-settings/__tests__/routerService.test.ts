@@ -338,10 +338,11 @@ describe('MekaRouterService', () => {
     });
   });
 
-  it('connects with the original client-key identity and preserves P4/unknown settings', async () => {
+  it('connects with the original client-key identity and preserves workspace paths and unknown settings', async () => {
     const fixture = setup({
       schemaVersion: 1,
       p4RootPath: 'C:\\P4',
+      localServerPath: 'C:\\SAGA2Server',
       subfolders: { saga2_design: true },
       unknownFutureCompatibleField: { keep: true },
     });
@@ -355,6 +356,7 @@ describe('MekaRouterService', () => {
     );
     expect(fixture.readPersisted()).toMatchObject({
       p4RootPath: 'C:\\P4',
+      localServerPath: 'C:\\SAGA2Server',
       subfolders: { saga2_design: true },
       unknownFutureCompatibleField: { keep: true },
       routerUrl: 'https://router.example',

@@ -39,6 +39,7 @@ export const OWNERSHIP_RULES = [
   { owner: 'A', reason: 'Meka 会话协作、邀请与共享任务访问', channel: /^meka-collab:/ },
   { owner: 'A', reason: 'Meka 提审的仓库扫描、诊断、范围分析与批量提交', channel: /^meka-review-submit:/ },
   { owner: 'A', reason: 'Meka 账号设置中的远程项目后端偏好', channel: /^meka:settings:set-remote-project-backend$/ },
+  { owner: 'W', reason: '可信桌面窗口保存仅用于本机设置的服务器目录，并同步路径设置到本机窗口', channel: /^meka-settings:(set-local-server-path|p4-changed)$/ },
   { owner: 'A', reason: 'PSB 个人远程项目的资源、版本控制、构建与任务', channel: /^psb-remote:project(?:s$|-)/ },
   { owner: 'W', reason: '窗口草稿与默认项归窗口，Host 默认值只经显式 apply 更新', channel: /^maker:sync-new-maker-draft$/ },
   { owner: 'W', reason: '当前可信窗口的浏览器标签与桌面窗口目录', channel: /^maker:at-context:list$/ },
@@ -1875,6 +1876,8 @@ export function renderMarkdown(summary) {
     + `成员 ${Object.entries(GUI_MEMBERS).flatMap(([owner, members]) => [...members].map((m) => code(`${owner}.${m}`))).join('、')}；`
     + '以及 `new BrowserWindow`。不计入：发送方校验（`src/main/security/`，客户端模式下由 Host 令牌鉴权），'
     + '以及发给某个窗口的推送（`webContents.fromId`、`event.sender`，客户端模式下推送走 Host 事件流）。', '');
+
+  push('本机设置推送 `meka-settings:p4-changed`（W）由 `meka-settings/ipc.ts` 在路径或远程项目后端设置保存后，仅向可信应用窗口发送当前 `MekaP4Settings`。Preload 订阅并提供解绑函数。', '');
 
   push('## 全部通道', '');
   push(`“调用次数”取自调用计数报告（默认 \`${USAGE_REL_PATH}\`）。“客户端模式下”只填窗口类：对照客户端模式快照（默认 \`${CLIENT_USAGE_REL_PATH}\`，取在登录页，`

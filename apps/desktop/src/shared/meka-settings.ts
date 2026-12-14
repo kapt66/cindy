@@ -13,6 +13,7 @@ export interface MekaP4Subfolder {
 
 export interface MekaP4Settings {
   p4RootPath: string | null;
+  localServerPath: string | null;
   subfolders: MekaP4Subfolder[];
   extraDirs: string[];
   readOnlyBecauseFutureSchema: boolean;

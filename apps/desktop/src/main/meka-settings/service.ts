@@ -87,6 +87,7 @@ export function createMekaP4SettingsService(deps: MekaP4SettingsServiceDeps) {
     const subfolders = normalizeSubfolders(raw.subfolders);
     return {
       p4RootPath,
+      localServerPath: normalizeRootPath(raw.localServerPath),
       subfolders,
       extraDirs: p4RootPath ? subfolders.map(({ name }) => path.join(p4RootPath, name)) : [],
       readOnlyBecauseFutureSchema: typeof raw.schemaVersion === 'number' && raw.schemaVersion > 1,
@@ -94,8 +95,7 @@ export function createMekaP4SettingsService(deps: MekaP4SettingsServiceDeps) {
     };
   }
 
-  async function get(): Promise<MekaP4Settings> {
-    const raw = await loadRaw();
+  async function readView(raw: JsonRecord): Promise<MekaP4Settings> {
     const view = toView(raw);
     if (!view.p4RootPath) return view;
     try {
@@ -117,6 +117,10 @@ export function createMekaP4SettingsService(deps: MekaP4SettingsServiceDeps) {
     }
   }
 
+  async function get(): Promise<MekaP4Settings> {
+    return readView(await loadRaw());
+  }
+
   async function setP4RootPath(directoryPath: string): Promise<MekaP4Settings> {
     const normalizedPath = directoryPath.trim();
     if (!path.isAbsolute(normalizedPath) || !(await statDirectory(normalizedPath))) {
@@ -129,6 +133,19 @@ export function createMekaP4SettingsService(deps: MekaP4SettingsServiceDeps) {
       p4RootPath: normalizedPath,
       subfolders: Object.fromEntries(matched.map(({ name }) => [name, true])),
     });
+  }
+
+  async function setLocalServerPath(directoryPath: string | null): Promise<MekaP4Settings> {
+    const trimmed = directoryPath?.trim();
+    if (!trimmed) return update({ localServerPath: null });
+    if (trimmed.includes('\0') || !path.isAbsolute(trimmed)) {
+      throw new Error('Local server path must be an existing absolute directory');
+    }
+    const localServerPath = path.normalize(trimmed);
+    if (!await statDirectory(localServerPath)) {
+      throw new Error('Local server path must be an existing absolute directory');
+    }
+    return update({ localServerPath });
   }
 
   function update(patch: JsonRecord): Promise<MekaP4Settings> {
@@ -147,7 +164,7 @@ export function createMekaP4SettingsService(deps: MekaP4SettingsServiceDeps) {
         await unlink(tempPath);
         throw error;
       }
-      return toView(next);
+      return readView(next);
     });
     writeTail = result.catch(() => undefined);
     return result;
@@ -164,7 +181,7 @@ export function createMekaP4SettingsService(deps: MekaP4SettingsServiceDeps) {
     return update({ remoteProjectBackend: backend });
   }
 
-  return { get, setP4RootPath, getRemoteProjectBackend, setRemoteProjectBackend };
+  return { get, setP4RootPath, setLocalServerPath, getRemoteProjectBackend, setRemoteProjectBackend };
 }
 
 export type MekaP4SettingsService = ReturnType<typeof createMekaP4SettingsService>;

@@ -15,10 +15,13 @@ import { isMainShellWindowUrl } from '../cindy-brain/scheduleSlot.js';
 import { isTrustedAppRendererWindow, assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { isRemoteProjectBackend } from './remoteProjectBackend.js';
 import { requireObject, requireString, throwIpcError } from '../utils/ipcValidate.js';
+import type { MekaP4Settings } from '../../shared/meka-settings.js';
 
 export const MEKA_SETTINGS_CHANNELS = {
   GET_P4: 'meka-settings:get-p4',
   SET_P4_ROOT: 'meka-settings:set-p4-root',
+  SET_LOCAL_SERVER_PATH: 'meka-settings:set-local-server-path',
+  P4_CHANGED: 'meka-settings:p4-changed',
   SET_REMOTE_PROJECT_BACKEND: 'meka:settings:set-remote-project-backend',
   ROUTER_GET: 'meka-settings:router:get',
   ROUTER_CONNECT: 'meka-settings:router:connect',
@@ -105,17 +108,34 @@ export function getMekaP4SettingsService(): MekaP4SettingsService {
   return p4Singleton;
 }
 
+function broadcastP4Settings(settings: MekaP4Settings): MekaP4Settings {
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!isTrustedAppRendererWindow(win)) continue;
+    try { win.webContents.send(MEKA_SETTINGS_CHANNELS.P4_CHANGED, settings); } catch {}
+  }
+  return settings;
+}
+
 export function registerMekaSettingsIpc(
   service: MekaP4SettingsService = getMekaP4SettingsService(),
 ): void {
-  ipcMain.handle(MEKA_SETTINGS_CHANNELS.GET_P4, () => service.get());
-  ipcMain.handle(MEKA_SETTINGS_CHANNELS.SET_P4_ROOT, (_event, directoryPath: unknown) =>
-    service.setP4RootPath(requireString(directoryPath, 'directoryPath')),
-  );
-  ipcMain.handle(MEKA_SETTINGS_CHANNELS.SET_REMOTE_PROJECT_BACKEND, (event, backend: unknown) => {
+  ipcMain.handle(MEKA_SETTINGS_CHANNELS.GET_P4, (event) => {
+    assertTrustedAppRendererEvent(event);
+    return service.get();
+  });
+  ipcMain.handle(MEKA_SETTINGS_CHANNELS.SET_P4_ROOT, async (event, directoryPath: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    return broadcastP4Settings(await service.setP4RootPath(requireString(directoryPath, 'directoryPath')));
+  });
+  ipcMain.handle(MEKA_SETTINGS_CHANNELS.SET_LOCAL_SERVER_PATH, async (event, directoryPath: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    if (directoryPath !== null && typeof directoryPath !== 'string') throwIpcError('INVALID_PARAMS', 'directoryPath must be a string or null');
+    return broadcastP4Settings(await service.setLocalServerPath(directoryPath));
+  });
+  ipcMain.handle(MEKA_SETTINGS_CHANNELS.SET_REMOTE_PROJECT_BACKEND, async (event, backend: unknown) => {
     assertTrustedAppRendererEvent(event);
     if (!isRemoteProjectBackend(backend)) throwIpcError('INVALID_PARAMS', 'Invalid remote project backend');
-    return service.setRemoteProjectBackend(backend);
+    return broadcastP4Settings(await service.setRemoteProjectBackend(backend));
   });
 
   const router = getMekaRouterService();

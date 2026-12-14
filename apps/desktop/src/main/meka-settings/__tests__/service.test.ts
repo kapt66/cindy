@@ -52,6 +52,7 @@ describe('Meka P4 settings compatibility', () => {
 
     await expect(service.get()).resolves.toMatchObject({
       p4RootPath: p4Root,
+      localServerPath: null,
       subfolders: [
         { name: 'saga2_design' },
         { name: 'saga2_json' },
@@ -65,6 +66,7 @@ describe('Meka P4 settings compatibility', () => {
   it('updates only P4-owned fields and preserves deferred Router/Design data', async () => {
     const { service, files, configPath } = createHarness({
       schemaVersion: 1,
+      localServerPath: path.join(p4Root, 'unrelated'),
       routerUrl: 'https://router.example',
       routerUsername: 'meka-user',
       mekadesignConfigured: true,
@@ -76,6 +78,7 @@ describe('Meka P4 settings compatibility', () => {
     expect(persisted).toMatchObject({
       schemaVersion: 1,
       p4RootPath: p4Root,
+      localServerPath: path.join(p4Root, 'unrelated'),
       subfolders: { saga2_design: true, saga2_unity: true, saga2_pm: true },
       routerUrl: 'https://router.example',
       routerUsername: 'meka-user',
@@ -135,5 +138,66 @@ describe('Meka P4 settings compatibility', () => {
 
     await expect(service.setP4RootPath(p4Root)).rejects.toThrow('read-only');
     expect(files.get(configPath)).toBe(original);
+  });
+});
+
+describe('SAGA2 local server path', () => {
+  const serverPath = path.join(p4Root, 'unrelated');
+
+  it('saves a normalized directory while preserving the original configuration and P4 reference directories', async () => {
+    const original = { schemaVersion: 1, p4RootPath: p4Root, subfolders: { saga2_design: true },
+      routerUrl: 'https://router.example', unknownSettings: { retained: true } };
+    const { service, files, configPath } = createHarness(original);
+    const before = await service.get();
+    const result = await service.setLocalServerPath(`  ${p4Root}${path.sep}.${path.sep}unrelated  `);
+    expect(result).toEqual({ ...before, localServerPath: serverPath });
+    expect(result.extraDirs).not.toContain(serverPath);
+    expect(JSON.parse(files.get(configPath)!)).toEqual({ ...original, localServerPath: serverPath });
+    expect(files.size).toBe(1);
+  });
+
+  it('rejects relative, missing, file and NUL paths without persisting any change', async () => {
+    const filePath = path.join(p4Root, 'not-a-directory.txt');
+    const missing = path.join(p4Root, 'missing-server');
+    fs.writeFileSync(filePath, 'fixture', 'utf8');
+    const { service, files, configPath } = createHarness({ schemaVersion: 1, localServerPath: serverPath });
+    const before = files.get(configPath);
+    for (const invalid of [path.join('relative', 'server'), missing, filePath, `${serverPath}\0`]) {
+      await expect(service.setLocalServerPath(invalid)).rejects.toThrow('existing absolute directory');
+    }
+    expect(files.get(configPath)).toBe(before);
+    expect(files.size).toBe(1);
+    expect(fs.existsSync(missing)).toBe(false);
+  });
+
+  it.each([null, '', ' \t '])('clears the stored path with %j', async value => {
+    const { service, files, configPath } = createHarness({ schemaVersion: 1, p4RootPath: p4Root, localServerPath: serverPath, nested: { keep: true } });
+    await expect(service.setLocalServerPath(value)).resolves.toMatchObject({ p4RootPath: p4Root, localServerPath: null });
+    expect(JSON.parse(files.get(configPath)!)).toEqual({ schemaVersion: 1, p4RootPath: p4Root, localServerPath: null, nested: { keep: true } });
+  });
+
+  it('keeps a missing saved directory visible and re-reads the path on each fetch', async () => {
+    const nonexistent = path.join(p4Root, 'removed-server');
+    const { service, files, configPath } = createHarness({ schemaVersion: 1, localServerPath: nonexistent });
+    await expect(service.get()).resolves.toMatchObject({ localServerPath: nonexistent, extraDirs: [] });
+    const empty = JSON.stringify({ schemaVersion: 1, localServerPath: '  ' });
+    files.set(configPath, empty);
+    await expect(service.get()).resolves.toMatchObject({ localServerPath: null });
+    expect(files.get(configPath)).toBe(empty);
+  });
+
+  it('blocks both setting and clearing on a future schema', async () => {
+    const { service, files, configPath } = createHarness({ schemaVersion: 2, localServerPath: serverPath, futureOnly: { keep: true } });
+    const before = files.get(configPath);
+    await expect(service.get()).resolves.toMatchObject({ localServerPath: serverPath, readOnlyBecauseFutureSchema: true });
+    await expect(service.setLocalServerPath(p4Root)).rejects.toThrow('read-only');
+    await expect(service.setLocalServerPath(null)).rejects.toThrow('read-only');
+    expect(files.get(configPath)).toBe(before);
+  });
+
+  it('serializes server and backend changes in the same file', async () => {
+    const { service, files, configPath } = createHarness({ schemaVersion: 1, localServerPath: serverPath });
+    await Promise.all([service.setLocalServerPath(null), service.setRemoteProjectBackend('psb'), service.setP4RootPath(p4Root)]);
+    expect(JSON.parse(files.get(configPath)!)).toMatchObject({ schemaVersion: 1, localServerPath: null, remoteProjectBackend: 'psb', p4RootPath: p4Root });
   });
 });

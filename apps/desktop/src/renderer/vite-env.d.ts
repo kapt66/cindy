@@ -1782,6 +1782,8 @@ interface ElectronAPI {
   mekaSettings: {
     getP4: () => Promise<import('../shared/meka-settings').MekaP4Settings>;
     setP4Root: (directoryPath: string) => Promise<import('../shared/meka-settings').MekaP4Settings>;
+    setLocalServerPath: (directoryPath: string | null) => Promise<import('../shared/meka-settings').MekaP4Settings>;
+    onP4Changed: (listener: (settings: import('../shared/meka-settings').MekaP4Settings) => void) => () => void;
     setRemoteProjectBackend: (backend: import('../shared/remoteProjectBackend').RemoteProjectBackend) =>
       Promise<import('../shared/meka-settings').MekaP4Settings>;
     router: {
