@@ -27,4 +27,21 @@ describe('Meka review error formatting', () => {
     expect(formatMekaReviewDetail(' 请检查' + String.fromCharCode(10, 9) + '工作区 ')).toBe('请检查 工作区');
     expect(formatMekaReviewDetail('文'.repeat(700))).toHaveLength(600);
   });
+
+  it.each([
+    '分支 feature/fix_login 尚有未提交的改动。',
+    '仓库 gitlab:group/repo 未授权，请联系 TapTap 项目管理员。',
+    '文件 HeroController.cpp 与已登记版本不一致。',
+    '记录 14e7cb4c-82ba-4a61-a46c-2eef099e9741 已关联提交 88d07b0c118e5ca1658475285840d467c0f338f3。',
+  ])('keeps the complete business error %s', message => {
+    expect(formatMekaReviewDetail(message)).toBe(message);
+  });
+
+  it('keeps English preflight guidance while filtering raw exceptions', () => {
+    expect(formatMekaReviewDetail('The source branch is behind the target branch.', 'preflight'))
+      .toBe('The source branch is behind the target branch.');
+    expect(formatMekaReviewDetail('SNAPSHOT_UNAVAILABLE', 'preflight')).toBe('');
+    expect(formatMekaReviewDetail('Error: socket closed', 'preflight')).toBe('');
+    expect(formatMekaReviewDetail('读取失败\n    at async resolveFile (index.js:10:3)')).toBe('');
+  });
 });

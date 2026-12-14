@@ -146,8 +146,8 @@ it.each(cases)('keeps diagnostic wording clear for %s', (code, sections) => {
 });
 
 it.each([
-  'Invalid PSB review candidates', 'PSB review diagnostics HTTP 503', '读取失败，请检查 sourceDeviceId',
-  '执行租约已过期', 'MCPR 返回 SNAPSHOT_UNAVAILABLE',
+  'Invalid PSB review candidates', 'PSB review diagnostics HTTP 503',
+  'SNAPSHOT_UNAVAILABLE', 'TypeError: 读取失败\n    at load (index.js:1:1)',
 ])('omits untranslated technical error text from the modal', error => {
   expect(formatMekaReviewDetail(error)).toBe('');
 });

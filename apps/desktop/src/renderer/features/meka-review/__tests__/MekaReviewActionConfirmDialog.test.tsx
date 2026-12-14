@@ -87,6 +87,19 @@ it('honors an unchecked default when the option is offered', async () => {
 });
 
 it.each([
+  ['分支 feature/fix_login 还有待合并的改动。', '分支 feature/fix_login 还有待合并的改动。'],
+  [undefined, 'mekaReviewSubmit.actionForbidden'],
+  ['TypeError: socket closed', 'mekaReviewSubmit.actionForbidden'],
+])('uses a safe service error and falls back to the localized reason (%s)', async (message, expected) => {
+  const submit = vi.fn<NonNullable<MekaReviewDesktopSubmitBridge['submitReviewAction']>>()
+    .mockResolvedValue({ ok: false, reason: 'forbidden', message });
+  setup({ reviewAction: 'cancel', submitTarget: { runId: 'run-1', expectedRevision: 1 } }, undefined, undefined, submit);
+  await userEvent.click(screen.getByRole('button', { name: request.confirmLabel }));
+  expect((await screen.findByRole('alert')).textContent).toBe(expected);
+  expect(screen.getByRole('button', { name: request.confirmLabel })).toHaveProperty('disabled', false);
+});
+
+it.each([
   { reviewAction: 'cancel' as const },
   { reviewAction: 'force_merge' as const, upstreamCloseOption: { defaultChecked: true } },
 ])('keeps confirmation unchanged without an applicable close option', async overrides => {
