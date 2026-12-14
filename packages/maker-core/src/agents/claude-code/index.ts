@@ -1,3 +1,4 @@
+import { mekaP4ShellGuidance } from '../shared/meka-p4-shell.js';
 import { LIBRARY_READ_ROOT, withLibraryNativeReadContext } from '../shared/library-native-read.js';
 import { NATIVE_SUBSCRIPTION_ACCOUNT, type NativeSubscriptionAccount } from '../../interfaces/auth-adapter.js';
 import { claudeProfileSessionStore } from './profile-session-store.js';
@@ -1939,10 +1940,12 @@ export class ClaudeCodeAgent extends BaseAgent {
       if (input.hook_event_name !== 'PreToolUse') return { continue: true };
       const pre = input as PreToolUseHookInput;
       const toolName = pre.tool_name;
-      const decide = (permissionDecision: 'allow' | 'ask', reason: string) => ({
+      const decide = (permissionDecision: 'allow' | 'ask' | 'deny', reason: string) => ({
         continue: true,
         hookSpecificOutput: { hookEventName: 'PreToolUse' as const, permissionDecision, permissionDecisionReason: reason },
       });
+      const guidance = registeredMcpServerNames.has('meka_submit') ? mekaP4ShellGuidance(toolName, pre.tool_input) : undefined;
+      if (guidance) return decide('deny', guidance);
       if (!mutablePlanMode && !planTurnActive && forceTurnConfirmation(toolName, pre.tool_input)) {
         return decide('ask', 'This channel turn requires confirmation for this action.');
       }
