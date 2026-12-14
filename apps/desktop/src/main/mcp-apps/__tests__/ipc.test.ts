@@ -1116,6 +1116,16 @@ it('proxies every review operation to the host service with fresh shared authori
     expect(context).toMatchObject({ requesterName: 'Verified Guest', peer: 'guest-peer', sessionId: 'task' });
     expect(context.collabAccessMode()).toBe('exclusive');
     await expect(invoke('list-candidates', { sessionId: 'task' })).resolves.toEqual({ action: 'list-candidates' });
+    state.reviewOperation.mockRejectedValueOnce(new Error('[MEKA_REVIEW_SELECTION_CHANGED] 所选文件已经变化。'));
+    await expect(invoke('list-candidates', { sessionId: 'task' })).rejects.toMatchObject({
+      code: 'MEKA_REVIEW_SELECTION_CHANGED', message: expect.stringContaining('所选文件已经变化。'),
+    });
+    state.reviewOperation.mockRejectedValueOnce(new Error('[MEKA_REVIEW_SELECTION_CHANGED] C:/private/work Bearer fixture-secret'));
+    await expect(invoke('list-candidates', { sessionId: 'task' })).rejects.toMatchObject({
+      code: 'MEKA_REVIEW_SELECTION_CHANGED', message: '[MEKA_REVIEW_SELECTION_CHANGED] 所选仓库或文件状态已变化，请刷新后重试。',
+    });
+    state.reviewOperation.mockRejectedValueOnce(new Error('[MEKA_REVIEW_UNKNOWN] C:/private/work'));
+    await expect(invoke('list-candidates', { sessionId: 'task' })).rejects.toThrow('MCP_APP_REQUEST_FAILED');
     await expect(invoke('submit-batch', { originSessionId: 'task' })).rejects.toThrow('MEKA_REVIEW_APPROVAL_REQUIRED');
     await expect(invoke('submit-batch', { originSessionId: 'task', ownerApprovalRequested: true })).resolves.toEqual({ action: 'submit-batch' });
     for (const action of ['list-addable-repos', 'add-repo']) {
@@ -1133,7 +1143,7 @@ it('proxies every review operation to the host service with fresh shared authori
     writable = true;
     await expect(state.handle!({}, 'task', { op: SHARED_TASK_MEKA_REVIEW_OP, action: 'availability' }))
       .resolves.toEqual({ available: false });
-    expect(state.reviewOperation).toHaveBeenCalledTimes(11);
+    expect(state.reviewOperation).toHaveBeenCalledTimes(14);
   } finally {
     setSharedTaskCollabAccessModeReader();
     state.remote = undefined;

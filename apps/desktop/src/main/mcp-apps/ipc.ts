@@ -45,6 +45,8 @@ import { createLogger } from '../logger.js';
 import { getMcpAppRevisionKey } from '../secrets/providerSecretStore.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { isMekaReviewOwnerApprovalErrorCode } from '../../shared/meka-review-submit.js';
+import { isMekaReviewErrorCode } from '../../shared/ipc-errors.js';
+import { fallbackMessages, safeReviewText } from '../meka-psb/mekaReviewErrorText.js';
 import { assertSharedTaskPluginPageInvoke, readSharedTaskMekaReviewAccessMode, readSharedTaskPluginAction } from '../device-link/sharedTaskDispatch.js';
 import { parseSharedTaskPeer, readSharedTaskMekaReviewRequest } from '@cindy/device-link';
 import { isPsbSessionHeaderTransport } from '../../shared/psb-remote-workspace.js';
@@ -561,10 +563,16 @@ export function registerMcpAppsIpc(
         } : !('deviceId' in input) && input.yieldRetainedPluginView === true
           ? () => host.requestRetainedViewSlot(caller) : undefined);
     } catch (error) {
-      const message = error instanceof Error
-        ? (extractIpcError(new Error(error.message))?.message ?? error.message) : '';
-      if (shared && readSharedMekaReviewProxy(raw) && isMekaReviewOwnerApprovalErrorCode(message)) {
-        throwIpcError('PRECONDITION_FAILED', message);
+      const parsed = error instanceof Error ? extractIpcError(new Error(error.message)) : null;
+      const message = parsed?.message ?? (error instanceof Error ? error.message : '');
+      if (shared && readSharedMekaReviewProxy(raw)) {
+        if (isMekaReviewOwnerApprovalErrorCode(message)) throwIpcError('PRECONDITION_FAILED', message);
+        const typed = extractIpcError(error);
+        const reviewCode = parsed?.code ?? typed?.code;
+        if (isMekaReviewErrorCode(reviewCode)) {
+          const safe = reviewCode === 'MEKA_REVIEW_INTERNAL' ? '' : safeReviewText(parsed?.message ?? typed?.message);
+          throwIpcError(reviewCode, safe || fallbackMessages[reviewCode]);
+        }
       }
       const code = /^(?:MCP_APP_[A-Z_]+|MCP_PLUGIN_(?:UNAVAILABLE|CSP_DOMAIN_NOT_DECLARED))$/.test(message)
         ? message : 'MCP_APP_REQUEST_FAILED';

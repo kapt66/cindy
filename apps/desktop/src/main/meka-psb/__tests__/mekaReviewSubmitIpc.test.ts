@@ -661,6 +661,17 @@ it('keeps analysis hint text out of diagnostic events when the remote host echoe
   expect(JSON.stringify(events)).not.toContain(analysisHint);
 });
 
+it.each([
+  ['MEKA_REVIEW_SELECTION_CHANGED', '文件状态已变化。', '文件状态已变化。'],
+  ['MEKA_REVIEW_SELECTION_CHANGED', 'C:/private/work Bearer fixture-secret', '所选仓库或文件状态已变化，请刷新后重试。'],
+  ['MEKA_REVIEW_TIMEOUT', '', '提审请求超时，请重试。'],
+] as const)('preserves shared review code %s with the safe message %s', async (code, received, safe) => {
+  mocks.remoteInvoke.mockResolvedValueOnce({ ok: false, error: { code: 'REMOTE_ERROR', message: '[' + code + '] ' + received } });
+  await expect(invoke('list-candidates', { sessionId: 'shared-errors', deviceId })).rejects.toMatchObject({
+    code, message: '[' + code + '] ' + safe,
+  });
+});
+
 it('retains PSB business codes and safe Chinese details through the shared review proxy', async () => {
   const input = { sessionId: 'shared-session', targetType: 'psb_remote_git', repoKey: 'gitlab:game', targetKey: 'psb:game', deviceId };
   mocks.remoteInvoke.mockResolvedValueOnce({ ok: false, error: { code: 'CONFLICT', message: 'Bearer fixture-secret',

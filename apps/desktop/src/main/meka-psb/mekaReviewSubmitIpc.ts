@@ -67,6 +67,7 @@ import { createMcprReviewProvider } from './mcprReviewProvider.js';
 import { createMekaReviewDiagnosticsService, mekaDiagnosticPluginId } from './mekaReviewDiagnosticsService.js';
 import { createDesktopMekaReviewOwnerApprovalGate, type MekaReviewOwnerApprovalGate } from './mekaReviewOwnerApproval.js';
 import { observeMekaPsbRequest, recordMekaReviewEvent, redactMekaReviewDiagnosticText } from './mekaReviewEventRing.js';
+import { fallbackMessages, safeReviewText } from './mekaReviewErrorText.js';
 import { listMekaReviewScopeTranscripts, withMekaReviewScopeTranscriptAccess } from './mekaReviewScopeTranscriptStore.js';
 import { cleanReviewScopeDetail, createMekaReviewScopeModelRouter, type MekaReviewScopeModelChoice } from './mekaReviewScopeAgent.js';
 
@@ -229,28 +230,12 @@ function reviewErrorCode(value: unknown): MekaReviewErrorCode | undefined {
   return reviewErrorAliases.get(value) ?? (isMekaReviewErrorCode(prefixed) ? prefixed : undefined);
 }
 
-const fallbackMessages: Partial<Record<MekaReviewErrorCode, string>> = {
-  MEKA_REVIEW_AUTH_REQUIRED: '请先登录并授权 Meka 提审。',
-  MEKA_REVIEW_INVALID_INPUT: '提审请求无效，请检查输入。',
-  MEKA_REVIEW_ACTIVE_RUN_CONFLICT: '当前仓库已有冲突的提审，请刷新后重试。',
-  MEKA_REVIEW_NODE_OFFLINE: '远程设备离线，请连接后重试。',
-  MEKA_REVIEW_TIMEOUT: '提审请求超时，请重试。',
-  MEKA_REVIEW_UNAVAILABLE: '当前无法发起提审，请稍后重试。',
-};
-
-function safeReviewText(message: unknown) {
-  const text = typeof message === 'string' ? message.trim() : '';
-  return text.length <= 512 &&
-    !/[\p{Cc}\p{Cf}\\/<>{}=@]|\b(?:Bearer|Basic|Cookie|P4PASSWD|P4TICKETS|leaseToken)\b|\b(?:token|password|secret|api[-_ ]?key)\b\s*[:：]|\beyJ[A-Za-z0-9_-]+|\b[A-Za-z0-9_-]{32,}\b/iu.test(text)
-    ? text.replaceAll('工单', 'Jira Issue').replaceAll('会话', '任务') : '';
-}
-
 type PsbErrorCodes = { psbCode?: string; detailsCode?: string };
 const safePsbCode = (value: unknown) => typeof value === 'string' && /^[A-Z][A-Z0-9_]{1,63}$/u.test(value) ? value : undefined;
 
 function throwReviewError(code: MekaReviewErrorCode, message?: unknown, upstream?: PsbErrorCodes): never {
   const text = (code !== 'MEKA_REVIEW_INTERNAL' || upstream ? safeReviewText(message) : '') ||
-    fallbackMessages[code] || '提审请求未完成，请稍后重试。';
+    fallbackMessages[code];
   throw Object.assign(createIpcError(code, text), upstream);
 }
 
