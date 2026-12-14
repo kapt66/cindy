@@ -24,7 +24,7 @@ const mocks = vi.hoisted(() => ({
   querySessions: vi.fn(), sessionSummary: vi.fn(), explicit: vi.fn(), utility: vi.fn(), ownerSnapshot: vi.fn(),
   requestApproval: vi.fn(), respondApproval: vi.fn(), unshelveP4: vi.fn(),
   runLocalCheckAutomation: vi.fn(), notifyAutomationChanged: vi.fn(), gitlabHosts: vi.fn(), gitlabToken: vi.fn(), mcprStatus: vi.fn(),
-  reviewWarn: vi.fn(),
+  reviewWarn: vi.fn(), connectionToken: vi.fn(), invalidateConnectionToken: vi.fn(),
   invalidate: () => {},
 }));
 
@@ -47,7 +47,9 @@ vi.mock('../../cindy-brain/index.js', () => ({
   createMekaReviewWorkspaceHost: (current: () => boolean) => ({ current, cli: async () => undefined, readOrigin: mocks.readOrigin, deviceId: () => 'host-device' }),
   getGhostManager: () => ({ list: mocks.ghosts, readApprovedInstallReceipt: mocks.receipt }),
   isGhostAvailableForActiveSession: mocks.available, getGhostNodeRuntimeBroker: () => ({ getDiagnosticsSnapshot: () => null }),
-  getGhostRuntimeStates: mocks.runtimeStates, getConnectionTokenProvider: () => ({ getToken: async () => 'test-token' }),
+  getGhostRuntimeStates: mocks.runtimeStates, getConnectionTokenProvider: () => ({
+    getToken: mocks.connectionToken, invalidate: mocks.invalidateConnectionToken,
+  }),
   notifyMekaWorkspaceReviewSubmitted: vi.fn(), readMekaWorkspaceReviewCapability: mocks.capability,
   notifyMekaWorkspaceManagedAutomationChanged: mocks.notifyAutomationChanged,
   requestMekaWorkspaceDiagnosticsSnapshot: mocks.requestSnapshot,
@@ -129,6 +131,7 @@ beforeEach(() => {
   mocks.handlers.clear();
   mocks.access.mockReturnValue('free');
   mocks.auth.mockReturnValue({ isAuthenticated: false });
+  mocks.connectionToken.mockResolvedValue('test-token');
   mocks.backend.mockResolvedValue('psb');
   mocks.ghosts.mockReturnValue([]);
   mocks.runtimeStates.mockReturnValue({});
@@ -201,6 +204,21 @@ it('records invalid picker input without including any supplied values in logs o
   expect(failure).toMatchObject({ action: 'search-jira', source: 'ipc', ok: false,
     errorCode: 'MEKA_REVIEW_INVALID_INPUT', message: 'projectKey: invalid_format' });
   expect(JSON.stringify([failure, mocks.reviewWarn.mock.calls])).not.toMatch(/private-value|validation-private-session/u);
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it.each(['search-jira', 'list-reviewers'])('returns an actionable auth error for %s if neither audience can issue a token', async action => {
+  mocks.auth.mockReturnValue({ isAuthenticated: true, dataOwnerId: 'owner', user: { id: 'member', membershipKind: 'org', orgSlug: 'test-org' } });
+  mocks.connectionToken.mockRejectedValue(new Error('secret-token-issuer-detail'));
+  const failure = invoke(action, {});
+  await expect(failure).rejects.toMatchObject({
+    code: 'MEKA_REVIEW_AUTH_REQUIRED', message: expect.stringContaining('无法获取提审身份凭证'),
+  });
+  await expect(failure).rejects.not.toThrow('secret-token-issuer-detail');
+  expect(mocks.connectionToken.mock.calls).toEqual([
+    [{ membershipId: 'member', audience: 'test-org:meka-workspace' }],
+    [{ membershipId: 'member', audience: 'test-org:meka-submit' }],
+  ]);
   expect(fetch).not.toHaveBeenCalled();
 });
 

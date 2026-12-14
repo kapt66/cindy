@@ -51,6 +51,7 @@ import { getRemoteNewMakerDefaults } from '../maker-host/newMakerDefaultsCache.j
 import { getSessionProvider, hasSessionProvider } from '../maker-host/session-provider-store.js';
 import { broadcastSchedulerChanged } from '../maker-ipc/schedule.js';
 import { getPsbRemoteService } from '../remote-workspace/index.js';
+import { PSB_REVIEW_CONNECTION_PLUGIN_SLUG } from '../remote-workspace/psbAuth.js';
 import { resolvePsbEndpoint } from '../remote-workspace/psbEndpoint.js';
 import { getSchedulerIfInitialized } from '../scheduler-host/index.desktop.js';
 import { getScheduleWebhookHost } from '../scheduler-host/webhook/runtime.js';
@@ -338,7 +339,7 @@ export function createReviewService(sharedCurrent?: () => boolean, assertCanSubm
     const response = await observeMekaPsbRequest('psb-review-request', traceId,
       () => requestMekaPsbWithRefresh(psb, scope, url, ctx.signal, () => ctx.beforeDispatch(),
         body === undefined ? undefined : JSON.stringify(body), traceId), { sessionId: reviewRequestSession.getStore() });
-    if (!response) throwReviewError('MEKA_REVIEW_AUTH_REQUIRED');
+    if (!response) throwReviewError('MEKA_REVIEW_AUTH_REQUIRED', '无法获取提审身份凭证，请重新登录或检查 Meka 工作区授权。');
     try {
       ctx.beforeDispatch();
       const failure = mekaBearerHttpFailure(response, url);
@@ -608,7 +609,7 @@ export async function collectMekaReviewDiagnostics(input: MekaReviewDiagnosticsR
               return { reachable: response.ok, statusCode: response.status, version };
             } finally { mekaCancelResponse(response); }
           })(),
-          'key' in psbScope ? readMekaPsbModelToken(psb, psbScope) : undefined,
+          'key' in psbScope ? readMekaPsbModelToken(psb, psbScope, PSB_REVIEW_CONNECTION_PLUGIN_SLUG) : undefined,
         ]);
         assertCurrent();
         return { appVersion: app.getVersion(), platform: process.platform, runtime: 'desktop', loggedIn: auth.isAuthenticated,

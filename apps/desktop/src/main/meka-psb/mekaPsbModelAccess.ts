@@ -157,26 +157,34 @@ export async function requestMekaPsbWithRefresh(deps: MekaPsbModelAccessDeps, sc
   signal: AbortSignal, beforeDispatch: () => void, body?: string, traceId = createMekaTraceId()) {
   if (url.origin !== scope.origin) throw new Error('PSB origin changed');
   const requestTraceId = isMekaTraceId(traceId) ? traceId : createMekaTraceId();
-  const pluginSlug = url.pathname.startsWith('/api/auto-review/') ? PSB_REVIEW_CONNECTION_PLUGIN_SLUG : undefined;
+  const reviewPicker = url.pathname === '/api/people' || url.pathname === '/api/submissions/jira/issues';
+  const reviewRoute = reviewPicker || url.pathname.startsWith('/api/auto-review/');
   const assertCurrent = () => {
     signal.throwIfAborted();
     beforeDispatch();
     const latest = readMekaPsbModelScope(deps);
     if (!('key' in latest) || latest.key !== scope.key) throw new Error('PSB account changed');
   };
-  for (let attempt = 0; attempt < 2; attempt++) {
-    assertCurrent();
-    const token = await readMekaPsbModelToken(deps, scope, pluginSlug);
-    assertCurrent();
-    if (!token.ok || !mekaToken(token.token)) return null;
-    const response = await requestMekaBearerJson(deps.fetch, url, body === undefined ? 'GET' : 'POST', token.token, signal, body, requestTraceId);
-    try { assertCurrent(); } catch (error) { mekaCancelResponse(response); throw error; }
-    if (mekaBearerHttpFailure(response, url) !== 'unauthorized') return response;
-    invalidateMekaPsbModelToken(deps, scope, token.token, pluginSlug);
-    if (attempt === 1) return response;
-    mekaCancelResponse(response);
+  const requestForAudience = async (pluginSlug?: string) => {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      assertCurrent();
+      const token = await readMekaPsbModelToken(deps, scope, pluginSlug);
+      assertCurrent();
+      if (!token.ok || !mekaToken(token.token)) return null;
+      const response = await requestMekaBearerJson(deps.fetch, url, body === undefined ? 'GET' : 'POST', token.token, signal, body, requestTraceId);
+      try { assertCurrent(); } catch (error) { mekaCancelResponse(response); throw error; }
+      if (mekaBearerHttpFailure(response, url) !== 'unauthorized') return response;
+      invalidateMekaPsbModelToken(deps, scope, token.token, pluginSlug);
+      if (attempt === 1) return response;
+      mekaCancelResponse(response);
+    }
+    return null;
+  };
+  const response = await requestForAudience(reviewRoute ? PSB_REVIEW_CONNECTION_PLUGIN_SLUG : undefined);
+  if (!response && reviewPicker && body === undefined) {
+    return requestForAudience();
   }
-  return null;
+  return response;
 }
 
 export function requestMekaPsbModelOperation(
