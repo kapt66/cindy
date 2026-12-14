@@ -151,7 +151,7 @@ export function matchSwarmReviewer(users: readonly SwarmUser[], person: {
   for (const names of [aliases, [localPart, localPart + '.pin']]) {
     const matches = accounts.filter(row => names.includes(row.name.toLowerCase()));
     if (!matches.length) continue;
-    return matches.some(row => !row.email) ? uniqueNames(matches) : [];
+    return matches.some(row => !row.email || /@[^@.\s]+$/u.test(row.email)) ? uniqueNames(matches) : [];
   }
   return [];
 }

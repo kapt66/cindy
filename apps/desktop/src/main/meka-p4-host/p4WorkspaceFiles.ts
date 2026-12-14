@@ -77,7 +77,7 @@ export async function bindWorkspace(directory: string, authorizedRoot?: string) 
     }
   }
 
-  async function snapshot(file: string) {
+  async function snapshot(file: string, directory = false) {
     await assertRoot();
     const names = relativeFile(file).split('/');
     let disk = root;
@@ -86,7 +86,7 @@ export async function bindWorkspace(directory: string, authorizedRoot?: string) 
       disk = path.join(disk, name);
       const info = await identity(disk);
       if (info && (!info.ino || pathKey(await realpath(disk)) !== pathKey(disk) ||
-        (index === names.length - 1 ? !info.isFile() || info.nlink !== 1n : !info.isDirectory()))) {
+        (directory || index < names.length - 1 ? !info.isDirectory() : !info.isFile() || info.nlink !== 1n))) {
         throw new Error('Unsafe workspace path: ' + file);
       }
       parts.push({ name: disk, info });
@@ -193,7 +193,9 @@ export async function bindWorkspace(directory: string, authorizedRoot?: string) 
   }
 
   return { root, assertRoot,
-    createScanPathVerifier, withFile, digest, reviewDigests, async pathFor(file: string) { return (await snapshot(file)).disk; } };
+    createScanPathVerifier, withFile, digest, reviewDigests,
+    async pathFor(file: string) { return (await snapshot(file)).disk; },
+    async directoryPathFor(file: string) { return (await snapshot(file, true)).disk; } };
 }
 export type WorkspaceFiles = Awaited<ReturnType<typeof bindWorkspace>>;
 

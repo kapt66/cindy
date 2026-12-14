@@ -88,7 +88,7 @@ export interface P4RunnerOptions extends P4Context {
 }
 export type P4Record = Record<string, string>;
 export type ExecP4 = (args: string[], options: P4Context & { directory: string; stdin?: string; p4Client?: string }) => Promise<P4Record[]>;
-type P4ExecutionOutput = { exitCode: number | null; stdout: string; stderr: string };
+type P4ExecutionOutput = { exitCode: number | null; stdout: string; stderr: string; messages: string[] };
 type P4CommandInput = { stdin?: string; argLines?: readonly string[]; scratch?: WorkspaceFiles; scanIgnoreFile?: string;
   captureOutput?: (output: P4ExecutionOutput) => void };
 export type Run = (args: string[], input?: P4CommandInput) => Promise<P4Record[]>;
@@ -166,8 +166,8 @@ export function positive(value: unknown): number {
   if (!/^\d+$/.test(String(value)) || !Number.isSafeInteger(Number(value)) || Number(value) <= 0) throw new Error('Invalid changelist or revision');
   return Number(value);
 }
-export function uniquePaths(paths: string[]) {
-  const names = paths.map(relativeFile);
+export function uniquePaths(paths: string[], allowSubtrees = false) {
+  const names = paths.map(file => allowSubtrees && file.endsWith('/...') ? relativeFile(file.slice(0, -4)) + '/...' : relativeFile(file));
   if (!names.length || new Set(names.map(pathKey)).size !== names.length) throw new Error('Expected distinct workspace files');
   return names;
 }
@@ -232,10 +232,6 @@ function cli(profile: P4CliProfile, writableRoots: WritableRoots, env: NodeJS.Pr
     const { launched, error } = result;
     signal?.throwIfAborted();
     const stderr = args[0] === 'tickets' ? '' : decodeP4DiagnosticOutput(result.stderr);
-    if (input.captureOutput) {
-      input.captureOutput({ exitCode: error ? typeof error.code === 'number' ? error.code : null : 0,
-        stdout: args[0] === 'tickets' ? '' : decodeP4DiagnosticOutput(result.stdout), stderr });
-    }
     const fail = (messages: string, serverCode?: string, parseError?: unknown) =>
       commandDiagnostic(args[0], messages, error ?? parseError, serverCode, args[0] === 'tickets' ? undefined : {
         stderrTail: redactSubmitErrorText(stderr, stderr.length).slice(-8192),
@@ -272,9 +268,16 @@ function cli(profile: P4CliProfile, writableRoots: WritableRoots, env: NodeJS.Pr
       if (format !== 'tagged' || !error) throw fail(stderr + '\n' + stdout, undefined, parseError);
       rows = [];
     }
+    const statusRead = args[0] === 'status' || (args[0] === 'opened' && Boolean(input.captureOutput));
+    const emptyStatusMessage = /(?:^\s*(?:error:\s*)?| - )(?:no file\(s\) to reconcile|no such file\(s\)|(?:file\(s\) )?not opened on this client|file\(s\) not opened anywhere|no matching files)\.?$/iu;
     const empty = (row: P4Record) => {
-      if (beginWrite || !['fstat', 'opened', 'files', 'changes', 'reconcile'].includes(args[0])) return false;
+      if (beginWrite || !['fstat', 'opened', 'files', 'changes', 'reconcile', 'status'].includes(args[0])) return false;
       const message = row.fmt0?.replace(/\|[^\]]*\]/gu, '') ?? row.data ?? '';
+      if (statusRead) {
+        const severity = Number(row.severity);
+        return (severity === 2 || severity === 3) && (Number(row.generic) === 17 || (format === 'tagged' && !row.generic)) &&
+          emptyStatusMessage.test(row.data?.trim() || message.replace(/^\[%argc% - /u, '').trim());
+      }
       if (format === 'tagged' && !row.generic) {
         return /(?:^| - )(?:no such file\(s\)|file\(s\) not opened on this client|no file\(s\) to reconcile|no matching files|no shelved file\(s\))\.?$/iu.test(message);
       }
@@ -284,13 +287,25 @@ function cli(profile: P4CliProfile, writableRoots: WritableRoots, env: NodeJS.Pr
     if (format === 'tagged' && !rows.length && error && !error.signal) {
       rows = (stdout + '\n' + stderr).split(/\r?\n/u).filter(line => line.trim()).map(data => ({ data: data.trim(), severity: '3' }));
     }
-    const errors = rows.filter(r => Number(r.severity) >= 2 && !empty(r));
-    if (errors.length || (error && (error.signal || !rows.length || !rows.every(empty)))) {
+    const records = rows.filter(row => !empty(row));
+    const errors = records.filter(row => Number(row.severity) >= 2);
+    const stderrLines = statusRead ? stderr.split(/\r?\n/u).map(line => line.trim()).filter(Boolean) : [];
+    const emptyExit = statusRead
+      ? typeof error?.code === 'number' && stderrLines.every(line => emptyStatusMessage.test(line)) &&
+        (records.length < rows.length || stderrLines.length > 0)
+      : rows.length > 0 && records.length === 0;
+    if (errors.length || (error && (error.signal || !emptyExit))) {
       const messages = errors.map(row => row.data ?? row.fmt0 ?? '').concat(stderr).filter(Boolean).join('\n');
       throw fail(messages, errors[0]?.code0);
     }
+    if (input.captureOutput) {
+      const messages = statusRead ? [...new Set([...rows.filter(empty).map(row => (row.data ?? row.fmt0 ?? '').trim()),
+        ...stderrLines.filter(line => emptyStatusMessage.test(line))])] : [];
+      input.captureOutput({ exitCode: error ? typeof error.code === 'number' ? error.code : null : 0,
+        stdout: args[0] === 'tickets' ? '' : decodeP4DiagnosticOutput(result.stdout), stderr, messages });
+    }
     if (args[0] === 'info' && rows[0] && env.P4PORT) rows[0].configuredP4Port = env.P4PORT;
-    return rows.filter(r => !empty(r));
+    return records;
   };
   return run;
 }
@@ -1362,12 +1377,14 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
     },
     execScoped(input: WorkspaceRequest & MekaP4ExecInput) {
       const { subcommand, files, changelist, targetChangelist, preview } = input;
+      const status = subcommand === 'status';
+      const openedStatus = status && !files?.length;
       const writes = ['add', 'edit', 'delete', 'reconcile', 'reopen', 'revert', 'sync', 'shelve', 'unshelve'].includes(subcommand) && !preview;
       return operation(input, async (workspace, run) => {
         const who = await identity(run);
-        const scopes = await Promise.all((files === undefined ? [] : uniquePaths(files)).map(async file => {
-          if (file.includes('...') || file.includes('*')) throw new Error('P4 wildcards are unavailable in explicit files');
-          const disk = await workspace.pathFor(file);
+        const scopes = await Promise.all((files === undefined || openedStatus ? [] : uniquePaths(files, status)).map(async file => {
+          const subtree = status && file.endsWith('/...');
+          const disk = subtree ? path.join(await workspace.directoryPathFor(file.slice(0, -4)), '...') : await workspace.pathFor(file);
           const mapping = await run(['where', spec(disk)]);
           if (mapping.length !== 1 || mapping[0].unmap || pathKey(mapping[0].path ?? '') !== pathKey(disk)) {
             throw new P4CliDiagnostic(file + ' is outside the P4 client mapping', undefined, 'P4_NOT_IN_CLIENT_VIEW');
@@ -1399,12 +1416,18 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
         if (writes) mutatingWorkspaces.add(key);
         try {
           let output: P4ExecutionOutput | undefined;
-          const records = await run([subcommand, ...commands[subcommand]], { captureOutput: result => { output = result; } }, writes ? async () => {
+          const command = openedStatus ? ['opened', ...commands.opened] : [subcommand, ...commands[subcommand]];
+          const records = await run(command, { captureOutput: result => { output = result; } }, writes ? async () => {
             if (!sameIdentity(who, await identity(run))) throw new Error('P4 server, client or account changed');
             for (const file of files ?? []) await workspace.pathFor(file);
           } : undefined);
           return { ok: true, exitCode: output?.exitCode ?? 0,
-            stdout: redactSubmitCredentials(output?.stdout ?? JSON.stringify(records)), stderr: redactSubmitCredentials(output?.stderr ?? '') };
+            stdout: redactSubmitCredentials(output?.stdout ?? JSON.stringify(records)), stderr: redactSubmitCredentials(output?.stderr ?? ''),
+            ...(status ? { scope: openedStatus ? 'opened' : 'files',
+              records: records.map(row => Object.fromEntries(Object.entries(row).map(([field, value]) => [field, redactSubmitCredentials(value)]))),
+              messages: output?.messages.map(redactSubmitCredentials) ?? [],
+              ...(openedStatus ? { hint: "Pass files: ['path/to/dir/...'] or specific file paths to check for unopened local changes." } : {}),
+            } : {}) };
         } finally {
           if (writes) mutatingWorkspaces.delete(key);
         }

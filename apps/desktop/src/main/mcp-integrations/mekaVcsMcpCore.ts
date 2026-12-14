@@ -24,10 +24,14 @@ const p4Exec = z.strictObject({
   workspacePath: workspacePath.optional(),
   subcommand: z.enum(['info', 'status', 'opened', 'diff', 'add', 'edit', 'delete', 'reconcile', 'reopen', 'revert', 'sync',
     'changes', 'describe', 'shelve', 'unshelve', 'client']),
-  files: z.array(relativePath).min(1).max(4096).optional(),
+  files: z.array(relativePath).max(4096).optional(),
   changelist: numberId.optional(),
   targetChangelist: numberId.optional(),
   preview: z.boolean().optional(),
+}).superRefine((input, ctx) => {
+  if (input.subcommand !== 'status' && input.files?.length === 0) {
+    ctx.addIssue({ code: 'custom', path: ['files'], message: 'Specify at least one file or omit files' });
+  }
 });
 const p4Review = z.strictObject({ ...fields, workspacePath: workspacePath.optional(), files: z.array(relativePath).min(1).max(4096).optional(),
   changelist: numberId.optional(), updateReviewId: numberId.optional(), revertAfterShelve: z.boolean().optional() });
@@ -150,7 +154,7 @@ function checkReceipt(result: MekaReviewSubmitBatchRunReceipt) {
 }
 
 const tools = {
-  meka_p4_exec: { schema: p4Exec, description: 'Run a Perforce operation in a task workspace. Use scoped files and changelist fields. To request review, use meka_p4_request_review.',
+  meka_p4_exec: { schema: p4Exec, description: 'Run a Perforce operation in a task workspace. Status lists opened files by default. Pass file paths or directory/... to scan for local changes. To request review, use meka_p4_request_review.',
     run: (input: MekaP4ExecInput, ports: MekaVcsSessionPorts) => ports.p4Exec(input) },
   meka_p4_request_review: { schema: p4Review, description: 'Shelve selected changes and request or update a Swarm review with an exact Jira key and reviewers.',
     async run(input: MekaP4ReviewInput, ports: MekaVcsSessionPorts) {

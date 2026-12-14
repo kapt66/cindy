@@ -671,6 +671,37 @@ describe('P4 CLI discovery and settings', () => {
     }
   });
 
+  it.each([0, 1])('preserves tagged status results and empty warnings at exit %s', async exitCode => {
+    const executable = path.join(root, 'test-p4');
+    await writeFile(executable, 'fixture executable');
+    const file = path.join(directory, 'a.txt');
+    const record = { depotFile: '//depot/a.txt', clientFile: file, action: 'add', change: 'default' };
+    const message = file + ' - no file(s) to reconcile.';
+    const warning = { data: message + '\n', generic: 17, severity: 2 };
+    let diagnostic = warning;
+    let stderr = '';
+    const runner = createP4AtomicRunner({ cli: { executable, sha256: hash('fixture executable'), env: {}, writableRoots: [directory] } });
+    const launch = vi.mocked(spawn).mockImplementation((_file, argv) => {
+      const [command] = p4Command(argv as string[]);
+      if (command === 'info') return p4Child(JSON.stringify({ clientName: 'dev', userName: 'user', serverAddress: 'p4.example:1666' }));
+      if (command === 'where') return p4Child(JSON.stringify({ path: file }));
+      return p4Child([record, diagnostic].map(row => JSON.stringify(row)).join('\n'), 99_999, stderr, exitCode);
+    });
+    try {
+      const input = { directory, subcommand: 'status' as const, files: ['a.txt'] };
+      await expect(runner.execScoped(input)).resolves.toMatchObject({ ok: true, exitCode, scope: 'files', records: [record], messages: [message] });
+      diagnostic = { ...warning, data: file + ' - not in client view.\n' };
+      await expect(runner.execScoped(input)).rejects.toMatchObject({ code: 'P4_NOT_IN_CLIENT_VIEW' });
+      if (exitCode) {
+        diagnostic = warning;
+        stderr = 'Perforce password (P4PASSWD) invalid or unset.';
+        await expect(runner.execScoped(input)).rejects.toMatchObject({ code: 'P4_AUTH_REQUIRED' });
+      }
+    } finally {
+      launch.mockReset();
+    }
+  });
+
   it.each([
     ['invalid encoding', 'P4_COMMAND_FAILED'],
     ['output limit', 'P4_BUFFER_OVERFLOW'],
@@ -1240,17 +1271,32 @@ describe('controlled P4 operations', () => {
     expect(reply.diffStats).toEqual({ fileCount: 2, addedLines: 2, deletedLines: 1 });
     expect(f.calls.some(c => c.at(-1) === '//depot/asset.uasset#1')).toBe(false);
   });
-  it.each([undefined, ['a.txt']])('reads P4 status in the workspace scope for %j', async files => {
+  it.each([undefined, []])('reads opened files without scanning the workspace for %j', async files => {
     const f = await fixture();
-    const file = path.join(directory, 'a.txt');
+    const record = { action: 'edit', depotFile: '//depot/a.txt' };
+    const execP4 = vi.fn<ExecP4>((args, options) => args[0] === 'opened' ? Promise.resolve([record]) : f.exec(args, options));
+    const runner = createP4AtomicRunner({ execP4, authorizedRoot: directory });
+    await expect(runner.execScoped({ directory, subcommand: 'status', files })).resolves.toMatchObject({
+      ok: true, exitCode: 0, scope: 'opened', records: [record], messages: [], hint: expect.stringContaining('path/to/dir/...'),
+    });
+    expect(execP4.mock.calls.map(([args]) => args)).toEqual([['info'], ['opened', path.join(spec(directory), '...')]]);
+  });
+
+  it.each(['a.txt', 'nested/...'])('runs P4 status for the explicit scope %s', async filespec => {
+    const f = await fixture();
+    await mkdir(path.join(directory, 'nested'));
+    const file = path.join(directory, filespec);
     const execP4 = vi.fn<ExecP4>(async (args, options) => {
       if (args[0] === 'where') return [{ path: file }];
       if (args[0] === 'status') return [{ action: 'edit' }];
       return f.exec(args, options);
     });
     const runner = createP4AtomicRunner({ execP4, authorizedRoot: directory });
-    await expect(runner.execScoped({ directory, subcommand: 'status', files })).resolves.toMatchObject({ ok: true, exitCode: 0 });
-    expect(execP4).toHaveBeenCalledWith(['status', files ? spec(file) : path.join(spec(directory), '...')], expect.anything());
+    await expect(runner.execScoped({ directory, subcommand: 'status', files: [filespec] })).resolves.toMatchObject({ ok: true, exitCode: 0, scope: 'files' });
+    expect(execP4).toHaveBeenCalledWith(['where', spec(file)], expect.anything());
+    expect(execP4).toHaveBeenCalledWith(['status', spec(file)], expect.anything());
+    await expect(runner.execScoped({ directory, subcommand: 'status', files: ['nested/../...'] })).rejects.toThrow('Invalid workspace-relative file');
+    await expect(runner.execScoped({ directory, subcommand: 'revert', files: ['nested/...'] })).rejects.toThrow('Invalid workspace-relative file');
   });
 
   it('finds only selected, existing unopened adds without changing the workspace', async () => {

@@ -187,6 +187,16 @@ describe('Meka native VCS server', () => {
     expect(ports.gitExec).toHaveBeenCalledExactlyOnceWith({ ...command, timeoutMs: 60_000 });
   }));
 
+  it('accepts implicit and explicit status scopes while rejecting empty write scopes', () => withClient(async ({ client, ports }) => {
+    const scopes = [{}, { files: [] }, { files: ['Assets/...'] }];
+    for (const scope of scopes) await call(client, 'meka_p4_exec', { subcommand: 'status', ...scope });
+    expect(ports.p4Exec.mock.calls.map(([input]) => input)).toEqual(scopes.map(scope => ({ subcommand: 'status', ...scope })));
+    await expect(call(client, 'meka_p4_exec', { subcommand: 'reconcile', files: [] })).resolves.toMatchObject({
+      error: { code: 'MEKA_VCS_INVALID_INPUT', summary: expect.stringContaining('files') },
+    });
+    expect(ports.p4Exec).toHaveBeenCalledTimes(scopes.length);
+  }));
+
   it('requires an exact Jira match and disambiguates reviewers before publishing', () => withClient(async ({ client, ports }) => {
     ports.jira.mockResolvedValueOnce({ items: [{ key: 'GAME-122', summary: 'Similar issue' }] });
     await expect(call(client, 'meka_p4_request_review', draft)).resolves.toMatchObject({ error: { code: 'JIRA_ISSUE_NOT_FOUND' } });

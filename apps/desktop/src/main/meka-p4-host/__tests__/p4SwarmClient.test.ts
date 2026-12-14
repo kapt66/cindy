@@ -47,6 +47,15 @@ describe('Swarm reviewer identity', () => {
     expect(matchSwarmReviewer(users.slice(1), { email })).toEqual(['zhouwenkang', 'zhouwenkang.pin']);
     expect(matchSwarmReviewer([{ User: 'zhouwenkang', Email: 'other@xd.com' }], { email })).toEqual([]);
   });
+
+  it('matches placeholder P4 emails by exact account identity and rejects ambiguous fallbacks', () => {
+    const account = { User: 'zhoufuxing.wb', Email: 'zhoufuxing.wb@p4d' };
+    expect(matchSwarmReviewer([account], { email, assignee: 'ZHOUFUXING.WB' })).toEqual([account.User]);
+    const workEmail = 'zhoufuxing.wb@xd.com';
+    expect(matchSwarmReviewer([account], { email: workEmail })).toEqual([account.User]);
+    expect(matchSwarmReviewer([account, { User: 'zhoufuxing.wb.pin', Email: 'other@internal' }], { email: workEmail }))
+      .toEqual([account.User, 'zhoufuxing.wb.pin']);
+  });
 });
 
 describe('Swarm review state', () => {

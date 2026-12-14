@@ -36,7 +36,7 @@ export async function killProcessTree(child: ChildProcess, atShutdown = false): 
   }
 }
 
-type ProcessError = NodeJS.ErrnoException & { killed?: boolean; signal?: NodeJS.Signals | null };
+type ProcessError = Omit<NodeJS.ErrnoException, 'code'> & { code?: string | number; killed?: boolean; signal?: NodeJS.Signals | null };
 type ProcessOptions = { cwd: string; env: NodeJS.ProcessEnv; signal?: AbortSignal; timeout: number; maxBuffer: number; stdin?: string };
 
 export function runP4Process(executable: string, args: string[], options: ProcessOptions) {
@@ -82,7 +82,7 @@ export function runP4Process(executable: string, args: string[], options: Proces
       clearTimeout(timer);
       signal?.removeEventListener('abort', stop);
       void Promise.resolve(stopping).then(() => {
-        if (code !== 0 || exitSignal) error ??= Object.assign(new Error('Perforce process failed'), { signal: exitSignal });
+        if (code !== 0 || exitSignal) error ??= Object.assign(new Error('Perforce process failed'), { code: code ?? undefined, signal: exitSignal });
         resolve({ launched, error, stdout: stdout(), stderr: stderr() });
       });
     });
