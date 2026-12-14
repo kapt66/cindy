@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createMekaVcsMcpProvider, createMekaVcsMcpServer, type MekaVcsSessionPorts } from '../mekaVcsMcpCore.js';
 
 const draft = { jiraKey: 'game-12', summary: 'Repair startup', description: 'Restore the startup check.', reviewers: ['Kai'] };
-const person = { id: '1', name: 'Kai', email: 'kai@example.test', swarmUsername: 'kai-p4' };
+const person = { id: '1', name: 'Kai', email: 'kai@example.test', swarmUsername: 'kai-p4', assignee: 'kai-jira' };
 const context: McpProviderContext = { agentKind: 'claude-code', sessionId: 'task', workingDir: '/work',
   vendorOptions: { mekaMcpProviderIds: ['meka-submit'] } };
 
@@ -196,7 +196,8 @@ describe('Meka native VCS server', () => {
     });
     await expect(call(client, 'meka_p4_request_review', { ...draft, reviewers: ['Unknown'] })).resolves.toMatchObject({ error: { code: 'REVIEWER_NOT_FOUND' } });
     expect(ports.p4Review).not.toHaveBeenCalled();
-    await expect(call(client, 'meka_p4_request_review', { ...draft, files: ['source.cpp'] })).resolves.toMatchObject({
+    await expect(call(client, 'meka_review_lookup', { mode: 'reviewers', query: 'kai-jira' })).resolves.toMatchObject({ items: [person] });
+    await expect(call(client, 'meka_p4_request_review', { ...draft, files: ['source.cpp'], reviewers: ['kai-jira'] })).resolves.toMatchObject({
       ok: true, reviewId: '42', changelist: '43', jiraKey: 'GAME-12', jiraTitle: 'Startup issue', reviewers: [person.email],
     });
     await expect(call(client, 'meka_git_request_mr', { ...draft, instanceId: 'id' })).resolves.toMatchObject({

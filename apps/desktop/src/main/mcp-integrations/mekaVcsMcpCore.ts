@@ -80,7 +80,7 @@ export type MekaGitExecInput = {
 }[GitExecAction];
 export type MekaGitReviewInput = z.output<typeof gitReview>;
 export type MekaReviewLookupInput = z.output<typeof lookup>;
-type Reviewer = { id: string; name: string; email: string; swarmUsername?: string; gitlabUsername?: string };
+type Reviewer = { id: string; name: string; email: string; assignee?: string | null; swarmUsername?: string; gitlabUsername?: string };
 export type MekaReviewIdentity = { jiraKey: string; jiraTitle: string; reviewers: Reviewer[] };
 export interface MekaVcsSessionPorts {
   p4Exec(input: MekaP4ExecInput): Promise<unknown>;
@@ -113,7 +113,7 @@ function failure(code: string, summary: string, suggestedActions: string[] = [])
 }
 
 const normalize = (value: string) => value.trim().toLowerCase().replace(/^@/u, '');
-const reviewerKeys = (person: Reviewer) => [person.name, person.email, person.swarmUsername, person.gitlabUsername]
+const reviewerKeys = (person: Reviewer) => [person.name, person.email, person.assignee, person.swarmUsername, person.gitlabUsername]
   .flatMap(value => value ? [normalize(value)] : []);
 async function resolveIdentity(input: z.output<z.ZodObject<typeof fields>>, ports: MekaVcsSessionPorts) {
   const jiraKey = input.jiraKey.toUpperCase();

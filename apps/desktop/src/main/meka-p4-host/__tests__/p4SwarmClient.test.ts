@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { assertSwarmReviewOpen, ensureSwarmReview, readSwarmReviewState, swarmReviewerLookup } from '../p4SwarmClient.js';
+import { assertSwarmReviewOpen, ensureSwarmReview, matchSwarmReviewer, readSwarmReviewState, swarmReviewerLookup } from '../p4SwarmClient.js';
 import type { P4Record, Run } from '../p4AtomicRunner.js';
 
 const origin = 'https://p4swarm.xindong.com';
@@ -31,6 +31,23 @@ function fixture(handler: (url: URL, init: RequestInit) => Response | Promise<Re
 function review(id: number, changes: number[] = [input.changelist]) {
   return { id, changes };
 }
+
+describe('Swarm reviewer identity', () => {
+  const email = 'zhouwenkang@xd.com';
+
+  it('matches accounts without an email by PSB alias or unique local-part', () => {
+    expect(matchSwarmReviewer([{ User: 'zhouwenkang', email: null }], { email })).toEqual(['zhouwenkang']);
+    expect(matchSwarmReviewer([{ User: 'Zhou.PIN' }, { User: 'zhouwenkang' }], { email, assignee: 'zhou.pin' })).toEqual(['Zhou.PIN']);
+    expect(matchSwarmReviewer([{ User: 'zhouwenkang.pin' }], { email })).toEqual(['zhouwenkang.pin']);
+  });
+
+  it('prioritizes email and detects ambiguity within the highest matching tier', () => {
+    const users = [{ User: 'verified', Email: 'ZHOUWENKANG@xd.com' }, { User: 'zhouwenkang' }, { User: 'zhouwenkang.pin' }];
+    expect(matchSwarmReviewer(users, { email, assignee: 'zhouwenkang' })).toEqual(['verified']);
+    expect(matchSwarmReviewer(users.slice(1), { email })).toEqual(['zhouwenkang', 'zhouwenkang.pin']);
+    expect(matchSwarmReviewer([{ User: 'zhouwenkang', Email: 'other@xd.com' }], { email })).toEqual([]);
+  });
+});
 
 describe('Swarm review state', () => {
   it('reads the exact review state with a read-only request', async () => {

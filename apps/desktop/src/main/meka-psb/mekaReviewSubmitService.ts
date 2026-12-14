@@ -9,7 +9,7 @@ import {
   maxSelectedFilesForTarget, resolveMekaReviewRepoKind,
   type MekaReviewAddRepoRequest, type MekaReviewAddRepoResponse, type MekaReviewOwnerApprovalRequest,
   type MekaReviewCandidateRepo, type MekaReviewCandidatesResponse, type MekaReviewChangedFile, type MekaReviewFileDiffRequest, type MekaReviewFileDiffResponse,
-  type MekaReviewFileSubmittedP4Review, type MekaReviewOpenTarget,
+  type MekaReviewFileSubmittedP4Review, type MekaReviewOpenTarget, type MekaReviewReviewerOption,
   type MekaReviewListAddableReposRequest, type MekaReviewListAddableReposResult, type MekaReviewLocalRevertReceipt,
   type MekaReviewScopeAnalyzeRequest, type MekaReviewScopeAnalyzeResult, type MekaReviewSubmitBatchRunReceipt, type MekaReviewSubmitBridge,
   type MekaReviewScanRepoRequest, type MekaReviewSubmitBatchItem, type MekaReviewSubmitBatchResponse,
@@ -43,7 +43,7 @@ type McprProvider = Omit<RemoteProjectReviewProvider<'mcpr_remote_git'>, 'publis
   publishReview(items: readonly McprReviewPublishItem[]): Promise<RemoteProjectReviewReceipt[]>;
 };
 type McprBindings = NonNullable<MekaP4CandidateWorkspaces['linkedMcprProjects']>;
-type NativeReviewer = { id: string; name: string; email: string; swarmUsername?: string; gitlabUsername?: string };
+type NativeReviewer = MekaReviewReviewerOption & { gitlabUsername?: string };
 type NativeReviewOptions = {
   signal: AbortSignal; changelist?: number; updateReviewId?: string; targetBranch?: string;
   swarmReviewers?: string[];

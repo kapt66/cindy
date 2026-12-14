@@ -132,6 +132,30 @@ export function validateSwarmReviewers(values: readonly string[] = []) {
 const emailReviewerPrefix = 'email:';
 const swarmUsername = /^[^:\s\p{Cc}]{1,128}$/u;
 
+type SwarmUser = { User?: string; user?: string; Email?: string | null; email?: string | null };
+
+export function matchSwarmReviewer(users: readonly SwarmUser[], person: {
+  email: string; assignee?: string | null; swarmUsername?: string;
+}): string[] {
+  const email = person.email.trim().toLowerCase();
+  const accounts = users.flatMap(row => {
+    const name = row.User ?? row.user;
+    return name && swarmUsername.test(name) ? [{ name, email: (row.Email ?? row.email)?.trim().toLowerCase() }] : [];
+  });
+  const uniqueNames = (rows: typeof accounts) => [...new Set(rows.map(row => row.name))];
+  const exact = accounts.filter(row => row.email === email);
+  if (exact.length) return uniqueNames(exact);
+
+  const localPart = email.split('@')[0];
+  const aliases = [person.swarmUsername, person.assignee].flatMap(value => value?.trim() ? [value.trim().toLowerCase()] : []);
+  for (const names of [aliases, [localPart, localPart + '.pin']]) {
+    const matches = accounts.filter(row => names.includes(row.name.toLowerCase()));
+    if (!matches.length) continue;
+    return matches.some(row => !row.email) ? uniqueNames(matches) : [];
+  }
+  return [];
+}
+
 export function swarmReviewerLookup(email: string, username?: string) {
   const name = username?.trim();
   return name && swarmUsername.test(name) ? name : emailReviewerPrefix + email;
@@ -141,21 +165,18 @@ async function resolveSwarmReviewers(values: string[], deps: SwarmClientDeps) {
   const names = values.filter(value => !value.startsWith(emailReviewerPrefix));
   const emails = values.filter(value => value.startsWith(emailReviewerPrefix)).map(value => value.slice(emailReviewerPrefix.length).toLowerCase());
   if (!emails.length) return names;
-  const wanted = new Map(emails.map(email => [email, new Set<string>()]));
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<P4Record[]>(resolve => { timer = setTimeout(() => resolve([]), 3_000); });
+  let users: P4Record[] = [];
   try {
-    const users = deps.run(['users']).catch(() => [] as P4Record[]);
-    for (const row of await Promise.race([users, deadline])) {
-      const name = row.User ?? row.user;
-      if (name && swarmUsername.test(name)) wanted.get((row.Email ?? row.email)?.trim().toLowerCase())?.add(name);
-    }
+    users = await Promise.race([deps.run(['users']).catch(() => []), deadline]);
   } catch { deps.signal?.throwIfAborted(); }
   finally { clearTimeout(timer); }
   deps.signal?.throwIfAborted();
   let unresolved = 0;
-  for (const matches of wanted.values()) {
-    if (matches.size === 1) names.push(...matches);
+  for (const email of emails) {
+    const matches = matchSwarmReviewer(users, { email });
+    if (matches.length === 1) names.push(matches[0]);
     else unresolved++;
   }
   if (unresolved) log.warn('Swarm reviewer email lookup unresolved', { count: unresolved });

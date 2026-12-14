@@ -45,6 +45,7 @@ import { mekaReviewP4ErrorCode, type MekaReviewPluginSnapshot } from '../cindy-b
 import { mekaWorkspaceInstancePriority, MekaManagedAutomationError } from '../cindy-brain/mekaManagedAutomation.js';
 import { P4CliDiagnostic } from '../meka-p4-host/p4CliDiscovery.js';
 import { createP4AtomicRunner, trustedExecutable } from '../meka-p4-host/p4AtomicRunner.js';
+import { matchSwarmReviewer } from '../meka-p4-host/p4SwarmClient.js';
 import { abortAllActiveP4Processes } from '../meka-p4-host/p4ProcessControl.js';
 import { bindWorkspace, containsPath, pathKey } from '../meka-p4-host/p4WorkspaceFiles.js';
 import { regenerateTitleMaterial } from '../localDb/latestMessageText.js';
@@ -614,16 +615,12 @@ function createNativeVcsRuntime() {
           beforeDispatch();
           const users = await createP4AtomicRunner({ cli, signal, isCurrent: current, authorizedRoot: directory }).readReviewUsers({ directory });
           const swarmReviewers = identity.reviewers.map(person => {
-            const matches = new Set(users.flatMap(row => {
-              const user = row.User ?? row.user;
-              const email = (row.Email ?? row.email)?.trim().toLowerCase();
-              return user && (person.swarmUsername ? user === person.swarmUsername : email === person.email.toLowerCase()) ? [user] : [];
-            }));
-            if (matches.size === 1) return [...matches][0];
-            const code = matches.size ? 'REVIEWER_AMBIGUOUS' : 'REVIEWER_NOT_FOUND';
-            const summary = matches.size ? 'Multiple Swarm accounts use ' + person.email : 'No Swarm account matches ' + person.email;
+            const matches = matchSwarmReviewer(users, person);
+            if (matches.length === 1) return matches[0];
+            const code = matches.length ? 'REVIEWER_AMBIGUOUS' : 'REVIEWER_NOT_FOUND';
+            const summary = matches.length ? 'Multiple Swarm accounts match ' + person.email : 'No Swarm account matches ' + person.email;
             throw new SubmitError(toStructuredSubmitError(undefined, { code, summary, layer: 'swarm', stage: 'preflight',
-              suggestedActions: matches.size ? [...matches].slice(0, 10) : ['Choose a reviewer with a Swarm account.'] }));
+              suggestedActions: matches.length ? matches.slice(0, 10) : ['Choose a reviewer with a Swarm account.'] }));
           });
           const { candidates } = await review.listCandidates({ sessionId, jiraKey: identity.jiraKey, refreshRemoteVcs: true });
           const candidate = candidates.find(row => row.targetType === 'local_p4' && row.canonicalDir && pathKey(row.canonicalDir) === pathKey(directory));
