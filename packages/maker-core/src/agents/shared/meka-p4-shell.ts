@@ -2,7 +2,7 @@ export function mekaP4ShellGuidance(tool: string, input: unknown): string | unde
   if (!/^(?:bash|powershell|pwsh)$/iu.test(tool) || !input || typeof input !== 'object') return;
   const command = (input as { command?: unknown }).command;
   if (typeof command !== 'string') return;
-  const executable = /^[ \t]*&?[ \t]*(?:(?:command|exec|env)[ \t]+)?(?:"(?:[^"\r\n]*[\\/])?p4(?:\.exe)?"|'(?:[^'\r\n]*[\\/])?p4(?:\.exe)?'|(?:[^\s;|&]*[\\/])?p4(?:\.exe)?)(?=\s|$)/iu;
+  const executable = /^[ \t]*&?[ \t]*(?:[A-Za-z_]\w*=(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"'|;&])*[ \t]+)*(?:(?:command|exec|env)[ \t]+(?:[A-Za-z_]\w*=(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"'|;&])*[ \t]+)*)?(?:"(?:[^"\r\n]*[\\/])?p4(?:\.exe)?"|'(?:[^'\r\n]*[\\/])?p4(?:\.exe)?'|(?:[^\s;|&]*[\\/])?p4(?:\.exe)?)(?=\s|$)/iu;
   const guidance = 'Use meka_p4_exec for Perforce operations or meka_p4_request_review to shelve and request review.';
   if (executable.test(command)) return guidance;
   let quote = '';
