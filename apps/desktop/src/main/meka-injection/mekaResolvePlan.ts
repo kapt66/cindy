@@ -1,3 +1,4 @@
+import { MEKA_SUBMIT_PROVIDER_ID } from '../mcp-integrations/mekaVcsMcpCore.js';
 import { mekaDefaultRoleId, type MekaRoleMcpEntry } from '../../shared/meka-projects.js';
 import { parsePsbRemoteHostId } from '../../shared/psb-remote-workspace.js';
 import type { MakerSessionCreateOpts } from '../maker-ipc/sessionRequest.js';
@@ -145,10 +146,10 @@ function mergePlatformSkills(
 }
 
 function mergePlatformMcp(current: readonly MekaRoleMcpEntry[]): MekaRoleMcpEntry[] {
-  if (current.some((entry) => 'providerId' in entry && entry.providerId === 'mcp-router')) {
-    return [...current];
-  }
-  return [MEKA_PLATFORM_MCP, ...current];
+  const entries: MekaRoleMcpEntry[] = [MEKA_PLATFORM_MCP,
+    { id: MEKA_SUBMIT_PROVIDER_ID, providerId: MEKA_SUBMIT_PROVIDER_ID, enabled: true }];
+  return [...entries.filter(required => !current.some(entry => 'providerId' in entry &&
+    'providerId' in required && entry.providerId === required.providerId && entry.enabled !== false)), ...current];
 }
 
 async function resolveFrozenInjection(input: {

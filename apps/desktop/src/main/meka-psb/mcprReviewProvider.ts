@@ -31,7 +31,6 @@ export interface McprReviewPublishItem extends RemoteProjectReviewPublishItem {
   jiraTitle?: string;
   summary?: string;
   reviewers?: readonly string[];
-  authorEmail?: string;
   existingBranch?: string;
   expectedMergeRequestUrl?: string;
   expectedAppendSha?: string;
@@ -65,6 +64,8 @@ export type McprReviewProvider = Omit<RemoteProjectReviewProvider<'mcpr_remote_g
   diff(input: McprGitDiffInput): Promise<Row>;
   execRead(input: McprGitExecInput): Promise<Row>;
   execWrite(input: McprGitExecWriteInput): Promise<Row>;
+  preview(input: McprGitTarget): Promise<Row>;
+  status(input: McprGitTarget): Promise<Row>;
   readFullFileDiff?(instanceId: string, filePath: string, submodulePath?: string): Promise<MekaReviewFileDiffResponse>;
   readHeadFile?(instanceId: string, filePath: string, headSha: string, submodulePath?: string): Promise<Buffer>;
 };
@@ -337,7 +338,6 @@ function preparePublish(item: McprReviewPublishItem) {
     ...(item.jiraTitle ? { jiraTitle: item.jiraTitle } : {}),
     ...(item.summary ? { summary: item.summary } : {}),
     ...(item.reviewers?.length ? { reviewers: item.reviewers } : {}),
-    ...(item.authorEmail ? { authorEmail: item.authorEmail } : {}),
     ...(description ? { description } : {}),
     ...(submodulePath ? { submodulePath } : {}),
     ...(submoduleTargetBranch ? { submoduleTargetBranch } : {}),
@@ -430,6 +430,7 @@ function parseReceipt(output: Row, input: ReturnType<typeof preparePublish>): Mc
   const snapshot = expectedMergeRequestUrl ? readSnapshot(rawSnapshot, input.paths) : undefined;
   if (expectedMergeRequestUrl && rawSnapshot !== undefined && !snapshot) throw new Error('MCPRouter 未返回可核验的合并请求快照。');
   return { remoteProjectId: instanceId, ...(submodulePath ? { submodulePath } : {}), ...identity, sourceBranch, targetBranch, commitSha,
+    diagnostics: record(output.diagnostics),
     ...(snapshot ? { snapshot } : {}) };
 }
 
@@ -510,6 +511,8 @@ export function createMcprReviewProvider(router: Pick<MekaRouterService, 'callPl
     diff: input => callGit('git.diff', input),
     execRead: input => callGit('git.exec.read', input),
     execWrite: input => callGit('git.exec.write', input),
+    preview: input => callGit('git.preview', input),
+    status: ({ instanceId }) => readSubmitStatus(instanceId),
     async listAddableRoots() {
       const failure = '无法读取 MCPRouter 远程项目列表';
       const output = await call('project-instances.list', {}, failure);

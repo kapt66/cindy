@@ -3473,6 +3473,32 @@ export async function readMekaWorkspaceReviewCapability(sessionId: string, isCur
 const mekaPersonPicker = new MekaPersonPickerBridge();
 const mekaReviewActionConfirm = new MekaReviewActionConfirmBridge();
 
+function desktopMekaReviewWindow(sessionId?: string | null) {
+  const windows = mainShellWindows();
+  return windows.find(window => sessionId != null && ghostSessionFocusByWebContents.get(window.webContents.id) === sessionId)
+    ?? windows.find(window => window.isFocused()) ?? windows[0];
+}
+
+export function requestDesktopMekaReviewActionConfirm(
+  input: import('../../shared/meka-review-submit.js').MekaReviewActionConfirmOptions, signal: AbortSignal,
+): Promise<import('../../shared/meka-review-submit.js').MekaReviewActionConfirmResult> {
+  const contents = desktopMekaReviewWindow(input.sessionId)?.webContents;
+  if (!contents || contents.isDestroyed() || isAppSessionBoundaryPending() || signal.aborted) return Promise.resolve({ cancelled: true });
+  const ownerStamp = getGhostOwnerPushStamp();
+  return mekaReviewActionConfirm.request({
+    id: contents.id,
+    open: request => sendGhostContentsPush(contents, 'meka-review-submit:action-confirm-requested', request, ownerStamp),
+    dismiss: dismissal => {
+      if (!contents.isDestroyed()) contents.send('meka-review-submit:action-confirm-dismissed', dismissal);
+    },
+    onClosed: callback => {
+      const offWindow = watchGhostConfirmWindow(contents, callback);
+      const offAccount = onAppSessionInvalidated(callback);
+      return () => { offWindow(); offAccount(); };
+    },
+  }, input, signal);
+}
+
 export function beginMekaReviewMergePreview(senderId: number, requestId: string, refresh?: boolean) {
   return mekaReviewActionConfirm.beginPreview(senderId, requestId, refresh);
 }

@@ -52,6 +52,7 @@ export interface RemoteProjectReviewReceipt {
   sourceBranch: string;
   targetBranch: string;
   commitSha: string;
+  diagnostics?: Record<string, unknown>;
 }
 
 export interface RemoteProjectReviewProvider<T extends RemoteProjectReviewTarget = RemoteProjectReviewTarget> {

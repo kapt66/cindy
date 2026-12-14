@@ -237,6 +237,22 @@ describe('Swarm review publication', () => {
     expect(deps.fetch.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'POST', 'GET']);
   });
 
+  it('updates the leading metadata on an existing review after confirming the shelf', async () => {
+    const description = 'Meka-Meta: jira=GAME-12 | summary=Fix%7Cstartup ---\n\nKeep the body.';
+    const deps = fixture((url, init) => {
+      if (init.method === 'PATCH') {
+        expect(url.pathname).toBe('/api/v9/reviews/56');
+        expect(JSON.parse(String(init.body))).toEqual({ description });
+        return new Response(null, { status: 204 });
+      }
+      if (init.method === 'POST') return new Response(null, { status: 204 });
+      return Response.json({ review: { ...review(56), state: 'needsReview', pending: true } });
+    });
+    await expect(ensureSwarmReview({ ...input, description, existingReviewId: '56', updateDescription: true }, deps))
+      .resolves.toMatchObject({ reviewId: '56' });
+    expect(deps.fetch.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'POST', 'GET', 'PATCH']);
+  });
+
   it.each([
     { id: 56, state: 'archived', pending: true },
     { id: 56, state: 'approved:commit', pending: true },

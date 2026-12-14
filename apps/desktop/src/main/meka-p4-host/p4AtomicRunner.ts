@@ -1,4 +1,4 @@
-import { redactSubmitErrorText, submitErrorMessage, toStructuredSubmitError, type StructuredSubmitError } from '../../shared/meka-submit-error.js';
+import { redactSubmitCredentials, redactSubmitErrorText, submitErrorMessage, toStructuredSubmitError, type StructuredSubmitError } from '../../shared/meka-submit-error.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { access, lstat, mkdtemp, realpath, rm } from 'node:fs/promises';
 import { constants } from 'node:fs';
@@ -17,6 +17,7 @@ import { P4CliDiagnostic, readP4ClientEnvironment, withP4ScanIgnore, type P4Diag
 import { P4_CLIENT_LIST_TIMEOUT_MS, p4ClientRootCovers, resolveP4ClientForDirectory, type P4ClientResolution } from './p4ClientResolver.js';
 import { decodeP4Output, parseP4Output } from './p4OutputParser.js';
 import { runP4Process, withP4WorkspaceScan } from './p4ProcessControl.js';
+import type { MekaP4ExecInput } from '../mcp-integrations/mekaVcsMcpCore.js';
 import { assertSwarmReviewOpen, ensureSwarmReview, readSwarmReviewState, validateSwarmReviewers } from './p4SwarmClient.js';
 import { findActiveP4SubmittedReviews, invalidateP4SubmittedReview, pruneInactiveP4SubmittedReviews, recordP4SubmittedReview,
   toP4SubmittedReview, type P4SubmittedReviewScope } from './p4SubmittedReviewIndex.js';
@@ -40,6 +41,8 @@ export interface ShelfRequest extends WorkspaceRequest {
   changelist: number; checkedDigests?: FileDigests; replaceShelf?: boolean; ensureSwarmReview?: boolean;
   existingReviewId?: string; reviewDescription?: string; swarmReviewers?: string[]; jiraKey?: string;
   reuseMode?: PrepareRequest['reuseMode'];
+  requireExistingReviewChangelist?: boolean;
+  updateReviewDescription?: boolean;
 }
 export type ShelfResult = { status: 'shelved'; changelist: number; shelfRevision: string; fileDigests: FileDigests; diffStats: DiffStats; skippedDiffs?: SkippedP4Diff[];
   files?: MekaReviewExternalP4Review['files']; reviewId?: string; reviewUrl?: string } |
@@ -85,7 +88,9 @@ export interface P4RunnerOptions extends P4Context {
 }
 export type P4Record = Record<string, string>;
 export type ExecP4 = (args: string[], options: P4Context & { directory: string; stdin?: string; p4Client?: string }) => Promise<P4Record[]>;
-type P4CommandInput = { stdin?: string; argLines?: readonly string[]; scratch?: WorkspaceFiles; scanIgnoreFile?: string };
+type P4ExecutionOutput = { exitCode: number | null; stdout: string; stderr: string };
+type P4CommandInput = { stdin?: string; argLines?: readonly string[]; scratch?: WorkspaceFiles; scanIgnoreFile?: string;
+  captureOutput?: (output: P4ExecutionOutput) => void };
 export type Run = (args: string[], input?: P4CommandInput) => Promise<P4Record[]>;
 type CheckedRun = (args: string[], input?: P4CommandInput, beginWrite?: () => Promise<void>) => Promise<P4Record[]>;
 export class P4WriteRejected extends Error {}
@@ -227,6 +232,10 @@ function cli(profile: P4CliProfile, writableRoots: WritableRoots, env: NodeJS.Pr
     const { launched, error } = result;
     signal?.throwIfAborted();
     const stderr = args[0] === 'tickets' ? '' : decodeP4DiagnosticOutput(result.stderr);
+    if (input.captureOutput) {
+      input.captureOutput({ exitCode: error ? typeof error.code === 'number' ? error.code : null : 0,
+        stdout: args[0] === 'tickets' ? '' : decodeP4DiagnosticOutput(result.stdout), stderr });
+    }
     const fail = (messages: string, serverCode?: string, parseError?: unknown) =>
       commandDiagnostic(args[0], messages, error ?? parseError, serverCode, args[0] === 'tickets' ? undefined : {
         stderrTail: redactSubmitErrorText(stderr, stderr.length).slice(-8192),
@@ -642,6 +651,8 @@ type PrepareSelection = { paths: string[]; opened: ReviewFile[]; unopened: { pat
 type PrepareReceipt = ReviewReceipt & {
   prepareSelection?: PrepareSelection;
   reuseMode?: PrepareRequest['reuseMode'];
+  requireExistingReviewChangelist?: boolean;
+  updateReviewDescription?: boolean;
   retainedReverts?: PostShelveRevertFile[];
   jiraKey?: string;
   preparedDigests?: FileDigests;
@@ -1338,6 +1349,59 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
           selectedFiles: inventory.files.filter(file => file.changelist !== 'default' && changelists.includes(file.changelist)) };
       });
     },
+    readReviewUsers(input: WorkspaceRequest) {
+      return operation(input, async (_workspace, run) => run(['users']));
+    },
+    execScoped(input: WorkspaceRequest & MekaP4ExecInput) {
+      const { subcommand, files, changelist, targetChangelist, preview } = input;
+      const writes = ['add', 'edit', 'delete', 'reconcile', 'reopen', 'revert', 'sync', 'shelve', 'unshelve'].includes(subcommand) && !preview;
+      return operation(input, async (workspace, run) => {
+        const who = await identity(run);
+        const scopes = await Promise.all(uniquePaths(files ?? []).map(async file => {
+          if (file.includes('...') || file.includes('*')) throw new Error('P4 wildcards are unavailable in explicit files');
+          const disk = await workspace.pathFor(file);
+          const mapping = await run(['where', spec(disk)]);
+          if (mapping.length !== 1 || mapping[0].unmap || pathKey(mapping[0].path ?? '') !== pathKey(disk)) {
+            throw new P4CliDiagnostic(file + ' is outside the P4 client mapping', undefined, 'P4_NOT_IN_CLIENT_VIEW');
+          }
+          return spec(disk);
+        }));
+        const root = path.join(spec(workspace.root), '...');
+        const scope = scopes.length ? scopes : [root];
+        if (['add', 'edit', 'delete', 'reopen', 'revert', 'sync', 'shelve', 'unshelve'].includes(subcommand) && !scopes.length) {
+          throw new Error('Specify files for p4 ' + subcommand);
+        }
+        if (subcommand === 'reconcile' && !preview && !scopes.length) throw new Error('Preview reconcile first, then select files to reconcile.');
+        if (preview && !['reconcile', 'revert', 'sync'].includes(subcommand)) throw new Error('Preview is unavailable for p4 ' + subcommand);
+        if (!changelist && ['describe', 'reopen', 'shelve', 'unshelve'].includes(subcommand)) throw new Error('Specify a changelist for p4 ' + subcommand);
+        if (targetChangelist && subcommand !== 'unshelve') throw new Error('targetChangelist is only accepted for p4 unshelve');
+        if (changelist && writes && subcommand !== 'unshelve') await verifyReuseCl(run, Number(changelist), who, false);
+        if (targetChangelist) await verifyReuseCl(run, Number(targetChangelist), who, false);
+        const cl = changelist ? ['-c', changelist] : [];
+        const flags = preview ? ['-n'] : [];
+        const commands: Record<MekaP4ExecInput['subcommand'], string[]> = {
+          info: [], status: scope, opened: [...cl, ...scope], diff: scope,
+          add: [...cl, ...scope], edit: [...cl, ...scope], delete: [...cl, ...scope], reconcile: [...flags, ...cl, ...scope],
+          reopen: [...cl, ...scope], revert: [...flags, ...cl, ...scope], sync: [...flags, ...scope],
+          changes: ['-m', '50', ...scope], describe: ['-s', changelist ?? ''], shelve: [...cl, ...scope],
+          unshelve: ['-s', changelist ?? '', ...(targetChangelist ? ['-c', targetChangelist] : []), ...scope], client: ['-o', who.client],
+        };
+        const key = pathKey(workspace.root);
+        if (writes && mutatingWorkspaces.has(key)) throw new Error('P4 workspace operation in progress');
+        if (writes) mutatingWorkspaces.add(key);
+        try {
+          let output: P4ExecutionOutput | undefined;
+          const records = await run([subcommand, ...commands[subcommand]], { captureOutput: result => { output = result; } }, writes ? async () => {
+            if (!sameIdentity(who, await identity(run))) throw new Error('P4 server, client or account changed');
+            for (const file of files ?? []) await workspace.pathFor(file);
+          } : undefined);
+          return { ok: true, exitCode: output?.exitCode ?? 0,
+            stdout: redactSubmitCredentials(output?.stdout ?? JSON.stringify(records)), stderr: redactSubmitCredentials(output?.stderr ?? '') };
+        } finally {
+          if (writes) mutatingWorkspaces.delete(key);
+        }
+      });
+    },
     inspectWorkspace(input: InspectRequest) {
       return operation(input, async (workspace, run) => {
         const files = await opened(workspace, run, input.paths);
@@ -1623,7 +1687,9 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
           if (files.some(f => (digests[f.path] === null) !== f.action.endsWith('delete'))) throw new Error('File presence does not match its P4 action');
           if (!receipt.shelf) {
             const existingReviewId = authorizedReviewId ?? previous?.reviewId;
-            if (extend && ensureSwarm && existingReviewId) await assertSwarmReviewOpen(existingReviewId, { run, signal });
+            if (extend && ensureSwarm && existingReviewId) {
+              await assertSwarmReviewOpen(existingReviewId, { run, signal }, undefined, input.requireExistingReviewChangelist ? { changelist } : undefined);
+            }
             const shelved = (await run(['fstat', '-Rs', '-e', String(changelist), '-T', 'depotFile'], { argLines: ['//...'] })).filter(row => row.depotFile);
             if (shelved.length && !extend && !input.replaceShelf) throw new Error('Changelist already has a shelf');
             const existingShelf = shelved.length > 0;
@@ -1688,7 +1754,7 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
               const [form] = input.reviewDescription === undefined ? await run(['change', '-o', String(changelist)]) : [];
               const description = input.reviewDescription ?? form?.Description ?? '';
               publication = await ensureSwarmReview({ changelist, description, existingReviewId: authorizedReviewId ?? previous?.reviewId,
-                reviewers: input.swarmReviewers }, { run, signal, beforeWrite: async () => {
+                reviewers: input.swarmReviewers, updateDescription: input.updateReviewDescription }, { run, signal, beforeWrite: async () => {
                   if (!sameIdentity(receipt.identity, await identity(run))) throw new Error('P4 server, client or account changed');
                   await describeShelf(run, receipt, shelf, workspace);
                   await verifyWrite();

@@ -89,14 +89,14 @@ function applyMekaRuntimeConfig(opts: MakerSessionCreateOpts, deps: ApplyDeps = 
   });
 }
 
-function platformSkill() {
+function platformSkill(id = 'platform-capabilities') {
   return {
-    id: 'platform-capabilities',
-    name: 'platform-capabilities',
+    id,
+    name: id,
     description: 'Host-owned Meka platform capabilities.',
     content: '# Platform Capabilities',
-    sourceDirectory: 'C:/skills/platform-capabilities',
-    sourceEntryPath: 'C:/skills/platform-capabilities/SKILL.md',
+    sourceDirectory: 'C:/skills/' + id,
+    sourceEntryPath: 'C:/skills/' + id + '/SKILL.md',
   };
 }
 
@@ -201,7 +201,7 @@ describe('applyMekaRuntimeConfig', () => {
 
     expect(result).toMatchObject({
       didApply: true,
-      mcpProviderIds: ['mcp-router', 'project-agent', 'meka-design'],
+      mcpProviderIds: ['meka-submit', 'mcp-router', 'project-agent', 'meka-design'],
       inlineMcpCount: 1,
       skillsCount: 1,
       skillSnapshot: snapshot,
@@ -221,7 +221,7 @@ describe('applyMekaRuntimeConfig', () => {
       source: 'meka',
       mekaProjectId: 'saga2',
       mekaRoleId: 'saga2-default-role',
-      mekaMcpProviderIds: ['mcp-router', 'project-agent', 'meka-design'],
+      mekaMcpProviderIds: ['meka-submit', 'mcp-router', 'project-agent', 'meka-design'],
       mekaMcpInlineConfigs: [
         { id: 'local-http', transport: 'http', url: 'https://example.invalid/mcp' },
       ],
@@ -247,21 +247,22 @@ describe('applyMekaRuntimeConfig', () => {
 
     const result = await applyMekaRuntimeConfig(opts, {
       resolveRuntimeConfig: vi.fn(async () => runtime({ skills: [], mcp: [] })),
-      resolvePlatformSkills: vi.fn(async () => [platformSkill()]),
+      resolvePlatformSkills: vi.fn(async () => [platformSkill(), platformSkill('meka-submit-flow')]),
       prepareRuntimeMcp,
       materializeSkillSnapshot: materialize,
     });
 
     expect(result).toMatchObject({
       didApply: true,
-      mcpProviderIds: ['mcp-router'],
-      skillsCount: 1,
-      platformSkillsCount: 1,
+      mcpProviderIds: ['mcp-router', 'meka-submit'],
+      skillsCount: 2,
+      platformSkillsCount: 2,
     });
     expect(prepareRuntimeMcp).toHaveBeenCalledWith([
       { id: 'mcp-router', providerId: 'mcp-router', enabled: true },
+      { id: 'meka-submit', providerId: 'meka-submit', enabled: true },
     ]);
-    expect(materialize).toHaveBeenCalledWith(opts.id, [platformSkill()]);
+    expect(materialize).toHaveBeenCalledWith(opts.id, [platformSkill(), platformSkill('meka-submit-flow')]);
     expect(opts.userPrompt).not.toContain('[MEKA_PLATFORM_CAPABILITIES]');
     expect(opts.userPrompt).not.toContain('mcp_router.list_remote_directory');
   });
@@ -281,14 +282,14 @@ describe('applyMekaRuntimeConfig', () => {
       resolveRuntimeConfig: vi.fn(async () =>
         runtime({ skills: [roleOwnedPlatformSkill], mcp: [] }),
       ),
-      resolvePlatformSkills: vi.fn(async () => [platformSkill()]),
+      resolvePlatformSkills: vi.fn(async () => [platformSkill(), platformSkill('meka-submit-flow')]),
       prepareRuntimeMcp: vi.fn(() => ({ providerIds: [], inlineConfigs: [] })),
       materializeSkillSnapshot: materialize,
     });
 
-    expect(result.skillsCount).toBe(1);
-    expect(result.platformSkillsCount).toBe(1);
-    expect(materialize).toHaveBeenCalledWith(opts.id, [platformSkill()]);
+    expect(result.skillsCount).toBe(2);
+    expect(result.platformSkillsCount).toBe(2);
+    expect(materialize).toHaveBeenCalledWith(opts.id, [platformSkill(), platformSkill('meka-submit-flow')]);
   });
 
   it('uses an immutable native Skill snapshot without mutating the workspace', async () => {
@@ -431,7 +432,7 @@ describe('applyMekaRuntimeConfig', () => {
     const resolveRuntimeConfig = vi.fn(async () => runtime({ skills: [], mcp: [] }));
     const prepareRuntimeMcp = vi.fn(() => ({ providerIds: [], inlineConfigs: [] }));
     const materializeSkillSnapshot = vi.fn(async () => null);
-    const resolvePlatformSkills = vi.fn(async () => [platformSkill()]);
+    const resolvePlatformSkills = vi.fn(async () => [platformSkill(), platformSkill('meka-submit-flow')]);
 
     const first = await applyMekaRuntimeConfig(opts, {
       resolveRuntimeConfig,
@@ -461,7 +462,7 @@ describe('applyMekaRuntimeConfig', () => {
     expect(prepareRuntimeMcp).toHaveBeenCalledTimes(1);
     expect(resolvePlatformSkills).toHaveBeenCalledTimes(1);
     expect(materializeSkillSnapshot).toHaveBeenCalledTimes(2);
-    expect(materializeSkillSnapshot).toHaveBeenNthCalledWith(1, opts.id, [platformSkill()]);
+    expect(materializeSkillSnapshot).toHaveBeenNthCalledWith(1, opts.id, [platformSkill(), platformSkill('meka-submit-flow')]);
     expect(materializeSkillSnapshot).toHaveBeenNthCalledWith(2, opts.id, []);
     expect(opts.userPrompt).toBe(promptAfterFirstBootstrap);
     expect(opts.userPrompt?.match(/\[MEKA_ROLE_CONTEXT\]/g)?.length).toBe(1);

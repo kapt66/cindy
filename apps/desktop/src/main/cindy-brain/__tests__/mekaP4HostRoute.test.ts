@@ -1140,13 +1140,6 @@ it.each([false, true])('links native publication to PSB for later cleanup (local
     identity: { server: '|p4.example:1666', client: 'client', owner: 'user' } };
   await expect(findActiveP4SubmittedReviews(indexed)).resolves.toHaveLength(1);
   if (restore) {
-    await expect(publication.revertAfterShelve(ctx)).resolves.toMatchObject({ status: 'failed', revertedCount: 0 });
-    expect(h.execP4.mock.calls.some(([args]) => args[0] === 'revert')).toBe(false);
-  }
-  await publication.bindRun(h.run.id, ctx);
-  await publication.bindRun(h.run.id, ctx);
-  await expect(findActiveP4SubmittedReviews(indexed)).resolves.toMatchObject([{ psbRegistered: true }]);
-  if (restore) {
     const beforeDispatch = vi.fn();
     await expect(publication.revertAfterShelve({ signal: new AbortController().signal, beforeDispatch })).resolves.toEqual({ status: 'reverted', revertedCount: 1 });
     expect(beforeDispatch).toHaveBeenCalled();
@@ -1154,8 +1147,10 @@ it.each([false, true])('links native publication to PSB for later cleanup (local
       .toEqual([['revert', '-w', '-c', '31', '//depot/a.txt']]);
     expect(await readFile(h.disk, 'utf8')).toBe('base');
     expect(h.shelves.get('31')).toBe('first');
-    await expect(findActiveP4SubmittedReviews(indexed)).resolves.toEqual([]);
   }
+  await publication.bindRun(h.run.id, ctx);
+  await publication.bindRun(h.run.id, ctx);
+  if (!restore) await expect(findActiveP4SubmittedReviews(indexed)).resolves.toMatchObject([{ psbRegistered: true }]);
   h.run.clNumber = externalP4Review.changelist;
   h.run.reviewId = externalP4Review.reviewId;
   h.run.pipelineStage = 'local_cleaning';

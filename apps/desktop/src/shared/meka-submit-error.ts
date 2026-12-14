@@ -19,8 +19,7 @@ export type StructuredSubmitError = z.infer<typeof errorSchema>;
 const serializedErrorMarker = '\n[MEKA_SUBMIT_DETAILS]';
 const credentialName = /\b(?:authorization|proxy-authorization|(?:set-)?cookie|p4(?:passwd|[ _-]?tickets?)|lease[ _-]?token|access[ _-]?token|refresh[ _-]?token|token|password|secret|api[ _-]?key|x-api-key)\b/iu;
 
-export function redactSubmitErrorText(value: unknown, limit = 8192): string {
-  if (typeof value !== 'string') return '';
+export function redactSubmitCredentials(value: string): string {
   return value
     .replace(/\x1b\[[0-?]*[ -/]*[@-~]/gu, '')
     .replace(/-----BEGIN[^\r\n]*PRIVATE KEY-----[\s\S]*?(?:-----END[^\r\n]*PRIVATE KEY-----|$)/giu, '[redacted private key]')
@@ -29,7 +28,12 @@ export function redactSubmitErrorText(value: unknown, limit = 8192): string {
     .replace(new RegExp('(' + credentialName.source + '["\']?\\s*[:=]\\s*)(?:"(?:\\\\.|[^"\\r\\n])*"|\'(?:\\\\.|[^\'\\r\\n])*\'|[^\\s"\',;，。&#]+)', 'giu'), '$1[redacted]')
     .replace(/\b(?:Bearer|Basic)\s+(?!\[redacted\])[^\s"',;，。]+|\b(?:glpat-|ghp_|sk-)[A-Za-z0-9_-]{12,}|\beyJ[A-Za-z0-9_-]{12,}(?:\.[A-Za-z0-9_-]+){0,2}/giu, '[redacted]')
     .replace(/(\b[a-z][a-z0-9+.-]*:\/\/)[^/\s@]+@/giu, '$1[redacted]@')
-    .replace(/(\([^\r\n()]+\)\s+)[a-f\d]{32}(?=\s|$)/giu, '$1[redacted]')
+    .replace(/(\([^\r\n()]+\)\s+)[a-f\d]{32}(?=\s|$)/giu, '$1[redacted]');
+}
+
+export function redactSubmitErrorText(value: unknown, limit = 8192): string {
+  if (typeof value !== 'string') return '';
+  return redactSubmitCredentials(value)
     .replace(/(?:^|\n)[\t ]+at\s+[^\n]+(?=\n|$)/gu, '')
     .replace(/[\u0000-\u0008\u000b-\u001f\u007f]/gu, '')
     .trim().slice(0, limit);

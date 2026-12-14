@@ -1,3 +1,4 @@
+import { createMekaVcsMcpProvider, MEKA_SUBMIT_PROVIDER_ID, type MekaVcsMcpPorts } from './mekaVcsMcpCore.js';
 import type { AgentKind, McpProvider, McpProviderContext } from '@cindy/maker-core';
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -12,6 +13,13 @@ import type { MekaRouterInstance } from '../../shared/meka-router.js';
 import { getMekaRouterService } from '../meka-settings/ipc.js';
 import type { MekaRouterLoginResult } from '../meka-settings/routerLoginWindow.js';
 import { MEKA_AGENT_CAPABILITIES, MEKA_AGENT_KINDS } from '../meka-injection/mekaAgentMatrix.js';
+
+let mekaSubmitRuntimePorts: MekaVcsMcpPorts | null = null;
+const mekaSubmitProvider = createMekaVcsMcpProvider(() => mekaSubmitRuntimePorts);
+
+export function setMekaSubmitRuntimePorts(ports: MekaVcsMcpPorts | null): void {
+  mekaSubmitRuntimePorts = ports;
+}
 
 const ROUTER_PROVIDER_IDS = new Set(['mcp-router', 'project-agent']);
 const MEKA_DESIGN_PROVIDER_ID = 'meka-design';
@@ -642,7 +650,7 @@ function createRouterServer(context: McpProviderContext): McpServer {
         const tools = await service.listProjectTools(selectedProjectId);
         return jsonResult({
           ok: true,
-          note: '这里的 mcp_* 条目是 MCPRouter 的路由器管理工具，与当前 Meka 项目的服务器任务无关，不要调用。读服务器代码用 list_remote_directory / read_remote_file / search_remote_files（只读 HEAD 快照）；服务器上新建或修改文件用 Orca worker（remoteHostId 传 mcpr:<instanceId>）；Git 暂存、提交、推送与 Merge Request 用 mcpr-project-manager 插件的 git_* 操作。',
+          note: '这里的 mcp_* 条目是 MCPRouter 的路由器管理工具，与当前 Meka 项目的服务器任务无关，不要调用。读服务器代码用 list_remote_directory / read_remote_file / search_remote_files（只读 HEAD 快照）；服务器上新建或修改文件用 Orca worker（remoteHostId 传 mcpr:<instanceId>）；远程 Git 检查使用 meka_git_exec，提审使用 meka_git_request_mr。',
           tools: tools.map((tool) => ({
             name: tool.name,
             description: tool.description,
@@ -688,7 +696,7 @@ function createRouterServer(context: McpProviderContext): McpServer {
   registerRouterTool(
     'read_remote_file',
     '读取当前 Meka 项目服务器仓库 HEAD 快照中的一个 UTF-8 文本文件。Host 自动解析和确保远程项目，不需要实例 ID。' +
-      '注意：这是**已提交内容（HEAD）**，看不到远端工作树里尚未提交的改动；要确认 Agent/Worker 刚写的文件，用 mcpr-project-manager 的 git_status / git_diff，不要用本工具。',
+      '注意：这是**已提交内容（HEAD）**，看不到远端工作树里尚未提交的改动；要确认 Agent/Worker 刚写的文件，使用 meka_git_exec 的 preview 和 diff。',
     {
       path: z.string().min(1).max(1024),
       maxBytes: z
@@ -734,7 +742,7 @@ function createRouterServer(context: McpProviderContext): McpServer {
 
   registerRouterTool(
     'call_tool',
-    '调用 list_tools 返回的 MCPRouter 工具。当前 Meka 项目任务请优先用 first-party 工具（list_remote_directory / read_remote_file / search_remote_files）与 mcpr-project-manager 插件；mcp_* 路由器管理工具与本项目无关。',
+    '调用 list_tools 返回的 MCPRouter 工具。当前 Meka 项目任务请优先用 first-party 工具（list_remote_directory / read_remote_file / search_remote_files）与 meka_submit 提审工具；mcp_* 路由器管理工具与本项目无关。',
     {
       name: z.string(),
       args: z.record(z.string(), z.unknown()).default({}),
@@ -1068,6 +1076,7 @@ export function registerMekaRuntimeMcpArrays(...arrays: McpProvider[][]): void {
     if (!registeredArrays.includes(array)) registeredArrays.push(array);
     if (!array.includes(routerProvider)) array.push(routerProvider);
     if (!array.includes(mekaDesignProvider)) array.push(mekaDesignProvider);
+    if (!array.includes(mekaSubmitProvider)) array.push(mekaSubmitProvider);
   }
 }
 
@@ -1127,7 +1136,7 @@ export function prepareMekaRuntimeMcp(entries: readonly MekaRoleMcpEntry[]): {
     if ('providerId' in entry) {
       if (
         !ROUTER_PROVIDER_IDS.has(entry.providerId) &&
-        entry.providerId !== MEKA_DESIGN_PROVIDER_ID
+        entry.providerId !== MEKA_DESIGN_PROVIDER_ID && entry.providerId !== MEKA_SUBMIT_PROVIDER_ID
       ) {
         throw new Error(`unknown Meka MCP provider: ${entry.providerId}`);
       }

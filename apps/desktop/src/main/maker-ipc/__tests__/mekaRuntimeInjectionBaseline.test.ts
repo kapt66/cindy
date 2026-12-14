@@ -50,7 +50,7 @@ const NON_COMBAT_ROLE_PROMPT = 'SAGA2 server code lives behind MCPRouter as saga
 const REVISION_NON_COMBAT = 'a'.repeat(64);
 const PLUGIN_PATH_NON_COMBAT = `C:/CindyMeka/meka-skill-snapshots/revisions/${REVISION_NON_COMBAT}/claude-plugin`;
 
-const MCP_PROVIDER_IDS = ['mcp-router', 'project-agent', 'meka-design'];
+const MCP_PROVIDER_IDS = ['meka-submit', 'mcp-router', 'project-agent', 'meka-design'];
 const INLINE_MCP_CONFIGS = [
   { id: 'local-http', transport: 'http', url: 'https://example.invalid/mcp', enabled: true },
 ];

@@ -34,7 +34,7 @@ import { registerMekaCapabilities } from '../mekaMcpRegistration.js';
 import { renderMekaPromptSegments } from '../mekaApplyPlan.js';
 import { createMekaPromptSegment, MEKA_PROMPT_SEGMENT_ORDER } from '../mekaInjectionTypes.js';
 
-const MEKA_PROVIDER_NAMES = ['mcp_router', 'meka_design'] as const;
+const MEKA_PROVIDER_NAMES = ['mcp_router', 'meka_design', 'meka_submit'] as const;
 const BASE_PROVIDER_NAMES = ['lizi', 'orca-worker-bridge', 'cindy-make'] as const;
 const ALL_AGENT_KINDS = ['claude-code', 'codex', 'pi'] as const;
 

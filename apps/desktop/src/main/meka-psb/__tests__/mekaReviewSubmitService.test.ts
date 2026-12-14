@@ -1,9 +1,3 @@
-import { readFileSync } from 'node:fs';
-import Database from 'better-sqlite3';
-import { drizzle } from 'drizzle-orm/better-sqlite3';
-import * as schema from '../../localDb/schema.js';
-import { createMekaSubmitRunCore } from '../mekaSubmitRunCore.js';
-import type { MekaSubmitPsbRegistration } from '../mekaReviewSubmitService.js';
 import { describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { createIpcError } from '../../../shared/ipc-errors.js';
 import { createMekaReviewOwnerApprovalError, formatMekaReviewTitle, type MekaReviewCandidateRepo,
@@ -96,7 +90,6 @@ function fixture(shared = false, originScope: OriginScope = localScope, linkedRe
       status: 'created', externalP4Review: localPublication, bindRun, revertAfterShelve,
     })),
     scopeKey: () => account,
-    psbOrigin: () => 'https://psb.example.test',
     request,
     getRemoteProjectBackend: async () => 'psb' as const,
     readOrigin: vi.fn<MekaReviewSubmitServiceDeps['readOrigin']>(async () => ({ projectKey: 'SAGA', originScope })),
@@ -216,7 +209,7 @@ it.each([false, true])('revalidates exclusive submissions and binds the approved
   const { candidates: [candidate] } = await service.listCandidates({ sessionId: originSessionId, jiraKey });
   const submit = { originSessionId, jiraKey, jiraTitle: 'Forged issue', reviewers, autoMerge: true,
     items: [{ ...candidate, displayName: 'Forged repository', selectedPaths: ['game.ts'] }] };
-  const writes = () => deps.request.mock.calls.filter(([route]) => route === '/api/auto-review/runs/batch');
+  const writes = () => deps.request.mock.calls.filter(([route]) => route === '/api/auto-review/ingest-hint');
   await expect(service.submitBatch(submit)).rejects.toMatchObject({ code: 'MEKA_REVIEW_APPROVAL_REQUIRED' });
   const approved = { ...submit, ownerApprovalRequested: true, revertP4AfterShelve };
   await expect(service.submitBatch({ ...approved, items: [{ ...submit.items[0], selectedPaths: ['other.ts'] }] }))
@@ -229,7 +222,7 @@ it.each([false, true])('revalidates exclusive submissions and binds the approved
   expect(writes()).toHaveLength(0);
   expect(deps.revertAfterShelve).not.toHaveBeenCalled();
   request.mockImplementationOnce(async () => { approved.revertP4AfterShelve = !revertP4AfterShelve; });
-  await expect(service.submitBatch(approved)).resolves.toMatchObject({ batchId: 'batch-1', runs: [{ runId: 'run-1' }] });
+  await expect(service.submitBatch(approved)).resolves.toMatchObject({ batchId: 'batch-1', runs: [{ publishStatus: 'created', reviewId: localPublication.reviewId }] });
   expect(request).toHaveBeenCalledTimes(3);
   const prompt = request.mock.lastCall?.[0];
   expect(prompt).toMatchObject({ action: 'submit-batch', sessionId: originSessionId, requesterName: 'Verified guest' });
@@ -258,7 +251,7 @@ it('detects a remote text change during exclusive approval even when the file li
   expect(request.mock.lastCall?.[0].summary).not.toContain('提审后将还原房主本地 P4 文件');
   expect(provider.readFileDiff).toHaveBeenCalledTimes(2);
   expect(provider.publishReview).not.toHaveBeenCalled();
-  expect(deps.request.mock.calls.some(([route]) => route === '/api/auto-review/runs/batch')).toBe(false);
+  expect(deps.request.mock.calls.some(([route]) => route === '/api/auto-review/ingest-hint')).toBe(false);
 });
 
 it('merges PSB and MCPR open targets, filters by repository, and keeps the five newest distinct runs', async () => {
@@ -350,10 +343,10 @@ it.each(['pending_local_check', 'waiting_related_submissions'] as const)('lists 
   expect(candidate.repoKey).toBe(target.repoKey);
   expect(candidate.openReviews).toEqual([expect.objectContaining({ runId: target.runId, revision: target.revision, pipelineStage })]);
   await expect(service.submitBatch({ originSessionId, jiraKey, reviewers, items: [updateP4] }))
-    .resolves.toMatchObject({ psbStatus: 'queued', runs: [{ runId: target.runId, publishStatus: 'created' }] });
-  expect(deps.request).toHaveBeenLastCalledWith('/api/auto-review/runs/batch', expect.anything(), expect.objectContaining({
-    items: [expect.objectContaining({ updateRunId: target.runId, expectedRevision: target.revision })],
-  }));
+    .resolves.toMatchObject({ runs: [{ updated: true, publishStatus: 'created' }] });
+  expect(deps.publishLocalP4Review).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+    existingReviewId: target.reviewId, reuseChangelist: target.changelist, expectedRevision: target.revision,
+  }), expect.anything());
 });
 
 it.each(['missing', 'stale', 'other repository', 'incomplete'] as const)('blocks publication for a %s update target', async reason => {
@@ -366,41 +359,31 @@ it.each(['missing', 'stale', 'other repository', 'incomplete'] as const)('blocks
   await expect(service.submitBatch({ originSessionId, jiraKey, reviewers, items: [updateP4] }))
     .rejects.toMatchObject({ code: 'MEKA_REVIEW_SELECTION_CHANGED', message: expect.stringContaining('切换为新建评审') });
   expect(deps.publishLocalP4Review).not.toHaveBeenCalled();
-  expect(deps.request.mock.calls.some(([route]) => route === '/api/auto-review/runs/batch')).toBe(false);
+  expect(deps.request.mock.calls.some(([route]) => route === '/api/auto-review/ingest-hint')).toBe(false);
 });
 
-it.each([false, true])('uses the authoritative P4 target and keeps the shelf when PSB failure is %s', async fail => {
-  const { deps, service } = fixture();
-  const answer = deps.request.getMockImplementation()!;
-  deps.request.mockImplementation(async (route, ctx, body) => {
-    if (route === openReviewsRequest) return { openReviews: [p4OpenTarget] };
-    if (route === '/api/auto-review/runs/batch') {
-      if (fail) throw createIpcError('MEKA_REVIEW_ACTIVE_RUN_CONFLICT', '原提审版本发生变化。');
-      return { batchId: 'batch-1', runs: [{ attached: false, run: { id: p4OpenTarget.runId, repoKey: p4OpenTarget.repoKey,
-        targetKey: '/historical/target', sessionId: 'original-session', pipelineStage: 'collecting', updated: true } }] };
-    }
-    return answer(route, ctx, body);
+it.each(['success', 'rejected', 'pending'])('returns the upstream receipt when the ingest hint is %s', async outcome => {
+  const { service, deps } = fixture();
+  const request = deps.request.getMockImplementation()!;
+  const hint = vi.fn(async () => {
+    if (outcome === 'rejected') throw new Error('PSB hint rejected');
+    if (outcome === 'pending') return new Promise<void>(() => {});
   });
-  const response = await service.submitBatch({ originSessionId, jiraKey, reviewers, revertP4AfterShelve: true,
-    items: [{ ...updateP4, expectedRevision: undefined }] });
-  expect(deps.publishLocalP4Review).toHaveBeenCalledExactlyOnceWith(expect.anything(), expect.objectContaining({
-    reuseChangelist: localPublication.changelist, reuseMode: 'extend', existingReviewId: localPublication.reviewId, expectedRevision: 3,
-  }), expect.anything());
-  expect(deps.request).toHaveBeenLastCalledWith('/api/auto-review/runs/batch', expect.anything(), expect.objectContaining({
-    items: [expect.objectContaining({ updateRunId: p4OpenTarget.runId, expectedRevision: 3, externalP4Review: localPublication })],
-  }));
-  expect(response).toMatchObject({ psbStatus: fail ? 'failed' : 'queued', runs: [{ publishStatus: 'created',
-    reviewUrl: localPublication.reviewUrl, ...(fail ? {} : { runId: p4OpenTarget.runId, updated: true }) }] });
-  if (fail) {
-    expect(deps.bindRun).not.toHaveBeenCalled();
-    expect(deps.revertAfterShelve).not.toHaveBeenCalled();
-  } else {
-    expect(deps.bindRun).toHaveBeenCalledExactlyOnceWith(p4OpenTarget.runId, expect.anything(), 'original-session');
-    expect(deps.bindRun).toHaveBeenCalledBefore(deps.revertAfterShelve);
-  }
+  deps.request.mockImplementation((route, ctx, body) =>
+    route === '/api/auto-review/ingest-hint' ? hint() : request(route, ctx, body));
+  const result = await service.submitBatch({ originSessionId, jiraKey, reviewers, revertP4AfterShelve: true, items: [item] });
+  expect(result.runs).toMatchObject([{ publishStatus: 'created', reviewId: '35', reviewUrl: localPublication.reviewUrl,
+    shelfRevision: localPublication.shelfRevision, localRevert: { status: 'reverted' } }]);
+  expect(hint).toHaveBeenCalledOnce();
+  expect(deps.request).toHaveBeenCalledWith('/api/auto-review/ingest-hint', expect.anything(), {
+    projectKey: 'SAGA', repoKey: 'p4:saga', targetType: 'local_p4', reviewId: '35',
+  });
+  expect(deps.bindRun).not.toHaveBeenCalled();
+  expect(deps.request.mock.calls.map(([route]) => route)).not.toContain('/api/auto-review/runs/batch');
+  service.dispose();
 });
 
-it.each([false, true])('appends a Git update and registers a P4 creation in the same batch (upper-case SHA: %s)', async uppercase => {
+it.each([false, true])('appends a Git update and publishes a P4 review in the same batch (upper-case SHA: %s)', async uppercase => {
   const { deps, service, provider } = mcprFixture();
   const baseScan = provider.scanProjectRepos.getMockImplementation()!;
   provider.scanProjectRepos.mockImplementation(async id => {
@@ -414,10 +397,6 @@ it.each([false, true])('appends a Git update and registers a P4 creation in the 
     if (route === openReviewsRequest) return { openReviews: [
       { ...gitOpenTarget, commitSha: uppercase ? gitOpenTarget.commitSha.toUpperCase() : gitOpenTarget.commitSha },
     ] };
-    if (route === '/api/auto-review/runs/batch') return { batchId: 'batch-1', runs: [
-      { attached: false, run: { id: 'run-1', repoKey: localCandidate.repoKey, targetKey: localCandidate.targetKey, pipelineStage: 'collecting' } },
-      { attached: false, run: { id: gitOpenTarget.runId, repoKey, targetKey: 'mcpr:17', pipelineStage: 'remote_reviewing', updated: true } },
-    ] };
     return answer(route, ctx, body);
   });
   const results = await service.submitBatch({ originSessionId, jiraKey, reviewers, items: [{ ...item, localCheckAssignee: null }, {
@@ -426,24 +405,10 @@ it.each([false, true])('appends a Git update and registers a P4 creation in the 
   }] });
   expect(provider.publishReview).toHaveBeenCalledWith([expect.objectContaining({ branch: sourceBranch,
     expectedMergeRequestUrl: mergeRequestUrl, expectedAppendSha: gitOpenTarget.commitSha })]);
-  expect(deps.request).toHaveBeenLastCalledWith('/api/auto-review/runs/batch', expect.anything(), expect.objectContaining({ items: [
-    expect.objectContaining({ targetType: 'local_p4', localCheckAssignee: null }),
-    expect.objectContaining({ updateRunId: gitOpenTarget.runId, expectedRevision: 4, localCheckAssignee: designAssignee,
-      externalReview: expect.objectContaining({ mergeRequestIid }) }),
-  ] }));
-  expect(results.runs).toMatchObject([{ runId: 'run-1' }, { runId: gitOpenTarget.runId, updated: true, mergeRequestUrl }]);
-});
-
-it('registers the assignee on a PSB remote workspace review item', async () => {
-  const { deps, service } = fixture(false, workspaceScope);
-  const { candidates } = await service.listCandidates({ sessionId: originSessionId, jiraKey });
-  const candidate = candidates.find(({ targetType }) => targetType === 'psb_remote_git')!;
-  await service.submitBatch({ originSessionId, jiraKey, reviewers, items: [
-    { ...candidate, selectedPaths: ['game.ts'], localCheckAssignee: designAssignee },
-  ] });
-  expect(deps.request).toHaveBeenLastCalledWith('/api/auto-review/runs/batch', expect.anything(), expect.objectContaining({
-    items: [expect.objectContaining({ targetType: 'psb_remote_git', localCheckAssignee: designAssignee })],
-  }));
+  expect(deps.request).toHaveBeenCalledWith('/api/auto-review/ingest-hint', expect.anything(), {
+    projectKey: 'SAGA', targetType: 'mcpr_remote_git', repoKey, mrIid: mergeRequestIid, mrUrl: mergeRequestUrl,
+  });
+  expect(results.runs).toMatchObject([{ publishStatus: 'created' }, { publishStatus: 'created', updated: true, mergeRequestUrl }]);
 });
 
 it.each(['shelf', 'revision', 'closed'] as const)('blocks exclusive publication when the approved update target changes (%s)', async drift => {
@@ -546,7 +511,7 @@ describe('MCPR review', () => {
     expect(provider.readFileDiff).not.toHaveBeenCalled();
   });
 
-  it.each([true, false])('registers authoritative MCPR receipts in one batch when mixed=%s', async mixed => {
+  it.each([true, false])('returns upstream receipts and wakes PSB for each publication when mixed=%s', async mixed => {
     const { service, provider, deps, mcprProvider } = mcprFixture();
     const baseScan = provider.scanProjectRepos.getMockImplementation()!;
     provider.scanProjectRepos.mockImplementation(async id => {
@@ -566,40 +531,25 @@ describe('MCPR review', () => {
     const moduleReceipt = { ...receipt, submodulePath: 'tools', repoKey: 'gitlab:team/tools', mergeRequestIid: 18,
       mergeRequestUrl: 'https://gitlab.example.test/team/tools/-/merge_requests/18' };
     provider.publishReview.mockImplementation(async ([row]) => [row.submodulePath ? moduleReceipt : receipt]);
-    const request = deps.request.getMockImplementation()!;
-    deps.request.mockImplementation(async (...args) => {
-      if (!args[0].endsWith('/runs/batch')) return request(...args);
-      const { items, batchId } = args[2] as { batchId: string; items: Array<{ repoKey: string; targetKey: string }> };
-      return { batchId, runs: items.map(({ repoKey, targetKey }, i) => ({
-        attached: false, run: { id: 'run/' + i, repoKey, targetKey, pipelineStage: 'collecting',
-          ...(repoKey.startsWith('p4:') ? { clNumber: 6612134, swarmReviewId: 35, externalReviewUrl: 'https://swarm.example.test/reviews/35',
-            submitTitle: 'PSB P4 title', remoteRepoAddress: 'ssl:p4.example.test:1666 //depot/game' }
-            : { branch: 'workspace-branch', headSha: 'old', mergeRequestUrl: 'javascript:alert(1)' }) },
-      })) };
-    });
     const description = ['Repair startup.', '', '- Preserve exact paths.'].join(String.fromCharCode(10));
     const items = [...(mixed ? [item] : []), ...candidates.map(row => ({ ...row, description, selectedPaths: row.rootCheckout ? ['game.ts', 'tools'] : ['game.ts'] }))];
     const result = await service.submitBatch({ originSessionId, jiraKey, jiraTitle: 'Game', submitSummary: 'Fix', reviewers, autoMerge: true, items });
     expect(result.batchId).toMatch(mixed ? /^batch-1$/u : /^[a-f0-9-]{36}$/u);
     expect(result).toMatchObject({ jiraKey, jiraTitle: 'Game', reviewers, autoMerge: true,
-      psbBatchUrl: 'https://psb.example.test/cindy-meka/auto-review?batchId=' + result.batchId,
       runs: [
-        ...(mixed ? [{ repoKind: 'p4', targetType: 'local_p4', fileCount: 1, submitTitle: 'PSB P4 title', submitSummary: 'Fix',
-          changelistId: '6612134', reviewId: '35', reviewUrl: 'https://swarm.example.test/reviews/35',
-          remoteRepoAddress: 'ssl:p4.example.test:1666 //depot/game', psbRunUrl: 'https://psb.example.test/cindy-meka/auto-review/run%2F0' }] : []),
+        ...(mixed ? [{ repoKind: 'p4', targetType: 'local_p4', fileCount: 1, submitTitle: '[SAGA-101] Fix', submitSummary: 'Fix',
+          changelistId: '6612134', reviewId: '35', reviewUrl: 'https://swarm.example.test/reviews/35' }] : []),
         { repoKind: 'git_root', targetType: 'mcpr_remote_git', displayName: 'Remote game', fileCount: 2,
           branch: receipt.sourceBranch, targetBranch: receipt.targetBranch, mergeRequestIid: '17',
           mergeRequestUrl: receipt.mergeRequestUrl, commitSha: receipt.commitSha },
         { repoKind: 'git_submodule', targetType: 'mcpr_remote_git', mergeRequestIid: '18', mergeRequestUrl: moduleReceipt.mergeRequestUrl },
       ] });
-    expect(deps.request.mock.calls.map(([route]) => route)).toEqual(['/api/people?discipline=program',
-      ...(mixed ? ['/api/auto-review/candidates/resolve'] : []), '/api/auto-review/runs/batch']);
     expect(provider.publishReview).toHaveBeenNthCalledWith(2, [
-      expect.objectContaining({ remoteProjectId: 'mcpr-id', selectedPaths: ['game.ts', 'tools'], submitTitle: 'SAGA-101 Game - Fix', description }),
+      expect.objectContaining({ remoteProjectId: 'mcpr-id', selectedPaths: ['game.ts', 'tools'], submitTitle: '[SAGA-101] Fix', description }),
     ]);
     expect(provider.publishReview).toHaveBeenNthCalledWith(1, [
       expect.objectContaining({ submodulePath: 'tools', submoduleTargetBranch: 'tools-stable', type: 'feature',
-        selectedPaths: ['game.ts'], submitTitle: 'SAGA-101 Game - Fix', description }),
+        selectedPaths: ['game.ts'], submitTitle: '[SAGA-101] Fix', description }),
     ]);
     expect(mcprProvider).toHaveBeenLastCalledWith(expect.anything(), { tools: moduleReceipt.commitSha });
     const rootPublication = provider.publishReview.mock.lastCall![0][0];
@@ -607,30 +557,25 @@ describe('MCPR review', () => {
     expect(rootPublication).not.toHaveProperty('branch');
     expect(candidates[0]).not.toHaveProperty('mcprPolicy');
     expect(provider.publishReview.mock.invocationCallOrder[0]).toBeLessThan(deps.request.mock.invocationCallOrder.at(-1)!);
-    if (mixed) expect(deps.bindRun).toHaveBeenCalledExactlyOnceWith('run/0', expect.anything());
-    expect(deps.request).toHaveBeenLastCalledWith('/api/auto-review/runs/batch', expect.anything(), expect.objectContaining({
-      batchId: result.batchId, reviewers, autoMerge: true, items: [
-        ...(mixed ? [expect.objectContaining({ targetType: 'local_p4', bindLocalSession: true, externalP4Review: localPublication })] : []),
-        expect.objectContaining({ targetType: 'mcpr_remote_git', repoKey: receipt.repoKey, targetKey: 'mcpr:17',
-          externalReview: { mergeRequestIid: 17, mergeRequestUrl: receipt.mergeRequestUrl, sourceBranch: receipt.sourceBranch,
-            targetBranch: 'main', commitSha: receipt.commitSha } }),
-        expect.objectContaining({ targetType: 'mcpr_remote_git', repoKey: moduleReceipt.repoKey, targetKey: 'mcpr:18' }),
-      ],
-    }));
+    expect(deps.bindRun).not.toHaveBeenCalled();
+    const hints = deps.request.mock.calls.filter(([route]) => route === '/api/auto-review/ingest-hint').map(([, , body]) => body);
+    expect(hints).toEqual([
+      ...(mixed ? [{ targetType: 'local_p4', projectKey: 'SAGA', repoKey: localCandidate.repoKey, reviewId: '35' }] : []),
+      { targetType: 'mcpr_remote_git', projectKey: 'SAGA', repoKey: receipt.repoKey, mrIid: 17, mrUrl: receipt.mergeRequestUrl },
+      { targetType: 'mcpr_remote_git', projectKey: 'SAGA', repoKey: moduleReceipt.repoKey, mrIid: 18, mrUrl: moduleReceipt.mergeRequestUrl },
+    ]);
   });
 
-  it('registers the successful P4 item when MCPR publication fails', async () => {
+  it('wakes PSB only for the successful P4 publication', async () => {
     const { service, provider, deps } = mcprFixture();
     const { candidates: [candidate] } = await service.listCandidates({ sessionId: originSessionId, scope: 'remote' });
     provider.publishReview.mockRejectedValueOnce(new Error('请先结束该远程项目上的活跃 Worker 后再提审'));
     await expect(service.submitBatch({ originSessionId, jiraKey, reviewers,
-      items: [item, { ...candidate, selectedPaths: ['game.ts'] }] })).resolves.toMatchObject({ ok: false, psbStatus: 'queued', runs: [
-      { runId: 'run-1', publishStatus: 'created', psbStatus: 'queued' },
+      items: [item, { ...candidate, selectedPaths: ['game.ts'] }] })).resolves.toMatchObject({ ok: false, runs: [
+      { reviewId: '35', publishStatus: 'created' },
       { runId: '', publishStatus: 'failed', publishError: '请先结束该远程项目上的活跃 Worker 后再提审' },
     ] });
-    expect(deps.request).toHaveBeenLastCalledWith('/api/auto-review/runs/batch', expect.anything(), expect.objectContaining({
-      items: [expect.objectContaining({ targetType: 'local_p4', externalP4Review: localPublication })],
-    }));
+    expect(deps.request).toHaveBeenLastCalledWith('/api/auto-review/ingest-hint', expect.anything(), expect.objectContaining({ targetType: 'local_p4', reviewId: '35' }));
     expect(deps.notifySubmitted).toHaveBeenCalledOnce();
     expect(listMekaReviewEvents({ sessionId: originSessionId }).find(event => event.action === 'submit-batch')).toMatchObject({
       ok: false, errorCode: 'MEKA_REVIEW_UNAVAILABLE', message: '请先结束该远程项目上的活跃 Worker 后再提审',
@@ -653,62 +598,13 @@ describe('MCPR review', () => {
     provider.publishReview.mockImplementation(publish.publishReview);
     await expect(service.submitBatch({ originSessionId, jiraKey, reviewers,
       items: [item, { ...candidate, selectedPaths: ['game.ts'] }] })).resolves.toMatchObject({ runs: [
-      { runId: 'run-1' }, { runId: '', publishStatus: 'failed', publishError: 'Authorization: [redacted] at C:/private/path', publishErrorDetails: { code: reason } },
+      { reviewId: '35' }, { runId: '', publishStatus: 'failed', publishError: 'Authorization: [redacted] at C:/private/path', publishErrorDetails: { code: reason } },
     ] });
-    expect(deps.request).toHaveBeenLastCalledWith('/api/auto-review/runs/batch', expect.anything(), expect.objectContaining({
-      items: [expect.objectContaining({ targetType: 'local_p4' })],
-    }));
+    expect(deps.request).toHaveBeenLastCalledWith('/api/auto-review/ingest-hint', expect.anything(), expect.objectContaining({ targetType: 'local_p4', reviewId: '35' }));
   });
 });
 
 describe('Meka review submission', () => {
-  it.each([false, true])('registers the existing P4 publication after a failed registration (exclusive: %s)', async exclusive => {
-    const { deps } = fixture(exclusive);
-    const { options, request } = sharedApproval('exclusive');
-    const service = createMekaReviewSubmitService({ ...deps, snapshotLocalFiles: async () => ['same-bytes'] }, exclusive ? options : undefined);
-    const registration = { changelistId: String(localPublication.changelist), reviewId: localPublication.reviewId, shelfRevision: 'a'.repeat(64) };
-    const externalP4Review = { ...localPublication, shelfRevision: registration.shelfRevision,
-      reviewUrl: 'https://p4swarm.xindong.com/reviews/' + registration.reviewId };
-    deps.publishLocalP4Review.mockResolvedValue({ status: 'created', externalP4Review, bindRun: deps.bindRun, revertAfterShelve: deps.revertAfterShelve });
-    let failRegistration = true;
-    const answer = deps.request.getMockImplementation()!;
-    deps.request.mockImplementation(async (route, ctx, body) => {
-      if (route === openReviewsRequest) return { openReviews: [] };
-      if (route.startsWith('/api/submissions/jira/issues')) return { projectKey: 'SAGA', source: 'cache',
-        items: [{ key: jiraKey, summary: 'Issue', status: 'Open' }] };
-      if (failRegistration && route.endsWith('/runs/batch')) throw new Error('Registration failed');
-      return answer(route, ctx, body);
-    });
-    const params = { originSessionId, jiraKey, reviewers, revertP4AfterShelve: true, ownerApprovalRequested: exclusive };
-    const { candidates: [candidate] } = await service.listCandidates({ sessionId: originSessionId, jiraKey });
-    const selection = { ...candidate, selectedPaths: ['game.ts'] };
-    const receipt = await service.submitBatch({ ...params, items: [selection] });
-    expect(receipt.runs[0]).toMatchObject({ publishStatus: 'created', psbStatus: 'failed', retryP4Registration: registration });
-    expect(deps.bindRun).not.toHaveBeenCalled();
-    expect(deps.revertAfterShelve).not.toHaveBeenCalled();
-
-    deps.scanCandidateChanges.mockResolvedValue({ originSessionId, results: [{ directory: local.canonicalDir, hasChanges: true, files: [
-      { path: 'game.ts', action: 'edit', isBinary: false, changelist: registration.changelistId, shelved: true,
-        submittedReview: { kind: 'p4', ...registration, reviewUrl: externalP4Review.reviewUrl, jiraKey,
-          ...(exclusive ? {} : { psbRegistered: false }) } },
-    ] }] });
-    const listed = await service.listCandidates({ sessionId: originSessionId, jiraKey });
-    expect(listed.candidates[0].changedFiles[0].submittedReview).toMatchObject({ psbRegistered: false });
-    if (exclusive) request.mockClear();
-    failRegistration = false;
-    await expect(service.submitBatch({ ...params, items: [{ ...selection,
-      ...(exclusive ? {} : { retryP4Registration: receipt.runs[0].retryP4Registration }) }] })).resolves.toMatchObject({
-      psbStatus: 'queued', runs: [{ runId: 'run-1', localRevert: { status: 'reverted' } }],
-    });
-    expect(deps.publishLocalP4Review).toHaveBeenLastCalledWith(expect.anything(),
-      expect.objectContaining({ retryP4Registration: registration }), expect.anything());
-    expect(deps.request).toHaveBeenCalledWith('/api/auto-review/runs/batch', expect.anything(), expect.objectContaining({
-      items: [expect.objectContaining({ externalP4Review })],
-    }));
-    expect(deps.bindRun).toHaveBeenCalledBefore(deps.revertAfterShelve);
-    if (exclusive) expect(request).toHaveBeenCalledOnce();
-  });
-
   it.each([false, true])('keeps an unrelated numbered shelf blocked even with reopen consent (exclusive: %s)', async exclusive => {
     const { deps } = fixture(exclusive);
     const { options, request } = sharedApproval('exclusive');
@@ -745,53 +641,25 @@ describe('Meka review submission', () => {
       expect(JSON.stringify([result.runs[0].publishError, event, logWarn.mock.lastCall])).not.toMatch(/fixture-secret|internal-stack/u);
     },
   );
-  it('waits for a verified PSB run and a completed journal binding before restoring files', async () => {
-    const { service, deps } = fixture();
-    const binding = Promise.withResolvers<void>();
-    const complete = Promise.withResolvers<void>();
-    deps.bindRun.mockImplementationOnce(async () => { binding.resolve(); await complete.promise; });
-    const pending = service.submitBatch({ originSessionId, jiraKey, reviewers, revertP4AfterShelve: true, items: [item] });
-    await binding.promise;
-    expect(deps.request).toHaveBeenLastCalledWith('/api/auto-review/runs/batch', expect.anything(), expect.not.objectContaining({ revertP4AfterShelve: true }));
-    expect(deps.bindRun).toHaveBeenCalledExactlyOnceWith('run-1', expect.anything());
-    expect(deps.revertAfterShelve).not.toHaveBeenCalled();
-    complete.resolve();
-    await expect(pending).resolves.toMatchObject({ batchId: 'batch-1', psbStatus: 'queued', runs: [{ runId: 'run-1', psbStatus: 'queued',
-      publishStatus: 'created', localRevert: { status: 'reverted', revertedCount: 1 } }] });
-    expect(deps.revertAfterShelve).toHaveBeenCalledOnce();
-  });
-
   it.each([undefined, false])('keeps local changes when restore intent is %s', async revertP4AfterShelve => {
     const { service, deps } = fixture();
     const result = await service.submitBatch({ originSessionId, jiraKey, reviewers, items: [item],
       ...(revertP4AfterShelve !== undefined ? { revertP4AfterShelve } : {}) });
-    expect(result.runs[0]).toMatchObject({ runId: 'run-1', psbStatus: 'queued' });
+    expect(result.runs[0]).toMatchObject({ publishStatus: 'created', reviewId: '35' });
     expect(result.runs[0]).not.toHaveProperty('localRevert');
     expect(deps.revertAfterShelve).not.toHaveBeenCalled();
   });
 
-  it.each(['swarm', 'binding', 'unverified'] as const)('keeps local changes after %s fails', async phase => {
+  it('keeps local changes when Swarm does not confirm the review', async () => {
     const { service, deps } = fixture();
-    if (phase === 'swarm') deps.publishLocalP4Review.mockResolvedValueOnce({ status: 'failed', changelist: 6612134 });
-    if (phase === 'binding') deps.bindRun.mockRejectedValueOnce(new Error('Binding failed at C:/private/worktree Authorization: Bearer fixture-secret'));
-    if (phase === 'unverified') {
-      const request = deps.request.getMockImplementation()!;
-      deps.request.mockImplementation(async (...args) => args[0].endsWith('/runs/batch') ? { batchId: 'wrong-batch', runs: [] } : request(...args));
-    }
-    const receipt = await service.submitBatch({ originSessionId, jiraKey, reviewers, revertP4AfterShelve: true, items: [item] });
-    expect(receipt.psbStatus).toBe(phase === 'binding' ? 'queued' : 'failed');
-    expect(receipt.runs[0]).toMatchObject({ changelistId: '6612134', publishStatus: phase === 'swarm' ? 'failed' : 'created' });
-    expect(receipt.runs[0]).not.toHaveProperty('localRevert');
+    deps.publishLocalP4Review.mockResolvedValueOnce({ status: 'failed', changelist: 42, error: 'Swarm refused the review' });
+    const result = await service.submitBatch({ originSessionId, jiraKey, reviewers, revertP4AfterShelve: true, items: [item] });
+    expect(result.runs).toMatchObject([{ publishStatus: 'failed', changelistId: '42', publishError: 'Swarm refused the review' }]);
     expect(deps.revertAfterShelve).not.toHaveBeenCalled();
-    if (phase === 'binding') {
-      const event = listMekaReviewEvents({ sessionId: originSessionId }).find(event => event.action === 'bind-local-p4');
-      expect(event).toMatchObject({ ok: false, message: expect.stringContaining('Binding failed at <path>') });
-      expect(logWarn).toHaveBeenLastCalledWith('无法关联 P4 提审日志与 PSB 提审单。', { detail: expect.stringContaining('Binding failed at <path>') });
-      expect(JSON.stringify([event, logWarn.mock.lastCall])).not.toMatch(/private\/worktree|fixture-secret/u);
-    }
+    expect(deps.request.mock.calls.map(([route]) => route)).not.toContain('/api/auto-review/ingest-hint');
   });
 
-  it.each(['partial', 'failed', 'throw', 'timeout'] as const)('preserves registered review receipts after restore %s', async outcome => {
+  it.each(['partial', 'failed', 'throw', 'timeout'] as const)('preserves Swarm review receipts after restore %s', async outcome => {
     const { service, deps } = fixture();
     const hostPath = 'C:/private/worktree';
     const sensitive = 'Authorization: Bearer fixture-secret';
@@ -810,12 +678,12 @@ describe('Meka review submission', () => {
       if (outcome === 'timeout') await vi.advanceTimersByTimeAsync(35_000);
       const receipt = await pending;
       expect(signal.aborted).toBe(outcome === 'timeout');
-      expect(receipt).toMatchObject({ batchId: 'batch-1', psbStatus: 'queued', runs: [{ runId: 'run-1', psbStatus: 'queued',
+      expect(receipt).toMatchObject({ batchId: 'batch-1', runs: [{ reviewId: '35',
         publishStatus: 'created', changelistId: '6612134', reviewUrl: localPublication.reviewUrl,
         localRevert: { status: outcome === 'partial' ? 'partial' : 'failed', revertedCount: 0, error: expect.any(String),
           ...(outcome === 'partial' || outcome === 'failed' ? { skippedFiles: ['game.ts'] } : {}) } }] });
       expect(receipt).not.toHaveProperty('ok', false);
-      const event = listMekaReviewEvents({ sessionId: originSessionId }).find(event => event.action === 'revert-local-p4');
+      const event = listMekaReviewEvents({ sessionId: originSessionId }).find(event => event.action === 'revert-local-p4' && Boolean(event.timedOut) === (outcome === 'timeout'));
       const localRevert = receipt.runs[0].localRevert!;
       if (outcome === 'partial' || outcome === 'failed') expect(localRevert.error).toContain('File changed at ' + hostPath);
       const errorCode = outcome === 'timeout' ? 'MEKA_REVIEW_TIMEOUT' : 'MEKA_REVIEW_UNAVAILABLE';
@@ -827,146 +695,6 @@ describe('Meka review submission', () => {
       expect(JSON.stringify([receipt, event, logWarn.mock.lastCall])).not.toMatch(/fixture-secret|unselected\.ts/u);
       expect(deps.notifySubmitted).toHaveBeenCalledOnce();
     } finally { vi.useRealTimers(); }
-  });
-
-  it('retains the decoded PSB conflict and records a failed batch while preserving the published review', async () => {
-    const { service, deps } = fixture();
-    const request = deps.request.getMockImplementation()!;
-    const detail = '所选文件与进行中的提审重叠';
-    const errorCode = 'MEKA_REVIEW_ACTIVE_RUN_CONFLICT';
-    deps.request.mockImplementation(async (route, ctx, body) => {
-      if (route.endsWith('/runs/batch')) throw createIpcError(errorCode, detail);
-      return request(route, ctx, body);
-    });
-    const response = await service.submitBatch({ originSessionId, jiraKey, reviewers, items: [item] });
-    expect(response).toMatchObject({ batchId: 'batch-1', ok: false, errorCode, psbStatus: 'failed',
-      psbError: detail,
-      runs: [{ runId: '', publishStatus: 'created', psbStatus: 'failed', psbError: expect.stringContaining(detail),
-        changelistId: String(localPublication.changelist), reviewUrl: localPublication.reviewUrl }],
-    });
-    expect(listMekaReviewEvents({ sessionId: originSessionId }).filter(event =>
-      event.action === 'submit-batch' || event.action === 'psb_batch_register').slice(0, 2)).toMatchObject([
-      { action: 'submit-batch', ok: false, errorCode, message: expect.stringContaining(detail) },
-      { action: 'psb_batch_register', ok: false, errorCode, message: expect.stringContaining(detail) },
-    ]);
-  });
-
-  it.each(['http', 'timeout'])('preserves P4 and MCPR products when PSB registration fails (%s)', async failure => {
-    const { service, provider, deps } = mcprFixture();
-    const { candidates: [candidate] } = await service.listCandidates({ sessionId: originSessionId, scope: 'remote' });
-    const mergeRequestUrl = 'https://gitlab.example.test/team/game/-/merge_requests/17';
-    provider.publishReview.mockResolvedValue([{ remoteProjectId: 'mcpr-id', repoKey: 'gitlab:team/game', mergeRequestIid: 17,
-      mergeRequestUrl, sourceBranch: 'review/game', targetBranch: 'main', commitSha: 'a'.repeat(40) }]);
-    const request = deps.request.getMockImplementation()!;
-    deps.request.mockImplementation(async (...args) => {
-      if (!args[0].endsWith('/runs/batch')) return request(...args);
-      if (failure === 'http') throw new Error('HTTP 500 Authorization: Bearer hidden C:/workspace/path\n    at internalPsB');
-      return new Promise(() => {});
-    });
-    vi.useFakeTimers();
-    try {
-      const pending = service.submitBatch({ originSessionId, jiraKey, reviewers, revertP4AfterShelve: true,
-        items: [item, { ...candidate, selectedPaths: ['game.ts'] }] });
-      await vi.advanceTimersByTimeAsync(12_001);
-      const response = await pending;
-      expect(response).toMatchObject({ batchId: 'batch-1', psbStatus: 'failed', psbError: expect.stringContaining(failure === 'http' ? 'HTTP 500' : '提审请求超时'), runs: [
-        { runId: '', publishStatus: 'created', psbStatus: 'failed', changelistId: '6612134', reviewId: '35', reviewUrl: localPublication.reviewUrl },
-        { runId: '', publishStatus: 'created', psbStatus: 'failed', mergeRequestIid: '17', mergeRequestUrl },
-      ] });
-      expect(JSON.stringify(response)).not.toMatch(/hidden|internalPsB/u);
-      const failedEvent = listMekaReviewEvents({ sessionId: originSessionId }).find(event => event.action === 'psb_batch_register');
-      expect(failedEvent).toMatchObject({ ok: false, errorCode: failure === 'http' ? 'MEKA_REVIEW_UNAVAILABLE' : 'MEKA_REVIEW_TIMEOUT' });
-      if (failure === 'http') {
-        expect(failedEvent?.message).toContain('HTTP 500');
-        expect(failedEvent?.message).not.toMatch(/hidden|workspace\/path|internalPsB/u);
-      } else expect(failedEvent?.timedOut).toBe(true);
-      expect(deps.bindRun).not.toHaveBeenCalled();
-      expect(deps.revertAfterShelve).not.toHaveBeenCalled();
-      expect(deps.notifySubmitted).not.toHaveBeenCalled();
-      expect(deps.request.mock.calls.filter(([route]) => route.endsWith('/runs/batch'))).toHaveLength(1);
-    } finally { vi.useRealTimers(); }
-  });
-
-  it('recovers an unconfirmed PSB registration after recreating the service and never republishes', async () => {
-    const db = new Database(':memory:');
-    try {
-      db.exec('CREATE TABLE sessions (id TEXT PRIMARY KEY)');
-      db.exec("INSERT INTO sessions VALUES ('session-1')");
-      db.exec(readFileSync(new URL('../../../../drizzle/0174_meka_submit_runs.sql', import.meta.url), 'utf8'));
-      const submitRuns = () => createMekaSubmitRunCore<MekaSubmitPsbRegistration>({ drizzle: drizzle(db, { schema }) });
-      const { deps } = fixture();
-      deps.publishLocalP4Review.mockResolvedValueOnce({ status: 'created', externalP4Review: { ...localPublication, shelfRevision: 'a'.repeat(64) },
-        bindRun: deps.bindRun, revertAfterShelve: deps.revertAfterShelve });
-      const request = deps.request.getMockImplementation()!;
-      let written = false;
-      deps.request.mockImplementation(async (...args) => {
-        if (args[0].endsWith('/runs/batch') && !written) {
-          written = true;
-          const active = await submitRuns().getActiveRunBySession(originSessionId);
-          expect(active).toMatchObject({ status: 'executing', payload: { registration: { body: args[2] } } });
-          throw new Error('PSB connection dropped after dispatch');
-        }
-        return request(...args);
-      });
-      const first = createMekaReviewSubmitService({ ...deps, submitRuns });
-      const input = { originSessionId, jiraKey, reviewers, items: [item] };
-      const receipt = await first.submitBatch(input);
-      expect(receipt.runs[0].retryP4Registration).toBeDefined();
-      expect(await submitRuns().getActiveRunBySession(originSessionId)).toMatchObject({ status: 'outcome_unknown' });
-      first.dispose();
-      const second = createMekaReviewSubmitService({ ...deps, submitRuns });
-      await expect(second.submitBatch(input)).rejects.toMatchObject({ details: { recoveryStrategy: 'readonly_reconcile' } });
-      await expect(second.submitBatch({ ...input, items: [{ ...item, retryP4Registration: receipt.runs[0].retryP4Registration }] }))
-        .resolves.toMatchObject({ psbStatus: 'queued', runs: [{ runId: 'run-1' }] });
-      expect(deps.publishLocalP4Review).toHaveBeenCalledOnce();
-      const registrations = deps.request.mock.calls.filter(([route]) => route.endsWith('/runs/batch'));
-      expect(registrations).toHaveLength(2);
-      expect(registrations[1][2]).toEqual(registrations[0][2]);
-      expect(await submitRuns().getActiveRunBySession(originSessionId)).toBeUndefined();
-      expect((await submitRuns().listRecentRuns(originSessionId))[0]).toMatchObject({ status: 'completed' });
-      second.dispose();
-    } finally { db.close(); }
-  });
-
-  it.each([false, true])('retries the same MCPR registration after publication with no Git changes left (exclusive: %s)', async exclusive => {
-    const { deps, provider, mcprProvider } = mcprFixture(exclusive, mcprScope);
-    const { options, request } = sharedApproval('exclusive');
-    const service = createMekaReviewSubmitService({ ...deps, getRemoteProjectBackend: undefined, mcprProvider }, exclusive ? options : undefined);
-    const externalReview = { mergeRequestIid: 17, mergeRequestUrl: 'https://gitlab.example.test/team/game/-/merge_requests/17',
-      sourceBranch: 'review/game', targetBranch: 'main', commitSha: 'a'.repeat(40) };
-    provider.publishReview.mockResolvedValue([{ remoteProjectId: 'mcpr-id', repoKey: 'gitlab:team/game', ...externalReview }]);
-    const answer = deps.request.getMockImplementation()!;
-    const bodies: unknown[] = [];
-    deps.request.mockImplementation(async (route, ctx, body) => {
-      if (route.startsWith('/api/submissions/jira/issues')) return { projectKey: 'SAGA', source: 'live',
-        items: [{ key: jiraKey, summary: 'Issue', status: 'Open' }] };
-      if (route !== '/api/auto-review/runs/batch') return answer(route, ctx, body);
-      bodies.push(structuredClone(body));
-      if (bodies.length <= 2) throw new Error('PSB temporarily unavailable');
-      const { batchId, items } = body as { batchId: string; items: { repoKey: string; targetKey: string }[] };
-      return { batchId, runs: items.map(({ repoKey, targetKey }) => ({ attached: true,
-        run: { id: 'registered-mr', repoKey, targetKey, pipelineStage: 'collecting' } })) };
-    });
-    const selected = { ...mcprRoot, sourceKind: 'main_session' as const, sessionId: originSessionId, selectedPaths: ['game.ts'] };
-    const input = { originSessionId, jiraKey, reviewers, ownerApprovalRequested: exclusive, items: [selected] };
-    const failed = await service.submitBatch(input);
-    expect(failed.batchId).toMatch(/^[a-f0-9-]{36}$/u);
-    expect(failed.runs[0]).toMatchObject({ psbStatus: 'failed', retryGitRegistration: { batchId: failed.batchId, externalReview } });
-    const retryGitRegistration = failed.runs[0].retryGitRegistration!;
-    const retry = { ...input, items: [{ ...selected, retryGitRegistration }] };
-    provider.scanProjectRepos.mockClear().mockRejectedValue(new Error('Worktree cannot be scanned'));
-    await expect(service.submitBatch({ ...retry, originSessionId: 'other-session' }))
-      .rejects.toMatchObject({ code: 'MEKA_REVIEW_SELECTION_CHANGED' });
-    await expect(service.submitBatch({ ...retry, items: [{ ...selected, retryGitRegistration: {
-      ...retryGitRegistration, externalReview: { ...externalReview, commitSha: 'b'.repeat(40) },
-    } }] })).rejects.toMatchObject({ code: 'MEKA_REVIEW_SELECTION_CHANGED' });
-    await expect(service.submitBatch(retry)).resolves.toMatchObject({ ok: false, batchId: failed.batchId, psbStatus: 'failed' });
-    await expect(service.submitBatch(retry)).resolves.toMatchObject({ batchId: failed.batchId, psbStatus: 'queued', runs: [{ runId: 'registered-mr' }] });
-    expect(bodies).toEqual([bodies[0], bodies[0], bodies[0]]);
-    expect(bodies[0]).toMatchObject({ items: [{ idempotencyKey: expect.stringMatching(/^batch:/u), externalReview }] });
-    expect(provider.publishReview).toHaveBeenCalledOnce();
-    expect(provider.scanProjectRepos).not.toHaveBeenCalled();
-    if (exclusive) expect(request).toHaveBeenCalledTimes(3);
   });
 
   it('formats one-line review titles and strips an existing Jira prefix from legacy descriptions', () => {
@@ -1043,7 +771,7 @@ describe('Meka review submission', () => {
     expect(deps.scanCandidateChanges).not.toHaveBeenCalled();
   });
 
-  it('queries only the selected root project and uses its verified root and submodule for analysis and submission', async () => {
+  it('queries only the selected root project and uses its verified root and submodule for analysis', async () => {
     const { service, deps } = fixture(false, localScope, [{ ...workerProject, remoteProjectId: 'worker-project' }]);
     const response = { projectKey: 'SAGA', jiraKey, batchId: 'batch-1', candidates: [personalRoot, personal, remote,
       { ...personal, targetKey: 'psb-proj:unselected' }] };
@@ -1060,34 +788,7 @@ describe('Meka review submission', () => {
     await expect(service.analyzeScope({ sessionId: originSessionId, jira: { key: jiraKey, summary: 'Game startup', status: 'Open' },
       extraRemoteProjectIds: ['proj-2'], candidates })).resolves.toMatchObject({ ok: true });
     expect(deps.readCandidateDiff).toHaveBeenCalledTimes(2);
-    const request = deps.request.getMockImplementation()!;
-    deps.request.mockImplementation(async (...args) => {
-      if (args[0].endsWith('/candidates/resolve')) return response;
-      if (args[0].endsWith('/runs/batch')) return { batchId: 'batch-1', runs: candidates.map(({ repoKey, targetKey }, index) => ({
-        attached: false, run: { id: 'run-' + index, repoKey, targetKey, pipelineStage: 'collecting' },
-      })) };
-      return request(...args);
-    });
-    await expect(service.submitBatch({ originSessionId, jiraKey, reviewers, extraRemoteProjectIds: ['proj-2'],
-      items: candidates.map(row => ({ ...row, selectedPaths: ['game.ts'] })) })).resolves.toMatchObject({ batchId: 'batch-1' });
-    expect(deps.request).toHaveBeenCalledWith('/api/auto-review/runs/batch', expect.anything(), expect.objectContaining({
-      items: [expect.objectContaining({ repositoryId: 'git:.' }), expect.objectContaining({ repositoryId: 'git:tools' })],
-    }));
-  });
-
-  it('submits a default Worker project with the identity PSB stored for the batch', async () => {
-    const { service, deps } = fixture(false, localScope, [workerProject]);
-    const { candidates: [candidate] } = await service.listCandidates({ sessionId: originSessionId, scope: 'remote' });
-    const request = deps.request.getMockImplementation()!;
-    deps.request.mockImplementation(async (...args) => args[0].endsWith('/runs/batch') ? { batchId: 'batch-1', runs: [{
-      attached: false, run: { id: 'run', repoKey: personal.repoKey, targetKey: personal.targetKey, pipelineStage: 'collecting' },
-    }] } : request(...args));
-    expect(candidate).toMatchObject(workerProject);
-    await expect(service.submitBatch({ originSessionId, jiraKey, reviewers,
-      items: [{ ...candidate, selectedPaths: ['game.ts'] }] })).resolves.toMatchObject({ runs: [{ runId: 'run' }] });
-    expect(deps.request).toHaveBeenLastCalledWith('/api/auto-review/runs/batch', expect.anything(), expect.objectContaining({
-      items: [expect.objectContaining({ sourceKind: 'account_remote_project', sessionId: originSessionId })],
-    }));
+    expect(deps.publishLocalP4Review).not.toHaveBeenCalled();
   });
 
   it('reads only ready roots from the account project list and marks linked and explicitly added projects', async () => {
@@ -1136,7 +837,7 @@ describe('Meka review submission', () => {
     expect(deps.scanCandidateChanges).toHaveBeenLastCalledWith(originSessionId, [local.canonicalDir], expect.anything(), { mode: 'reconcile', forceRefresh: true });
     await expect(service.scanRepo({ ...candidate, targetKey: '/unauthorized' })).rejects.toMatchObject({ code: 'MEKA_REVIEW_SELECTION_CHANGED' });
     await expect(service.submitBatch({ originSessionId, jiraKey, reviewers, items: [{ ...candidate, selectedPaths: ['unopened.txt'] }] }))
-      .resolves.toMatchObject({ runs: [{ runId: 'run-1' }] });
+      .resolves.toMatchObject({ runs: [{ publishStatus: 'created', reviewId: localPublication.reviewId }] });
     expect(deps.scanCandidateChanges).toHaveBeenLastCalledWith(originSessionId, [local.canonicalDir], expect.anything(), { mode: 'reconcile', forceRefresh: false });
   });
 
@@ -1299,14 +1000,14 @@ describe('Meka review submission', () => {
     const submittedReview = { kind: 'p4' as const, changelistId: '42', reviewId: '35' };
     const params = { sessionId: originSessionId, scope: 'local' as const };
     const { candidates: [candidate] } = await service.listCandidates(params);
-    deps.scanCandidateChanges.mockImplementationOnce(async () => {
-      await new Promise(resolve => setTimeout(resolve, 14_000));
-      return { originSessionId, results: [{ directory: local.canonicalDir, hasChanges: true,
-        files: [{ path: 'game.ts', action: 'edit', isBinary: false, submittedReview }] }] };
-    });
-    deps.request.mockImplementation(async () => new Promise(() => {}));
     vi.useFakeTimers();
     try {
+      deps.scanCandidateChanges.mockImplementationOnce(async () => {
+        await new Promise(resolve => setTimeout(resolve, 14_000));
+        return { originSessionId, results: [{ directory: local.canonicalDir, hasChanges: true,
+          files: [{ path: 'game.ts', action: 'edit', isBinary: false, submittedReview }] }] };
+      });
+      deps.request.mockImplementation(async () => new Promise(() => {}));
       const pending = service.scanRepo(candidate);
       const completion = expect(pending).resolves.toMatchObject({ candidate: { changedFiles: [{ submittedReview }] } });
       await vi.advanceTimersByTimeAsync(14_999);
@@ -1464,24 +1165,6 @@ describe('Meka review submission', () => {
     await expect(service.scanRepo(candidate)).resolves.toMatchObject({ candidate: { vcsState: 'offline', scanError: expect.stringContaining('远程节点离线。') } });
   });
 
-  it('returns the valid runs from a verified batch receipt with a malformed sibling', async () => {
-    const { service, deps } = fixture();
-    const request = deps.request.getMockImplementation()!;
-    deps.request.mockImplementation(async (...args) => args[0] === '/api/auto-review/runs/batch' ? {
-      batchId: 'batch-1', submitTitle: null, runs: [
-        { run: { id: 'run-1', repoKey: localCandidate.repoKey, targetKey: localCandidate.targetKey, pipelineStage: 'collecting' }, attached: false },
-        { run: { id: null, repoKey: personal.repoKey, targetKey: personal.targetKey, pipelineStage: 'collecting' }, attached: null },
-      ],
-    } : request(...args));
-    await expect(service.submitBatch({ originSessionId, jiraKey, reviewers, extraRemoteProjectIds: ['proj-2'], items: [item,
-      { ...personal, sourceKind: 'account_remote_project', selectedPaths: ['game.ts'] },
-    ] })).resolves.toMatchObject({ batchId: 'batch-1', submitTitle: jiraKey, ok: false,
-      runs: [{ runId: 'run-1' }, { runId: '', psbStatus: 'failed' }] });
-    expect(deps.notifySubmitted).toHaveBeenCalledOnce();
-    expect(listMekaReviewEvents({ sessionId: originSessionId }).find(event => event.action === 'psb_batch_receipt')?.message)
-      .toContain('runs.1.run.id:invalid_type');
-  });
-
   it('keeps P4 and Git review metadata intact while a remote scan is pending', async () => {
     const { service, deps } = fixture();
     const localFile = { path: 'game.ts', action: 'delete' as const, changelist: '42', shelved: true,
@@ -1589,12 +1272,12 @@ describe('Meka review submission', () => {
     'includes results from a slow fast scan in the %s', async (entry, duration) => {
       const { service, deps } = fixture();
       const scan = deps.scanCandidateChanges.getMockImplementation()!;
-      deps.scanCandidateChanges.mockImplementationOnce(async (...args) => {
-        await new Promise(resolve => setTimeout(resolve, duration));
-        return scan(...args);
-      });
       vi.useFakeTimers();
       try {
+        deps.scanCandidateChanges.mockImplementationOnce(async (...args) => {
+          await new Promise(resolve => setTimeout(resolve, duration));
+          return scan(...args);
+        });
         const params = { sessionId: originSessionId };
         const pending = entry === 'candidate list' ? service.listCandidates(params)
           : service.listCandidatesForDiagnostics(params, new AbortController().signal);
@@ -1618,7 +1301,7 @@ describe('Meka review submission', () => {
       { mode: 'fast', forceRefresh: false, diagnostics: true });
   });
 
-  it('keeps host paths private and maps the same shared repository back to its scan and PSB receipt', async () => {
+  it('keeps host paths private and maps the same shared repository back to its scan and Swarm receipt', async () => {
     const { service, deps } = fixture(true);
     const { candidates } = await service.listCandidates({ sessionId: originSessionId });
     expect(candidates).toHaveLength(1);
@@ -1626,119 +1309,34 @@ describe('Meka review submission', () => {
     expect(candidate).not.toHaveProperty('canonicalDir');
     expect(candidate.targetKey).toMatch(/^p4:[a-f0-9]{64}$/u);
     await expect(service.readFileDiff({ ...candidate, filePath: 'game.ts' })).resolves.toEqual({ diff: '+changed' });
-    const request = deps.request.getMockImplementation()!;
-    deps.request.mockImplementation(async (...args) => args[0].endsWith('/runs/batch') ? {
-      batchId: 'batch-1', submitTitle: local.canonicalDir, runs: [{ attached: false, run: {
-        id: 'run-1', repoKey: localCandidate.repoKey, targetKey: local.canonicalDir, pipelineStage: 'collecting',
-        remoteRepoAddress: local.canonicalDir, reviewUrl: 'https://swarm.example.test/?path=' + encodeURIComponent(local.canonicalDir),
-        submitTitle: 'Review ' + local.canonicalDir,
-      } }],
-    } : request(...args));
     const receipt = await service.submitBatch({ originSessionId, jiraKey, reviewers, items: [{ ...candidate, selectedPaths: ['game.ts'] }] });
     expect(receipt).toMatchObject({ submitTitle: jiraKey, runs: [{ targetKey: candidate.targetKey, submitTitle: jiraKey }] });
     expect(receipt.runs[0].remoteRepoAddress).toBeUndefined();
     expect(receipt.runs[0].reviewUrl).toBe(localPublication.reviewUrl);
     expect(JSON.stringify(receipt)).not.toContain(local.canonicalDir);
-    expect(deps.request).toHaveBeenCalledWith('/api/auto-review/runs/batch', expect.anything(), expect.objectContaining({
-      autoMerge: false, items: [expect.objectContaining({ targetKey: local.canonicalDir })],
-    }));
+    expect(deps.request).toHaveBeenCalledWith('/api/auto-review/ingest-hint', expect.anything(),
+      expect.objectContaining({ targetType: 'local_p4', reviewId: '35' }));
   });
 
-  it('resolves a fresh batch, sends the title and review scope, and notifies the board once', async () => {
+  it('formats the Swarm subject and escapes each MCPRouter metadata delimiter', async () => {
     const { service, deps } = fixture();
-    const analysisHint = 'Private analysis context';
-    const batch = { originSessionId, jiraKey, jiraTitle: 'Game startup', submitSummary: 'Fix initialization', analysisHint,
-      reviewers: [' KAI@example.invalid ', ...reviewers], autoMerge: true, items: [{ ...item, allowReopenFromChangelists: [42], analysisHint }] };
-    await expect(service.submitBatch(batch)).resolves.toMatchObject({ batchId: 'batch-1', jiraKey, jiraTitle: 'Game startup', reviewers,
-      autoMerge: true, psbBatchUrl: 'https://psb.example.test/cindy-meka/auto-review?batchId=batch-1',
-      submitTitle: 'SAGA-101 Game startup - Fix initialization', runs: [{ runId: 'run-1', repoKey: localCandidate.repoKey,
-        targetKey: localCandidate.targetKey, attached: false, pipelineStage: 'collecting', repoKind: 'p4',
-        fileCount: 1, submitSummary: 'Fix initialization', submitTitle: 'SAGA-101 Game startup - Fix initialization',
-        psbRunUrl: 'https://psb.example.test/cindy-meka/auto-review/run-1' }],
-    });
-    expect(deps.request.mock.calls.map(([route]) => route)).toEqual(['/api/people?discipline=program', '/api/auto-review/candidates/resolve', '/api/auto-review/runs/batch']);
-    expect(deps.scanCandidateChanges).toHaveBeenCalledExactlyOnceWith(originSessionId, [local.canonicalDir], expect.anything(),
-      { mode: 'fast', forceRefresh: false });
-    expect(deps.request.mock.calls[1][2]).toMatchObject({ localCandidates: [{ p4Client: 'game-client' }] });
-    expect(deps.request.mock.calls[2][2]).toMatchObject({ batchId: 'batch-1', jiraTitle: 'Game startup',
-      submitSummary: 'Fix initialization', submitTitle: 'SAGA-101 Game startup - Fix initialization', reviewers: ['kai@example.invalid'],
-      autoMerge: true, sourceDeviceId: 'device-1', items: [{ bindLocalSession: true, selectedPaths: ['game.ts'],
-        submitSummary: 'Fix initialization', allowReopenFromChangelists: [42] }] });
-    expect(JSON.stringify(deps.request.mock.calls.map(([, , body]) => body))).not.toMatch(/analysisHint|Private analysis context/u);
-    expect(deps.notifySubmitted).toHaveBeenCalledTimes(1);
+    const detail = 'Fix 50% | map=a,b --- keep body.\nAdd coverage.';
+    const result = await service.submitBatch({ originSessionId, jiraKey, jiraTitle: 'Game 50% | map=a,b --- title',
+      submitSummary: 'Fix 50% | map=a,b --- startup', reviewers, items: [{ ...item, description: detail }] });
+    expect(result.runs).toMatchObject([{ submitTitle: '[SAGA-101] Fix 50% | map=a,b --- startup', publishStatus: 'created' }]);
+    expect(deps.publishLocalP4Review).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      paths: ['game.ts'], description: '[SAGA-101] Fix 50% | map=a,b --- startup\n\n' + detail,
+      reviewDescription: 'Meka-Meta: jira=SAGA-101 | reviewers=kai@example.invalid | author= | ' +
+        'jira_title=Game 50%25 %7C map%3Da%2Cb %2D%2D%2D title | summary=Fix 50%25 %7C map%3Da%2Cb %2D%2D%2D startup ---\n\n' + detail,
+    }), expect.anything());
+    expect(deps.notifySubmitted).toHaveBeenCalledOnce();
   });
 
-  it.each(['file:///unsafe', 'https://user:secret@psb.example.test', 'https://psb.example.test/?q=1', 'https://psb.example.test/#'])
-  ('ignores unsafe receipt URLs and malformed optional metadata with PSB origin %s', async psbOrigin => {
-    const { deps } = fixture();
-    const request = deps.request.getMockImplementation()!;
-    deps.request.mockImplementation(async (...args) => args[0].endsWith('/runs/batch') ? { batchId: 'batch-1', runs: [{ attached: true,
-      run: { id: 'run-1', repoKey: localCandidate.repoKey, targetKey: localCandidate.targetKey, pipelineStage: 'collecting',
-        changelistId: { invalid: true }, sourceChangelistId: 42, reviewUrl: 'https://:@swarm.example.test/reviews/9',
-        externalReviewUrl: 'javascript:alert(1)', mergeRequestUrl: 'file:///unsafe', branch: null },
-    }] } : request(...args));
-    const service = createMekaReviewSubmitService({ ...deps, psbOrigin: () => psbOrigin });
-    const receipt = await service.submitBatch({ originSessionId, jiraKey, reviewers, items: [item] });
-    expect(receipt).not.toHaveProperty('psbBatchUrl');
-    expect(receipt.runs[0]).toMatchObject({ attached: true, changelistId: '42' });
-    expect(receipt.runs[0].reviewUrl).toBe(localPublication.reviewUrl);
-    expect(receipt.runs[0]).not.toHaveProperty('mergeRequestUrl');
-    expect(receipt.runs[0]).not.toHaveProperty('psbRunUrl');
-  });
-
-  it.each(['matched', 'mismatched', 'unavailable'] as const)
-  ('enriches a raw attached P4 batch run only from its matching PSB detail (%s)', async outcome => {
-    const { service, deps } = fixture(true);
-    const { candidates: [candidate] } = await service.listCandidates({ sessionId: originSessionId });
-    const run = { id: 'p4-run', targetType: 'local_p4', repoKey: localCandidate.repoKey, targetKey: local.canonicalDir,
-      pipelineStage: 'remote_reviewing', clNumber: 6612134, reviewId: '35', depotRoot: '//depot/game' };
-    const request = deps.request.getMockImplementation()!;
-    deps.request.mockImplementation(async (...args) => {
-      if (args[0] === '/api/auto-review/runs/batch') return { batchId: 'batch-1', runs: [{ attached: true, run }] };
-      if (args[0] !== '/api/auto-review/runs/p4-run') return request(...args);
-      if (outcome === 'unavailable') throw new Error('Detail unavailable');
-      return { run: { ...run, targetKey: outcome === 'mismatched' ? '/workspace/other' : run.targetKey,
-        reviewUrl: 'https://swarm.example.test/reviews/35', remoteRepoAddress: 'ssl:p4.example.test:1666 //depot/game' }, history: [] };
-    });
-    const receipt = await service.submitBatch({ originSessionId, jiraKey, reviewers, items: [{ ...candidate, selectedPaths: ['game.ts'] }] });
-    expect(deps.request).toHaveBeenLastCalledWith('/api/auto-review/runs/p4-run', expect.anything());
-    const [row] = receipt.runs;
-    expect(row).toMatchObject({ attached: true, targetKey: candidate.targetKey, changelistId: '6612134', reviewId: '35' });
-    if (outcome === 'matched') expect(row).toMatchObject({ reviewUrl: 'https://swarm.example.test/reviews/35',
-      remoteRepoAddress: 'ssl:p4.example.test:1666 //depot/game' });
-    else {
-      expect(row.reviewUrl).toBe(localPublication.reviewUrl);
-      expect(row.remoteRepoAddress).toBeUndefined();
-    }
-    expect(JSON.stringify(receipt)).not.toContain(local.canonicalDir);
-  });
-
-  it.each([' Update scripts ', undefined])('submits multiline P4 and Git descriptions with per-repo summaries (%j)', async gitSummary => {
-    const { service, deps } = fixture();
-    const request = deps.request.getMockImplementation()!;
-    deps.request.mockImplementation(async (...args) => args[0] === '/api/auto-review/runs/batch' ? {
-      batchId: 'batch-1', runs: [localCandidate, personal].map(({ repoKey, targetKey }, index) => ({
-        attached: false, run: { id: 'run-' + index, repoKey, targetKey, pipelineStage: 'collecting' },
-      })),
-    } : request(...args));
-    await expect(service.submitBatch({ originSessionId, jiraKey, jiraTitle: 'Game startup', submitSummary: 'Fix initialization', reviewers,
-      extraRemoteProjectIds: ['proj-2'],
-      items: [{ ...item, submitSummary: ' Repair startup ', description: 'Restore startup.\n\n- Check the runtime.' },
-        { ...personal, selectedPaths: ['game.ts'], submitSummary: gitSummary, description: 'Git details\n- Update scripts.' }],
-    })).resolves.toMatchObject({ batchId: 'batch-1', submitTitle: 'SAGA-101 Game startup - Fix initialization', runs: [{ runId: 'run-0' }, { runId: 'run-1' }] });
-    const payload = deps.request.mock.calls.find(([route]) => route === '/api/auto-review/runs/batch')?.[2];
-    expect(payload).not.toHaveProperty('submitTitle');
-    expect(payload).toMatchObject({ submitSummary: 'Fix initialization', items: [
-      { submitSummary: 'Repair startup', description: 'Restore startup.\n\n- Check the runtime.' },
-      { submitSummary: gitSummary ? 'Update scripts' : 'Fix initialization', description: 'Git details\n- Update scripts.' },
-    ] });
-  });
-
-  it('rejects a missing batch ID and an out-of-scope file before posting runs', async () => {
+  it('rejects missing or out-of-scope files before publication', async () => {
     const { service, deps } = fixture();
     deps.request.mockImplementationOnce(deps.request.getMockImplementation()!)
       .mockResolvedValueOnce({ projectKey: 'SAGA', batchId: null, jiraKey, candidates: [] });
-    await expect(service.submitBatch({ originSessionId, jiraKey, reviewers, items: [item] })).rejects.toThrow('batch ID');
+    await expect(service.submitBatch({ originSessionId, jiraKey, reviewers, items: [item] })).rejects.toMatchObject({ code: 'MEKA_REVIEW_SELECTION_CHANGED' });
     await expect(service.submitBatch({ originSessionId, jiraKey, reviewers, items: [{ ...item, selectedPaths: ['other.ts'] }] }))
       .rejects.toMatchObject({ code: 'MEKA_REVIEW_SELECTION_CHANGED' });
     expect(deps.request.mock.calls.map(([route]) => route)).not.toContain('/api/auto-review/runs/batch');
@@ -1777,21 +1375,6 @@ describe('Meka review submission', () => {
     await expect(service.submitBatch({ originSessionId, jiraKey, reviewers, items: [item] })).rejects.toMatchObject({ name: 'AbortError' });
     expect(deps.request).toHaveBeenCalledTimes(3);
     expect(deps.notifySubmitted).not.toHaveBeenCalled();
-  });
-
-  it('keeps local files if PSB ignores cancellation and misses its own deadline', async () => {
-    const { service, deps } = fixture();
-    vi.useFakeTimers();
-    try {
-      deps.request.mockImplementationOnce(async () => new Promise(() => {}));
-      const pending = service.listCandidates({ sessionId: originSessionId, requestId: 'candidate-scan' });
-      await vi.advanceTimersByTimeAsync(8_000);
-      await expect(pending).resolves.toMatchObject({ warnings: ['[psb_resolve] PSB 仓库查询超时，请重试。'], candidates: [
-        { targetType: 'local_p4', changedFiles: [{ path: 'game.ts' }] },
-      ] });
-      expect(deps.request.mock.calls[0][1].signal.aborted).toBe(true);
-      await expect(service.cancel({ requestId: 'candidate-scan' })).resolves.toEqual({ cancelled: false });
-    } finally { vi.useRealTimers(); }
   });
 
   it('cancels a batch before a late candidate response can dispatch its submission', async () => {

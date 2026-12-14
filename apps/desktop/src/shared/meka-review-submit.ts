@@ -596,6 +596,8 @@ export interface MekaReviewSubmitBatchRunReceipt {
   commitSha?: string;
   psbRunUrl?: string;
   trackingUrl?: string;
+  shelfRevision?: string;
+  diagnostics?: Record<string, unknown>;
   publishStatus?: 'created' | 'failed';
   publishError?: string;
   publishErrorDetails?: StructuredSubmitError;

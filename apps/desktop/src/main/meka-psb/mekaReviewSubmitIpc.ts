@@ -1,6 +1,7 @@
-import { createMekaSubmitRunCore } from './mekaSubmitRunCore.js';
-import { drizzleForWrite } from '../localDb/client/drizzleProxy.js';
-import { readStructuredSubmitError, serializeSubmitErrorMessage, submitErrorMessage, toStructuredSubmitError, type SubmitIpcFailure, type StructuredSubmitError } from '../../shared/meka-submit-error.js';
+import { SubmitError, readStructuredSubmitError, redactSubmitCredentials, serializeSubmitErrorMessage, submitErrorMessage, toStructuredSubmitError, type SubmitIpcFailure, type StructuredSubmitError } from '../../shared/meka-submit-error.js';
+import { setMekaSubmitRuntimePorts } from '../mcp-integrations/meka-runtime-mcp.js';
+import type { MekaReviewIdentity, MekaVcsMcpPorts } from '../mcp-integrations/mekaVcsMcpCore.js';
+import type { MekaReviewCandidateRepo } from '../../shared/meka-review-submit.js';
 import { app, BrowserWindow, dialog, ipcMain, type IpcMainInvokeEvent, type WebContents } from 'electron';
 import { randomUUID } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -19,12 +20,13 @@ import { createMekaReviewOwnerApprovalError, isMekaReviewOwnerApprovalErrorCode,
   MEKA_REVIEW_ANALYSIS_HINT_MAX_LENGTH } from '../../shared/meka-review-submit.js';
 import { getAppCapabilities } from '../appCapabilities.js';
 import { getAuthState } from '../authManager.js';
-import { getActiveAppSession, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../appSessionState.js';
+import { getActiveAppSession, isAppSessionBoundaryPending, onAppSessionInvalidated, ownerScopedUserDataPath } from '../appSessionState.js';
 import {
   beginMekaReviewMergePreview, submitPendingMekaReviewAction, createMekaReviewWorkspaceHost, getConnectionTokenProvider, getGhostManager, getGhostNodeRuntimeBroker, getGhostRuntimeStates,
   getMekaReviewFileDiffTarget,
   isGhostAvailableForActiveSession, notifyMekaWorkspaceManagedAutomationChanged, notifyMekaWorkspaceReviewSubmitted, requestMekaWorkspaceDiagnosticsSnapshot,
   listMekaGitlabCredentialHosts, resolveMekaGitlabToken, runLocalCheckAutomation, setLocalCheckAutomationRuntime, setMekaReviewDiagnosticsCollector,
+  requestDesktopMekaReviewActionConfirm,
 } from '../cindy-brain/index.js';
 import { getDeviceLinkStatus, getPeerControlState, getRemoteLinkCloseEpoch, remoteInvoke } from '../device-link/index.js';
 import { getDeepLinkMainWindow } from '../deepLink.js';
@@ -44,7 +46,7 @@ import { mekaWorkspaceInstancePriority, MekaManagedAutomationError } from '../ci
 import { P4CliDiagnostic } from '../meka-p4-host/p4CliDiscovery.js';
 import { createP4AtomicRunner, trustedExecutable } from '../meka-p4-host/p4AtomicRunner.js';
 import { abortAllActiveP4Processes } from '../meka-p4-host/p4ProcessControl.js';
-import { bindWorkspace } from '../meka-p4-host/p4WorkspaceFiles.js';
+import { bindWorkspace, containsPath, pathKey } from '../meka-p4-host/p4WorkspaceFiles.js';
 import { regenerateTitleMaterial } from '../localDb/latestMessageText.js';
 import { getMekaProjectById } from '../localDb/ipc/mekaProjects.js';
 import { normalizePluginTaskAgentDeviceId, readPluginTaskConfig } from '../cindy-brain/pluginTaskPrefsStore.js';
@@ -192,18 +194,11 @@ const batch = z.strictObject({
     allowReopenFromChangelists: z.array(z.number().int().positive()).max(4096).optional(),
     submissionMode: optionalString(z.enum(['create', 'update'])), updateRunId: optionalString(id),
     expectedRevision: z.number().int().nonnegative().optional(),
-    retryP4Registration: z.strictObject({ changelistId: z.string().regex(/^[1-9]\d{0,15}$/u),
-      reviewId: z.string().regex(/^[1-9]\d{0,15}$/u), shelfRevision: z.string().regex(/^[a-f0-9]{64}$/u) }).optional(),
-    retryGitRegistration: z.strictObject({ batchId: id, externalReview: z.strictObject({
-      mergeRequestIid: z.int().positive(), mergeRequestUrl: z.string().max(2048), sourceBranch: key, targetBranch: key,
-      commitSha: z.string().regex(/^[a-f0-9]{40}$/iu),
-    }) }).optional(),
     localCheckAssignee: z.strictObject({
       email: z.string().trim().toLowerCase().pipe(z.email().max(254)),
       name: optionalString(z.string().max(512).transform(value => value.replace(/\p{Cc}/gu, '').trim() || undefined)),
     }).nullish(),
   }).refine(item => item.selectedPaths.length <= maxSelectedFilesForTarget(item.targetType), { path: ['selectedPaths'] })
-    .refine(item => !item.retryGitRegistration || item.targetType === 'mcpr_remote_git', { path: ['retryGitRegistration'] })
     .refine(item => item.submissionMode !== 'update' || item.updateRunId !== undefined, { path: ['updateRunId'] })
     .transform(({ updateRunId, expectedRevision, ...item }) => item.submissionMode === 'update'
       ? { ...item, updateRunId, expectedRevision } : item)).min(1).max(32),
@@ -345,10 +340,6 @@ export function createReviewService(sharedCurrent?: () => boolean, assertCanSubm
     ctx.beforeDispatch();
     const scope = readMekaPsbModelScope(psb);
     if (!('key' in scope)) throwReviewError('MEKA_REVIEW_AUTH_REQUIRED');
-    if (route === '/api/auto-review/runs/batch' && assertCanSubmit) {
-      await assertCanSubmit();
-      ctx.beforeDispatch();
-    }
     const url = new URL(route, scope.origin);
     if (url.origin !== scope.origin) throw new Error('PSB 接口地址异常，请刷新后重试。');
     const traceId = createMekaTraceId();
@@ -384,19 +375,7 @@ export function createReviewService(sharedCurrent?: () => boolean, assertCanSubm
     return createMekaReviewWorkspaceHost(() => scope !== null && scopeKey() === scope);
   };
   const service = createMekaReviewSubmitService({
-    submitRuns() {
-      const owner = getCurrentDbClientSnapshot();
-      const scope = scopeKey();
-      const assertCurrent = () => {
-        if (!owner || getCurrentDbClientSnapshot() !== owner || !scope || scopeKey() !== scope ||
-            owner.userId !== getActiveAppSession().dataOwnerId || isAppSessionBoundaryPending()) {
-          throwReviewError('MEKA_REVIEW_AUTH_REQUIRED', '提审账号已变化，无法访问已保存的提审记录。');
-        }
-      };
-      assertCurrent();
-      return createMekaSubmitRunCore({ drizzle: drizzleForWrite(owner!.client, assertCurrent) }, { assertCurrent });
-    },
-    scopeKey, request, assertCanSubmit, psbOrigin: () => resolvePsbEndpoint().origin,
+    scopeKey, request, assertCanSubmit,
     async snapshotLocalFiles(candidate, paths, ctx) {
       if (!candidate.canonicalDir) throwReviewError('MEKA_REVIEW_SELECTION_CHANGED');
       ctx.beforeDispatch();
@@ -541,10 +520,179 @@ export function createReviewService(sharedCurrent?: () => boolean, assertCanSubm
   const analyzeScope = service.analyzeScope;
   const transcriptScope = sharedCurrent ? 'shared:' + scanAccessScope : 'local';
   service.analyzeScope = input => withMekaReviewScopeTranscriptAccess(transcriptScope, () => analyzeScope(input));
-  return service;
+  return Object.assign(service, { nativeReviewEnvironment: { scopeKey, request } });
 }
 
 type ReviewService = ReturnType<typeof createReviewService>;
+
+function createNativeVcsRuntime() {
+  let service: ReviewService | undefined;
+  const reset = () => { service?.dispose(); service = undefined; };
+  const stop = onAppSessionInvalidated(reset);
+  const ports: MekaVcsMcpPorts = {
+    async open(active, signal) {
+      const review = service ??= createReviewService();
+      const { scopeKey, request } = review.nativeReviewEnvironment;
+      const owner = getActiveAppSession();
+      const scope = scopeKey();
+      const current = () => !signal.aborted && service === review && !isAppSessionBoundaryPending() &&
+        getActiveAppSession().generation === owner.generation && scopeKey() === scope;
+      const beforeDispatch = () => {
+        signal.throwIfAborted();
+        if (!current()) throwReviewError('MEKA_REVIEW_AUTH_REQUIRED', 'The review account changed during this tool call.');
+      };
+      const ctx = { signal, beforeDispatch };
+      const host = createMekaReviewWorkspaceHost(current);
+      const readOrigin = async () => {
+        const session = await host.readOrigin(active.sessionId);
+        beforeDispatch();
+        if (!session || (session.remoteHostId ?? undefined) !== active.remoteHostId ||
+            (active.mekaProjectId && session.mekaProjectId !== active.mekaProjectId)) {
+          throwReviewError('MEKA_REVIEW_INVALID_INPUT', 'The active task does not match the authenticated workspace.');
+        }
+        return session;
+      };
+      const { sessionId } = active;
+      await readOrigin();
+      const workspaces = async (kind: 'local' | 'remote') => {
+        const { originScope } = await readOrigin();
+        return collectCandidateWorkspaces(host, sessionId, beforeDispatch, kind === 'remote', true, kind === 'local', originScope, false);
+      };
+      const localWorkspace = async (selected?: string) => {
+        const candidates = (await workspaces('local'))?.localCandidates ?? [];
+        const root = selected ? candidates.find(candidate => pathKey(candidate.canonicalDir) === pathKey(selected))
+          : candidates.find(candidate => candidate.sessionId === sessionId && containsPath(candidate.canonicalDir, active.workingDir));
+        if (!root) throwReviewError('MEKA_REVIEW_SELECTION_CHANGED', 'Specify a bound Perforce workspace directory from this task.');
+        beforeDispatch();
+        return root.canonicalDir;
+      };
+      const authorizeGit = async (instanceId: string) => {
+        const group = await workspaces('remote');
+        const bound = group?.originScope.kind === 'remote_mcpr_project' ? group.originScope.remoteProjectId === instanceId
+          : group?.linkedMcprProjects?.some(project => project.remoteProjectId === instanceId);
+        if (!bound) throwReviewError('MEKA_REVIEW_SELECTION_CHANGED', 'The MCPRouter instance is outside the active task.');
+        beforeDispatch();
+      };
+      const router = createMcprReviewProvider({ async callPluginCapability(input) {
+        beforeDispatch();
+        const output = await getMekaRouterService().callPluginCapability(input);
+        beforeDispatch();
+        if (!output.ok || !input.route.startsWith('git.exec.')) return output;
+        const result = mekaObject(output.output);
+        const redact = (value: unknown) => typeof value === 'string' ? redactSubmitCredentials(value) : value;
+        return result ? { ...output, output: { ...result, stdout: redact(result.stdout), stderr: redact(result.stderr) } } : output;
+      } });
+      const publish = async (candidate: MekaReviewCandidateRepo | undefined, paths: string[] | undefined, input: {
+        summary: string; description: string; revertAfterShelve?: boolean;
+      }, identity: MekaReviewIdentity, options: { changelist?: number; updateReviewId?: string; targetBranch?: string; swarmReviewers?: string[] }) => {
+        if (!candidate || candidate.vcsState !== 'ready' || candidate.scanErrorDetails) {
+          if (candidate?.scanErrorDetails) throw new SubmitError(candidate.scanErrorDetails);
+          throwReviewError('MEKA_REVIEW_SELECTION_CHANGED', candidate?.scanError || 'The selected repository could not be scanned for review.');
+        }
+        const selectedPaths = paths ?? candidate.changedFiles.filter(file => !options.changelist || file.changelist === String(options.changelist))
+          .map(file => file.path);
+        if (!selectedPaths.length) throwReviewError('MEKA_REVIEW_INVALID_INPUT', 'The selected repository contains no changed files for review.');
+        beforeDispatch();
+        const response = await review.submitBatch({ originSessionId: sessionId, jiraKey: identity.jiraKey, jiraTitle: identity.jiraTitle,
+          submitSummary: input.summary, reviewers: identity.reviewers.map(person => person.email), revertP4AfterShelve: input.revertAfterShelve,
+          items: [{ targetType: candidate.targetType, targetKey: candidate.targetKey, repoKey: candidate.repoKey,
+            sourceKind: candidate.sourceKind, sessionId: candidate.sessionId, selectedPaths, description: input.description }] }, { ...options, signal });
+        beforeDispatch();
+        return response.runs[0];
+      };
+      return {
+        async p4Exec(input) {
+          const directory = await localWorkspace(input.workspacePath);
+          const cli = await host.cli();
+          beforeDispatch();
+          return createP4AtomicRunner({ cli, signal, isCurrent: current, authorizedRoot: directory,
+            revalidate: async () => { await localWorkspace(directory); } }).execScoped({ ...input, directory });
+        },
+        async p4Review(input, identity) {
+          const directory = await localWorkspace(input.workspacePath);
+          const cli = await host.cli();
+          beforeDispatch();
+          const users = await createP4AtomicRunner({ cli, signal, isCurrent: current, authorizedRoot: directory }).readReviewUsers({ directory });
+          const swarmReviewers = identity.reviewers.map(person => {
+            const matches = new Set(users.flatMap(row => {
+              const user = row.User ?? row.user;
+              const email = (row.Email ?? row.email)?.trim().toLowerCase();
+              return user && (person.swarmUsername ? user === person.swarmUsername : email === person.email.toLowerCase()) ? [user] : [];
+            }));
+            if (matches.size === 1) return [...matches][0];
+            const code = matches.size ? 'REVIEWER_AMBIGUOUS' : 'REVIEWER_NOT_FOUND';
+            const summary = matches.size ? 'Multiple Swarm accounts use ' + person.email : 'No Swarm account matches ' + person.email;
+            throw new SubmitError(toStructuredSubmitError(undefined, { code, summary, layer: 'swarm', stage: 'preflight',
+              suggestedActions: matches.size ? [...matches].slice(0, 10) : ['Choose a reviewer with a Swarm account.'] }));
+          });
+          const { candidates } = await review.listCandidates({ sessionId, jiraKey: identity.jiraKey, refreshRemoteVcs: true });
+          const candidate = candidates.find(row => row.targetType === 'local_p4' && row.canonicalDir && pathKey(row.canonicalDir) === pathKey(directory));
+          return publish(candidate, input.files, input, identity, { changelist: input.changelist ? Number(input.changelist) : undefined,
+            updateReviewId: input.updateReviewId, swarmReviewers });
+        },
+        async gitExec(input, confirmedDestructive) {
+          await authorizeGit(input.instanceId);
+          const target = { instanceId: input.instanceId, submodulePath: input.submodulePath };
+          switch (input.action) {
+            case 'read': return router.execRead({ ...target, subcommand: input.subcommand, args: input.args, timeoutMs: input.timeoutMs });
+            case 'write': return router.execWrite({ ...target, subcommand: input.subcommand, args: input.args, timeoutMs: input.timeoutMs, confirmedDestructive });
+            case 'preview': return router.preview(target);
+            case 'status': return router.status(target);
+            case 'fetch': return router.fetch(target);
+            case 'diff': return router.diff({ ...target, baseRef: input.baseRef, headRef: input.headRef, paths: input.paths, mode: input.mode });
+            case 'compare': return router.compare({ ...target, targetBranch: input.targetBranch });
+          }
+        },
+        async gitReview(input, identity) {
+          await authorizeGit(input.instanceId);
+          const { candidates } = await review.listCandidates({ sessionId, jiraKey: identity.jiraKey, refreshRemoteVcs: true, filterRemoteProjectId: input.instanceId });
+          const targetKey = 'mcpr:' + input.instanceId + (input.submodulePath ? '#' + input.submodulePath : '');
+          return publish(candidates.find(row => row.targetType === 'mcpr_remote_git' && row.targetKey === targetKey), input.paths, input, identity,
+            { targetBranch: input.targetBranch });
+        },
+        jira: input => review.searchJira({ ...input, sessionId }),
+        reviewers: () => review.listNativeReviewers({ sessionId }),
+        async status(input) {
+          if (input.runId) {
+            const body = mekaObject(await request('/api/auto-review/runs/' + encodeURIComponent(input.runId), ctx));
+            return { syncStatus: 'synced', run: body?.run };
+          }
+          if (!input.jiraKey && (!input.repoKey || !input.externalId)) {
+            throwReviewError('MEKA_REVIEW_INVALID_INPUT', 'Status requires runId, jiraKey, or repoKey with externalId.');
+          }
+          const query = new URLSearchParams({ limit: '100' });
+          if (input.jiraKey) query.set('jiraKey', input.jiraKey.toUpperCase());
+          if (input.repoKey) query.set('repoKey', input.repoKey);
+          const body = mekaObject(await request('/api/auto-review/runs?' + query, ctx));
+          if (!Array.isArray(body?.items)) throwReviewError('MEKA_REVIEW_UNAVAILABLE', 'PSB returned an invalid review status list.');
+          const items = body.items.filter(value => {
+            const row = mekaObject(value);
+            if (!row || (input.repoKey && row.repoKey !== input.repoKey) || (input.jiraKey && row.jiraKey !== input.jiraKey.toUpperCase())) return false;
+            if (!input.externalId) return true;
+            const id = row.swarmReviewId ?? row.reviewId ?? mekaObject(row.externalReview)?.mergeRequestIid ?? row.mergeRequestIid;
+            return String(id) === input.externalId;
+          });
+          return { syncStatus: items.length ? 'synced' : 'pending', items };
+        },
+        async diagnose(input) {
+          const report = await collectMekaReviewDiagnostics({ sessionId, runId: input.runId, jiraKey: input.jiraKey }, current, { signal });
+          return { report, markdown: renderMekaReviewDiagnosticsMarkdown(report) };
+        },
+        async confirmGitWrite(input) {
+          await authorizeGit(input.instanceId);
+          const response = await requestDesktopMekaReviewActionConfirm({
+            reviewAction: 'approve_high_risk', sessionId, title: '确认远程 Git 操作', reviewTitle: input.instanceId,
+            description: redactSubmitCredentials(JSON.stringify([input.submodulePath ?? '.', 'git', input.subcommand, ...input.args ?? []])),
+            confirmLabel: '确认执行', tone: 'warning',
+          }, signal);
+          return !response.cancelled;
+        },
+      };
+    },
+  };
+  setMekaSubmitRuntimePorts(ports);
+  return () => { stop(); setMekaSubmitRuntimePorts(null); reset(); };
+}
 
 const hostDiagnostics: HostDiagnosticsCoreDeps = {
   runtime: 'desktop', getAppVersion: () => app.getVersion(), getLogDir, getCurrentMainLogPath,
@@ -902,6 +1050,7 @@ async function invokeSharedReviewService(service: ReviewService, action: SharedM
 }
 
 export function registerMekaReviewSubmitIpc(): void {
+  const disposeNativeVcs = createNativeVcsRuntime();
   setLocalCheckAutomationRuntime({
     getScheduler: () => getSchedulerIfInitialized(),
     readyForReconcile: () => getScheduleWebhookHost() !== null,
@@ -948,6 +1097,7 @@ export function registerMekaReviewSubmitIpc(): void {
     };
   }
   app.once('before-quit', () => {
+    disposeNativeVcs();
     quitting = true;
     for (const sender of activeSenders.values()) sender.abort();
     for (const instance of sharedServices) instance.dispose();

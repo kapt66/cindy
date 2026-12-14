@@ -352,13 +352,14 @@ describe('MCPRouter remote project review provider', () => {
   });
 
   it('forwards validated review metadata to git.submit', async () => {
-    const metadata = { jiraKey: 'GAME-12', jiraTitle: 'Gameplay', summary: 'Update gameplay',
-      reviewers: ['reviewer@example.test'], authorEmail: 'author@example.test' };
+    const metadata = { jiraKey: 'GAME-12', jiraTitle: 'Gameplay 50% | map=a,b --- title', summary: 'Update 50% | map=a,b --- game',
+      reviewers: ['reviewer+tags@example.test'] };
     const { provider, callPluginCapability } = fixture(request => ok(request, {
       status: 'blocked', reason: 'push-denied', message: 'GitLab rejected the push',
     }));
-    await expect(provider.publishReview([{ ...rootItem, ...metadata }])).rejects.toMatchObject({ details: { code: 'push-denied' } });
-    expect(callPluginCapability.mock.lastCall?.[0].input).toMatchObject(metadata);
+    await expect(provider.publishReview([{ ...rootItem, ...metadata, description: 'Body 50% | map=a,b --- text\nSecond line.' }])).rejects.toMatchObject({ details: { code: 'push-denied' } });
+    expect(callPluginCapability.mock.lastCall?.[0].input).toMatchObject({ ...metadata, description: 'Body 50% | map=a,b --- text\nSecond line.' });
+    expect(callPluginCapability.mock.lastCall?.[0].input).not.toHaveProperty('authorEmail');
   });
 
   it('reads nested preview and diff failures, including the safe session-open message signature', async () => {

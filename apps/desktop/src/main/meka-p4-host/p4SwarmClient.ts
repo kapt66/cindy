@@ -16,6 +16,7 @@ export interface SwarmReviewRequest {
   description: string;
   existingReviewId?: string;
   reviewers?: readonly string[];
+  updateDescription?: boolean;
 }
 
 class SwarmResponseError extends P4CliDiagnostic {
@@ -181,9 +182,9 @@ async function readSwarmConnection(deps: SwarmReadContext) {
 }
 
 async function fetchReviewState(id: string, { origin, authorization, ticket }: Awaited<ReturnType<typeof readSwarmConnection>>,
-  fetchReview: typeof fetch, signal: AbortSignal, expected?: { changelist: number; reviewUrl: string }): Promise<SwarmReviewState | null> {
+  fetchReview: typeof fetch, signal: AbortSignal, expected?: { changelist: number; reviewUrl?: string }): Promise<SwarmReviewState | null> {
   signal.throwIfAborted();
-  if (expected && expected.reviewUrl !== origin + '/reviews/' + id) return null;
+  if (expected?.reviewUrl && expected.reviewUrl !== origin + '/reviews/' + id) return null;
   const fields = expected ? 'id,state,pending,changes,commits' : 'id,state,pending';
   const response = await fetchReview(origin + '/api/v9/reviews/' + id + '?fields=' + fields, {
     method: 'GET', headers: { Authorization: authorization, Accept: 'application/json' }, redirect: 'error', signal,
@@ -214,7 +215,7 @@ export function readSwarmReviewState(reviewId: string, ctx: SwarmReadContext): P
 
 export async function assertSwarmReviewOpen(reviewId: string, ctx: SwarmReadContext,
   connection?: Awaited<ReturnType<typeof readSwarmConnection>>,
-  expected?: { changelist: number; reviewUrl: string }): Promise<void> {
+  expected?: { changelist: number; reviewUrl?: string }): Promise<void> {
   const id = numericId(reviewId);
   if (!id) throw new P4CliDiagnostic('Invalid existing Swarm review ID');
   const conn = connection ?? await readSwarmConnection(ctx);
@@ -243,14 +244,14 @@ export async function ensureSwarmReview(input: SwarmReviewRequest, deps: SwarmCl
   const connection = await readSwarmConnection(deps);
   const { origin, authorization, ticket } = connection;
 
-  async function request(route: string, body?: URLSearchParams | string, readBody = true): Promise<unknown> {
+  async function request(route: string, body?: URLSearchParams | string, readBody = true, method = body === undefined ? 'GET' : 'POST'): Promise<unknown> {
     if (body !== undefined) await deps.beforeWrite();
     deps.signal?.throwIfAborted();
     const timeout = AbortSignal.timeout(swarmHttpTimeoutMs);
     const signal = deps.signal ? AbortSignal.any([deps.signal, timeout]) : timeout;
     try {
       const response = await (deps.fetch ?? fetch)(origin + route, {
-        method: body === undefined ? 'GET' : 'POST', headers: {
+        method, headers: {
           Authorization: authorization, Accept: 'application/json',
           ...(typeof body === 'string' ? { 'Content-Type': 'application/json' } : {}),
         }, body, redirect: 'error', signal,
@@ -335,6 +336,9 @@ export async function ensureSwarmReview(input: SwarmReviewRequest, deps: SwarmCl
         if (!id) throw error;
       }
     }
+  }
+  if (existing && input.updateDescription) {
+    await request('/api/v9/reviews/' + id, JSON.stringify({ description: input.description }), false, 'PATCH');
   }
   if (reviewers.length) {
     const body = JSON.stringify({ participants: { users: Object.fromEntries(reviewers.map(name => [name, {}])) } });
