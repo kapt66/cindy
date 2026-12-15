@@ -475,7 +475,7 @@ type PublishContext = { signal: AbortSignal; beforeDispatch(): void };
 export interface NativeP4ReviewInput {
   originSessionId: string; sessionId: string; directory: string; batchId: string; projectKey: string;
   jiraKey: string; description: string; paths: string[]; allowReopenFromChangelists?: number[];
-  swarmReviewers: string[]; depotRoot?: string; reviewDescription?: string;
+  swarmReviewers?: string[]; depotRoot?: string; reviewDescription?: string;
   requireExistingReviewChangelist?: boolean;
   reuseChangelist?: number; reuseMode?: 'exact' | 'extend'; existingReviewId?: string;
   expectedRevision?: number;
