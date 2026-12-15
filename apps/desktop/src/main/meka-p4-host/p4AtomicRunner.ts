@@ -1404,7 +1404,7 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
         if (preview && !['reconcile', 'revert', 'sync'].includes(subcommand)) throw new Error('Preview is unavailable for p4 ' + subcommand);
         if (!changelist && ['describe', 'reopen', 'shelve', 'unshelve'].includes(subcommand)) throw new Error('Specify a changelist for p4 ' + subcommand);
         if (targetChangelist && subcommand !== 'unshelve') throw new Error('targetChangelist is only accepted for p4 unshelve');
-        if (changelist && writes && subcommand !== 'unshelve') await verifyReuseCl(run, Number(changelist), who, false);
+        if (changelist && changelist !== 'default' && writes && subcommand !== 'unshelve') await verifyReuseCl(run, Number(changelist), who, false);
         if (targetChangelist) await verifyReuseCl(run, Number(targetChangelist), who, false);
         if (subcommand === 'diff') {
           const changes = await opened(workspace, run, names.length ? names : undefined);
@@ -1419,7 +1419,7 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
               ...(skippedDiffs ?? [])].map(file => ({ ...file, path: redactSubmitCredentials(file.path) })),
           };
         }
-        const cl = changelist ? ['-c', changelist] : [];
+        const cl = changelist && (changelist !== 'default' || subcommand === 'reopen') ? ['-c', changelist] : [];
         const flags = preview ? ['-n'] : [];
         const commands: Record<Exclude<MekaP4ExecInput['subcommand'], 'diff'>, string[]> = {
           info: [], status: scope, opened: [...cl, ...scope],

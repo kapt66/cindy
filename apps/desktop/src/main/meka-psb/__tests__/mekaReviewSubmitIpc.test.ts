@@ -611,7 +611,8 @@ it.each(['publish', 'unopened', 'non-program'] as const)('uses program reviewers
   expect(fetch.mock.lastCall?.[0].searchParams.get('discipline')).toBe('program');
   const selected = scenario === 'non-program' ? designer : reviewer;
   const request = ports.p4Review({ jiraKey: 'SAGA-101', summary: 'Game update', description: 'Details',
-    reviewers: [selected.email], files: [scenario === 'unopened' ? 'new.ts' : 'game.ts'], revertAfterShelve: true },
+    reviewers: [selected.email], files: [scenario === 'unopened' ? 'new.ts' : 'game.ts'], revertAfterShelve: true,
+    allowReopenFromChangelists: ['6646816'] },
   { jiraKey: 'SAGA-101', jiraTitle: 'Game update', reviewers: [selected] });
   if (scenario === 'non-program') {
     await expect(request).rejects.toThrow('请选择程序评审人。');
@@ -626,6 +627,7 @@ it.each(['publish', 'unopened', 'non-program'] as const)('uses program reviewers
     const metadata = 'Meka-Meta: jira=SAGA-101 | reviewers=zhouwenkang@xd.com ---';
     expect(mocks.publishP4).toHaveBeenCalledExactlyOnceWith(expect.anything(), expect.objectContaining({
       description: expect.stringContaining(metadata), reviewDescription: expect.stringContaining(metadata),
+      allowReopenFromChangelists: [6646816],
     }), expect.anything(), undefined);
     expect(mocks.publishP4.mock.lastCall?.[1]).not.toHaveProperty('swarmReviewers');
   }

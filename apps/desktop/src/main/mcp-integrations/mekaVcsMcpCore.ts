@@ -16,6 +16,9 @@ const relativePath = z.string().min(1).max(4096).refine(value =>
 const branch = z.string().min(1).max(120).refine(value => /^[^-\s\p{Cc}][^\s\p{Cc}]*$/u.test(value), 'Invalid Git ref');
 const isNumberId = (value: string) => /^[1-9]\d{0,15}$/u.test(value) && Number.isSafeInteger(Number(value));
 const numberId = z.string().min(1).max(16).refine(isNumberId, 'Invalid numeric ID');
+const changelistId = z.string().min(1).max(16)
+  .refine(value => value.toLowerCase() === 'default' || isNumberId(value), 'Expected default or a numbered changelist')
+  .transform(value => value.toLowerCase());
 const workspacePath = z.string().trim().min(1).max(4096);
 const reviewerName = z.string().trim().min(1).max(254).refine(value => Boolean(normalize(value)));
 const canonicalJiraKey = z.string().trim().refine(value => /^[A-Za-z][A-Za-z0-9_]{0,47}-[1-9]\d{0,14}$/u.test(value), 'Invalid Jira issue key');
@@ -35,10 +38,13 @@ const p4Exec = z.strictObject({
   subcommand: z.enum(['info', 'status', 'opened', 'diff', 'add', 'edit', 'delete', 'reconcile', 'reopen', 'revert', 'sync',
     'changes', 'describe', 'shelve', 'unshelve', 'client']),
   files: z.array(z.string().min(1).max(4096)).max(4096).optional(),
-  changelist: numberId.optional(),
+  changelist: changelistId.optional().describe('Use default with reopen, add, edit, delete, or reconcile, or provide a numbered changelist.'),
   targetChangelist: numberId.optional(),
   preview: z.boolean().optional(),
 }).superRefine((input, ctx) => {
+  if (input.changelist === 'default' && !['reopen', 'add', 'edit', 'delete', 'reconcile'].includes(input.subcommand)) {
+    ctx.addIssue({ code: 'custom', path: ['changelist'], message: 'Default is only accepted for reopen, add, edit, delete, or reconcile' });
+  }
   if (input.subcommand !== 'status' && input.files?.length === 0) {
     ctx.addIssue({ code: 'custom', path: ['files'], message: 'Specify at least one file or omit files' });
   }
@@ -48,11 +54,12 @@ const p4Exec = z.strictObject({
   });
 });
 const p4Review = z.strictObject({ ...fields, workspacePath: workspacePath.optional(), files: z.array(relativePath).min(1).max(4096).optional(),
-  changelist: z.string().min(1).max(16)
-    .refine(value => value.toLowerCase() === 'default' || isNumberId(value), 'Expected default or a numbered changelist')
+  changelist: changelistId
     .transform(value => value.toLowerCase() === 'default' ? undefined : value).optional()
     .describe('Omit or use default to create a new pending changelist. Use a number to select an existing changelist.'),
   updateReviewId: numberId.optional(),
+  allowReopenFromChangelists: z.array(numberId).max(20).optional()
+    .describe('Source pending changelist numbers explicitly authorized for moving selected files to a separate review, for example ["6646816"].'),
   keepLocalEdits: z.boolean().optional().describe('Leave unset to use the user’s review preference, which defaults to restoring local files after Swarm confirms the review. Set true only when the user explicitly asks to keep local edits, or false when the user explicitly asks to restore them.') });
 const gitTarget = {
   instanceId: instanceId.optional().describe('Omit for the current MCPRouter session or its only bound instance. Use meka_review_lookup with mode instances to discover choices.'),

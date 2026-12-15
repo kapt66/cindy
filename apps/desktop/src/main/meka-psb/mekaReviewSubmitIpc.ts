@@ -618,7 +618,7 @@ function createNativeVcsRuntime() {
         return result ? { ...output, output: { ...result, stdout: redact(result.stdout), stderr: redact(result.stderr) } } : output;
       } });
       const publish = async (candidate: MekaReviewCandidateRepo | undefined, paths: string[] | undefined, input: {
-        summary: string; description: string; revertAfterShelve?: boolean;
+        summary: string; description: string; revertAfterShelve?: boolean; allowReopenFromChangelists?: string[];
       }, identity: MekaReviewIdentity, options: { changelist?: number; updateReviewId?: string; targetBranch?: string },
       extraRemoteProjectIds?: string[]) => {
         if (!candidate || candidate.vcsState !== 'ready' || candidate.scanErrorDetails) {
@@ -632,7 +632,8 @@ function createNativeVcsRuntime() {
         const response = await review.submitBatch({ originSessionId: sessionId, jiraKey: identity.jiraKey, jiraTitle: identity.jiraTitle,
           submitSummary: input.summary, reviewers: identity.reviewers.map(person => person.email), revertP4AfterShelve: input.revertAfterShelve, extraRemoteProjectIds,
           items: [{ targetType: candidate.targetType, targetKey: candidate.targetKey, repoKey: candidate.repoKey,
-            sourceKind: candidate.sourceKind, sessionId: candidate.sessionId, selectedPaths, description: input.description }] }, { ...options, signal });
+            sourceKind: candidate.sourceKind, sessionId: candidate.sessionId, selectedPaths, description: input.description,
+            allowReopenFromChangelists: input.allowReopenFromChangelists?.map(Number) }] }, { ...options, signal });
         beforeDispatch();
         return response.runs[0];
       };

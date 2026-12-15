@@ -1286,6 +1286,29 @@ describe('controlled P4 operations', () => {
     expect(execP4.mock.calls.map(([args]) => args)).toEqual([['info'], ['opened', path.join(spec(directory), '...')]]);
   });
 
+  it.each(['reopen', 'add', 'edit', 'delete', 'reconcile'] as const)('uses the default changelist for scoped %s', async subcommand => {
+    const f = await fixture(['a.txt', 'b.txt']);
+    const file = path.join(directory, 'a.txt');
+    const execP4 = vi.fn<ExecP4>(async (args, options) => {
+      if (args[0] === 'where') return [{ depotFile: '//depot/a.txt', path: file }];
+      if (args[0] === 'reopen') return f.exec([...args.slice(0, 3), '//depot/a.txt'], options);
+      if (args[0] === subcommand) return [];
+      return f.exec(args, options);
+    });
+    const runner = createP4AtomicRunner({ execP4, authorizedRoot: directory });
+    await expect(runner.execScoped({ directory, subcommand, changelist: 'default', files: ['a.txt'] }))
+      .resolves.toMatchObject({ ok: true });
+    const commands = execP4.mock.calls.map(([args]) => args);
+    expect(commands.filter(([command]) => command === subcommand)).toEqual([
+      [subcommand, ...(subcommand === 'reopen' ? ['-c', 'default'] : []), spec(file)],
+    ]);
+    expect(commands.some(([command]) => command === 'change' || command === 'describe')).toBe(false);
+    if (subcommand === 'reopen') {
+      expect(f.states.get('//depot/a.txt')?.change).toBe('default');
+      expect(f.states.get('//depot/b.txt')?.change).toBe('7');
+    }
+  });
+
   it.each([
     { platform: 'win32', nullDevice: String.raw`\\.\nul` },
     { platform: 'darwin', nullDevice: '/dev/null' },

@@ -280,6 +280,28 @@ describe('Meka native VCS server', () => {
     expect(ports.p4Exec).toHaveBeenCalledTimes(scopes.length);
   }));
 
+  it('accepts a case-insensitive default changelist for supported P4 commands', () => withClient(async ({ client, ports }) => {
+    for (const subcommand of ['reopen', 'add', 'edit', 'delete', 'reconcile']) {
+      const input = { subcommand, files: ['game.ts'], changelist: 'DeFaUlT' };
+      await expect(call(client, 'meka_p4_exec', input)).resolves.toMatchObject({ ok: true });
+      expect(ports.p4Exec).toHaveBeenLastCalledWith({ ...input, changelist: 'default' });
+    }
+    await expect(call(client, 'meka_p4_exec', { subcommand: 'shelve', files: ['game.ts'], changelist: 'default' }))
+      .resolves.toMatchObject({ error: { code: 'MEKA_VCS_INVALID_INPUT' } });
+    expect(ports.p4Exec).toHaveBeenCalledTimes(5);
+  }));
+
+  it('forwards only valid authorized source changelists for a split review', () => withClient(async ({ client, ports }) => {
+    const input = { ...draft, files: ['game.ts'], allowReopenFromChangelists: ['6646816'] };
+    await expect(call(client, 'meka_p4_request_review', input)).resolves.toMatchObject({ ok: true });
+    expect(ports.p4Review).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(input), expect.anything());
+    for (const allowReopenFromChangelists of [['default'], Array(21).fill('1')]) {
+      await expect(call(client, 'meka_p4_request_review', { ...input, allowReopenFromChangelists }))
+        .resolves.toMatchObject({ error: { code: 'MEKA_VCS_INVALID_INPUT' } });
+    }
+    expect(ports.p4Review).toHaveBeenCalledOnce();
+  }));
+
   it('accepts default changelists for new reviews and preserves explicitly numbered changelists', () => withClient(async ({ client, ports }) => {
     for (const changelist of ['default', 'DeFaUlT', '42']) {
       await expect(call(client, 'meka_p4_request_review', { ...draft, files: ['game.ts'], changelist }))
