@@ -27150,7 +27150,7 @@
     "addRepoAdded": "已添加",
     "removeRepo": "移除仓库",
     "guideMissingJira": "请选择关联的 Jira 单",
-    "guideMissingReviewer": "请至少选择 1 位程序评审人",
+    "guideMissingReviewer": "请至少选择 1 位评审人",
     "guideSelectFilesOrAi": "请选择待提审文件，或点击「AI 自动分析」",
     "collabMemberTag": "协作中",
     "scanFailed": "扫描失败",

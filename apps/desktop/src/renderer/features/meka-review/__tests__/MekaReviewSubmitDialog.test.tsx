@@ -1081,7 +1081,7 @@ describe('MekaReviewSubmitDialog', () => {
     expect(jiraField.classList.contains(missingStyle)).toBe(true);
     expect(reviewerField.classList.contains(missingStyle)).toBe(true);
     expect(within(jiraField).getByText('请选择关联的 Jira 单')).toBeTruthy();
-    expect(within(reviewerField).getByText('请至少选择 1 位程序评审人')).toBeTruthy();
+    expect(within(reviewerField).getByText('请至少选择 1 位评审人')).toBeTruthy();
 
     await selectReviewer(user);
     expect(reviewerField.classList.contains(missingStyle)).toBe(false);
@@ -1276,7 +1276,7 @@ describe('MekaReviewSubmitDialog', () => {
     expect(screen.getByText('SAGA2-101')).toBeTruthy();
     const submitButton = screen.getByRole<HTMLButtonElement>('button', { name: '发起提审' });
     expect(submitButton.disabled).toBe(true);
-    expect(screen.getByText('请至少选择 1 位程序评审人')).toBeTruthy();
+    expect(screen.getByText('请至少选择 1 位评审人')).toBeTruthy();
     await user.click(submitButton);
     expect(bridge.submitBatch).not.toHaveBeenCalled();
     await selectReviewer(user);
@@ -2319,7 +2319,7 @@ describe('MekaReviewSubmitDialog', () => {
     };
     const { user } = renderDialog();
     const editReviewers = await screen.findByRole('button', { name: '修改' });
-    expect(screen.queryByText('请至少选择 1 位程序评审人')).toBeNull();
+    expect(screen.queryByText('请至少选择 1 位评审人')).toBeNull();
     await selectJira(user);
     await selectLocalFile(user);
     await fillMissingReviewText(user);
@@ -2335,7 +2335,7 @@ describe('MekaReviewSubmitDialog', () => {
     await user.click(screen.getByRole('button', { name: '清空' }));
     await user.click(screen.getByRole('button', { name: '确定' }));
     expect(screen.getByRole<HTMLButtonElement>('button', { name: '发起提审' }).disabled).toBe(true);
-    expect(screen.getByText('请至少选择 1 位程序评审人')).toBeTruthy();
+    expect(screen.getByText('请至少选择 1 位评审人')).toBeTruthy();
     await user.click(screen.getByRole('button', { name: '选择评审人' }));
     expect(screen.getByRole<HTMLInputElement>('checkbox', { name: '林岚' }).checked).toBe(false);
     expect(bridge.listReviewers).toHaveBeenCalledOnce();

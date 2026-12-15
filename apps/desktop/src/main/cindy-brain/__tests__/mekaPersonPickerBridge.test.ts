@@ -23,6 +23,18 @@ function fixture() {
 
 afterEach(() => vi.useRealTimers());
 
+it('keeps the picker open for five minutes by default', async () => {
+  vi.useFakeTimers();
+  const { target, controller } = fixture();
+  const bridge = new MekaPersonPickerBridge();
+  const result = bridge.request(target, {}, controller.signal);
+  await vi.advanceTimersByTimeAsync(299_999);
+  expect(target.dismiss).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  await expect(result).resolves.toEqual(cancelled);
+  expect(target.dismiss).toHaveBeenCalledOnce();
+});
+
 it('settles only the hosted request from its assigned renderer', async () => {
   const { target, unsubscribe, bridge, controller } = fixture();
   const result = bridge.request(target, { mode: 'single' }, controller.signal);

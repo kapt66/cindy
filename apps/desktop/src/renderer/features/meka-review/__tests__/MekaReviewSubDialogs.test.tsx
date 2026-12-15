@@ -68,7 +68,7 @@ afterEach(() => {
 
 describe('Meka review pickers', () => {
   const alice = { id: 'alice', email: 'alice@example.test', name: 'Alice', disciplines: ['program'] };
-  const bob = { id: 'bob', email: 'bob@example.test', name: 'Bob', disciplines: ['graphics'] };
+  const bob = { id: 'art-42', email: 'bob@example.test', name: 'Bob', gitlabUsername: 'bob-art', disciplines: ['graphics'] };
 
   async function openPicker(options: Partial<MekaReviewInfoOptions>, generation = 4) {
     const { bridge } = setup();
@@ -84,7 +84,8 @@ describe('Meka review pickers', () => {
     const navigation = { getPage: () => '/settings', goTo: vi.fn(), subscribe: () => vi.fn() };
     render(<MekaReviewSubmitDialogHost navigation={navigation} />);
     await act(async () => onRequested.mock.calls[0][0]({
-      requestId: 'pick', sessionId: 'origin', reviewInfo: { needJira: true, needReviewers: true, summary: '补充登录校验', ...options },
+      requestId: 'pick', sessionId: 'origin', discipline: 'all',
+      reviewInfo: { needJira: true, needReviewers: true, summary: '补充登录校验', ...options },
     }, { dataOwnerId: 'account', ownerGeneration: generation }));
     expect(bridge.listCandidates).not.toHaveBeenCalled();
     expect(bridge.submitBatch).not.toHaveBeenCalled();
@@ -102,14 +103,14 @@ describe('Meka review pickers', () => {
     expect(respond).toHaveBeenCalledExactlyOnceWith({ requestId: 'pick', people: [], jira });
   });
 
-  it('confirms only selected reviewers without loading Jira', async () => {
-    const { bridge, respond } = await openPicker({ needJira: false, selectedReviewers: ['@alice'] });
+  it.each(['@bob', 'bob-art'])('preselects a graphics reviewer using %s without loading Jira', async selectedReviewer => {
+    const { bridge, respond } = await openPicker({ needJira: false, selectedReviewers: [selectedReviewer] });
     expect(screen.getByRole('dialog', { name: '选择评审人' })).toBeTruthy();
-    expect(screen.getByRole('checkbox', { name: 'Alice', checked: true })).toBeTruthy();
+    expect(screen.getByRole('checkbox', { name: 'Bob', checked: true })).toBeTruthy();
     expect(bridge.searchJira).not.toHaveBeenCalled();
-    expect(bridge.listReviewers).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'origin' }));
+    expect(bridge.listReviewers).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'origin', purpose: 'local_check_assignee' }));
     fireEvent.click(screen.getByRole('button', { name: '确定' }));
-    expect(respond).toHaveBeenCalledExactlyOnceWith({ requestId: 'pick', people: [{ name: alice.name, email: alice.email }] });
+    expect(respond).toHaveBeenCalledExactlyOnceWith({ requestId: 'pick', people: [{ name: bob.name, email: bob.email }] });
   });
 
   it('returns both steps once and preserves reviewer choices when reselecting Jira', async () => {

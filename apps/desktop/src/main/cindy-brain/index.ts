@@ -3505,7 +3505,7 @@ export async function pickDesktopMekaReviewInfo(
   if (!contents) return { cancelled: true, reason: 'NO_DESKTOP_WINDOW' };
   const available = () => !contents.isDestroyed() && isMainShellWindowUrl(contents.getURL());
   if (!available()) return { cancelled: true };
-  const result = await mekaPersonPicker.request(desktopPersonPickerTarget(contents, stamp), { sessionId, reviewInfo }, signal);
+  const result = await mekaPersonPicker.request(desktopPersonPickerTarget(contents, stamp), { sessionId, reviewInfo, discipline: 'all' }, signal);
   if (result.cancelled || !current() || !available()) return { cancelled: true };
   return {
     cancelled: false,

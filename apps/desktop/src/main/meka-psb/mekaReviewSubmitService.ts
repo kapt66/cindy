@@ -44,13 +44,12 @@ type McprProvider = Omit<RemoteProjectReviewProvider<'mcpr_remote_git'>, 'publis
   publishReview(items: readonly McprReviewPublishItem[]): Promise<RemoteProjectReviewReceipt[]>;
 };
 type McprBindings = NonNullable<MekaP4CandidateWorkspaces['linkedMcprProjects']>;
-type NativeReviewer = MekaReviewReviewerOption & { gitlabUsername?: string };
 type NativeReviewOptions = {
   signal: AbortSignal; changelist?: number; updateReviewId?: string; targetBranch?: string;
 };
 type ReviewOperations = Omit<MekaReviewSubmitBridge, 'onOpenRequested' | 'analyzeScope' | 'submitBatch'> & {
   submitBatch(input: Parameters<MekaReviewSubmitBridge['submitBatch']>[0], native?: NativeReviewOptions): Promise<MekaReviewSubmitBatchResponse>;
-  listNativeReviewers(input: { sessionId: string }): Promise<{ items: NativeReviewer[] }>;
+  listNativeReviewers(input: { sessionId: string }): Promise<{ items: MekaReviewReviewerOption[] }>;
   unshelveReview(input: MekaReviewUnshelveRequest): Promise<MekaReviewUnshelveResult>;
   analyzeScope(input: Omit<MekaReviewScopeAnalyzeRequest, 'candidates'> & { candidates: RepoIdentity[] }): Promise<MekaReviewScopeAnalyzeResult>;
   listAddableRepos(input: MekaReviewListAddableReposRequest): Promise<MekaReviewListAddableReposResult>;
@@ -1251,7 +1250,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
       return result;
     }),
     listReviewers: params => withRequest('list-reviewers', params?.requestId, async ctx => ({
-      items: await reviewPeople(ctx, params?.sessionId, params?.purpose === 'local_check_assignee'),
+      items: await reviewPeople(ctx, params?.sessionId, true),
     })),
     listNativeReviewers: params => withRequest('list-reviewers', undefined, async ctx => ({
       items: await reviewPeople(ctx, params.sessionId, true),
@@ -1456,7 +1455,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
         }
         const emails = [...new Set(params.reviewers?.map(email => email.trim().toLowerCase()))];
         if (!emails.length || emails.some(email => !z.email().max(254).safeParse(email).success)) {
-          throw createIpcError('MEKA_REVIEW_INVALID_INPUT', '请选择至少 1 位程序评审人');
+          throw createIpcError('MEKA_REVIEW_INVALID_INPUT', '请选择至少 1 位评审人');
         }
         const updating = params.items.some(item => item.submissionMode === 'update');
         const prepare = async (ctx: ReturnType<typeof context>) => {
@@ -1464,8 +1463,8 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
             await deps.assertCanSubmit?.();
             ctx.beforeDispatch();
           }
-          const allowed = new Map((await reviewPeople(ctx, params.originSessionId, Boolean(native))).map(person => [person.email.trim().toLowerCase(), person]));
-          if (emails.some(email => !allowed.has(email))) throw createIpcError('MEKA_REVIEW_INVALID_INPUT', '请选择程序评审人。');
+          const allowed = new Map((await reviewPeople(ctx, params.originSessionId, true)).map(person => [person.email.trim().toLowerCase(), person]));
+          if (emails.some(email => !allowed.has(email))) throw createIpcError('MEKA_REVIEW_INVALID_INPUT', '请选择评审人。');
           let jira;
           if (exclusive || native) {
             const query = new URLSearchParams({ q: jiraKey, projectKey: jiraKey.slice(0, jiraKey.lastIndexOf('-')) });
@@ -1563,7 +1562,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
           const summary = [jiraKey + ' ' + approvalText(proposed.jiraTitle ?? '', 180),
             ...(restoresLocalFiles ? ['提审后将还原房主本地 P4 文件'] : []),
             names.length + ' 个仓库，共 ' + fileCount + ' 个文件', names.join('、'),
-            '程序评审人：' + emails.length + ' 位'].join('｜');
+            '评审人：' + emails.length + ' 位'].join('｜');
           await requestOwnerApproval('submit-batch', params.originSessionId, summary, ctx);
         }
         const execute = async (ctx: ReturnType<typeof context>) => {

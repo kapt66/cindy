@@ -27158,7 +27158,7 @@
     "addRepoAdded": "Added",
     "removeRepo": "Remove repo",
     "guideMissingJira": "Select a Jira issue",
-    "guideMissingReviewer": "Select at least 1 programmer reviewer",
+    "guideMissingReviewer": "Select at least one reviewer",
     "guideSelectFilesOrAi": "Select files to review, or use AI Auto-Analyze",
     "collabMemberTag": "Collaborating",
     "scanFailed": "Scan failed",

@@ -187,7 +187,8 @@ export function MekaProjectPersonPickerDialog({ bridge, sessionId, purpose, sele
 
   const selectedEmails = selectedReviewers?.flatMap(value => {
     const key = value.trim().toLowerCase().replace(/^@/u, '');
-    const matches = people?.filter(person => [person.email, person.name, person.id, person.swarmUsername, person.assignee]
+    const matches = people?.filter(person => [person.email, person.email.split('@')[0], person.name, person.id,
+      person.swarmUsername, person.gitlabUsername, person.assignee]
       .some(field => field?.trim().toLowerCase() === key));
     return matches?.length === 1 ? [matches[0].email] : [];
   });

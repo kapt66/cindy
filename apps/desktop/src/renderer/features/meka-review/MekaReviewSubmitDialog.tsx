@@ -1360,7 +1360,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
             <section aria-labelledby={reviewerHintId + '-label'} className={cn(FIELD_ROW, missingReviewer && MISSING_FIELD)}>
               <div className="min-w-0 space-y-0.5">
                 <h3 id={reviewerHintId + '-label'} className={FIELD_LABEL}>{t('mekaReviewSubmit.fieldReviewers', '评审人')}</h3>
-                {missingReviewer && <p id={reviewerHintId} className={FIELD_HINT}>{t('mekaReviewSubmit.guideMissingReviewer', '请至少选择 1 位程序评审人')}</p>}
+                {missingReviewer && <p id={reviewerHintId} className={FIELD_HINT}>{t('mekaReviewSubmit.guideMissingReviewer', '请至少选择 1 位评审人')}</p>}
                 <div className="flex min-w-0 flex-wrap gap-1.5 empty:hidden">
                   {task.reviewers.status === 'loading' && <span role="status" className="flex items-center gap-1.5 text-12 text-[var(--text-secondary)]"><Spinner size={12} />{t('mekaReviewSubmit.loadingReviewers', '正在加载评审人…')}</span>}
                   {isTaskFailure(task.reviewers) && <div className="flex flex-wrap items-center gap-1.5">

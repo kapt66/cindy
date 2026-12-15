@@ -27158,7 +27158,7 @@
     "addRepoAdded": "Hinzugefügt",
     "removeRepo": "Repository entfernen",
     "guideMissingJira": "Wähle einen Jira-Vorgang aus",
-    "guideMissingReviewer": "Wähle mindestens eine prüfende Person aus dem Programmierteam aus",
+    "guideMissingReviewer": "Wähle mindestens eine prüfende Person aus",
     "guideSelectFilesOrAi": "Wähle Dateien für die Prüfung aus oder nutze „Mit KI analysieren“",
     "collabMemberTag": "Arbeitet mit",
     "scanFailed": "Scan fehlgeschlagen",

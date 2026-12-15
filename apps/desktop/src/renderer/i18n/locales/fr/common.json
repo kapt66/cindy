@@ -27173,7 +27173,7 @@
     "addRepoAdded": "Ajouté",
     "removeRepo": "Retirer le dépôt",
     "guideMissingJira": "Sélectionnez un ticket Jira",
-    "guideMissingReviewer": "Sélectionnez au moins un relecteur de l’équipe de programmation",
+    "guideMissingReviewer": "Sélectionnez au moins un relecteur",
     "guideSelectFilesOrAi": "Sélectionnez les fichiers à relire ou utilisez « Analyser avec l’IA »",
     "collabMemberTag": "En collaboration",
     "scanFailed": "Échec de l’analyse",

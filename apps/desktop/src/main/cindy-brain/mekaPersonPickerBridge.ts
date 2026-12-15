@@ -30,7 +30,7 @@ export class MekaPersonPickerBridge {
     finish(people: MekaPickedPerson[], jira?: MekaPickedJira, dismiss?: boolean): void;
   }>();
 
-  constructor(private readonly timeoutMs = 60_000) {}
+  constructor(private readonly timeoutMs = 300_000) {}
 
   request(target: MekaPersonPickerWindow, input: Omit<MekaPersonPickerRequest, 'requestId'>, signal: AbortSignal): Promise<MekaPersonPickerResult> {
     if (signal.aborted || this.pending.has(target.id)) return Promise.resolve(cancelledMekaPersonPicker());

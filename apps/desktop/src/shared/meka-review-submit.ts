@@ -40,6 +40,7 @@ export interface MekaReviewReviewerOption {
   name: string;
   email: string;
   swarmUsername?: string;
+  gitlabUsername?: string;
   assignee?: string | null;
   disciplines?: string[];
 }
