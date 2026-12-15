@@ -28875,6 +28875,7 @@
     "saveFailed": "呈审之选未能存。"
   },
   "mekaSubmitCard": {
+    "existing": "已有提审",
     "files": "{{count}} 档",
     "reviewers": "审者：{{names}}",
     "separator": "、",

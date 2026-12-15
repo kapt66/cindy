@@ -27020,6 +27020,7 @@
     "saveFailed": "無法儲存提審偏好。"
   },
   "mekaSubmitCard": {
+    "existing": "已有提審",
     "files": "{{count}} 個檔案",
     "reviewers": "評審人：{{names}}",
     "separator": "、",

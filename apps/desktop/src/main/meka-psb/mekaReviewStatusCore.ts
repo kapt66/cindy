@@ -1,4 +1,5 @@
 import { SubmitError, redactSubmitCredentials } from '../../shared/meka-submit-error.js';
+import { existingMekaSubmitReceipt } from '../../shared/meka-submit-receipt.js';
 import type { MekaReviewLookupInput } from '../mcp-integrations/mekaVcsMcpCore.js';
 import { mekaObject } from './mekaPsbModelAccess.js';
 
@@ -55,11 +56,14 @@ function reviewSummary(run: ReviewRun) {
   };
 }
 
-export async function lookupMekaReviewStatus(input: StatusInput, request: (route: string) => Promise<unknown>) {
+export async function lookupMekaReviewStatus(input: StatusInput, request: (route: string) => Promise<unknown>,
+  psbReviewUrl?: (jiraKey: string) => string) {
   const readDetail = async (id: string) => {
     const body = mekaObject(await request(runsPath + '/' + encodeURIComponent(id)));
-    if (!body || !mekaObject(body.run)) throw statusError('MEKA_REVIEW_UNAVAILABLE', 'PSB returned invalid review details.', 'psb');
-    return body;
+    const run = mekaObject(body?.run);
+    if (!body || !run) throw statusError('MEKA_REVIEW_UNAVAILABLE', 'PSB returned invalid review details.', 'psb');
+    const receipt = existingMekaSubmitReceipt(run, psbReviewUrl);
+    return { ...body, ...(receipt && { receipt }), run };
   };
   if (input.runId) return { ...await readDetail(input.runId), syncStatus: 'synced' };
   if (!input.jiraKey && !input.repoKey && !input.projectKey) {

@@ -637,6 +637,7 @@ function createNativeVcsRuntime() {
         beforeDispatch();
         return response.runs[0];
       };
+      const psbReviewUrl = (jiraKey: string) => new URL('/cindy-meka/auto-review?' + new URLSearchParams({ q: jiraKey }), resolvePsbEndpoint().origin).href;
       return {
         async p4Exec(input) {
           const directory = await localWorkspace(input.workspacePath);
@@ -670,7 +671,7 @@ function createNativeVcsRuntime() {
           return publish(candidate, input.files, input, identity, { changelist: input.changelist ? Number(input.changelist) : undefined,
             updateReviewId: input.updateReviewId });
         },
-        psbReviewUrl: jiraKey => new URL('/cindy-meka/auto-review?' + new URLSearchParams({ q: jiraKey }), resolvePsbEndpoint().origin).href,
+        psbReviewUrl,
         async readP4RevertPreference() {
           const settings = await getMekaP4SettingsService().get();
           beforeDispatch();
@@ -715,7 +716,7 @@ function createNativeVcsRuntime() {
         },
         jira: input => review.searchJira({ ...input, sessionId }),
         reviewers: () => review.listNativeReviewers({ sessionId }),
-        status: input => lookupMekaReviewStatus(input, route => request(route, ctx)),
+        status: input => lookupMekaReviewStatus(input, route => request(route, ctx), psbReviewUrl),
         async diagnose(input) {
           const { markdown: _, ...report } = await collectMekaReviewDiagnostics(
             { sessionId, runId: input.runId, jiraKey: input.jiraKey }, current, { signal, compact: true },

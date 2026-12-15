@@ -27020,6 +27020,7 @@
     "saveFailed": "검토 환경설정을 저장할 수 없습니다."
   },
   "mekaSubmitCard": {
+    "existing": "기존 검토",
     "files": "파일 {{count}}개",
     "reviewers": "검토자: {{names}}",
     "separator": ", ",

@@ -27028,6 +27028,7 @@
     "saveFailed": "Review-Einstellung konnte nicht gespeichert werden."
   },
   "mekaSubmitCard": {
+    "existing": "Vorhandene Prüfung",
     "files": "{{count}} Dateien",
     "reviewers": "Reviewer: {{names}}",
     "separator": ", ",

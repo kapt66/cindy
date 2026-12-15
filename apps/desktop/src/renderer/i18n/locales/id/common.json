@@ -27017,6 +27017,7 @@
     "saveFailed": "Preferensi tinjauan tidak dapat disimpan."
   },
   "mekaSubmitCard": {
+    "existing": "Tinjauan yang sudah ada",
     "files": "{{count}} berkas",
     "reviewers": "Peninjau: {{names}}",
     "separator": ", ",

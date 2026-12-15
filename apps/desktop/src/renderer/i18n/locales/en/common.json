@@ -27028,6 +27028,7 @@
     "saveFailed": "Could not save the review preference."
   },
   "mekaSubmitCard": {
+    "existing": "Existing review",
     "files": "{{count}} files",
     "reviewers": "Reviewers: {{names}}",
     "separator": ", ",

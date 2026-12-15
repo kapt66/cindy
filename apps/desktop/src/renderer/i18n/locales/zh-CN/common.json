@@ -27020,6 +27020,7 @@
     "saveFailed": "无法保存提审偏好。"
   },
   "mekaSubmitCard": {
+    "existing": "已有提审",
     "files": "{{count}} 个文件",
     "reviewers": "评审人：{{names}}",
     "separator": "、",

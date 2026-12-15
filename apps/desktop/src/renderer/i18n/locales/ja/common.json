@@ -27020,6 +27020,7 @@
     "saveFailed": "レビュー設定を保存できませんでした。"
   },
   "mekaSubmitCard": {
+    "existing": "既存のレビュー",
     "files": "{{count}} 件のファイル",
     "reviewers": "レビュアー：{{names}}",
     "separator": "、",

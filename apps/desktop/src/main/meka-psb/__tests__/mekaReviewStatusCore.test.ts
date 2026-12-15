@@ -31,10 +31,16 @@ it('returns pending after one page and preserves an explicit search query', asyn
 });
 
 it('looks up the Swarm review using its pending Perforce changelist number', async () => {
-  const run = { ...p4Run, clNumber: 6644922 };
+  const run = { ...p4Run, clNumber: 6644922, jiraKey: 'SAGA-30', reviewUrl: 'https://swarm.test/reviews/68',
+    submitTitle: 'SAGA-30 Repair\nstartup', reviewers: [{ email: 'kai@example.test', name: 'Kai' }],
+    jiraUrl: 'http://jira.test/browse/SAGA-30', filesCount: 2, pipelineStage: 'merge_reviewing' };
   const request = vi.fn().mockResolvedValueOnce({ items: [run], page: { total: 1 } }).mockResolvedValueOnce({ run });
-  await expect(lookupMekaReviewStatus({ repoKey: 'game', externalId: '6644922' }, request))
-    .resolves.toEqual({ syncStatus: 'synced', items: [run] });
+  await expect(lookupMekaReviewStatus({ repoKey: 'game', externalId: '6644922' }, request, key => 'https://psb.test/?q=' + key))
+    .resolves.toMatchObject({ syncStatus: 'synced', items: [run], receipt: {
+      ok: true, existing: true, kind: 'p4_review', reviewId: '68', changelist: '6644922', reviewUrl: run.reviewUrl,
+      jiraKey: 'SAGA-30', summary: 'Repair startup', reviewers: ['kai@example.test'], reviewerNames: ['Kai'],
+      jiraUrl: undefined, psbUrl: 'https://psb.test/?q=SAGA-30', filesCount: 2, pipelineStage: 'merge_reviewing',
+    } });
   expect(request).toHaveBeenCalledTimes(2);
   expect(request).toHaveBeenLastCalledWith('/api/auto-review/runs/p4-run');
 });

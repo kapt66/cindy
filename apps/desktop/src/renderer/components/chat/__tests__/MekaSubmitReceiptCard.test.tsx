@@ -136,3 +136,64 @@ it('rejects exec receipts with invalid links, identities or status and ignores u
   ]))).toEqual([]);
   expect(toolReceipts({ ...tool, toolInput: 'tools.meka_review_lookup(input)' }, execOutput([mrResult]))).toEqual([]);
 });
+
+const existingMr = { ...mrResult, existing: true, pipelineStage: 'completed', summary: 'Fix startup' };
+const exactLookup = { toolName: 'meka_review_lookup', toolInput: { mode: 'status', externalId: '17', repoKey: 'gitlab:team/game' } };
+
+it.each(['meka_review_lookup', 'mcp__meka_submit__meka_review_lookup', 'mcp:meka_submit:meka_review_lookup'])(
+  'renders the existing MR stage from %s', toolName => {
+    const payload = { syncStatus: 'synced', receipt: existingMr };
+    const receipts = toolReceipts({ ...exactLookup, toolName }, JSON.stringify({ structuredContent: payload }));
+    expect(receipts).toMatchObject([{ existing: true, externalId: '17', pipelineStage: 'completed' }]);
+    render(<MekaSubmitReceiptCard receipt={receipts[0]} />);
+    expect(screen.getByText('!17')).toBeTruthy();
+    expect(screen.getByText('mekaReviewSubmit.stageCompleted')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'mekaSubmitCard.openMr' })).toBeTruthy();
+  },
+);
+
+it('restores a saved exact run from a historical payload and labels an unfamiliar stage', () => {
+  const run = { targetType: 'local_p4', reviewId: '42', clNumber: 43, jiraKey: 'GAME-12', reviewUrl: published.reviewUrl,
+    submitTitle: '[GAME-12] Fix startup', displayReviewers: ['Kai'], pipelineStage: 'future-stage' };
+  const receipts = toolReceipts({ ...exactLookup, toolInput: { mode: 'status', runId: 'p4-run' } },
+    JSON.stringify({ syncStatus: 'synced', run }));
+  expect(receipts).toMatchObject([{ existing: true, externalId: '42', reviewers: ['Kai'], summary: 'Fix startup' }]);
+  render(<MekaSubmitReceiptCard receipt={receipts[0]} />);
+  expect(screen.getByText('#42 · CL 43')).toBeTruthy();
+  expect(screen.getByText('mekaSubmitCard.existing')).toBeTruthy();
+});
+
+it('does not make cards from status lists, non-status lookups, or an invalid exact receipt', () => {
+  const list = JSON.stringify({ syncStatus: 'synced', items: [existingMr], returnedCount: 1, totalCount: 30 });
+  expect(toolReceipts({ ...exactLookup, toolInput: { mode: 'status', jiraKey: 'GAME-12' } }, list)).toEqual([]);
+  expect(toolReceipts(exactLookup, list)).toEqual([]);
+  expect(toolReceipts({ ...exactLookup, toolInput: { mode: 'jira', externalId: '17' } },
+    JSON.stringify({ syncStatus: 'synced', receipt: existingMr }))).toEqual([]);
+  for (const invalid of [{ mrUrl: 'http://git.test/game/17' }, { mrIid: 'invalid' }, { jiraKey: 'invalid' }]) {
+    expect(toolReceipts(exactLookup, JSON.stringify({ receipt: { ...existingMr, ...invalid } }))).toEqual([]);
+  }
+});
+
+it.each([true, false])('prefers a newly published card when the lookup arrives first = %s', lookupFirst => {
+  const calls = [
+    { ...exactLookup, result: { syncStatus: 'synced', receipt: existingMr } },
+    { toolName: 'meka_git_request_mr', toolInput: {}, result: mrResult },
+  ];
+  const rows = (lookupFirst ? calls : calls.reverse()).flatMap<ChatMessage>(({ result, ...tool }, index) => [
+    { role: 'tool_use', clientId: 'use-' + index, toolUseId: 'call-' + index, content: '', ...tool },
+    { role: 'tool_result', clientId: 'result-' + index, toolUseId: 'call-' + index, content: JSON.stringify(result) },
+  ]);
+  const receipts = collectMekaSubmitReceipts([...rows, { role: 'assistant', clientId: 'answer', content: 'Ready' }]).get('answer');
+  expect(receipts).toMatchObject([{ externalId: '17', toolUseId: 'call-' + (lookupFirst ? 1 : 0) }]);
+  expect(receipts?.[0].existing).toBeUndefined();
+});
+
+it('renders an exact Codex exec lookup and ignores a single-item list from the same script', () => {
+  const receipts = toolReceipts({ toolName: 'exec', toolInput: { code: `await tools.meka_review_lookup({mode: 'status', externalId: '17'})` } },
+    execOutput([{ content: [{ type: 'text', text: JSON.stringify({ syncStatus: 'synced', receipt: existingMr }) }] },
+      { syncStatus: 'synced', items: [{ ...existingMr, mrIid: '18' }], returnedCount: 1 }]));
+  expect(receipts).toMatchObject([{ externalId: '17', existing: true }]);
+  render(<MekaSubmitReceiptCard receipt={receipts[0]} />);
+  expect(screen.getByText('!17')).toBeTruthy();
+  expect(screen.getByText('mekaReviewSubmit.stageCompleted')).toBeTruthy();
+});

@@ -27043,6 +27043,7 @@
     "saveFailed": "Impossible d’enregistrer la préférence de revue."
   },
   "mekaSubmitCard": {
+    "existing": "Revue existante",
     "files": "{{count}} fichiers",
     "reviewers": "Responsables de la revue : {{names}}",
     "separator": ", ",

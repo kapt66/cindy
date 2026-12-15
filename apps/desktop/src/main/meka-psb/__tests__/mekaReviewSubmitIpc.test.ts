@@ -435,6 +435,7 @@ it('pages concise Jira review summaries and fetches complete terminal details by
   const ports = await mocks.setNativePorts.mock.lastCall![0]!.open({ sessionId: 'review-status', workingDir: '/repo' }, new AbortController().signal);
   const list = { mode: 'status', jiraKey: 'saga-30' } as const;
   const result = await ports.status(list);
+  expect(result).not.toHaveProperty('receipt');
   expect(result).toMatchObject({ syncStatus: 'synced', totalCount: 63, activeCount: 24, returnedCount: 20, hasMore: true,
     items: expect.arrayContaining([expect.objectContaining({ id: 'run-0', externalId: '100', mrUrl: runs[0].externalReview.mergeRequestUrl,
       pipelineStage: 'pending_local_check', requestedReviewers: ['kai@example.test'], needsTriage: true })]),
@@ -449,12 +450,17 @@ it('pages concise Jira review summaries and fetches complete terminal details by
     returnedCount: 2, totalCount: 63, activeCount: 24, hasMore: true,
     items: [{ id: 'run-55', pipelineStage: 'completed' }, { id: 'run-56', pipelineStage: 'cancelled' }],
   });
-  await expect(ports.status({ mode: 'status', runId: 'run-55' })).resolves.toEqual({
-    syncStatus: 'synced', run: runs[55], history: [{ event: 'finished' }],
+  await expect(ports.status({ mode: 'status', runId: 'run-55' })).resolves.toMatchObject({
+    syncStatus: 'synced', run: runs[55], history: [{ event: 'finished' }], receipt: {
+      ok: true, existing: true, kind: 'gitlab_mr', mrIid: '155', mrUrl: runs[55].externalReview.mergeRequestUrl,
+      jiraKey: 'SAGA-30', summary: 'Repair startup', reviewers: ['kai@example.test'], pipelineStage: 'completed',
+      psbUrl: expect.stringMatching(/^https:\/\/[^/]+\/cindy-meka\/auto-review\?q=SAGA-30$/u),
+    },
   });
   const callsBeforeExternalLookup = fetch.mock.calls.length;
-  await expect(ports.status({ mode: 'status', repoKey: 'team/game', externalId: '156' })).resolves.toEqual({
+  await expect(ports.status({ mode: 'status', repoKey: 'team/game', externalId: '156' })).resolves.toMatchObject({
     syncStatus: 'synced', items: [runs[56]], history: [{ event: 'finished' }],
+    receipt: { existing: true, kind: 'gitlab_mr', mrIid: '156', pipelineStage: 'cancelled' },
   });
   const externalLists = fetch.mock.calls.slice(callsBeforeExternalLookup).map(([url]) => url).filter(url => url.pathname.endsWith('/runs'));
   expect(externalLists).toHaveLength(1);

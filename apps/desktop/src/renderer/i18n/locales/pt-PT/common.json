@@ -27043,6 +27043,7 @@
     "saveFailed": "Não foi possível guardar a preferência de revisão."
   },
   "mekaSubmitCard": {
+    "existing": "Revisão existente",
     "files": "{{count}} ficheiros",
     "reviewers": "Revisores: {{names}}",
     "separator": ", ",
