@@ -25,6 +25,7 @@ import { createLogger } from '../logger.js';
 import { SHARED_MEKA_REVIEW_LOG_APPROVAL_TIMEOUT_MS, SHARED_MEKA_REVIEW_UNSHELVE_TIMEOUT_MS, type MekaReviewAction, type SharedMekaReviewContext } from '../mcp-apps/sharedMekaReview.js';
 import { P4_SCAN_TIMEOUT_MS, type P4ScanOptions } from '../meka-p4-host/p4AtomicRunner.js';
 import { P4CliDiagnostic, type P4DiagnosticCode } from '../meka-p4-host/p4CliDiscovery.js';
+import { MCPR_GIT_LONG_TIMEOUT_MS } from '../meka-settings/routerClient.js';
 import { readMcprMergeRequestUrl, readMekaReviewSubmittedReview, resolveMcprPublishBranches, type McprReviewPublishItem } from './mcprReviewProvider.js';
 import { recordMekaReviewEvent, recordMekaReviewScopeTrace, redactMekaReviewDiagnosticText, type MekaReviewScopeTrace } from './mekaReviewEventRing.js';
 import type { MekaReviewOwnerApprovalGate } from './mekaReviewOwnerApproval.js';
@@ -1476,7 +1477,9 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
       if (exclusive) requireApprovalIntent(input);
       const params = exclusive ? structuredClone(input) : input;
       const revertP4AfterShelve = params.revertP4AfterShelve === true;
-      const requestBudget = sharedContext ? 127_000 : reviewTimeouts['submit-batch'];
+      const nativeGit = native && params.items.some(item => item.targetType === 'mcpr_remote_git');
+      const publishBudget = nativeGit ? MCPR_GIT_LONG_TIMEOUT_MS + 5_000 : 75_000;
+      const requestBudget = sharedContext ? 127_000 : nativeGit ? publishBudget + 30_000 : reviewTimeouts['submit-batch'];
       const started = performance.now();
       const deadline = started + requestBudget;
       let localPublicationFailure: LocalP4PublicationFailure | undefined;
@@ -1725,7 +1728,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
             }),
           ];
           if (work.length) {
-            await runApprovalPhase('submit-batch', ctx, remainingBudget(15_000, 75_000), publishCtx =>
+            await runApprovalPhase('submit-batch', ctx, remainingBudget(15_000, publishBudget), publishCtx =>
               mapWithConcurrency(work, 4, task => { publishCtx.beforeDispatch(); return task(publishCtx); }))
               .catch(error => {
                 ctx.beforeDispatch();

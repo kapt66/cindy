@@ -96,6 +96,33 @@ describe('MekaRouterClient', () => {
     );
   });
 
+  it.each([
+    ['git.submit', undefined, 120_000], ['git.fetch', undefined, 120_000], ['git.pull', undefined, 120_000],
+    ['git.push', undefined, 120_000], ['git.compare', undefined, 120_000], ['git.exec.read', 1_000, 90_000],
+    ['git.exec.write', 60_000, 90_000], ['other-configs.get', undefined, 15_000],
+  ])('gives %s its full request budget with process timeout %s', async (route, timeoutMs, expected) => {
+    vi.useFakeTimers();
+    try {
+      let requestSignal: AbortSignal | null | undefined;
+      const client = createMekaRouterClient({ fetchImpl: async (_url, init) => {
+        requestSignal = init?.signal;
+        return new Promise<Response>((_resolve, reject) => {
+          requestSignal?.addEventListener('abort', () => reject(requestSignal?.reason), { once: true });
+        });
+      } });
+      const request = client.callPluginCapability('https://router.example', 'session-token', { contractVersion: 1,
+        route, input: { instanceId: 'instance-1', timeoutMs } });
+      const rejected = expect(request).rejects.toMatchObject({ name: 'AbortError' });
+      expect(requestSignal).toBeDefined();
+      await vi.advanceTimersByTimeAsync(expected - 1);
+      expect(requestSignal?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await rejected;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('preserves the capability HTTP error contract and carries redacted diagnostics', async () => {
     const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({ error: {
       code: 'GIT_PROVIDER_FAILED', message: 'Git server disconnected',

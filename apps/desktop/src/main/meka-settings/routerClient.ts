@@ -9,7 +9,17 @@ import { PRODUCTION_MEKA_MCPROUTER_URL } from './config.js';
 
 const REQUEST_TIMEOUT_MS = 15_000;
 const UPLOAD_REQUEST_TIMEOUT_MS = 60_000;
+export const MCPR_GIT_LONG_TIMEOUT_MS = 120_000;
+const longGitCapabilityRoutes = new Set(['git.submit', 'git.fetch', 'git.pull', 'git.push', 'git.compare']);
 const CLIENT_KEY_NAME = 'xdt-maker-meka';
+
+function capabilityTimeoutMs({ route, input }: McprCallRequest) {
+  if (longGitCapabilityRoutes.has(route)) return MCPR_GIT_LONG_TIMEOUT_MS;
+  if (route !== 'git.exec.read' && route !== 'git.exec.write') return REQUEST_TIMEOUT_MS;
+  const timeout = input && typeof input === 'object' && 'timeoutMs' in input ? input.timeoutMs : undefined;
+  const processTimeout = typeof timeout === 'number' && Number.isFinite(timeout) ? Math.min(timeout, 2_147_453_647) : 0;
+  return Math.max(90_000, processTimeout + 30_000);
+}
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -298,7 +308,7 @@ export function createMekaRouterClient(deps: RouterClientDeps = {}) {
           ...routeRequest,
           ...(callId ? { requestId: callId } : {}),
         }),
-      });
+      }, capabilityTimeoutMs(capabilityRequest));
       if (!response.ok) {
         const body = await readSubmitErrorBody(response).catch(submitErrorMessage);
         const failure = submitErrorBodyRecord(body);
