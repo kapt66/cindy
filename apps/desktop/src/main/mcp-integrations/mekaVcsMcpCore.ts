@@ -160,7 +160,7 @@ const reviewTextFormat = 'Set summary to one sentence about the change, without 
 const tools = {
   meka_p4_exec: { schema: p4Exec, description: 'Run a Perforce operation in a task workspace. Status lists opened files by default. Pass file paths or directory/... to scan for local changes. To request review, use meka_p4_request_review.',
     run: (input: MekaP4ExecInput, ports: MekaVcsSessionPorts) => ports.p4Exec(input) },
-  meka_p4_request_review: { schema: p4Review, description: 'Shelve selected changes and request or update a Swarm review with an exact Jira key and reviewers. ' + reviewTextFormat,
+  meka_p4_request_review: { schema: p4Review, description: 'For a new Swarm review, pass files directly. The tool creates a separate pending changelist, shelves the selected changes, and requests review. Leave new files in the default changelist after opening them. Pass changelist or updateReviewId only when deliberately targeting an existing changelist or review. Use an exact Jira key and reviewers. ' + reviewTextFormat,
     async run(input: MekaP4ReviewInput, ports: MekaVcsSessionPorts) {
       const identity = await resolveIdentity(input, ports);
       const result = await ports.p4Review(input, identity);

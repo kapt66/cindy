@@ -1053,8 +1053,14 @@ describe('Meka runtime MCP 在进程级 Pi 桥里可用', () => {
     const result = await client.callTool({ name: 'list_tools', arguments: {} });
     const serialized = JSON.stringify(result);
     expect(serialized).toContain('mcp_*');
-    expect(serialized).toContain('mcpr-project-manager');
+    expect(serialized).toContain('meka_git_exec');
+    expect(serialized).toContain('meka_git_request_mr');
+    expect(serialized).not.toContain('mcpr-project-manager');
     expect(serialized).toContain('Orca worker');
+    const { tools } = await client.listTools();
+    const callToolDescription = tools.find(tool => tool.name === 'call_tool')?.description;
+    expect(callToolDescription).toContain('meka_git_exec');
+    expect(callToolDescription).toContain('meka_git_request_mr');
 
     await client.close();
     await instance.close();

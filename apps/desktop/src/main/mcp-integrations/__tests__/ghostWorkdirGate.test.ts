@@ -27,6 +27,7 @@ import { createAgentPluginUninstallPreparer, type PrepareAgentPluginUninstall } 
 import { beginHeadlessGhostSetupTurn } from '../ghostSetupInteractionSurface';
 import { beginUnattendedTurn } from '../unattendedTurn';
 import { beginChannelToolScope } from '../../im/shared/channelToolScope';
+import { mekaDevRuntimeId } from '../../cindy-brain/mekaDevRuntimeId';
 import { STARTUP_GHOST_TOOLS_OWNER_KEY } from '../../cindy-brain/startupGhostTool';
 import type { InstalledGhost, GhostSetupAssessment } from '../../../shared/ghost';
 import type { GhostManager } from '../../cindy-brain/GhostManager.js';
@@ -4432,14 +4433,14 @@ describe('plugin page audience and shared tool execution', () => {
       manifest: { ...(chipGhost('art') as InstalledGhost).manifest,
         mcpApps: { ui: { resources: [], tools: { run: { visibility: ['app'] } } } } } };
   }
-  function callPage(ghost: InstalledGhost) {
+  function callPage(ghost: InstalledGhost, tool = 'run', audience?: 'app' | 'model', args = {}) {
     const grant = { instance: installedGhostStoragePart(ghost), revision: 'approved-ui',
-      sessionId: 's1', clientId: 'card', tool: 'run', assertCurrent: async () => {} };
+      sessionId: 's1', clientId: 'card', tool, audience, assertCurrent: async () => {} };
     return withPluginPageTicket(grant, ticket => consumePluginPageTicket(ticket,
       grant.instance, grant.revision, grant.tool, pageCall =>
         getCindyGhostsMcpDeps({ sessionId: 's1', sessionInstanceId: 's1-instance',
           agentKind: 'claude-code', workingDir: WORKDIR }, {}, pageCall)
-          .callGhostTool({ ghostId: grant.instance, tool: grant.tool, args: {} })));
+          .callGhostTool({ ghostId: grant.instance, tool: grant.tool, args })));
   }
   it('dispatches a page tool with session context without scanning other installations', async () => {
     const ghost = pageGhost();
@@ -4584,6 +4585,73 @@ describe('plugin page audience and shared tool execution', () => {
     await expect(deps.callGhostTool({ ghostId: 'art', tool: 'run', args: {} })).resolves.toMatchObject({ ok: false });
     expect(dispatchMock).not.toHaveBeenCalled();
     await expect(callPage(ghost)).resolves.toMatchObject({ ok: true });
+  });
+  it.each([
+    {
+      logicalId: 'meka-p4',
+      tools: ['p4_info', 'p4_status', 'p4_opened', 'p4_diff', 'p4_add', 'p4_edit', 'p4_delete', 'p4_reconcile',
+        'p4_reopen', 'p4_revert', 'p4_sync', 'p4_changes', 'p4_describe', 'p4_shelve', 'p4_unshelve', 'p4_submit'],
+      tool: 'p4_reopen',
+      args: {},
+      replacement: 'meka_p4_exec',
+    },
+    {
+      logicalId: 'mcpr-project-manager',
+      tools: ['list_tools', 'call_tool', 'list_projects', 'build_project'],
+      tool: 'call_tool',
+      args: { name: 'git_submit' },
+      replacement: 'meka_git_exec',
+    },
+  ])('hides all $logicalId tools from the model and serves the same tools to the panel', async ({
+    logicalId, tools, tool, args, replacement,
+  }) => {
+    const definition = pageGhost();
+    const copies: InstalledGhost[] = [logicalId, mekaDevRuntimeId(logicalId)].map(id => ({
+      ...definition,
+      dir: path.join(tmpUserData, id),
+      manifest: {
+        ...definition.manifest,
+        id,
+        name: id,
+        panel: { html: 'panel.html' },
+        manual: { items: [{ dir: 'docs', name: 'usage', description: 'Usage' }] },
+        mcpApps: { ui: { resources: [], tools: { [tool]: { visibility: ['model', 'app'] } } } },
+        tools: tools.map(name => ({ name, description: name, exposure: 'startup' })),
+      },
+    }));
+    const other = { ...definition,
+      manifest: { ...definition.manifest, mcpApps: undefined,
+        tools: [{ name: 'run', description: 'Run', exposure: 'startup' as const }] },
+    };
+    listMock.mockReturnValue([...copies, other]);
+    const deps = getCindyGhostsMcpDeps({
+      agentKind: 'claude-code', sessionId: 's1', sessionInstanceId: 's1-instance', workingDir: WORKDIR,
+      vendorOptions: { [STARTUP_GHOST_TOOLS_OWNER_KEY]: 'cloud:member-1:7' },
+    }, { isStartupToolSessionCurrent: () => true });
+    const roster = getGhostRosterPrompt({ workingDir: WORKDIR });
+    expect(roster).toContain('"id":"art"');
+    expect((await deps.listAwakeGhosts()).map(ghost => ghost.id)).toEqual(['art']);
+    expect(deps.startupTools?.map(entry => entry.tool)).toEqual(['run']);
+    for (const ghost of copies) {
+      const id = ghost.manifest.id;
+      const blocked = { ok: false, errorCode: 'TOOL_NOT_FOUND', message: expect.stringContaining(replacement) };
+      expect(roster).not.toContain(id);
+      await expect(deps.getAwakeGhost(id)).resolves.toMatchObject({ ok: false, errorCode: 'GHOST_NOT_FOUND' });
+      await expect(deps.readGhostManual({ ghostId: id })).resolves.toMatchObject({ ok: false, errorCode: 'GHOST_NOT_FOUND' });
+      for (const name of tools) {
+        await expect(deps.callGhostTool({ ghostId: id, tool: name, args: {} })).resolves.toMatchObject(blocked);
+      }
+      await expect(deps.callGhostTool({ ghostId: id, tool, args })).resolves.toMatchObject(blocked);
+      await expect(callPage(ghost, tool, 'model', args)).resolves.toMatchObject(blocked);
+    }
+    expect(dispatchMock).not.toHaveBeenCalled();
+    for (const ghost of copies) {
+      await expect(callPage(ghost, tool, 'app', args)).resolves.toMatchObject({ ok: true });
+      expect(dispatchMock).toHaveBeenLastCalledWith(expect.objectContaining({
+        ghostId: installedGhostStoragePart(ghost), tool, args,
+      }));
+    }
+    expect(dispatchMock).toHaveBeenCalledTimes(copies.length);
   });
   it.each(['run', 'missing', 'nested_operation'])('guides model calls to %s without dispatching', async tool => {
     const ghost = pageGhost();

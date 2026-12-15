@@ -17,6 +17,7 @@ import { packGhostDir, type ForgePackResult } from './forge.js';
 import type { GhostInstallConsentPrompt } from './ghostInstallConsent.js';
 import { isGhostInstallConsentRequiredError } from './ghostInstallConsent.js';
 import { GHOST_SIGNATURE_FILE } from './ghostSignature.js';
+import { mekaDevRuntimeId } from './mekaDevRuntimeId.js';
 import {
   MEKA_PSB_HOST,
   MEKA_PSB_HOST_ENV,
@@ -59,12 +60,7 @@ interface LiveDevPlugin extends StoredDevPlugin {
   installedVersion?: string;
 }
 
-export function mekaDevRuntimeId(pluginId: string): string {
-  const prefix = 'meka-dev-';
-  const digest = crypto.createHash('sha256').update(pluginId).digest('hex').slice(0, 8);
-  const readableLength = 32 - prefix.length - digest.length - 1;
-  return `${prefix}${pluginId.slice(0, readableLength)}-${digest}`;
-}
+export { mekaDevRuntimeId } from './mekaDevRuntimeId.js';
 
 function mekaDevRegistryKey(id: string): string {
   const identity = parsePluginStoragePart(id);

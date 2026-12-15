@@ -742,7 +742,7 @@ function createRouterServer(context: McpProviderContext): McpServer {
 
   registerRouterTool(
     'call_tool',
-    '调用 list_tools 返回的 MCPRouter 工具。当前 Meka 项目任务请优先用 first-party 工具（list_remote_directory / read_remote_file / search_remote_files）与 meka_submit 提审工具；mcp_* 路由器管理工具与本项目无关。',
+    '调用 list_tools 返回的 MCPRouter 项目工具。读取 HEAD 快照用 list_remote_directory / read_remote_file / search_remote_files，操作远程 Git 用 meka_git_exec，发起 MR 用 meka_git_request_mr。mcp_* 路由器管理工具与本项目无关。',
     {
       name: z.string(),
       args: z.record(z.string(), z.unknown()).default({}),
