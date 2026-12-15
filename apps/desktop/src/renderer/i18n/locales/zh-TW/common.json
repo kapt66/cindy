@@ -27208,6 +27208,7 @@
     "noReposAddGuidance": "目前的任務未連結儲存庫。點選上方的「新增儲存庫」以選擇個人遠端專案，或開啟專案目錄中的任務以送審本機變更。",
     "loadingRepos": "正在掃描關聯倉庫…",
     "footerSummary": "將提交 {{repoCount}} 個儲存庫 · 共 {{fileCount}} 個檔案",
+    "reselectJira": "重選 Jira",
     "jiraPickerTitle": "選擇 Jira 單",
     "jiraPickerSubtitle": "Choose the Jira issue for these changes",
     "jiraSearchPlaceholder": "搜尋 Jira 單號或標題",

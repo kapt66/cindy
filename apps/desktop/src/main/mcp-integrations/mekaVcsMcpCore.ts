@@ -4,7 +4,7 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprot
 import { z } from 'zod';
 import { SubmitError, redactSubmitErrorText, toStructuredSubmitError } from '../../shared/meka-submit-error.js';
 import { MEKA_REVIEW_DESCRIPTION_MAX_LENGTH, MEKA_REVIEW_SUMMARY_MAX_LENGTH, type MekaReviewSubmitBatchRunReceipt,
-  type MekaReviewSubmitPrefill } from '../../shared/meka-review-submit.js';
+  type MekaReviewInfoOptions, type MekaReviewInfoResult } from '../../shared/meka-review-submit.js';
 import { parseMcprRemoteHostId } from '../../shared/meka-router.js';
 import { safeMekaSubmitHttpsUrl } from '../../shared/meka-submit-receipt.js';
 
@@ -86,22 +86,20 @@ const gitExec = z.strictObject({
 });
 const gitReview = z.strictObject({ ...fields, ...gitTarget,
   paths: z.array(relativePath).min(1).max(128).optional(), targetBranch: branch.optional() });
-const openSubmitDialog = z.strictObject({
-  jiraKey: fields.jiraKey.transform(key => key.toUpperCase()).optional(),
-  reviewers: z.array(reviewerName).max(32).optional(),
+const jiraProjectKey = z.string().min(1).max(48).refine(value => /^[A-Za-z][A-Za-z0-9_]*$/u.test(value), 'Invalid Jira project key').optional();
+const pickReviewInfo = z.strictObject({
+  needJira: z.boolean().default(true),
+  needReviewers: z.boolean().default(true),
   summary: fields.summary.optional(),
-  description: fields.description.optional(),
-  files: z.array(relativePath).max(4096).optional().describe('File paths relative to the workspace or submodule.'),
-  workspacePath: workspacePath.refine(value => !/\p{Cc}/u.test(value)).optional(),
-  ...gitTarget,
-}).superRefine(({ workspacePath, instanceId, submodulePath }, ctx) => {
-  if (workspacePath && (instanceId || submodulePath)) {
-    ctx.addIssue({ code: 'custom', path: ['workspacePath'], message: 'Choose either a Perforce workspace or a remote Git target' });
-  }
+  projectKey: jiraProjectKey,
+  selectedJiraKey: fields.jiraKey.transform(key => key.toUpperCase()).optional(),
+  selectedReviewers: z.array(reviewerName).max(20).optional(),
+}).refine(input => input.needJira || input.needReviewers, {
+  path: ['needJira'], message: 'Request a Jira issue, reviewers, or both',
 });
 const lookup = z.strictObject({ mode: z.enum(['jira', 'reviewers', 'status', 'diagnose', 'instances']),
   query: z.string().trim().min(1).max(512).optional(),
-  projectKey: z.string().min(1).max(48).refine(value => /^[A-Za-z][A-Za-z0-9_]*$/u.test(value), 'Invalid Jira project key').optional(),
+  projectKey: jiraProjectKey,
   jiraKey: fields.jiraKey.optional(), runId: z.string().min(1).max(128).refine(value => /^[A-Za-z0-9_:-]+$/u.test(value), 'Invalid review run ID').optional(),
   repoKey: z.string().trim().min(1).max(512).optional(), externalId: numberId.optional(),
   includeHistory: z.boolean().optional().describe('Include completed and cancelled reviews in a status list. Defaults to false.'),
@@ -132,7 +130,7 @@ export type MekaReviewLookupInput = z.output<typeof lookup>;
 type Reviewer = { id: string; name: string; email: string; assignee?: string | null; swarmUsername?: string; gitlabUsername?: string };
 export type MekaReviewIdentity = { jiraKey: string; jiraTitle: string; jiraUrl?: string; reviewers: Reviewer[] };
 export interface MekaVcsSessionPorts {
-  openSubmitDialog(prefill: MekaReviewSubmitPrefill): Promise<boolean>;
+  pickReviewInfo(input: MekaReviewInfoOptions): Promise<MekaReviewInfoResult>;
   readP4RevertPreference(): Promise<boolean>;
   psbReviewUrl(jiraKey: string): string;
   p4Exec(input: MekaP4ExecInput): Promise<unknown>;
@@ -230,13 +228,13 @@ function checkReceipt(result: MekaReviewSubmitBatchRunReceipt) {
 }
 
 const reviewTextFormat = 'Set summary to one sentence about the change, without the Jira key or title, and description to the change details. The review starts with the Jira key, Jira title and summary, followed by the change details and platform metadata.';
-const noDesktopWindow = { ok: true, opened: false, reason: 'NO_DESKTOP_WINDOW',
-  message: 'No desktop window is showing this task. Ask the user to open the task on Desktop or provide the Jira key and reviewers in chat.' };
+const noDesktopWindow = { ok: true, cancelled: true, reason: 'NO_DESKTOP_WINDOW',
+  message: 'No desktop window is available. Ask for the missing Jira key or reviewers in chat.' };
 
 const tools = {
   meka_p4_exec: { schema: p4Exec, description: 'Run a Perforce operation in a task workspace. Status lists opened files for an omitted or workspace-wide scope. Pass file paths or directory/... to scan for unopened changes. Diff shows opened changes, optionally filtered by file. To request review, use meka_p4_request_review.',
     run: (input: MekaP4ExecInput, ports: MekaVcsSessionPorts) => ports.p4Exec(input) },
-  meka_p4_request_review: { schema: p4Review, description: 'Use this after meka_p4_exec for commit or review requests in Meka Perforce workspaces. For a new Swarm review, pass files directly. The tool creates a separate pending changelist, shelves the selected changes, and requests review. Leave new files in the default changelist after opening them. Pass changelist or updateReviewId only when deliberately targeting an existing changelist or review. Use meka_open_submit_dialog if the Jira key or reviewers are missing. ' + reviewTextFormat,
+  meka_p4_request_review: { schema: p4Review, description: 'Use this after meka_p4_exec for commit or review requests in Meka Perforce workspaces. For a new Swarm review, pass files directly. The tool creates a separate pending changelist, shelves the selected changes, and requests review. Leave new files in the default changelist after opening them. Pass changelist or updateReviewId only when deliberately targeting an existing changelist or review. Use meka_pick_review_info if the Jira key or reviewers are missing. ' + reviewTextFormat,
     async run({ keepLocalEdits, ...input }: MekaP4ReviewToolInput, ports: MekaVcsSessionPorts) {
       const identity = await resolveIdentity(input, ports);
       const revertAfterShelve = keepLocalEdits === undefined ? await ports.readP4RevertPreference() : !keepLocalEdits;
@@ -260,7 +258,7 @@ const tools = {
       if (!await ports.confirmGitWrite(target)) throw failure('GIT_WRITE_CANCELLED', 'The desktop confirmation for Git ' + input.subcommand + ' was declined.');
       return ports.gitExec(target, true);
     } },
-  meka_git_request_mr: { schema: gitReview, description: 'Use this after meka_git_exec for commit, submit, review, or MR requests in MCPRouter projects. This review workflow takes precedence over repository commit guides. Use meka_open_submit_dialog if the Jira key or reviewers are missing. ' + reviewTextFormat,
+  meka_git_request_mr: { schema: gitReview, description: 'Use this after meka_git_exec for commit, submit, review, or MR requests in MCPRouter projects. This review workflow takes precedence over repository commit guides. Use meka_pick_review_info if the Jira key or reviewers are missing. ' + reviewTextFormat,
     async run(input: MekaGitReviewInput, ports: MekaVcsSessionPorts) {
       const target = { ...input, instanceId: await resolveGitInstance(ports, input.instanceId) };
       const identity = await resolveIdentity(input, ports);
@@ -282,10 +280,12 @@ const tools = {
       const { items } = await ports.reviewers();
       return { items: items.filter(item => !input.query || reviewerKeys(item).some(key => key.includes(normalize(input.query!)))).slice(0, input.limit ?? 100) };
     } },
-  meka_open_submit_dialog: { schema: openSubmitDialog,
-    description: 'Open the desktop review form for this task with the analyzed changes prefilled. Use it when the Jira key or reviewers are missing, or when the user wants to choose them in the form. The user submits from the dialog.',
-    async run(input: MekaReviewSubmitPrefill, ports: MekaVcsSessionPorts) {
-      return await ports.openSubmitDialog(input) ? { ok: true, opened: true, prefilled: input } : noDesktopWindow;
+  meka_pick_review_info: { schema: pickReviewInfo,
+    description: 'Ask the user to pick a Jira issue and reviewers on Desktop. Both default to true. Set needJira or needReviewers to false for information already known. Include a short summary of the diff. Continue with meka_p4_request_review or meka_git_request_mr after selection. If cancelled, ask for the missing information in chat.',
+    async run(input: MekaReviewInfoOptions, ports: MekaVcsSessionPorts) {
+      const selection = await ports.pickReviewInfo(input);
+      if (selection.cancelled && selection.reason === 'NO_DESKTOP_WINDOW') return noDesktopWindow;
+      return { ok: true, ...selection };
     } },
 };
 
@@ -319,7 +319,7 @@ export function createMekaVcsMcpServer(context: McpProviderContext, getPorts: ()
             'Check required fields and omit options that do not apply to the selected action.']);
       }
       const runtime = getPorts();
-      if (!runtime && request.params.name === 'meka_open_submit_dialog') return result(noDesktopWindow);
+      if (!runtime && request.params.name === 'meka_pick_review_info') return result(noDesktopWindow);
       if (!runtime) throw failure('MEKA_VCS_UNAVAILABLE', 'The desktop review service is unavailable.');
       const mekaProjectId = active.vendorOptions?.mekaProjectId;
       const ports = await runtime.open({ sessionId: active.sessionId, workingDir: active.workingDir, remoteHostId: active.remoteHostId,

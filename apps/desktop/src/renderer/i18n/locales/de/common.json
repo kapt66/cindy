@@ -27216,6 +27216,7 @@
     "noReposAddGuidance": "Dieser Aufgabe ist kein Repository zugeordnet. Wähle oben über „Repository hinzufügen“ ein persönliches Remote-Projekt oder öffne eine Aufgabe in einem Projektordner, um lokale Änderungen einzureichen.",
     "loadingRepos": "Zugehörige Repositories werden gescannt…",
     "footerSummary": "{{repoCount}} Repositorys · {{fileCount}} Dateien zur Einreichung",
+    "reselectJira": "Jira-Vorgang ändern",
     "jiraPickerTitle": "Jira-Vorgang auswählen",
     "jiraPickerSubtitle": "Choose the Jira issue for these changes",
     "jiraSearchPlaceholder": "Nach Vorgangsschlüssel oder Titel suchen",

@@ -16,16 +16,20 @@ import { PICKER_FOOTER, PICKER_PANEL, PICKER_TITLE, type MekaReviewPickerProps }
 
 interface JiraPickerProps extends MekaReviewPickerProps {
   projectKey?: string;
+  sessionId?: string;
+  selectedJiraKey?: string;
+  summary?: string;
+  twoSteps?: boolean;
   onSelect: (issue: MekaReviewJiraIssue) => void;
 }
 
 type SearchResult = { query: string; projectKey?: string; items: MekaReviewJiraIssue[] };
 
 export function MekaReviewJiraPickerDialog({
-  bridge, tasks, projectKey, onSelect, onClose, onCloseAutoFocus,
+  bridge, tasks, projectKey, sessionId, selectedJiraKey, summary, twoSteps, onSelect, onClose, onCloseAutoFocus,
 }: JiraPickerProps) {
   const { t } = useTranslation();
-  const [query, setQuery] = useState('');
+  const [query, setQuery] = useState(selectedJiraKey ?? '');
   const [result, setResult] = useState<SearchResult>();
   const [activeIndex, setActiveIndex] = useState(-1);
   const listId = useId();
@@ -41,9 +45,12 @@ export function MekaReviewJiraPickerDialog({
     setActiveIndex(-1);
     void tasks.run('jiraSearch', async ({ delay, request }) => {
       if (term) await delay(300);
-      return request((requestId) => bridge.searchJira({ query: term, projectKey, requestId }));
-    }, ({ items }) => setResult({ query: term, projectKey, items }));
-  }, [bridge, projectKey, tasks, term]);
+      return request((requestId) => bridge.searchJira({ query: term, projectKey, requestId, ...(sessionId && { sessionId }) }));
+    }, ({ items }) => {
+      setResult({ query: term, projectKey, items });
+      if (selectedJiraKey && term === selectedJiraKey) setActiveIndex(items.findIndex(issue => issue.key === selectedJiraKey));
+    });
+  }, [bridge, projectKey, selectedJiraKey, sessionId, tasks, term]);
 
   useEffect(() => {
     search();
@@ -78,10 +85,10 @@ export function MekaReviewJiraPickerDialog({
         >
           <header className="shrink-0 space-y-2 px-5 pt-5 pb-3">
             <Dialog.Title className={PICKER_TITLE}>
-              {t('mekaReviewSubmit.jiraPickerTitle', '选择 Jira 单')}
+              {t('mekaReviewSubmit.jiraPickerTitle', '选择 Jira 单')}{twoSteps && ' (1/2)'}
             </Dialog.Title>
             <Dialog.Description className="text-13 text-[var(--text-secondary)]">
-            {t('mekaReviewSubmit.jiraPickerSubtitle', '选择本次改动关联的 Jira 单')}
+              {summary ?? t('mekaReviewSubmit.jiraPickerSubtitle', '选择本次改动关联的 Jira 单')}
             </Dialog.Description>
             <SearchInput
               inputRef={input}

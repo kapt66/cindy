@@ -27,7 +27,7 @@ import {
   getMekaReviewFileDiffTarget,
   isGhostAvailableForActiveSession, notifyMekaWorkspaceManagedAutomationChanged, notifyMekaWorkspaceReviewSubmitted, requestMekaWorkspaceDiagnosticsSnapshot,
   listMekaGitlabCredentialHosts, resolveMekaGitlabToken, runLocalCheckAutomation, setLocalCheckAutomationRuntime, setMekaReviewDiagnosticsCollector,
-  openDesktopMekaReviewDialog, requestDesktopMekaReviewActionConfirm,
+  pickDesktopMekaReviewInfo, requestDesktopMekaReviewActionConfirm,
 } from '../cindy-brain/index.js';
 import { getDeviceLinkStatus, getPeerControlState, getRemoteLinkCloseEpoch, remoteInvoke } from '../device-link/index.js';
 import { getDeepLinkMainWindow } from '../deepLink.js';
@@ -685,25 +685,12 @@ function createNativeVcsRuntime() {
           beforeDispatch();
           return settings.revertP4AfterShelve;
         },
-        openSubmitDialog: prefill => openDesktopMekaReviewDialog(sessionId, current, async () => {
-          const session = await readOrigin();
-          if (!owner.dataOwnerId || getCurrentDbClientSnapshot()?.userId !== owner.dataOwnerId) {
-            throwReviewError('MEKA_REVIEW_AUTH_REQUIRED', 'The desktop review account is unavailable.');
-          }
-          const scoped = { ...prefill };
-          if (scoped.workspacePath) scoped.workspacePath = await localWorkspace(scoped.workspacePath);
-          const remoteInstance = session.originScope.kind === 'remote_mcpr_project' ? session.originScope.remoteProjectId : undefined;
-          if (scoped.instanceId || scoped.submodulePath || remoteInstance) {
-            const bindings = await gitBindings();
-            const instance = scoped.instanceId ?? remoteInstance ?? (bindings.size === 1 ? bindings.keys().next().value : undefined);
-            if (!instance || !bindings.has(instance)) {
-              throwReviewError('MEKA_REVIEW_SELECTION_CHANGED', 'Choose an MCPRouter instance bound to the active task.');
-            }
-            scoped.instanceId = instance;
-          }
-          beforeDispatch();
-          return scoped;
-        }),
+        async pickReviewInfo(input) {
+          await readOrigin();
+          const authorized = () => current() && Boolean(owner.dataOwnerId) && getCurrentDbClientSnapshot()?.userId === owner.dataOwnerId;
+          if (!authorized()) throwReviewError('MEKA_REVIEW_AUTH_REQUIRED', 'The desktop review account is unavailable.');
+          return pickDesktopMekaReviewInfo(sessionId, input, authorized, signal);
+        },
         async resolveGitInstance() {
           const bindings = await gitBindings();
           if (bindings.size === 1) return { instanceId: bindings.keys().next().value! };

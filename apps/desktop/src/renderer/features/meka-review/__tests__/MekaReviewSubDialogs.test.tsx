@@ -3,9 +3,10 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { toast } from '@/lib/toast';
+import { setDataOwnerGeneration, __testing as ownerTesting } from '@/contexts/dataOwnerGeneration';
 
 import { createIpcError } from '../../../../shared/ipc-errors';
-import type { MekaReviewCandidateRepo, MekaReviewDesktopSubmitBridge, MekaReviewSubmitBridge } from '../../../../shared/meka-review-submit';
+import type { MekaReviewCandidateRepo, MekaReviewDesktopSubmitBridge, MekaReviewInfoOptions, MekaReviewSubmitBridge } from '../../../../shared/meka-review-submit';
 import { maxSelectedFilesForTarget } from '../../../../shared/meka-review-submit';
 import { createMekaReviewAsyncTasks } from '../asyncTasks';
 import { MekaReviewJiraPickerDialog } from '../MekaReviewJiraPickerDialog';
@@ -58,6 +59,7 @@ function setup(deviceId?: string) {
 
 afterEach(() => {
   cleanup();
+  ownerTesting.reset();
   localStorage.removeItem('mekaReviewSubmit.fileView');
   vi.useRealTimers();
   vi.unstubAllGlobals();
@@ -67,6 +69,82 @@ afterEach(() => {
 describe('Meka review pickers', () => {
   const alice = { id: 'alice', email: 'alice@example.test', name: 'Alice', disciplines: ['program'] };
   const bob = { id: 'bob', email: 'bob@example.test', name: 'Bob', disciplines: ['graphics'] };
+
+  async function openPicker(options: Partial<MekaReviewInfoOptions>, generation = 4) {
+    const { bridge } = setup();
+    const onRequested = vi.fn<NonNullable<MekaReviewDesktopSubmitBridge['onPersonPickerRequested']>>();
+    const respond = vi.fn(async () => ({ handled: true }));
+    setDataOwnerGeneration('account', 4);
+    const jira = { key: 'SAGA-30', summary: '修复登录' };
+    bridge.searchJira.mockResolvedValue({ projectKey: 'SAGA', source: 'live', items: [
+      { ...jira, status: 'Open' }, { key: 'SAGA-31', summary: '修复注册', status: 'Open' },
+    ] });
+    bridge.listReviewers.mockResolvedValue({ items: [alice, bob] });
+    vi.stubGlobal('electronAPI', { mekaReviewSubmit: { ...bridge, onPersonPickerRequested: onRequested, respondPersonPicker: respond } });
+    const navigation = { getPage: () => '/settings', goTo: vi.fn(), subscribe: () => vi.fn() };
+    render(<MekaReviewSubmitDialogHost navigation={navigation} />);
+    await act(async () => onRequested.mock.calls[0][0]({
+      requestId: 'pick', sessionId: 'origin', reviewInfo: { needJira: true, needReviewers: true, summary: '补充登录校验', ...options },
+    }, { dataOwnerId: 'account', ownerGeneration: generation }));
+    expect(bridge.listCandidates).not.toHaveBeenCalled();
+    expect(bridge.submitBatch).not.toHaveBeenCalled();
+    expect(navigation.goTo).not.toHaveBeenCalled();
+    return { bridge, respond, jira };
+  }
+
+  it('picks Jira alone for the calling session while settings is open', async () => {
+    const { bridge, respond, jira } = await openPicker({ needReviewers: false, selectedJiraKey: 'SAGA-30' });
+    expect(screen.getByRole('dialog', { name: '选择 Jira 单' })).toBeTruthy();
+    expect(screen.getByText('补充登录校验')).toBeTruthy();
+    fireEvent.click(await screen.findByRole('option', { name: /SAGA-30/, selected: true }));
+    expect(bridge.searchJira).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'origin', query: 'SAGA-30', projectKey: 'SAGA' }));
+    expect(bridge.listReviewers).not.toHaveBeenCalled();
+    expect(respond).toHaveBeenCalledExactlyOnceWith({ requestId: 'pick', people: [], jira });
+  });
+
+  it('confirms only selected reviewers without loading Jira', async () => {
+    const { bridge, respond } = await openPicker({ needJira: false, selectedReviewers: ['@alice'] });
+    expect(screen.getByRole('dialog', { name: '选择评审人' })).toBeTruthy();
+    expect(screen.getByRole('checkbox', { name: 'Alice', checked: true })).toBeTruthy();
+    expect(bridge.searchJira).not.toHaveBeenCalled();
+    expect(bridge.listReviewers).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'origin' }));
+    fireEvent.click(screen.getByRole('button', { name: '确定' }));
+    expect(respond).toHaveBeenCalledExactlyOnceWith({ requestId: 'pick', people: [{ name: alice.name, email: alice.email }] });
+  });
+
+  it('returns both steps once and preserves reviewer choices when reselecting Jira', async () => {
+    const { respond } = await openPicker({ projectKey: 'SAGA' });
+    expect(screen.getByRole('dialog', { name: '选择 Jira 单 (1/2)' })).toBeTruthy();
+    fireEvent.click(screen.getByText('SAGA-30'));
+    expect(screen.getByRole('dialog', { name: '选择评审人 (2/2)' })).toBeTruthy();
+    expect(screen.getByText('SAGA-30')).toBeTruthy();
+    expect(screen.getByRole('button', { name: '确定' })).toHaveProperty('disabled', true);
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Bob' }));
+    fireEvent.click(screen.getByRole('button', { name: '重选 Jira' }));
+    fireEvent.click(await screen.findByText('SAGA-31'));
+    await screen.findByRole('checkbox', { name: 'Bob', checked: true });
+    expect(respond).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '确定' }));
+    expect(respond).toHaveBeenCalledExactlyOnceWith({ requestId: 'pick', jira: { key: 'SAGA-31', summary: '修复注册' },
+      people: [{ name: bob.name, email: bob.email }] });
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('discards the Jira choice when the second step is cancelled', async () => {
+    const { respond } = await openPicker({});
+    fireEvent.click(screen.getByText('SAGA-30'));
+    await screen.findByRole('checkbox', { name: 'Bob' });
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    expect(respond).toHaveBeenCalledExactlyOnceWith({ requestId: 'pick', people: [] });
+  });
+
+  it('rejects stale account requests before loading the directory or Jira', async () => {
+    const { bridge, respond } = await openPicker({}, 3);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(bridge.searchJira).not.toHaveBeenCalled();
+    expect(bridge.listReviewers).not.toHaveBeenCalled();
+    expect(respond).toHaveBeenCalledExactlyOnceWith({ requestId: 'pick', people: [] });
+  });
 
   it('shows the current assignee and switches the single selection across search queries', () => {
     const { props } = setup();

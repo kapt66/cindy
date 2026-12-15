@@ -29063,6 +29063,7 @@
     "noReposAddGuidance": "此差事未繫庫。點選上方「添儲存庫」以擇個人遠端專案，或啟專案目錄中之差事，以送審本機所改。",
     "loadingRepos": "方察所繫諸庫…",
     "footerSummary": "將提交 {{repoCount}} 庫，凡 {{fileCount}} 檔",
+    "reselectJira": "重擇 Jira",
     "jiraPickerTitle": "擇 Jira 單",
     "jiraPickerSubtitle": "Choose the Jira issue for these changes",
     "jiraSearchPlaceholder": "以 Jira 單號或標題查找",

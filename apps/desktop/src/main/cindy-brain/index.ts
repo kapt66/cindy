@@ -3479,21 +3479,39 @@ function desktopMekaReviewWindow(sessionId?: string | null) {
     ?? windows.find(window => window.isFocused()) ?? windows[0];
 }
 
-export async function openDesktopMekaReviewDialog(
-  sessionId: string, isCurrent: () => boolean,
-  resolvePrefill: () => Promise<import('../../shared/meka-review-submit.js').MekaReviewSubmitPrefill>,
-): Promise<boolean> {
+function desktopPersonPickerTarget(contents: WebContents, ownerStamp: DataOwnerPushStamp | undefined): import('./mekaPersonPickerBridge.js').MekaPersonPickerWindow {
+  return {
+    id: contents.id,
+    open: request => sendGhostContentsPush(contents, 'meka-review-submit:person-picker-requested', request, ownerStamp),
+    dismiss: requestId => {
+      if (!contents.isDestroyed()) contents.send('meka-review-submit:person-picker-dismissed', { requestId });
+    },
+    onClosed: callback => {
+      const offWindow = watchGhostConfirmWindow(contents, callback);
+      const offAccount = onAppSessionInvalidated(callback);
+      return () => { offWindow(); offAccount(); };
+    },
+  };
+}
+
+export async function pickDesktopMekaReviewInfo(
+  sessionId: string, reviewInfo: import('../../shared/meka-review-submit.js').MekaReviewInfoOptions,
+  isCurrent: () => boolean, signal: AbortSignal,
+): Promise<import('../../shared/meka-review-submit.js').MekaReviewInfoResult> {
   const stamp = getGhostOwnerPushStamp();
-  if (!stamp?.dataOwnerId || !isCurrent() || isAppSessionBoundaryPending()) return false;
-  const windows = mainShellWindows().filter(window => ghostSessionFocusByWebContents.get(window.webContents.id) === sessionId);
-  const contents = (windows.find(window => window.isFocused()) ?? windows[0])?.webContents;
-  if (!contents || contents.isDestroyed()) return false;
-  const prefill = await resolvePrefill();
-  if (contents.isDestroyed() || !isMainShellWindowUrl(contents.getURL()) ||
-    ghostSessionFocusByWebContents.get(contents.id) !== sessionId ||
-    !isCurrent() || isAppSessionBoundaryPending() || !isGhostOwnerStampCurrent(stamp)) return false;
-  sendGhostContentsPush(contents, 'meka-review-submit:open-requested', { sessionId, source: 'mcp', prefill }, stamp);
-  return true;
+  const current = () => !signal.aborted && !isAppSessionBoundaryPending() && isCurrent() && isGhostOwnerStampCurrent(stamp);
+  if (!stamp?.dataOwnerId || !current()) return { cancelled: true };
+  const contents = desktopMekaReviewWindow(sessionId)?.webContents;
+  if (!contents) return { cancelled: true, reason: 'NO_DESKTOP_WINDOW' };
+  const available = () => !contents.isDestroyed() && isMainShellWindowUrl(contents.getURL());
+  if (!available()) return { cancelled: true };
+  const result = await mekaPersonPicker.request(desktopPersonPickerTarget(contents, stamp), { sessionId, reviewInfo }, signal);
+  if (result.cancelled || !current() || !available()) return { cancelled: true };
+  return {
+    cancelled: false,
+    ...(result.jira && { jiraKey: result.jira.key, jiraTitle: result.jira.summary }),
+    ...(reviewInfo.needReviewers && { reviewers: result.people.map(person => person.email) }),
+  };
 }
 
 export function requestDesktopMekaReviewActionConfirm(
@@ -3818,13 +3836,8 @@ function routeMekaP4PluginRequest(id: string, payload: unknown, senderCurrent: (
     if (!current() || !('key' in latest) || latest.key !== scope.key) throw new Error('PSB account changed');
     return mekaObject(json?.data);
   }
-  const dialogWindow = (sessionId?: string | null) => {
-    const windows = mainShellWindows();
-    return windows.find(window => sessionId != null && ghostSessionFocusByWebContents.get(window.webContents.id) === sessionId)
-      ?? windows.find(window => window.isFocused()) ?? windows[0];
-  };
   const openDialog = (channel: string, sessionId: string | null, updateTarget?: import('../../shared/meka-review-submit.js').MekaReviewUpdateTarget) => {
-    const target = dialogWindow(sessionId);
+    const target = desktopMekaReviewWindow(sessionId);
     if (!target || !current()) return false;
     target.webContents.send(channel, { sessionId, source: 'plugin_panel', ...(updateTarget && { updateTarget }) });
     return true;
@@ -3840,7 +3853,7 @@ function routeMekaP4PluginRequest(id: string, payload: unknown, senderCurrent: (
     confirmLocalCheckExecution: (instance, reviewRunId, revision, sessionId) =>
       current() && localCheckExecutions.confirm(instance, reviewRunId, revision, sessionId),
     showToast: toast => {
-      const contents = dialogWindow(null)?.webContents;
+      const contents = desktopMekaReviewWindow(null)?.webContents;
       if (!contents || contents.isDestroyed() || !current()) return false;
       sendGhostContentsPush(contents, 'meka-review-submit:toast', toast);
       return true;
@@ -3851,20 +3864,13 @@ function routeMekaP4PluginRequest(id: string, payload: unknown, senderCurrent: (
     focusedSession: () => ghostSessionFocusTracker.current(),
     openReviewDialog: (sessionId, updateTarget) => openDialog('meka-review-submit:open-requested', sessionId, updateTarget),
     pickPerson: (input, signal) => {
-      const contents = dialogWindow(input.sessionId)?.webContents;
+      const contents = desktopMekaReviewWindow(input.sessionId)?.webContents;
       if (!contents || contents.isDestroyed() || !current()) return Promise.resolve(cancelledMekaPersonPicker());
       const ownerStamp = getGhostOwnerPushStamp();
-      return mekaPersonPicker.request({
-        id: contents.id,
-        open: request => sendGhostContentsPush(contents, 'meka-review-submit:person-picker-requested', request, ownerStamp),
-        dismiss: requestId => {
-          if (!contents.isDestroyed()) contents.send('meka-review-submit:person-picker-dismissed', { requestId });
-        },
-        onClosed: callback => watchGhostConfirmWindow(contents, callback),
-      }, input, signal);
+      return mekaPersonPicker.request(desktopPersonPickerTarget(contents, ownerStamp), input, signal);
     },
     confirmReviewAction: (input, signal) => {
-      const contents = dialogWindow(input.sessionId)?.webContents;
+      const contents = desktopMekaReviewWindow(input.sessionId)?.webContents;
       if (!contents || contents.isDestroyed() || !current()) return Promise.resolve({ cancelled: true });
       const ownerStamp = getGhostOwnerPushStamp();
       return mekaReviewActionConfirm.request({

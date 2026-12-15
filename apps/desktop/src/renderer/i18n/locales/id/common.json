@@ -27205,6 +27205,7 @@
     "noReposAddGuidance": "Tidak ada repositori yang terhubung dengan tugas ini. Gunakan “Tambah repositori” di atas untuk memilih proyek jarak jauh pribadi, atau buka tugas di folder proyek untuk mengajukan perubahan lokal.",
     "loadingRepos": "Memindai repositori terkait…",
     "footerSummary": "{{repoCount}} repositori · {{fileCount}} berkas untuk diajukan",
+    "reselectJira": "Ganti tiket Jira",
     "jiraPickerTitle": "Pilih isu Jira",
     "jiraPickerSubtitle": "Choose the Jira issue for these changes",
     "jiraSearchPlaceholder": "Cari berdasarkan kunci atau judul isu",

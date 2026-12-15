@@ -27208,6 +27208,7 @@
     "noReposAddGuidance": "当前任务未关联仓库。点击上方「添加仓库」选择个人远程项目，或打开项目目录中的任务提审本地修改。",
     "loadingRepos": "正在扫描关联仓库…",
     "footerSummary": "将提交 {{repoCount}} 个仓库 · 共 {{fileCount}} 个文件",
+    "reselectJira": "重选 Jira",
     "jiraPickerTitle": "选择 Jira 单",
     "jiraPickerSubtitle": "选择本次改动关联的 Jira 单",
     "jiraSearchPlaceholder": "搜索 Jira 单号或标题",

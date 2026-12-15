@@ -28,7 +28,7 @@ function fixture() {
   const published = { runId: '', targetKey: 'target', repoKey: 'repo', attached: false, pipelineStage: 'published', publishStatus: 'created' as const,
     fileCount: 6, files: ['a.ts', 'b.ts', 'c.ts', 'd.ts', 'e.ts', 'f.ts'] };
   const ports = {
-    openSubmitDialog: vi.fn<MekaVcsSessionPorts['openSubmitDialog']>().mockResolvedValue(true),
+    pickReviewInfo: vi.fn<MekaVcsSessionPorts['pickReviewInfo']>().mockResolvedValue({ cancelled: true }),
     readP4RevertPreference: vi.fn<MekaVcsSessionPorts['readP4RevertPreference']>().mockResolvedValue(true),
     psbReviewUrl: (key: string) => 'https://psb.test/cindy-meka/auto-review?q=' + key,
     p4Exec: vi.fn<MekaVcsSessionPorts['p4Exec']>().mockResolvedValue({ ok: true, exitCode: 0 }),
@@ -70,7 +70,7 @@ function expectPortablePatterns(value: unknown, path: string): void {
 describe('Meka native VCS server', () => {
   it('exposes six tools and requires the review metadata for publication', () => withClient(async ({ client, open }) => {
     const { tools } = await client.listTools();
-    expect(tools.map(tool => tool.name)).toEqual(['meka_p4_exec', 'meka_p4_request_review', 'meka_git_exec', 'meka_git_request_mr', 'meka_review_lookup', 'meka_open_submit_dialog']);
+    expect(tools.map(tool => tool.name)).toEqual(['meka_p4_exec', 'meka_p4_request_review', 'meka_git_exec', 'meka_git_request_mr', 'meka_review_lookup', 'meka_pick_review_info']);
     expect(tools[1].inputSchema.required).toEqual(['jiraKey', 'summary', 'description', 'reviewers']);
     expect(tools[2].inputSchema.required).toEqual(['action']);
     expect(tools[3].inputSchema.required).toEqual(['jiraKey', 'summary', 'description', 'reviewers']);
@@ -87,7 +87,7 @@ describe('Meka native VCS server', () => {
     for (const { name, inputSchema } of tools) {
       expect(inputSchema.type, name).toBe('object');
       expect(Object.keys(inputSchema.properties ?? {}), name).not.toHaveLength(0);
-      if (name === 'meka_open_submit_dialog') expect(inputSchema.required ?? []).toEqual([]);
+      if (name === 'meka_pick_review_info') expect(inputSchema.required ?? []).toEqual([]);
       else expect(inputSchema.required?.length, name).toBeGreaterThan(0);
       expect(inputSchema.additionalProperties, name).toBe(false);
       for (const keyword of ['anyOf', 'oneOf', 'allOf', 'not']) {
@@ -101,12 +101,20 @@ describe('Meka native VCS server', () => {
     expect(p4).not.toHaveProperty('revertAfterShelve');
   }));
 
-  it('passes a validated partial draft to the host without publishing', () => withClient(async ({ client, open, ports }) => {
-    const input = { jiraKey: 'game-12', reviewers: [], files: ['src/startup.ts'], summary: 'Repair startup', workspacePath: 'C:/Game' };
-    const prefilled = { ...input, jiraKey: 'GAME-12' };
-    await expect(call(client, 'meka_open_submit_dialog', input)).resolves.toEqual({ ok: true, opened: true, prefilled });
+  it('returns both selections by default and only the requested fields for a single step', () => withClient(async ({ client, open, ports }) => {
+    const issue = { jiraKey: 'GAME-12', jiraTitle: 'Startup issue' };
+    const people = { reviewers: [person.email] };
+    const input = { selectedJiraKey: 'game-12', summary: draft.summary, selectedReviewers: ['Kai'], projectKey: 'GAME' };
+    ports.pickReviewInfo.mockResolvedValueOnce({ cancelled: false, ...issue, ...people })
+      .mockResolvedValueOnce({ cancelled: false, ...people }).mockResolvedValueOnce({ cancelled: false, ...issue });
+    await expect(call(client, 'meka_pick_review_info', input)).resolves.toEqual({ ok: true, cancelled: false, ...issue, ...people });
     expect(open).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'task' }), expect.any(AbortSignal));
-    expect(ports.openSubmitDialog).toHaveBeenCalledExactlyOnceWith(prefilled);
+    expect(ports.pickReviewInfo).toHaveBeenCalledExactlyOnceWith({ ...input, selectedJiraKey: 'GAME-12', needJira: true, needReviewers: true });
+    await expect(call(client, 'meka_pick_review_info', { needJira: false })).resolves.toEqual({ ok: true, cancelled: false, ...people });
+    expect(ports.pickReviewInfo).toHaveBeenLastCalledWith({ needJira: false, needReviewers: true });
+    await expect(call(client, 'meka_pick_review_info', { needReviewers: false })).resolves.toEqual({ ok: true, cancelled: false, ...issue });
+    expect(ports.pickReviewInfo).toHaveBeenLastCalledWith({ needJira: true, needReviewers: false });
+    await expect(call(client, 'meka_pick_review_info', {})).resolves.toEqual({ ok: true, cancelled: true });
     expect(ports.p4Review).not.toHaveBeenCalled();
     expect(ports.gitReview).not.toHaveBeenCalled();
   }));
@@ -125,16 +133,16 @@ describe('Meka native VCS server', () => {
   }));
 
   it.each([false, true])('returns an actionable missing-window result (headless=%s)', headless => withClient(async ({ client, ports }) => {
-    ports.openSubmitDialog.mockResolvedValue(false);
-    await expect(call(client, 'meka_open_submit_dialog', {})).resolves.toMatchObject({
-      ok: true, opened: false, reason: 'NO_DESKTOP_WINDOW', message: expect.stringContaining('Jira'),
+    ports.pickReviewInfo.mockResolvedValue({ cancelled: true, reason: 'NO_DESKTOP_WINDOW' });
+    await expect(call(client, 'meka_pick_review_info', {})).resolves.toMatchObject({
+      ok: true, cancelled: true, reason: 'NO_DESKTOP_WINDOW', message: expect.stringContaining('Jira'),
     });
   }, context, headless));
 
   it.each([
-    ['meka_open_submit_dialog', { files: ['../src/file'] }, 'files.0'],
-    ['meka_open_submit_dialog', { summary: 'Repair\u2028startup' }, 'summary'],
-    ['meka_open_submit_dialog', { workspacePath: 'C:/Game', instanceId: 'remote' }, 'workspacePath'],
+    ['meka_pick_review_info', { selectedJiraKey: 'invalid' }, 'selectedJiraKey'],
+    ['meka_pick_review_info', { summary: 'Repair\u2028startup' }, 'summary'],
+    ['meka_pick_review_info', { needJira: false, needReviewers: false }, 'needJira'],
     ['meka_p4_request_review', { ...draft, summary: 'Repair\u0000 startup' }, 'summary'],
     ['meka_git_request_mr', { ...draft, instanceId: 'id', summary: 'Repair\u2028startup' }, 'summary'],
     ['meka_git_request_mr', { ...draft, instanceId: 'id', summary: 'Repair\u2029startup' }, 'summary'],

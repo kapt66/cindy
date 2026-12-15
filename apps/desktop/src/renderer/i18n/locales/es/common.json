@@ -27231,6 +27231,7 @@
     "noReposAddGuidance": "Esta tarea no tiene repositorios asociados. Usa «Añadir repositorio» arriba para elegir un proyecto remoto personal o abre una tarea en la carpeta de un proyecto para enviar cambios locales a revisión.",
     "loadingRepos": "Escaneando los repositorios asociados…",
     "footerSummary": "{{repoCount}} repositorios · {{fileCount}} archivos para enviar",
+    "reselectJira": "Cambiar incidencia de Jira",
     "jiraPickerTitle": "Seleccionar incidencia de Jira",
     "jiraPickerSubtitle": "Choose the Jira issue for these changes",
     "jiraSearchPlaceholder": "Buscar por clave o título de la incidencia",

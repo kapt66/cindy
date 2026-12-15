@@ -1,10 +1,9 @@
-import type { MekaReviewSubmitPrefill, MekaReviewUpdateTarget } from '../../../shared/meka-review-submit';
+import type { MekaReviewUpdateTarget } from '../../../shared/meka-review-submit';
 
 export interface OpenMekaReviewDialogPayload {
   sessionId: string | null;
   deviceId?: string | null;
   updateTarget?: MekaReviewUpdateTarget;
-  prefill?: MekaReviewSubmitPrefill;
 }
 
 export interface OpenMekaReviewDiagnosticsPayload extends OpenMekaReviewDialogPayload {

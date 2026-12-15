@@ -27216,6 +27216,7 @@
     "noReposAddGuidance": "This session has no repositories. Use Add repo above to choose a personal remote project, or open a session in a project directory to submit local changes.",
     "loadingRepos": "Scanning related repositories…",
     "footerSummary": "{{repoCount}} repositories · {{fileCount}} files to submit",
+    "reselectJira": "Change Jira issue",
     "jiraPickerTitle": "Select a Jira issue",
     "jiraPickerSubtitle": "Choose the Jira issue for these changes",
     "jiraSearchPlaceholder": "Search by issue key or title",

@@ -29063,6 +29063,7 @@
     "noReposAddGuidance": "此差事未系库。点击上方「添仓库」以择个人远端项目，或启项目目录中之差事，以送审本机所改。",
     "loadingRepos": "方察所系诸库…",
     "footerSummary": "将提交 {{repoCount}} 仓，凡 {{fileCount}} 文件",
+    "reselectJira": "重择 Jira",
     "jiraPickerTitle": "择 Jira 单",
     "jiraPickerSubtitle": "Choose the Jira issue for these changes",
     "jiraSearchPlaceholder": "以 Jira 单号或标题查找",

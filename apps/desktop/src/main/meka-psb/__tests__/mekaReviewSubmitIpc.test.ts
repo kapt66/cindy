@@ -26,7 +26,7 @@ const mocks = vi.hoisted(() => ({
   runtimeStates: vi.fn(), eventSource: vi.fn(),
   querySessions: vi.fn(), sessionSummary: vi.fn(), explicit: vi.fn(), utility: vi.fn(), ownerSnapshot: vi.fn(),
   requestApproval: vi.fn(), respondApproval: vi.fn(), unshelveP4: vi.fn(),
-  confirmGit: vi.fn(), openDesktopDialog: vi.fn(),
+  confirmGit: vi.fn(), pickInfo: vi.fn(),
   runLocalCheckAutomation: vi.fn(), notifyAutomationChanged: vi.fn(), gitlabHosts: vi.fn(), gitlabToken: vi.fn(), mcprStatus: vi.fn(),
   reviewWarn: vi.fn(), connectionToken: vi.fn(), invalidateConnectionToken: vi.fn(),
   setNativePorts: vi.fn<(ports: MekaVcsMcpPorts | null) => void>(),
@@ -58,7 +58,7 @@ vi.mock('../../cindy-brain/index.js', () => ({
   }),
   notifyMekaWorkspaceReviewSubmitted: vi.fn(), readMekaWorkspaceReviewCapability: mocks.capability,
   requestDesktopMekaReviewActionConfirm: mocks.confirmGit,
-  openDesktopMekaReviewDialog: mocks.openDesktopDialog,
+  pickDesktopMekaReviewInfo: mocks.pickInfo,
   notifyMekaWorkspaceManagedAutomationChanged: mocks.notifyAutomationChanged,
   requestMekaWorkspaceDiagnosticsSnapshot: mocks.requestSnapshot,
   setMekaReviewDiagnosticsCollector: mocks.setDiagnosticsCollector,
@@ -367,27 +367,25 @@ it('routes an MCPR session to its bound instance only', async () => {
   expect(mocks.routerCapability).toHaveBeenCalledOnce();
 });
 
-it('dispatches a prefill only for the active account and its bound MCPRouter task', async () => {
+it('requests review information only for the active account and its bound MCPRouter task', async () => {
   const sessionId = 'dialog-session';
   const remoteHostId = 'mcpr:bound-instance';
   const originScope = { kind: 'remote_mcpr_project', remoteProjectId: 'bound-instance' };
   mocks.readOrigin.mockResolvedValue({ remoteHostId, originScope });
   mocks.workspaces.mockResolvedValue({ originSessionId: sessionId, originScope });
-  const delivered = vi.fn();
-  mocks.openDesktopDialog.mockImplementation(async (id, current, resolvePrefill) => {
-    const prefill = await resolvePrefill();
-    if (!current()) return false;
-    delivered(id, prefill);
-    return true;
-  });
-  const ports = await mocks.setNativePorts.mock.lastCall![0]!.open({ sessionId, remoteHostId, workingDir: '/repo' }, new AbortController().signal);
-  const prefill = { summary: 'Repair startup', submodulePath: 'lib/ui', files: ['src/view.ts'] };
-  await expect(ports.openSubmitDialog(prefill)).resolves.toBe(true);
-  expect(delivered).toHaveBeenCalledExactlyOnceWith(sessionId, { ...prefill, instanceId: 'bound-instance' });
-  await expect(ports.openSubmitDialog({ ...prefill, instanceId: 'foreign-instance' })).rejects.toThrow('bound to the active task');
+  const signal = new AbortController().signal;
+  const ports = await mocks.setNativePorts.mock.lastCall![0]!.open({ sessionId, remoteHostId, workingDir: '/repo' }, signal);
+  const input = { summary: 'Repair startup', needJira: true, needReviewers: false };
+  const selection = { cancelled: false, jiraKey: 'GAME-12', jiraTitle: 'Startup' };
+  mocks.pickInfo.mockResolvedValue(selection);
+  await expect(ports.pickReviewInfo(input)).resolves.toEqual(selection);
+  expect(mocks.pickInfo).toHaveBeenCalledExactlyOnceWith(sessionId, input, expect.any(Function), signal);
+  const authorized = mocks.pickInfo.mock.calls[0][2];
+  expect(authorized()).toBe(true);
   mocks.ownerSnapshot.mockReturnValue({ ...mocks.owner, userId: 'another-account' });
-  await expect(ports.openSubmitDialog(prefill)).rejects.toThrow('review account is unavailable');
-  expect(delivered).toHaveBeenCalledOnce();
+  expect(authorized()).toBe(false);
+  await expect(ports.pickReviewInfo(input)).rejects.toThrow('review account is unavailable');
+  expect(mocks.pickInfo).toHaveBeenCalledOnce();
 });
 
 it('shows the repository name and a readable command before a dangerous Git write', async () => {

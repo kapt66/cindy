@@ -26,6 +26,10 @@ interface PersonPickerProps extends Omit<MekaReviewPickerProps, 'bridge' | 'onCl
   emptyLabel?: string;
   currentEmail?: string | null;
   selectedEmails?: string[];
+  summary?: string;
+  jiraKey?: string;
+  onReselectJira?: (people: MekaReviewReviewerOption[]) => void;
+  requireSelection?: boolean;
   onCloseAutoFocus?: (event: Event) => void;
   onConfirm: (reviewers: MekaReviewReviewerOption[]) => void;
 }
@@ -37,6 +41,7 @@ export function reviewerEmail(person: MekaReviewReviewerOption): string {
 export function MekaPersonPickerDialog({
   people, tasks, onRetry, collabEmails, reviewers = [], onConfirm, onClose, onCloseAutoFocus,
   mode = 'multiple', title, searchPlaceholder, confirmLabel, emptyLabel, currentEmail, selectedEmails,
+  summary, jiraKey, onReselectJira, requireSelection,
 }: PersonPickerProps) {
   const { t } = useTranslation();
   const [query, setQuery] = useState('');
@@ -70,6 +75,13 @@ export function MekaPersonPickerDialog({
         >
           <header className="shrink-0 space-y-2 px-5 pt-5 pb-3">
             <Dialog.Title className={PICKER_TITLE}>{title ?? t('mekaReviewSubmit.reviewerPickerTitle', '选择评审人')}</Dialog.Title>
+            {summary && <p className="break-words text-13 text-[var(--text-secondary)]">{summary}</p>}
+            {jiraKey && <div className="flex items-center gap-2">
+              <Badge>{jiraKey}</Badge>
+              {onReselectJira && <Button compact tone="quiet" onClick={() => onReselectJira(selected)}>
+                {t('mekaReviewSubmit.reselectJira', '重选 Jira')}
+              </Button>}
+            </div>}
             <SearchInput value={query} onChange={setQuery} placeholder={searchLabel} aria-label={searchLabel} />
           </header>
           <div className="min-h-24 overflow-y-auto px-5 pb-3" aria-busy={task.status === 'loading'}>
@@ -136,7 +148,7 @@ export function MekaPersonPickerDialog({
             <Dialog.Close asChild>
               <Button variant="secondary">{t('mekaReviewSubmit.cancel', '取消')}</Button>
             </Dialog.Close>
-            <Button variant="cta" disabled={single && selected.length === 0} onClick={() => onConfirm(selected)}>
+            <Button variant="cta" disabled={(single || requireSelection) && selected.length === 0} onClick={() => onConfirm(selected)}>
               {confirmLabel ?? t('mekaReviewSubmit.confirm', '确定')}
             </Button>
           </footer>
@@ -150,11 +162,12 @@ export { MekaPersonPickerDialog as MekaReviewReviewerPickerDialog };
 
 interface ProjectPersonPickerProps extends Omit<PersonPickerProps, 'people' | 'tasks' | 'onRetry'> {
   bridge: Pick<MekaReviewSubmitBridge, 'listReviewers' | 'cancel'>;
+  selectedReviewers?: string[];
   sessionId?: string;
   purpose?: 'reviewers' | 'local_check_assignee';
 }
 
-export function MekaProjectPersonPickerDialog({ bridge, sessionId, purpose, ...props }: ProjectPersonPickerProps) {
+export function MekaProjectPersonPickerDialog({ bridge, sessionId, purpose, selectedReviewers, ...props }: ProjectPersonPickerProps) {
   const [people, setPeople] = useState<MekaReviewReviewerOption[]>();
   const cancel = useCallback((requestId: string) => bridge.cancel({ requestId }), [bridge]);
   const tasks = useMekaReviewAsyncTasks(cancel);
@@ -172,5 +185,11 @@ export function MekaProjectPersonPickerDialog({ bridge, sessionId, purpose, ...p
   }, [bridge, purpose, sessionId, tasks]);
   useLayoutEffect(load, [load]);
 
-  return <MekaPersonPickerDialog {...props} people={people} tasks={tasks} onRetry={load} />;
+  const selectedEmails = selectedReviewers?.flatMap(value => {
+    const key = value.trim().toLowerCase().replace(/^@/u, '');
+    const matches = people?.filter(person => [person.email, person.name, person.id, person.swarmUsername, person.assignee]
+      .some(field => field?.trim().toLowerCase() === key));
+    return matches?.length === 1 ? [matches[0].email] : [];
+  });
+  return <MekaPersonPickerDialog {...props} selectedEmails={selectedEmails ?? props.selectedEmails} people={people} tasks={tasks} onRetry={load} />;
 }

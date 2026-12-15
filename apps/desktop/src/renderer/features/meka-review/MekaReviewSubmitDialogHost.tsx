@@ -6,8 +6,10 @@ import { isDataOwnerPushCurrent, isDataOwnerPushStampCurrent, subscribeDataOwner
 import { useStableCallback } from '@/hooks/useStableCallback';
 import { toast } from '@/lib/toast';
 
-import type { MekaPersonPickerRequest, MekaPickedPerson, MekaReviewActionConfirmRequest,
+import type { MekaPersonPickerRequest, MekaPickedPerson, MekaPickedJira, MekaReviewActionConfirmRequest,
   MekaReviewActionConfirmResult, MekaReviewDesktopSubmitBridge, MekaReviewOwnerApprovalRequest } from '../../../shared/meka-review-submit';
+import { useMekaReviewAsyncTasks } from './asyncTasks';
+import { MekaReviewJiraPickerDialog } from './MekaReviewJiraPickerDialog';
 import { MekaReviewActionConfirmDialog } from './MekaReviewActionConfirmDialog';
 import { MekaReviewDiagnosticsDialog, type MekaReviewDiagnosticsNavigation, type MekaReviewDiagnosticsRecoveryVisit } from './MekaReviewDiagnosticsDialog';
 import { MekaProjectPersonPickerDialog } from './MekaReviewReviewerPickerDialog';
@@ -77,27 +79,62 @@ function OwnerApprovalDialog({ request, onDismiss }: { request: MekaReviewOwnerA
 function PersonPickerRequestDialog({ request, bridge, onFinish }: {
   request: MekaPersonPickerRequest;
   bridge: MekaReviewDesktopSubmitBridge;
-  onFinish(requestId: string, people?: MekaPickedPerson[]): void;
+  onFinish(requestId: string, people?: MekaPickedPerson[], jira?: MekaPickedJira): void;
 }) {
   const { t } = useTranslation();
   const [focusTarget] = useState(() => document.activeElement instanceof HTMLElement ? document.activeElement : null);
+  const info = request.reviewInfo;
+  const [jira, setJira] = useState<MekaPickedJira>();
+  const [reviewers, setReviewers] = useState(info?.selectedReviewers);
+  const cancel = useCallback((requestId: string) => bridge.cancel({ requestId }), [bridge]);
+  const tasks = useMekaReviewAsyncTasks(cancel);
+  const close = () => onFinish(request.requestId);
+  const restoreFocus = (event: Event) => {
+    if (focusTarget?.isConnected) {
+      event.preventDefault();
+      focusTarget.focus();
+    }
+  };
+  const twoSteps = info?.needJira && info.needReviewers;
+  if (info?.needJira && !jira) {
+    return <MekaReviewJiraPickerDialog
+      bridge={bridge}
+      sessionId={request.sessionId}
+      tasks={tasks}
+      projectKey={info.projectKey ?? info.selectedJiraKey?.split('-')[0]}
+      selectedJiraKey={info.selectedJiraKey}
+      twoSteps={twoSteps}
+      summary={info.summary}
+      onClose={close}
+      onCloseAutoFocus={restoreFocus}
+      onSelect={({ key, summary }) => {
+        if (twoSteps) setJira({ key, summary });
+        else onFinish(request.requestId, [], { key, summary });
+      }}
+    />;
+  }
+  const title = info ? t('mekaReviewSubmit.reviewerPickerTitle', '选择评审人')
+    : request.title ?? t('mekaReviewSubmit.personPickerTitle', '选择成员');
   return <MekaProjectPersonPickerDialog
     bridge={bridge}
     sessionId={request.sessionId}
     mode={request.mode}
-    title={request.title ?? t('mekaReviewSubmit.personPickerTitle', '选择成员')}
+    title={twoSteps ? title + ' (2/2)' : title}
+    summary={info?.summary}
+    jiraKey={jira?.key ?? info?.selectedJiraKey}
+    onReselectJira={twoSteps ? selected => {
+      setReviewers(selected.map(person => person.email));
+      setJira(undefined);
+    } : undefined}
+    selectedReviewers={reviewers}
+    requireSelection={info?.needReviewers}
     searchPlaceholder={request.searchPlaceholder}
     confirmLabel={request.confirmLabel}
     currentEmail={request.currentEmail}
     purpose={request.discipline === 'all' ? 'local_check_assignee' : 'reviewers'}
-    onClose={() => onFinish(request.requestId)}
-    onCloseAutoFocus={event => {
-      if (focusTarget?.isConnected) {
-        event.preventDefault();
-        focusTarget.focus();
-      }
-    }}
-    onConfirm={selected => onFinish(request.requestId, selected.map(({ email, name }) => ({ email, name: name || email })))}
+    onClose={close}
+    onCloseAutoFocus={restoreFocus}
+    onConfirm={selected => onFinish(request.requestId, selected.map(({ email, name }) => ({ email, name: name || email })), jira)}
   />;
 }
 
@@ -123,12 +160,12 @@ export function MekaReviewSubmitDialogHost({ navigation }: { navigation?: MekaRe
     setPersonPicker(null);
     return true;
   }, []);
-  const finishPersonPicker = useCallback((requestId: string, people: MekaPickedPerson[] = []) => {
-    if (dismissPersonPicker(requestId)) void bridge?.respondPersonPicker?.({ requestId, people }).catch(() => undefined);
+  const finishPersonPicker = useCallback((requestId: string, people: MekaPickedPerson[] = [], jira?: MekaPickedJira) => {
+    if (dismissPersonPicker(requestId)) void bridge?.respondPersonPicker?.({ requestId, people, ...(jira && { jira }) }).catch(() => undefined);
   }, [bridge, dismissPersonPicker]);
   useLayoutEffect(() => {
     const offRequested = bridge?.onPersonPickerRequested?.((request, ownerStamp) => {
-      if (!isDataOwnerPushCurrent(ownerStamp)) {
+      if (request.reviewInfo ? !isDataOwnerPushStampCurrent(ownerStamp) : !isDataOwnerPushCurrent(ownerStamp)) {
         void bridge.respondPersonPicker?.({ requestId: request.requestId, people: [] }).catch(() => undefined);
         return;
       }
@@ -196,15 +233,12 @@ export function MekaReviewSubmitDialogHost({ navigation }: { navigation?: MekaRe
       if (id) {
         setRecoveryVisit(null);
         setDiagnosticsTarget(null);
-        setTarget(previous => previous?.sessionId === id && previous.deviceId === payload.deviceId &&
-          !previous.updateTarget && !payload.updateTarget && previous.prefill && !payload.prefill
-          ? previous : { ...payload, sessionId: id });
+        setTarget({ ...payload, sessionId: id });
       } else toast.warning(t('mekaReviewSubmit.needEligibleSession', '请先切换到可提审的 Meka 任务'));
     };
     const offLocal = subscribeOpenMekaReviewDialog(open);
-    const offIpc = window.electronAPI?.mekaReviewSubmit?.onOpenRequested(({ sessionId, updateTarget, source, prefill }, ownerStamp) => {
-      if ((source === 'mcp' || prefill !== undefined) && !isDataOwnerPushStampCurrent(ownerStamp)) return;
-      open({ sessionId: sessionId ?? null, updateTarget, prefill });
+    const offIpc = window.electronAPI?.mekaReviewSubmit?.onOpenRequested((payload) => {
+      if (payload.source !== 'mcp') open({ ...payload, sessionId: payload.sessionId ?? null });
     });
     const offLocalDiagnostics = subscribeOpenMekaReviewDiagnostics(payload => {
       setTarget(null);
@@ -249,7 +283,6 @@ export function MekaReviewSubmitDialogHost({ navigation }: { navigation?: MekaRe
       sessionId={target?.sessionId ?? null}
       deviceId={target?.deviceId}
       updateTarget={target?.updateTarget}
-      prefill={target?.prefill}
       onClose={() => setTarget(null)}
       onOpenDiagnostics={() => { if (target) openDiagnostics(target, true); }}
     />

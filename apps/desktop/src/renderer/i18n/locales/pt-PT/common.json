@@ -27231,6 +27231,7 @@
     "noReposAddGuidance": "Esta tarefa não tem repositórios associados. Use «Adicionar repositório» acima para escolher um projeto remoto pessoal ou abra uma tarefa na pasta de um projeto para enviar alterações locais para revisão.",
     "loadingRepos": "A verificar os repositórios associados…",
     "footerSummary": "{{repoCount}} repositórios · {{fileCount}} ficheiros para submeter",
+    "reselectJira": "Alterar item do Jira",
     "jiraPickerTitle": "Selecionar item do Jira",
     "jiraPickerSubtitle": "Choose the Jira issue for these changes",
     "jiraSearchPlaceholder": "Pesquisar por chave ou título do item",

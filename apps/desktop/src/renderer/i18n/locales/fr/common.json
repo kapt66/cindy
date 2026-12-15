@@ -27231,6 +27231,7 @@
     "noReposAddGuidance": "Aucun dépôt n’est associé à cette tâche. Choisissez un projet distant personnel en cliquant sur «Ajouter un dépôt» ci-dessus, ou ouvrez une tâche dans un dossier de projet pour soumettre vos modifications locales.",
     "loadingRepos": "Recherche dans les dépôts associés…",
     "footerSummary": "{{repoCount}} dépôts · {{fileCount}} fichiers à soumettre",
+    "reselectJira": "Changer de ticket Jira",
     "jiraPickerTitle": "Sélectionner un ticket Jira",
     "jiraPickerSubtitle": "Choose the Jira issue for these changes",
     "jiraSearchPlaceholder": "Rechercher par clé ou titre du ticket",

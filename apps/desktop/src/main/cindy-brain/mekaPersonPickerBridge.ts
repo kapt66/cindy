@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 
-import { cancelledMekaPersonPicker, type MekaPersonPickerOptions, type MekaPersonPickerRequest,
-  type MekaPersonPickerResult, type MekaPickedPerson } from '../../shared/meka-review-submit.js';
+import { cancelledMekaPersonPicker, type MekaPersonPickerRequest, type MekaPersonPickerResult,
+  type MekaPickedJira, type MekaPickedPerson } from '../../shared/meka-review-submit.js';
 
 export interface MekaPersonPickerWindow {
   id: number;
@@ -13,6 +13,10 @@ export interface MekaPersonPickerWindow {
 
 const responseSchema = z.strictObject({
   requestId: z.uuid(),
+  jira: z.strictObject({
+    key: z.string().regex(/^[A-Z][A-Z0-9_]{0,47}-[1-9]\d{0,14}$/i),
+    summary: z.string().trim().min(1).max(4096),
+  }).optional(),
   people: z.array(z.strictObject({
     email: z.string().trim().max(254).pipe(z.email()),
     name: z.string().trim().min(1).max(512).regex(/^[^\p{Cc}]+$/u),
@@ -23,17 +27,17 @@ export class MekaPersonPickerBridge {
   private readonly pending = new Map<number, {
     requestId: string;
     limit: number;
-    finish(people: MekaPickedPerson[], dismiss?: boolean): void;
+    finish(people: MekaPickedPerson[], jira?: MekaPickedJira, dismiss?: boolean): void;
   }>();
 
   constructor(private readonly timeoutMs = 60_000) {}
 
-  request(target: MekaPersonPickerWindow, input: MekaPersonPickerOptions, signal: AbortSignal): Promise<MekaPersonPickerResult> {
+  request(target: MekaPersonPickerWindow, input: Omit<MekaPersonPickerRequest, 'requestId'>, signal: AbortSignal): Promise<MekaPersonPickerResult> {
     if (signal.aborted || this.pending.has(target.id)) return Promise.resolve(cancelledMekaPersonPicker());
     const requestId = randomUUID();
     return new Promise(resolve => {
       let stopWatching: (() => void) | undefined;
-      const finish = (people: MekaPickedPerson[], dismiss = false) => {
+      const finish = (people: MekaPickedPerson[], jira?: MekaPickedJira, dismiss = false) => {
         if (this.pending.get(target.id)?.requestId !== requestId) return;
         this.pending.delete(target.id);
         clearTimeout(timer);
@@ -42,9 +46,11 @@ export class MekaPersonPickerBridge {
         if (dismiss) {
           try { target.dismiss(requestId); } catch {}
         }
-        resolve(people.length ? { cancelled: false, person: people[0], people } : cancelledMekaPersonPicker());
+        const complete = Boolean(jira) === (input.reviewInfo?.needJira ?? false) &&
+          Boolean(people.length) === (input.reviewInfo?.needReviewers ?? true);
+        resolve(complete ? { cancelled: false, person: people[0] ?? null, people, ...(jira && { jira }) } : cancelledMekaPersonPicker());
       };
-      const cancel = () => finish([], true);
+      const cancel = () => finish([], undefined, true);
       const timer = setTimeout(cancel, this.timeoutMs);
       timer.unref();
       this.pending.set(target.id, { requestId, limit: input.mode === 'single' ? 1 : 20, finish });
@@ -64,7 +70,8 @@ export class MekaPersonPickerBridge {
     const entry = this.pending.get(senderId);
     if (!reply.success || !entry || reply.data.requestId !== entry.requestId) return false;
     const people = [...new Map(reply.data.people.map(person => [person.email.toLowerCase(), person])).values()];
-    entry.finish(people.length <= entry.limit ? people : []);
+    if (people.length > entry.limit) entry.finish([]);
+    else entry.finish(people, reply.data.jira);
     return true;
   }
 }

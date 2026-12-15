@@ -27208,6 +27208,7 @@
     "noReposAddGuidance": "このタスクにはリポジトリが関連付けられていません。上の「リポジトリを追加」から個人のリモートプロジェクトを選ぶか、プロジェクトのフォルダーでタスクを開いてローカルの変更をレビューに出してください。",
     "loadingRepos": "関連リポジトリをスキャン中…",
     "footerSummary": "提出対象：リポジトリ {{repoCount}} 件、ファイル {{fileCount}} 件",
+    "reselectJira": "Jira Issue を選び直す",
     "jiraPickerTitle": "Jira Issue を選択",
     "jiraPickerSubtitle": "Choose the Jira issue for these changes",
     "jiraSearchPlaceholder": "Issue キーまたはタイトルで検索",

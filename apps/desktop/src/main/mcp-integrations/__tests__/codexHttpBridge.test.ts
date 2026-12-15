@@ -650,8 +650,8 @@ describe('codexHttpBridge', () => {
   it.each(['claude-code', 'codex', 'pi'] as const)('exposes native Meka tools for the bound remote %s context', async agentKind => {
     const gitExec = vi.fn<MekaVcsSessionPorts['gitExec']>().mockResolvedValue({ executed: true, ok: true, stdout: '## develop' });
     const status = vi.fn<MekaVcsSessionPorts['status']>().mockResolvedValue({ syncStatus: 'pending' });
-    const openSubmitDialog = vi.fn<MekaVcsSessionPorts['openSubmitDialog']>().mockResolvedValue(true);
-    const open = vi.fn(async () => ({ gitExec, status, openSubmitDialog }) as unknown as MekaVcsSessionPorts);
+    const pickReviewInfo = vi.fn<MekaVcsSessionPorts['pickReviewInfo']>().mockResolvedValue({ cancelled: false, reviewers: ['kai@example.test'] });
+    const open = vi.fn(async () => ({ gitExec, status, pickReviewInfo }) as unknown as MekaVcsSessionPorts);
     bridge = await startCodexHttpBridge({
       serverFactories: { [MEKA_VCS_MCP_SERVER_NAME]: () => createMekaVcsMcpServer({ agentKind, workingDir: '',
         getSessionContext: () => {
@@ -668,18 +668,18 @@ describe('codexHttpBridge', () => {
     try {
       await client.connect(transport);
       const { tools } = await client.listTools();
-      expect(tools.map(tool => tool.name)).toEqual(expect.arrayContaining(['meka_git_exec', 'meka_git_request_mr', 'meka_review_lookup', 'meka_open_submit_dialog']));
+      expect(tools.map(tool => tool.name)).toEqual(expect.arrayContaining(['meka_git_exec', 'meka_git_request_mr', 'meka_review_lookup', 'meka_pick_review_info']));
       const git = { action: 'read', subcommand: 'status', instanceId: 'project-1' };
       await expect(client.callTool({ name: 'meka_git_exec', arguments: git })).resolves.toMatchObject({ structuredContent: { stdout: '## develop' } });
       await expect(client.callTool({ name: 'meka_review_lookup', arguments: { mode: 'status', jiraKey: 'GAME-3' } })).resolves.toMatchObject({
         structuredContent: { syncStatus: 'pending' },
       });
       expect(gitExec).toHaveBeenCalledExactlyOnceWith(git);
-      const draft = { summary: 'Repair startup', files: ['src/startup.ts'] };
-      await expect(client.callTool({ name: 'meka_open_submit_dialog', arguments: draft })).resolves.toMatchObject({
-        structuredContent: { ok: true, opened: true, prefilled: draft },
+      const draft = { summary: 'Repair startup', needJira: false, needReviewers: true };
+      await expect(client.callTool({ name: 'meka_pick_review_info', arguments: draft })).resolves.toMatchObject({
+        structuredContent: { ok: true, cancelled: false, reviewers: ['kai@example.test'] },
       });
-      expect(openSubmitDialog).toHaveBeenCalledExactlyOnceWith(draft);
+      expect(pickReviewInfo).toHaveBeenCalledExactlyOnceWith(draft);
       expect(open).toHaveBeenCalledWith(expect.objectContaining({ remoteHostId: ctx.remoteHostId }), expect.any(AbortSignal));
       bridge.registerSessionCtx(ctx.sessionId, { ...ctx, vendorOptions: { mekaMcpProviderIds: [] } });
       await expect(client.listTools()).resolves.toEqual({ tools: [] });

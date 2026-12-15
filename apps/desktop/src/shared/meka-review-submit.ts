@@ -58,17 +58,35 @@ export type MekaPickedPerson = Pick<MekaReviewReviewerOption, 'email' | 'name'>;
 
 export type MekaReviewLocalCheckAssignee = { email: string; name?: string };
 
+export interface MekaReviewInfoOptions {
+  needJira: boolean;
+  needReviewers: boolean;
+  summary?: string;
+  projectKey?: string;
+  selectedJiraKey?: string;
+  selectedReviewers?: string[];
+}
+
+export type MekaReviewInfoResult =
+  | { cancelled: true; reason?: 'NO_DESKTOP_WINDOW' }
+  | { cancelled: false; jiraKey?: string; jiraTitle?: string; reviewers?: string[] };
+
+export type MekaPickedJira = Pick<MekaReviewJiraIssue, 'key' | 'summary'>;
+
 export interface MekaPersonPickerResult {
+  jira?: MekaPickedJira;
   cancelled: boolean;
   person: MekaPickedPerson | null;
   people: MekaPickedPerson[];
 }
 
 export interface MekaPersonPickerRequest extends MekaPersonPickerOptions {
+  reviewInfo?: MekaReviewInfoOptions;
   requestId: string;
 }
 
 export interface MekaPersonPickerResponse {
+  jira?: MekaPickedJira;
   requestId: string;
   people: MekaPickedPerson[];
 }
@@ -643,20 +661,8 @@ export interface MekaReviewUpdateTarget {
   workspaceReverted?: boolean;
 }
 
-export interface MekaReviewSubmitPrefill {
-  jiraKey?: string;
-  reviewers?: string[];
-  summary?: string;
-  description?: string;
-  files?: string[];
-  workspacePath?: string;
-  instanceId?: string;
-  submodulePath?: string;
-}
-
 export interface MekaReviewOpenRequestedPayload {
   updateTarget?: MekaReviewUpdateTarget;
-  prefill?: MekaReviewSubmitPrefill;
   sessionId?: string | null;
   source?: 'plugin_panel' | 'header' | string;
 }
@@ -761,7 +767,7 @@ export interface MekaReviewSubmitBridge {
   analyzeScope: (params: MekaReviewScopeAnalyzeRequest & { deviceId?: string | null }) => Promise<MekaReviewScopeAnalyzeResult>;
   cancel: (params: { requestId: string; deviceId?: string | null }) => Promise<{ cancelled: boolean }>;
   submitBatch: (params: MekaReviewSubmitBatchRequest & { deviceId?: string | null }) => Promise<MekaReviewSubmitBatchResponse>;
-  onOpenRequested: (callback: (payload: MekaReviewOpenRequestedPayload, ownerStamp?: unknown) => void) => () => void;
+  onOpenRequested: (callback: (payload: MekaReviewOpenRequestedPayload) => void) => () => void;
   diagnose?: (params?: MekaReviewDiagnosticsRequest) => Promise<MekaReviewDiagnosticsReport>;
   saveDiagnostics?: (params: MekaReviewSaveDiagnosticsRequest) => Promise<MekaReviewSaveDiagnosticsResponse>;
   onDiagnosticsRequested?: (callback: (payload: MekaReviewDiagnosticsRequestedPayload) => void) => () => void;

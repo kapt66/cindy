@@ -4745,10 +4745,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       return () => { ipcRenderer.removeListener('meka-review-submit:diagnostics-requested', receive); };
     },
     onOpenRequested: (callback) => {
-      const receive = (_event: Electron.IpcRendererEvent, payload: MekaReviewOpenRequestedPayload, ownerStamp?: unknown) => {
-        if ((payload.source === 'mcp' || payload.prefill !== undefined) && !isDataOwnerPushStamp(ownerStamp)) return;
-        callback(payload, ownerStamp);
-      };
+      const receive = (_event: Electron.IpcRendererEvent, payload: MekaReviewOpenRequestedPayload) => callback(payload);
       ipcRenderer.on('meka-review-submit:open-requested', receive);
       return () => { ipcRenderer.removeListener('meka-review-submit:open-requested', receive); };
     },
