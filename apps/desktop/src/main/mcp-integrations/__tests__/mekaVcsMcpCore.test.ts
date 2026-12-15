@@ -292,6 +292,49 @@ describe('Meka native VCS server', () => {
     expect(ports.p4Review).toHaveBeenCalledTimes(3);
   }));
 
+  it.each(['saga30', 'saga-30', 'SAGA-30', 'SAGA_30', 'SAGA 30', '30', '#30', '技能编辑器'])(
+    'verifies Jira reference %s with PSB for lookup and review', jiraKey => withClient(async ({ client, ports }) => {
+      const issue = { key: 'SAGA-30', summary: '修复技能编辑器', url: 'https://jira.test/browse/SAGA-30' };
+      ports.jira.mockResolvedValue({ items: [issue] });
+      const query = jiraKey === '技能编辑器' ? jiraKey : jiraKey.endsWith('30') && jiraKey.length <= 3 ? '30' : 'SAGA-30';
+      await expect(call(client, 'meka_review_lookup', { mode: 'jira', query: jiraKey })).resolves.toEqual({ items: [issue] });
+      expect(ports.jira).toHaveBeenCalledWith({ query, projectKey: query === issue.key ? 'SAGA' : undefined });
+      await expect(call(client, 'meka_p4_request_review', { ...draft, jiraKey })).resolves.toMatchObject({
+        jiraKey: issue.key, jiraTitle: issue.summary, jiraUrl: issue.url,
+      });
+    }));
+
+  it('retries compact text and rejects ambiguous numeric references and unsafe input', () => withClient(async ({ client, ports }) => {
+    ports.jira.mockResolvedValueOnce({ items: [] });
+    await call(client, 'meka_review_lookup', { mode: 'jira', query: 'model3' });
+    expect(ports.jira).toHaveBeenLastCalledWith({ query: 'model3', projectKey: undefined });
+    ports.jira.mockResolvedValue({ items: [{ key: 'SAGA-30', summary: 'A' }, { key: 'DEMO-30', summary: 'B' }] });
+    await expect(call(client, 'meka_git_request_mr', { ...draft, jiraKey: '#30' })).resolves.toMatchObject({
+      error: { code: 'JIRA_ISSUE_AMBIGUOUS', suggestedActions: expect.arrayContaining(['SAGA-30 A', 'DEMO-30 B']) },
+    });
+    await expect(call(client, 'meka_git_request_mr', { ...draft, jiraKey: 'SAGA-30\n' })).resolves.toMatchObject({ error: { code: 'MEKA_VCS_INVALID_INPUT' } });
+    expect(ports.gitReview).not.toHaveBeenCalled();
+  }));
+
+  const zhou = { id: 'zhou', name: '周文康', email: 'zhouwenkang@xd.com', assignee: 'zhou', swarmUsername: 'zhou.pin', gitlabUsername: 'zhou-git' };
+  it.each(['wenkang', '文康', '周文康', 'zhouwenkang', 'zhouwenkang@xd.com', 'zhou wenkang'])(
+    'resolves one reviewer for %s', query => withClient(async ({ client, ports }) => {
+      ports.reviewers.mockResolvedValue({ items: [person, zhou] });
+      await expect(call(client, 'meka_review_lookup', { mode: 'reviewers', query })).resolves.toEqual({ items: [zhou] });
+      await expect(call(client, 'meka_git_request_mr', { ...draft, reviewers: [query] })).resolves.toMatchObject({ reviewers: [zhou.email] });
+    }));
+
+  it('ranks exact reviewers first and rejects ambiguous partial matches', () => withClient(async ({ client, ports }) => {
+    const other = { id: 'li', name: '李文康', email: 'wenkang@xd.com' };
+    ports.reviewers.mockResolvedValue({ items: [zhou, other] });
+    await expect(call(client, 'meka_review_lookup', { mode: 'reviewers', query: 'wenkang' })).resolves.toEqual({ items: [other, zhou] });
+    await expect(call(client, 'meka_p4_request_review', { ...draft, reviewers: ['文康'] })).resolves.toMatchObject({
+      error: { code: 'REVIEWER_AMBIGUOUS', suggestedActions: expect.arrayContaining(['周文康 <zhouwenkang@xd.com>', '李文康 <wenkang@xd.com>']) },
+    });
+    expect(ports.p4Review).not.toHaveBeenCalled();
+    await expect(call(client, 'meka_p4_request_review', { ...draft, reviewers: ['wenkang'] })).resolves.toMatchObject({ reviewers: [other.email] });
+  }));
+
   it('requires an exact Jira match and disambiguates reviewers before publishing', () => withClient(async ({ client, ports }) => {
     ports.jira.mockResolvedValueOnce({ items: [{ key: 'GAME-122', summary: 'Similar issue' }] });
     await expect(call(client, 'meka_p4_request_review', draft)).resolves.toMatchObject({ error: { code: 'JIRA_ISSUE_NOT_FOUND' } });

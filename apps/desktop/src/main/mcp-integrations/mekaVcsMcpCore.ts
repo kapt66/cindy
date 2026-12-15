@@ -17,9 +17,15 @@ const branch = z.string().min(1).max(120).refine(value => /^[^-\s\p{Cc}][^\s\p{C
 const isNumberId = (value: string) => /^[1-9]\d{0,15}$/u.test(value) && Number.isSafeInteger(Number(value));
 const numberId = z.string().min(1).max(16).refine(isNumberId, 'Invalid numeric ID');
 const workspacePath = z.string().trim().min(1).max(4096);
-const reviewerName = z.string().trim().min(1).max(254);
+const reviewerName = z.string().trim().min(1).max(254).refine(value => Boolean(normalize(value)));
+const canonicalJiraKey = z.string().trim().refine(value => /^[A-Za-z][A-Za-z0-9_]{0,47}-[1-9]\d{0,14}$/u.test(value), 'Invalid Jira issue key');
+const jiraReference = z.string().max(512).refine(value => !/[\p{Cc}\u2028\u2029]/u.test(value), 'Use a single line')
+  .trim().min(1).refine(value => {
+    const { normalizedKey, number } = normalizeJiraQuery(value);
+    return Boolean(normalizedKey || number) || /^[\p{L}][\p{L}\p{N} ]*$/u.test(value);
+  }, 'Invalid Jira reference').describe('Jira key, shorthand such as SAGA30 or #30, or a unique title keyword.');
 const fields = {
-  jiraKey: z.string().trim().refine(value => /^[A-Za-z][A-Za-z0-9_]{0,47}-[1-9]\d{0,14}$/u.test(value), 'Invalid Jira issue key'),
+  jiraKey: jiraReference,
   summary: z.string().trim().min(1).max(MEKA_REVIEW_SUMMARY_MAX_LENGTH).refine(value => /^[^\p{Cc}\u2028\u2029]+$/u.test(value), 'Expected a single line without control characters'),
   description: z.string().trim().min(1).max(MEKA_REVIEW_DESCRIPTION_MAX_LENGTH),
   reviewers: z.array(reviewerName).min(1).max(32),
@@ -92,7 +98,7 @@ const pickReviewInfo = z.strictObject({
   needReviewers: z.boolean().default(true),
   summary: fields.summary.optional(),
   projectKey: jiraProjectKey,
-  selectedJiraKey: fields.jiraKey.transform(key => key.toUpperCase()).optional(),
+  selectedJiraKey: canonicalJiraKey.transform(key => key.toUpperCase()).optional(),
   selectedReviewers: z.array(reviewerName).max(20).optional(),
 }).refine(input => input.needJira || input.needReviewers, {
   path: ['needJira'], message: 'Request a Jira issue, reviewers, or both',
@@ -100,12 +106,15 @@ const pickReviewInfo = z.strictObject({
 const lookup = z.strictObject({ mode: z.enum(['jira', 'reviewers', 'status', 'diagnose', 'instances']),
   query: z.string().trim().min(1).max(512).optional(),
   projectKey: jiraProjectKey,
-  jiraKey: fields.jiraKey.optional(), runId: z.string().min(1).max(128).refine(value => /^[A-Za-z0-9_:-]+$/u.test(value), 'Invalid review run ID').optional(),
+  jiraKey: jiraReference.optional(), runId: z.string().min(1).max(128).refine(value => /^[A-Za-z0-9_:-]+$/u.test(value), 'Invalid review run ID').optional(),
   repoKey: z.string().trim().min(1).max(512).optional(), externalId: numberId.optional(),
   includeHistory: z.boolean().optional().describe('Include completed and cancelled reviews in a status list. Defaults to false.'),
   limit: z.int().min(1).max(50).optional().describe('Maximum results for Jira, reviewer, or status list queries. Status lists default to 20.'),
   offset: z.int().min(0).optional().describe('Status list offset. Defaults to 0.'),
 }).superRefine((input, ctx) => {
+  if (input.mode !== 'jira' && input.jiraKey && !canonicalJiraKey.safeParse(input.jiraKey).success) {
+    ctx.addIssue({ code: 'custom', path: ['jiraKey'], message: 'Use a full Jira issue key' });
+  }
   if (input.mode === 'status' && !input.runId && !input.externalId) return;
   for (const field of ['includeHistory', 'limit', 'offset'] as const) {
     if (input[field] === undefined) continue;
@@ -181,27 +190,71 @@ async function resolveGitInstance(ports: MekaVcsSessionPorts, explicit?: string)
   throw new GitInstanceSelectionError(selection.instances);
 }
 
-const normalize = (value: string) => value.trim().toLowerCase().replace(/^@/u, '');
-const reviewerKeys = (person: Reviewer) => [person.name, person.email, person.assignee, person.swarmUsername, person.gitlabUsername]
-  .flatMap(value => value ? [normalize(value)] : []);
+function normalizeJiraQuery(raw = '', projectKey?: string) {
+  const text = raw.trim();
+  const compact = /^([a-z]{1,48})([1-9]\d{0,14})$/i.exec(text);
+  const match = compact ?? /^([a-z][a-z0-9_]{0,47})(?:[-_]| +)([1-9]\d{0,14})$/i.exec(text);
+  const number = /^#?([1-9]\d{0,14})$/.exec(text)?.[1];
+  const normalizedKey = match ? match[1].toUpperCase() + '-' + match[2] : undefined;
+  return { normalizedKey, number, query: normalizedKey ?? number ?? raw, projectKey: match?.[1].toUpperCase() ?? projectKey,
+    fallback: compact ? text : undefined };
+}
+
+async function searchJira(ports: MekaVcsSessionPorts, raw?: string, projectKey?: string) {
+  const reference = normalizeJiraQuery(raw, projectKey);
+  const result = await ports.jira({ query: raw ? reference.query : undefined, projectKey: reference.projectKey });
+  if (reference.fallback && !result.items.some(item => item.key.toUpperCase() === reference.normalizedKey)) {
+    return ports.jira({ query: reference.fallback, projectKey });
+  }
+  return result;
+}
+
+function normalize(value: string) {
+  return value.toLowerCase().replace(/\s+/gu, '').replace(/^@/u, '');
+}
+
+function reviewerKeys(person: Reviewer) {
+  return [person.name, person.email, person.email.split('@')[0], person.assignee, person.swarmUsername, person.gitlabUsername]
+    .flatMap(value => value ? [normalize(value)] : []);
+}
+
+function matchReviewers(items: Reviewer[], query: string) {
+  const key = normalize(query);
+  const exact: Reviewer[] = [];
+  const partial: Reviewer[] = [];
+  for (const person of items) {
+    const keys = reviewerKeys(person);
+    if (keys.includes(key)) exact.push(person);
+    else if (key && keys.some(value => value.includes(key))) partial.push(person);
+  }
+  return { exact, partial };
+}
+
 async function resolveIdentity(input: z.output<z.ZodObject<typeof fields>>, ports: MekaVcsSessionPorts) {
-  const jiraKey = input.jiraKey.toUpperCase();
-  const [jira, directory] = await Promise.all([
-    ports.jira({ query: jiraKey, projectKey: jiraKey.split('-')[0] }), ports.reviewers(),
-  ]);
-  const issue = jira.items.find(item => item.key.toUpperCase() === jiraKey);
-  if (!issue?.summary.trim()) throw failure('JIRA_ISSUE_NOT_FOUND', 'PSB did not return a title for ' + jiraKey + '.',
+  const { normalizedKey, number, query } = normalizeJiraQuery(input.jiraKey);
+  const [jira, directory] = await Promise.all([searchJira(ports, input.jiraKey), ports.reviewers()]);
+  const issues = jira.items.filter(item => {
+    if (!canonicalJiraKey.safeParse(item.key).success) return false;
+    if (normalizedKey) return item.key.toUpperCase() === normalizedKey;
+    if (number) return item.key.endsWith('-' + number);
+    return item.summary.toLowerCase().includes(query.toLowerCase());
+  });
+  const unique = new Map(issues.map(item => [item.key.toUpperCase(), item]));
+  if (unique.size > 1) throw failure('JIRA_ISSUE_AMBIGUOUS', 'Multiple Jira issues match ' + query + '.',
+    ['Choose the full Jira key.', ...[...unique.values()].slice(0, 10).map(item => item.key + ' ' + item.summary)]);
+  const issue = issues[0];
+  if (!issue?.summary.trim()) throw failure('JIRA_ISSUE_NOT_FOUND', 'PSB did not return a title for ' + query + '.',
     ['Verify the issue key with meka_review_lookup, or ask the user.']);
+  const jiraKey = issue.key.toUpperCase();
   const people = new Map<string, Reviewer>();
   for (const name of input.reviewers) {
-    const key = normalize(name);
-    const matches = directory.items.filter(person => reviewerKeys(person).includes(key));
-    const labels = (people: Reviewer[]) => people.slice(0, 10).map(person => person.name + ' <' + person.email + '>');
+    const { exact, partial } = matchReviewers(directory.items, name);
+    const candidates = exact.length ? exact : partial;
+    const matches = [...new Map(candidates.map(person => [person.email.toLowerCase(), person])).values()];
     if (!matches.length) throw failure('REVIEWER_NOT_FOUND', 'No PSB reviewer matches ' + name + '.',
-      ['Search by name or email with meka_review_lookup.', ...labels(directory.items.filter(person =>
-        reviewerKeys(person).some(value => value.includes(key))))]);
+      ['Search by name or email with meka_review_lookup.']);
     if (matches.length > 1) throw failure('REVIEWER_AMBIGUOUS', 'Multiple PSB reviewers match ' + name + '.',
-      ['Choose the correct email.', ...labels(matches)]);
+      ['Choose the correct email.', ...matches.slice(0, 10).map(person => person.name + ' <' + person.email + '>')]);
     const person = matches[0];
     people.set(person.email.toLowerCase(), person);
   }
@@ -272,13 +325,15 @@ const tools = {
     async run(input: MekaReviewLookupInput, ports: MekaVcsSessionPorts) {
       if (input.mode === 'instances') return { instances: await ports.listGitInstances() };
       if (input.mode === 'jira') {
-        const jira = await ports.jira({ query: input.jiraKey ?? input.query, projectKey: input.projectKey ?? input.jiraKey?.split('-')[0] });
+        const jira = await searchJira(ports, input.jiraKey ?? input.query, input.projectKey);
         return input.limit === undefined ? jira : { ...jira, items: jira.items.slice(0, input.limit) };
       }
       if (input.mode === 'status') return ports.status(input);
       if (input.mode === 'diagnose') return ports.diagnose(input);
       const { items } = await ports.reviewers();
-      return { items: items.filter(item => !input.query || reviewerKeys(item).some(key => key.includes(normalize(input.query!)))).slice(0, input.limit ?? 100) };
+      if (!input.query) return { items: items.slice(0, input.limit ?? 100) };
+      const { exact, partial } = matchReviewers(items, input.query);
+      return { items: [...exact, ...partial].slice(0, input.limit ?? 100) };
     } },
   meka_pick_review_info: { schema: pickReviewInfo,
     description: 'Ask the user to pick a Jira issue and reviewers on Desktop. Both default to true. Set needJira or needReviewers to false for information already known. Include a short summary of the diff. Continue with meka_p4_request_review or meka_git_request_mr after selection. If cancelled, ask for the missing information in chat.',
