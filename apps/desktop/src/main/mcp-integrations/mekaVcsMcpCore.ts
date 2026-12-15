@@ -3,7 +3,7 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { SubmitError, redactSubmitErrorText, toStructuredSubmitError } from '../../shared/meka-submit-error.js';
-import type { MekaReviewSubmitBatchRunReceipt } from '../../shared/meka-review-submit.js';
+import { MEKA_REVIEW_DESCRIPTION_MAX_LENGTH, MEKA_REVIEW_SUMMARY_MAX_LENGTH, type MekaReviewSubmitBatchRunReceipt } from '../../shared/meka-review-submit.js';
 import { parseMcprRemoteHostId } from '../../shared/meka-router.js';
 
 export const MEKA_SUBMIT_PROVIDER_ID = 'meka-submit';
@@ -17,8 +17,8 @@ const numberId = z.string().min(1).max(16).refine(isNumberId, 'Invalid numeric I
 const workspacePath = z.string().trim().min(1).max(4096);
 const fields = {
   jiraKey: z.string().trim().refine(value => /^[A-Za-z][A-Za-z0-9_]{0,47}-[1-9]\d{0,14}$/u.test(value), 'Invalid Jira issue key'),
-  summary: z.string().trim().min(1).max(190).refine(value => /^[^\p{Cc}\u2028\u2029]+$/u.test(value), 'Expected a single line without control characters'),
-  description: z.string().trim().min(1).max(4000),
+  summary: z.string().trim().min(1).max(MEKA_REVIEW_SUMMARY_MAX_LENGTH).refine(value => /^[^\p{Cc}\u2028\u2029]+$/u.test(value), 'Expected a single line without control characters'),
+  description: z.string().trim().min(1).max(MEKA_REVIEW_DESCRIPTION_MAX_LENGTH),
   reviewers: z.array(z.string().trim().min(1).max(254)).min(1).max(32),
 };
 const p4Exec = z.strictObject({
@@ -264,8 +264,12 @@ export function createMekaVcsMcpServer(context: McpProviderContext, getPorts: ()
       if (!Object.hasOwn(tools, request.params.name)) throw failure('MEKA_VCS_TOOL_UNKNOWN', 'Unknown Meka tool ' + request.params.name + '.');
       const tool = tools[request.params.name as keyof typeof tools];
       const parsed = tool.schema.safeParse(request.params.arguments ?? {});
-      if (!parsed.success) throw failure('MEKA_VCS_INVALID_INPUT', parsed.error.issues.map(issue =>
-        (issue.path.join('.') || 'input') + ': ' + issue.message).join('; '));
+      if (!parsed.success) {
+        const issues = parsed.error.issues.map(issue => (issue.path.join('.') || 'input') + ': ' + issue.message);
+        throw failure('MEKA_VCS_INVALID_INPUT', issues.join('; '),
+          [`Use the ${request.params.name} input schema to correct these fields: ${[...new Set(parsed.error.issues.map(issue => issue.path[0] ?? 'input'))].join(', ')}.`,
+            'Check required fields and omit options that do not apply to the selected action.']);
+      }
       const runtime = getPorts();
       if (!runtime) throw failure('MEKA_VCS_UNAVAILABLE', 'The desktop review service is unavailable.');
       const mekaProjectId = active.vendorOptions?.mekaProjectId;

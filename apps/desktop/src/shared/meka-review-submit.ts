@@ -458,6 +458,8 @@ export interface MekaReviewFileDiffResponse {
 }
 
 export const MEKA_REVIEW_ANALYSIS_HINT_MAX_LENGTH = 1000;
+export const MEKA_REVIEW_SUMMARY_MAX_LENGTH = 190;
+export const MEKA_REVIEW_DESCRIPTION_MAX_LENGTH = 4000;
 
 export interface MekaReviewScopeLockedRepo {
   targetKey: string;

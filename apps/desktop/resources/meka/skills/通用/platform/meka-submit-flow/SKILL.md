@@ -8,7 +8,8 @@ description: 在任务关联的 P4 或 Git 仓库核对改动、发起评审并�
 - 本地 P4 操作统一用 `meka_p4_exec`。新文件打开后留在 default changelist。新建评审时直接把 `files` 传给 `meka_p4_request_review`，工具会创建独立的 Pending CL、搁置选定文件并创建 Swarm Review。仅在有意指定已有 CL 或更新已有评审时传 `changelist` 或 `updateReviewId`。`revertAfterShelve` 默认为 `true`，Swarm 确认评审且搁置版本核验通过后还原所选本地文件，保留 Swarm 评审。用回执中的 `reverted` 确认是否已还原。
 - 远程 Git 操作统一用 `meka_git_exec`，包括查看工作树和差异。用 `meka_git_request_mr` 发起 MR。在 MCPRouter 远程会话或仅绑定一个实例的本地会话中，两个工具都可以省略 `instanceId`。如有多个绑定，通过 `meka_review_lookup` 的 `mode: 'instances'` 查看名称和 ID，再选择目标。
 - Jira 单号、评审人、PSB 同步状态和诊断都用 `meka_review_lookup`。提审需要真实 Jira 单号和明确的评审人。`summary` 填一句话描述，省去 Jira 单号和标题，`description` 填清晰的改动摘要。工具从 PSB 获取 Jira 标题并生成三段式提交信息。
-- 按错误码和根因解决常见阻塞，例如选择要 reconcile 的文件、切到允许的分支、fetch 或处理 rebase 冲突。遵循宿主确认框。发布结果不明确时，先只读核对已有评审或 MR，避免重复发布。
+- 按错误码和根因处理阻塞。P4 新文件未打开时，用 `meka_p4_exec` 的 `add` 或先预览 `reconcile`，再提交选定文件。锁定或映射问题先核对持锁人和工作区。Git 分支落后时先检查差异，再 fetch 或处理 rebase 冲突。涉及覆盖改动时遵循确认框。
+- 发布结果不明确时，用 `meka_review_lookup` 和远端评审状态只读核对，避免重复发布。诊断后仍需用户选文件、确认范围或接手操作时，引导用户打开任务顶部的「提审」窗口。
 - 向用户提供上游评审链接和剩余阻塞。PSB 状态可在发布后单独查询。
 
 ```text

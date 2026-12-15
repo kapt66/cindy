@@ -71,7 +71,8 @@ describe('Meka native VCS server', () => {
     expect(tools[2].inputSchema.required).toEqual(['action']);
     expect(tools[3].inputSchema.required).toEqual(['jiraKey', 'summary', 'description', 'reviewers']);
     await expect(call(client, 'meka_p4_request_review', { ...draft, reviewers: [] })).resolves.toMatchObject({
-      ok: false, error: { code: 'MEKA_VCS_INVALID_INPUT', summary: expect.stringContaining('reviewers') },
+      ok: false, error: { code: 'MEKA_VCS_INVALID_INPUT', summary: expect.stringContaining('reviewers'),
+        suggestedActions: expect.arrayContaining([expect.stringContaining('reviewers')]) },
     });
     expect(open).not.toHaveBeenCalled();
   }));
