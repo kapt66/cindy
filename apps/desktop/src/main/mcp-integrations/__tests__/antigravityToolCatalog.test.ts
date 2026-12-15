@@ -3,7 +3,30 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import type { Tool } from '@modelcontextprotocol/sdk/types.js';
 import { describe, expect, it } from 'vitest';
 import { createXdtHelperMcpServer } from '@cindy/mcps';
-import { antigravityServerBudget, projectAntigravityCatalog } from '../antigravityToolCatalog.js';
+import { ANTIGRAVITY_TOTAL_DECLARATION_BYTES, antigravityServerBudget, projectAntigravityCatalog } from '../antigravityToolCatalog.js';
+import { createMekaVcsMcpServer } from '../mekaVcsMcpCore.js';
+
+it('declares all six native Meka tools within a shared catalog budget', async () => {
+  const server = createMekaVcsMcpServer({ agentKind: 'codex', workingDir: '/work', sessionId: 'task',
+    vendorOptions: { mekaMcpProviderIds: ['meka-submit'] } }, () => null);
+  const client = new Client({ name: 'antigravity-catalog-test', version: '1' });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await server.connect(serverTransport);
+  try {
+    await client.connect(clientTransport);
+    const { tools } = await client.listTools();
+    const servers = ['cindy', 'cindy_helper', 'cindy_orca', 'cindy_memory', 'meka_submit', 'cindy_im', 'cindy_scheduler'];
+    const budget = antigravityServerBudget('meka_submit', servers);
+    const projection = projectAntigravityCatalog('meka_submit', tools, budget);
+    expect(tools).toHaveLength(6);
+    expect(projection.hidden).toEqual([]);
+    expect(projection.tools.map(tool => tool.name)).toEqual(expect.arrayContaining(tools.map(tool => tool.name)));
+    expect(servers.reduce((total, name) => total + antigravityServerBudget(name, servers), 0)).toBeLessThanOrEqual(ANTIGRAVITY_TOTAL_DECLARATION_BYTES);
+  } finally {
+    await client.close();
+    await server.close();
+  }
+});
 
 async function helperTools(): Promise<Tool[]> {
   const server = createXdtHelperMcpServer({

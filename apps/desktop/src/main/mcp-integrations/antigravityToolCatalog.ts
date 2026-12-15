@@ -19,8 +19,9 @@ const DESCRIBE_TOOL = 'describe_tool';
 const RUN_TOOL = 'run_tool';
 const SUMMARY_MAX_BYTES = 100;
 const DETAILS_HINT = ' See describe_tool.';
+const MEKA_SUBMIT_MIN_DECLARATION_BYTES = 3_200;
 
-const SHARE_WEIGHT: Record<string, number> = { cindy: 3, cindy_orca: 3.5, cindy_helper: 2, orca_worker_bridge: 1.5 };
+const SHARE_WEIGHT: Record<string, number> = { cindy: 3, cindy_orca: 3.5, cindy_helper: 2, orca_worker_bridge: 1.5, meka_submit: 2 };
 
 const PREFERRED: Record<string, Array<[name: string, summary?: string]>> = {
   cindy: [
@@ -48,6 +49,14 @@ const PREFERRED: Record<string, Array<[name: string, summary?: string]>> = {
     ['request_input_handoff'],
   ],
   cindy_feishu_bot: [['list_tools'], ['call_tool'], ['send_text'], ['send_markdown']],
+  meka_submit: [
+    ['meka_p4_exec', 'Run a scoped Perforce command (diff/opened/status/add/edit/reopen).'],
+    ['meka_p4_request_review', 'Create or update a P4 Swarm review and auto-revert per user preference.'],
+    ['meka_git_exec', 'Run a remote MCPRouter Git read/write/diff/status command.'],
+    ['meka_git_request_mr', 'Create or update a GitLab MR for a remote MCPRouter project.'],
+    ['meka_review_lookup', 'Look up Jira issues, program reviewers, review status, or bindings.'],
+    ['meka_pick_review_info', 'Open the desktop picker for Jira issue and reviewers.'],
+  ],
   cindy_im: [
     ['list_targets', 'List IM chats, capabilities, and formatting guides.'],
     ['send_message', 'Send a message to an IM target_id.'],
@@ -154,7 +163,11 @@ export function projectAntigravityCatalog(serverName: string, tools: Tool[], bud
 export function antigravityServerBudget(serverName: string, serverNames: readonly string[]): number {
   const weight = (name: string) => SHARE_WEIGHT[name] ?? 1;
   const total = serverNames.reduce((sum, name) => sum + weight(name), 0) || 1;
-  return Math.floor(ANTIGRAVITY_TOTAL_DECLARATION_BYTES * weight(serverName) / total);
+  const budget = Math.floor(ANTIGRAVITY_TOTAL_DECLARATION_BYTES * weight(serverName) / total);
+  const mekaWeight = weight('meka_submit');
+  if (!serverNames.includes('meka_submit') || ANTIGRAVITY_TOTAL_DECLARATION_BYTES * mekaWeight / total >= MEKA_SUBMIT_MIN_DECLARATION_BYTES) return budget;
+  if (serverName === 'meka_submit') return MEKA_SUBMIT_MIN_DECLARATION_BYTES;
+  return Math.floor((ANTIGRAVITY_TOTAL_DECLARATION_BYTES - MEKA_SUBMIT_MIN_DECLARATION_BYTES) * weight(serverName) / (total - mekaWeight));
 }
 
 function textResult(text: string, isError = false) {

@@ -10,6 +10,7 @@ export interface PluginEngineBriefingSkill {
   path?: string;
   scope?: 'user' | 'repo';
   managed?: boolean;
+  native?: boolean;
 }
 
 const SKILL_LIST_MAX_ITEMS = 120;
@@ -278,7 +279,8 @@ export function formatPluginEngineSkillList(skills: readonly PluginEngineBriefin
   const seen = new Set<string>();
   const lines: string[] = [];
   const ordered = [...skills].sort((a, b) => {
-    const priorityDiff = Number(Boolean(b.managed)) - Number(Boolean(a.managed));
+    const priorityDiff = Number(Boolean(b.native)) - Number(Boolean(a.native)) ||
+      Number(Boolean(b.managed)) - Number(Boolean(a.managed));
     if (priorityDiff !== 0) return priorityDiff;
     return a.name.localeCompare(b.name);
   });

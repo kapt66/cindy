@@ -23,7 +23,7 @@ import {
 import { loadMemoryContext } from '../../memory/context.js';
 import { resolveMemoryScopeKey } from '../../memory/scope-resolver.js';
 import { expandPluginEngineSkillInvocation, formatPluginEngineAgentSkills } from './skill-invocation.js';
-import { listHostedPluginEngineSkills } from './hosted-skills.js';
+import { listHostedPluginEngineSkills, listNativePluginSkills } from './hosted-skills.js';
 import type { AcpLineTransport } from './line-transport.js';
 import type { AcpMcpServer } from './protocol.js';
 import {
@@ -451,7 +451,8 @@ export class AcpAgent extends BaseAgent {
     };
     const capabilitiesAllowed = !reviewMode && !application && !isolatedBotProfile(opts.botRuntimeProfile);
     const skillsAllowed = capabilitiesAllowed && (!hosted || hosted.acpSkillsAllowed === true);
-    const readSkills = () => this.readSessionSkills(remoteWorkspace ? undefined : opts.workingDir, hosted, logger);
+    const readSkills = () => this.readSessionSkills(remoteWorkspace ? undefined : opts.workingDir, hosted, logger,
+      opts.remoteHostId ? undefined : opts.nativeSkillPluginPath);
     const loadCapabilitiesForBriefing = async (): Promise<{ pluginRoster: string; skills: readonly PluginEngineBriefingSkill[] } | null> => {
       if (!capabilitiesAllowed) return null;
       return {
@@ -711,16 +712,23 @@ export class AcpAgent extends BaseAgent {
     workingDir: string | undefined,
     hosted: StartSessionOptions['deviceHosted'],
     logger: AgentDeps['logger'],
+    nativeSkillPluginPath?: string,
   ): Promise<readonly PluginEngineBriefingSkill[]> {
-    try {
-      return hosted && workingDir !== undefined
-        ? await listHostedPluginEngineSkills(workingDir, {
+    const listed = Promise.resolve().then(() => hosted && workingDir !== undefined
+        ? listHostedPluginEngineSkills(workingDir, {
             managedSkillDirs: hosted.controllerManagedSkills?.hostedManagedSkillDirs,
           })
-        : await this.acpDeps.listSessionSkills?.({ ...(workingDir !== undefined ? { workingDir } : {}) }) ?? [];
-    } catch (error) {
+        : this.acpDeps.listSessionSkills?.({ ...(workingDir !== undefined ? { workingDir } : {}) }) ?? []).catch(error => {
       logger.warn('acp: Skill list unavailable; starting without it', { message: error instanceof Error ? error.message : String(error) });
       return [];
+    });
+    if (!nativeSkillPluginPath) return listed;
+    const [nativeSkills, skills] = await Promise.all([listNativePluginSkills(nativeSkillPluginPath), listed]);
+    const unique = new Map<string, PluginEngineBriefingSkill>();
+    for (const skill of [...nativeSkills, ...skills]) {
+      const name = skill.name.trim().toLowerCase();
+      if (!unique.has(name)) unique.set(name, skill);
     }
+    return [...unique.values()];
   }
 }

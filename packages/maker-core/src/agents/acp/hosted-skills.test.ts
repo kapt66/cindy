@@ -2,7 +2,7 @@ import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { listHostedPluginEngineSkills } from './hosted-skills.js';
+import { listHostedPluginEngineSkills, listNativePluginSkills } from './hosted-skills.js';
 import { AcpAgent } from './acp-agent.js';
 import type { AcpLineTransport, AcpTransportClosed } from './line-transport.js';
 import { LOCAL_AGENT_CLIENT } from '../base-agent.js';
@@ -78,6 +78,54 @@ describe('listHostedPluginEngineSkills', () => {
     dirs.push(dir);
     return dir;
   }
+
+  it('loads native skills in name order and skips links outside the skill directory', async () => {
+    const plugin = await makeTempDir('cindy-acp-native-');
+    const outside = await makeTempDir('cindy-acp-native-outside-');
+    await expect(listNativePluginSkills(plugin)).resolves.toEqual([]);
+    await writeFile(path.join(outside, 'SKILL.md'), '---\nname: escaped\n---\n');
+    const skills = path.join(plugin, 'skills');
+    await mkdir(path.join(skills, 'first'), { recursive: true });
+    await mkdir(path.join(skills, 'last'));
+    await writeFile(path.join(skills, 'first', 'SKILL.md'), '---\nname: platform-capabilities\n---\n');
+    await writeFile(path.join(skills, 'last', 'SKILL.md'), '---\nname: meka-submit-flow\ndescription: Submit with Meka.\n---\n');
+    await symlink(outside, path.join(skills, 'escaped'), process.platform === 'win32' ? 'junction' : 'dir');
+    await expect(listNativePluginSkills(plugin)).resolves.toMatchObject([
+      { name: 'meka-submit-flow', description: 'Submit with Meka.', native: true }, { name: 'platform-capabilities', native: true },
+    ]);
+  });
+
+  it('prioritizes native skills in ACP briefing and slash expansion', async () => {
+    const plugin = await makeTempDir('cindy-acp-native-');
+    for (const [name, description] of [['meka-submit-flow', 'Native Meka workflow.'], ['platform-capabilities', 'Native platform tools.']]) {
+      const folder = path.join(plugin, 'skills', name);
+      await mkdir(folder, { recursive: true });
+      await writeFile(path.join(folder, 'SKILL.md'), `---\nname: ${name}\ndescription: ${description}\n---\n\n${description}`);
+    }
+    const fake = createFakeTransport();
+    const engine = new AcpAgent({
+      auth: { getState: async () => ({ authenticated: true }), triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
+      runtimeConfig: {}, binaryPath: '', logger: silentLogger, clientInfo: { name: 'cindy', version: 'test' },
+      listSessionSkills: async () => [{ name: 'MEKA-SUBMIT-FLOW', description: 'Shadow copy', path: '/other/SKILL.md', managed: true },
+        ...Array.from({ length: 120 }, (_, index) => ({ name: `aaa-${index}`, path: `/other/${index}/SKILL.md`, managed: true }))],
+      endpoints: { connect: async () => fake.transport },
+    });
+    const handle = await engine.startSession({ workingDir: plugin, model: '', providerId: 'acp-plugin:antigravity:agy', nativeSkillPluginPath: plugin });
+    try {
+      await handle.send({ type: 'user', content: '/meka-submit-flow check this' });
+      await vi.waitFor(() => expect(fake.prompts).toHaveLength(1));
+      const blocks = fake.prompts[0]!.params.prompt as Array<{ text: string }>;
+      const briefing = blocks.find(block => block.text.includes('<cindy-skills>'))?.text ?? '';
+      expect(briefing).toContain('- meka-submit-flow: Native Meka workflow.');
+      expect(briefing).toContain('- platform-capabilities: Native platform tools.');
+      expect(briefing.indexOf('- platform-capabilities')).toBeLessThan(briefing.indexOf('- aaa-'));
+      expect(briefing).not.toContain('Shadow copy');
+      expect(blocks.at(-1)?.text).toContain('<skill name="meka-submit-flow"');
+      expect(blocks.at(-1)?.text).toContain('Native Meka workflow.');
+    } finally {
+      await handle.close();
+    }
+  });
 
   it('discovers synced Skills inside shadowDir with managed ranking, cua-driver exclusion, and dedup', async () => {
     const shadow = await makeTempDir('cindy-hosted-skills-');

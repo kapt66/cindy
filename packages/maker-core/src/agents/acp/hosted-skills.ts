@@ -75,6 +75,28 @@ async function readHostedSkillEntry(
   return null;
 }
 
+export async function listNativePluginSkills(pluginPath: string): Promise<PluginEngineBriefingSkill[]> {
+  const skillsDir = path.join(pluginPath, 'skills');
+  try {
+    const root = await realpath(pluginPath);
+    const realSkillsDir = await realpath(skillsDir);
+    if (!isInsideRoot(realSkillsDir, root)) return [];
+    const entries = await readdir(realSkillsDir, { withFileTypes: true });
+    const skills: PluginEngineBriefingSkill[] = [];
+    const folders = entries.filter(entry => entry.isDirectory() || entry.isSymbolicLink());
+    for (const entry of folders.sort((a, b) => a.name.localeCompare(b.name)).slice(0, MAX_HOSTED_SKILL_ENTRIES)) {
+      const loaded = await readHostedSkillEntry(realSkillsDir, entry.name, true, realSkillsDir);
+      if (!loaded) continue;
+      const { description, frontmatter } = parseFrontmatter(loaded.raw);
+      const name = (typeof frontmatter?.name === 'string' && frontmatter.name.trim()) || entry.name;
+      skills.push({ name, description, path: loaded.mdPath, scope: 'user', managed: true, native: true });
+    }
+    return skills.sort((a, b) => a.name.localeCompare(b.name));
+  } catch {
+    return [];
+  }
+}
+
 export async function listHostedPluginEngineSkills(
   shadowDir: string,
   options?: { managedSkillDirs?: readonly string[] },
