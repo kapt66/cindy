@@ -557,6 +557,8 @@ describe('codexEnvironment', () => {
     expect(cfg.buildSessionMcpConfig?.('ordinary', { vendorOptions: {} })?.[key]).toBe(false);
     expect(cfg.buildSessionMcpConfig?.('excluded', { vendorOptions: { source: 'meka', mekaMcpProviderIds: [] } })?.[key]).toBe(false);
     expect(cfg.buildSessionMcpConfig?.('selected', { vendorOptions: { mekaMcpProviderIds: ['meka-submit'] } })?.[key]).toBe(true);
+    expect(cfg.buildSessionMcpConfig?.('mcpr', { remoteHostId: 'mcpr:project-1' })?.[key]).toBe(true);
+    expect(cfg.buildSessionMcpConfig?.('mcpr-excluded', { remoteHostId: 'mcpr:project-1', vendorOptions: { mekaMcpProviderIds: [] } })?.[key]).toBe(false);
   });
 
   it('disables orca_worker_bridge for ordinary and Lead threads while keeping it enabled for Workers', async () => {

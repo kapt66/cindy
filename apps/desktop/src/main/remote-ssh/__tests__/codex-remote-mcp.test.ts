@@ -1707,6 +1707,14 @@ describe('remote helper transport', () => {
       'mcp_servers.cindy_helper.bearer_token_env_var': 'LIZI_MCP_TOKEN',
       'mcp_servers.cindy_helper.enabled': true,
     });
+    const reviewOpts = { ...helperConfigOpts, serverNames: ['cindy_helper', 'meka_submit'] };
+    expect(buildRemoteCodexSessionMcpConfig(host.id, 'ordinary', reviewOpts)).not.toHaveProperty('mcp_servers.meka_submit.url');
+    expect(buildRemoteCodexSessionMcpConfig(host.id, 'meka', {
+      ...reviewOpts, vendorOptions: { mekaMcpProviderIds: ['meka-submit'] },
+    })).toMatchObject({
+      'mcp_servers.meka_submit.url': 'http://127.0.0.1:47921/mcp/meka_submit?instance=meka',
+      'mcp_servers.meka_submit.enabled': true,
+    });
     expect(buildRemoteCodexSessionMcpConfig(host.id, '', helperConfigOpts)).toEqual({});
     expect(buildRemoteCodexSessionMcpConfig(host.id, 'bot-instance', {
       ...helperConfigOpts, vendorOptions: { __cindyDisabledBuiltinPluginIds: ['xdt_helper'] },

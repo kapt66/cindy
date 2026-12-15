@@ -12393,15 +12393,17 @@ describe('CodexAgent MCP thread context hooks', () => {
   it.each([{ resume: false, remote: false }, { resume: true, remote: false }, { resume: false, remote: true }, { resume: true, remote: true }])('registers discovery identity around native startup ($resume, $remote)', async ({ resume, remote }) => {
     const order: string[] = [];
     const deps = createDeps();
-    let boundInstance: string | undefined;
-    deps.registerCodexMcpThreadContext = (ctx) => { boundInstance = ctx.sessionInstanceId; };
+    const resumeThreadId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+    const bound = new Map<string, string | undefined>();
+    deps.registerCodexMcpThreadContext = ctx => { bound.set(ctx.threadId, ctx.sessionInstanceId); };
+    deps.unregisterCodexMcpThreadContext = threadId => { bound.delete(threadId); };
     deps.withCodexMcpDiscoveryContext = async (ctx, run) => {
       expect(ctx).toMatchObject({ sessionId: 'bot-parent', sessionInstanceId: 'bot-instance' });
       expect(ctx.remoteHostId).toBe(remote ? 'remote-bot-host' : undefined);
       order.push('discovery');
       const result = await run();
       order.push('released');
-      if (!resume) expect(boundInstance).toBe(ctx.sessionInstanceId);
+      expect([...bound]).toEqual([[resume ? 'resume-thread-id' : 'start-thread-id', ctx.sessionInstanceId]]);
       return result;
     };
     const agent = new CodexAgent(deps);
@@ -12410,6 +12412,7 @@ describe('CodexAgent MCP thread context hooks', () => {
     host.request.mockImplementation(async (...args) => {
       if (args[0] === Method.ThreadStart || args[0] === Method.ThreadResume) {
         expect(order).toEqual(['discovery']);
+        expect(bound.get(resumeThreadId)).toBe(resume ? 'bot-instance' : undefined);
         order.push('native');
       }
       return original(...args);
@@ -12417,10 +12420,47 @@ describe('CodexAgent MCP thread context hooks', () => {
     const handle = await agent.startSession({
       sessionId: 'bot-parent', sessionInstanceId: 'bot-instance', workingDir: '/bot', model: 'gpt-5.4',
       ...(remote ? { remoteHostId: 'remote-bot-host' } : {}),
-      ...(resume ? { resumeSessionId: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee' } : {}),
+      ...(resume ? { resumeSessionId: resumeThreadId } : {}),
     });
     expect(order).toEqual(['discovery', 'native', 'released']);
     await handle.close();
+    expect(bound.size).toBe(0);
+  });
+
+  it('clears the provisional MCP thread context when resume fails', async () => {
+    const threadId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+    const register = vi.fn();
+    const unregister = vi.fn();
+    const agent = new CodexAgent(createDeps({}, {
+      registerCodexMcpThreadContext: register, unregisterCodexMcpThreadContext: unregister,
+      withCodexMcpDiscoveryContext: async (_ctx, run) => run(),
+    }));
+    installFakeHost(agent, method => {
+      if (method === Method.ThreadResume) {
+        expect(register).toHaveBeenCalledWith(expect.objectContaining({ threadId, mcpCallerKind: 'root' }));
+        throw new Error('Resume unavailable');
+      }
+    });
+    try {
+      await expect(agent.startSession({ sessionId: 'task', sessionInstanceId: 'instance', resumeSessionId: threadId,
+        workingDir: '/repo', model: 'gpt-5.4' })).rejects.toThrow('Resume unavailable');
+      expect(unregister).toHaveBeenCalledExactlyOnceWith(threadId, 'instance');
+    } finally { await agent.dispose(); }
+  });
+
+  it('includes the remote host in the session MCP config request', async () => {
+    const agent = new CodexAgent(createDeps());
+    const host = installFakeHost(agent);
+    const handle = await agent.startSession({
+      sessionId: 'remote-review', sessionInstanceId: 'remote-instance', remoteHostId: 'mcpr:project-1',
+      workingDir: '/repo', model: 'gpt-5.4',
+    });
+    try {
+      expect(host.getSessionMcpConfig).toHaveBeenCalledWith('remote-instance', expect.objectContaining({ remoteHostId: 'mcpr:project-1' }));
+    } finally {
+      await handle.close();
+      await agent.dispose();
+    }
   });
 
   it.each([{ bot: true, resume: false }, { bot: true, resume: true }, { bot: false, resume: false }])(
@@ -38173,6 +38213,33 @@ describe('Codex remote model route', () => {
 });
 
 describe('expected Cindy helper readiness', () => {
+  it('recovers an enabled Meka server with an empty tool list before the next turn', async () => {
+    const threadId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+    let resumes = 0;
+    const agent = new CodexAgent(createDeps());
+    const host = installFakeHost(agent, (method) => {
+      if (method === Method.ThreadResume) {
+        resumes++;
+        return { thread: { id: threadId }, model: 'gpt-5.4' };
+      }
+      if (method === Method.ThreadBackgroundTerminalsList) return { data: [], nextCursor: null };
+      if (method === Method.McpServerStatusList) return { data: [
+        { name: 'meka_submit', runtimeStatus: 'connected', tools: resumes > 1 ? { meka_git_exec: {} } : {} },
+      ], nextCursor: null };
+    }, { buildSessionMcpConfig: () => ({ 'mcp_servers.meka_submit.url': 'http://127.0.0.1:47100/mcp/meka_submit' }) });
+    const handle = await agent.startSession({ sessionId: 'meka-check', sessionInstanceId: 'meka-instance',
+      resumeSessionId: threadId, workingDir: '/repo', model: 'gpt-5.4' });
+    try {
+      await handle.send({ type: 'user', content: 'continue' });
+      expect(resumes).toBe(2);
+      expect(host.request).toHaveBeenCalledWith(Method.McpServerStatusList,
+        expect.objectContaining({ threadId, serverName: 'meka_submit' }), expect.anything());
+    } finally {
+      await handle.close();
+      await agent.dispose();
+    }
+  });
+
   it.each([false, true])('reports a missing helper on startup (resume=%s)', async (resume) => {
     const agent = new CodexAgent(createDeps());
     const host = installFakeHost(agent, method => method === Method.McpServerStatusList

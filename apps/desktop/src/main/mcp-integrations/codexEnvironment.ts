@@ -36,7 +36,7 @@ export interface CodexExtraSpawnConfig {
   bridgeServerNames: string[];
   buildSessionMcpConfig?: (
     sessionInstanceId: string,
-    session?: { vendorOptions?: Record<string, unknown>; workingDir?: string },
+    session?: { vendorOptions?: Record<string, unknown>; workingDir?: string; remoteHostId?: string },
   ) => Record<string, unknown>;
 }
 
@@ -375,7 +375,7 @@ async function doStart(
       ? {
           buildSessionMcpConfig: (
             sessionInstanceId: string,
-            session?: { vendorOptions?: Record<string, unknown>; workingDir?: string },
+            session?: { vendorOptions?: Record<string, unknown>; workingDir?: string; remoteHostId?: string },
           ) => ({
             ...Object.fromEntries(
               bridgeServerNames.map((name) => [
@@ -386,7 +386,7 @@ async function doStart(
             ...Object.fromEntries(bridgeServerNames.filter((name) => appServerIds().includes(name))
               .map((name) => [`mcp_servers.${name}.enabled`, isFrozenMcpServerAllowed(session?.vendorOptions, name)])),
             ...(bridgeServerNames.includes(MEKA_VCS_MCP_SERVER_NAME)
-              ? { [`mcp_servers.${MEKA_VCS_MCP_SERVER_NAME}.enabled`]: isMekaVcsSelected(session?.vendorOptions) }
+              ? { [`mcp_servers.${MEKA_VCS_MCP_SERVER_NAME}.enabled`]: isMekaVcsSelected(session?.vendorOptions, session?.remoteHostId) }
               : {}),
             ...(bridgeServerNames.includes(CINDY_MAKE_MCP_SERVER_NAME)
               && !isCindyMakeVendorOptions(session?.vendorOptions)

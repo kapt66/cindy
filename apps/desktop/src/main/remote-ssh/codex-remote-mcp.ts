@@ -15,6 +15,7 @@ import {
   selectRemoteInjectableServerNames,
 } from '../mcp-integrations/codexHttpBridge.desktop.js';
 import { getRemoteMcpBridgeToken } from '../mcp-integrations/remoteMcpBridgeToken.js';
+import { isMekaVcsSelected, MEKA_VCS_MCP_SERVER_NAME } from '../mcp-integrations/mekaVcsMcpCore.js';
 import { appServerIds } from '../mcp-apps/runtime.js';
 import { isFrozenBuiltinPluginAllowed, isFrozenMcpServerAllowed } from '../mcp-integrations/codexBuiltinToolPolicy.js';
 
@@ -205,11 +206,12 @@ export function buildRemoteCodexSessionMcpConfig(
   const prefs = readPortPrefs()[hostId];
   const token = getRemoteMcpBridgeToken();
   if (!prefs?.appliedFingerprint || !sessionInstanceId || !token || !opts.bridgeInstanceId) return {};
-  const serverNames = selectRemoteInjectableServerNames(opts.serverNames, {
+  const gates = {
     collabEnabled: opts.collabEnabled,
     memoryEnabled: opts.makerMemoryEnabled,
     botHelperEnabled: true,
-  });
+  };
+  const serverNames = selectRemoteInjectableServerNames(opts.serverNames, gates);
   if (!serverNames.length || prefs.appliedFingerprint !== computeRemoteMcpFingerprint({
     token,
     bridgeInstanceId: opts.bridgeInstanceId,
@@ -217,8 +219,9 @@ export function buildRemoteCodexSessionMcpConfig(
     serverNames,
   })) return {};
   const apps = new Set(appServerIds());
-  return Object.fromEntries(serverNames
-    .filter((name) => name === REMOTE_BOT_HELPER_SERVER_NAME || apps.has(name))
+  const mekaVcsEnabled = isMekaVcsSelected(opts.vendorOptions, hostId);
+  return Object.fromEntries(selectRemoteInjectableServerNames(opts.serverNames, { ...gates, mekaVcsEnabled })
+    .filter((name) => name === REMOTE_BOT_HELPER_SERVER_NAME || name === MEKA_VCS_MCP_SERVER_NAME || apps.has(name))
     .flatMap((name) => [
       [`mcp_servers.${name}.url`, withMcpRouteIdentity(
         `http://127.0.0.1:${prefs.remotePort}/mcp/${name}`, { sessionInstanceId },
@@ -226,7 +229,7 @@ export function buildRemoteCodexSessionMcpConfig(
       [`mcp_servers.${name}.bearer_token_env_var`, TOKEN_ENV],
       [`mcp_servers.${name}.enabled`, name === REMOTE_BOT_HELPER_SERVER_NAME
         ? isFrozenBuiltinPluginAllowed(opts.vendorOptions, 'xdt_helper')
-        : isFrozenMcpServerAllowed(opts.vendorOptions, name)],
+        : name === MEKA_VCS_MCP_SERVER_NAME || isFrozenMcpServerAllowed(opts.vendorOptions, name)],
     ]));
 }
 

@@ -140,6 +140,13 @@ describe('remote injection shared pure functions (R4 P3)', () => {
     ).toEqual(['cindy_orca']);
   });
 
+  it('includes the Meka review server only when it is available and selected', () => {
+    const gates = { collabEnabled: false, memoryEnabled: false };
+    expect(selectRemoteInjectableServerNames(['meka_submit'], gates)).toEqual([]);
+    expect(selectRemoteInjectableServerNames(['cindy_ssh'], { ...gates, mekaVcsEnabled: true })).toEqual([]);
+    expect(selectRemoteInjectableServerNames(['meka_submit', 'cindy_ssh'], { ...gates, mekaVcsEnabled: true })).toEqual(['meka_submit']);
+  });
+
   it('computeRemoteMcpFingerprint: 对 serverNames 顺序不敏感, 对集合/成分敏感', () => {
     const base = { token: 'tok', bridgeInstanceId: 'b1', remotePort: 47921 };
     const fp = computeRemoteMcpFingerprint({ ...base, serverNames: ['cindy_orca', 'cindy_memory'] });
@@ -460,9 +467,9 @@ describe('codexHttpBridge', () => {
     }
   });
 
-  it('scopes startup tools/list before thread registration without authorizing execution', async () => {
+  it.each(['cindy_helper', 'meka_submit', 'meka_design'])('scopes startup tools/list for %s without authorizing execution', async serverName => {
     bridge = await startCodexHttpBridge({
-      serverFactories: { cindy_helper: () => {
+      serverFactories: { [serverName]: () => {
         const server = createTestServer();
         server.server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [{
           name: getLiziMcpSessionContext()?.sessionId ?? 'unbound',
@@ -470,11 +477,11 @@ describe('codexHttpBridge', () => {
         }] }));
         return server;
       } },
-      pluginIdByServerName: { cindy_helper: 'cindy_helper' },
+      pluginIdByServerName: { [serverName]: serverName },
       logger: noopLogger(),
     });
     const current = bridge;
-    const url = withMcpRouteIdentity(current.url('cindy_helper'), { sessionInstanceId: 'starting-instance' });
+    const url = withMcpRouteIdentity(current.url(serverName), { sessionInstanceId: 'starting-instance' });
     const headers: Record<string, string> = {
       authorization: `Bearer ${current.token}`, accept: 'application/json, text/event-stream',
       'content-type': 'application/json',
@@ -498,8 +505,11 @@ describe('codexHttpBridge', () => {
       const execution = await request('tools/call', { name: 'current_session', arguments: {} });
       expect(execution.status).toBe(401);
       await execution.text();
-      const stale = await readRpcResponse(await request('tools/list', { _meta: { threadId: 'unregistered-thread' } })) as { result: { tools: Array<{ name: string }> } };
-      expect(stale.result.tools[0].name).toBe('unbound');
+      const resumed = await readRpcResponse(await request('tools/list', { _meta: { threadId: 'unregistered-thread' } })) as { result: { tools: Array<{ name: string }> } };
+      expect(resumed.result.tools[0].name).toBe('bot-parent');
+      const unbound = await request('tools/call', { name: 'current_session', arguments: {}, _meta: { threadId: 'unregistered-thread' } });
+      expect(unbound.status).toBe(401);
+      await unbound.text();
       throw new Error('native startup failed');
     })).rejects.toThrow('native startup failed');
     expect((await list()).result.tools[0].name).toBe('unbound');

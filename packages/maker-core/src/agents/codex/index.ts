@@ -5358,6 +5358,7 @@ assertRouteCurrent();
       const config = host.getSessionMcpConfig(opts.sessionInstanceId, {
         vendorOptions: vo,
         workingDir: opts.workingDir,
+        remoteHostId: opts.remoteHostId,
       });
       if (opts.remoteHostId && opts.botRuntimeProfile?.mcpPolicy
         && typeof config['mcp_servers.cindy_helper.url'] !== 'string') {
@@ -6847,7 +6848,9 @@ assertRouteCurrent();
     let mcpRecoveryAbort: AbortController | undefined;
     let mcpRecoveryPending: Promise<void> | null = null;
     let reportedHelperState: string | undefined;
-    const expectedGatewayNames = ['cindy_helper', 'cindy', 'cindy_orca'];
+    const expectedGatewayNames = ['cindy_helper', 'cindy', 'cindy_orca', 'meka_submit'];
+    const needsMcpRecovery = (name: string, report: { state: string } | null | undefined) =>
+      report?.state === 'failed' || (name === 'meka_submit' && report?.state === 'no-tools');
     const expectedRuntimeMcpConfig = (): Record<string, unknown> | null => {
       const config = currentThreadWorkspaceConfig().config;
       if (!config || reviewMode) return null;
@@ -6887,7 +6890,8 @@ assertRouteCurrent();
       if (reports?.has('cindy_orca') && reports.get('cindy_orca') === undefined) {
         orcaProbeNotBefore = Date.now() + 30_000;
       }
-      expectedMcpNeedsRecheck = !reports || [...reports.values()].some(report => !report || report.state === 'failed' || report.state === 'pending');
+      expectedMcpNeedsRecheck = !reports || [...reports].some(([name, report]) =>
+        !report || report.state === 'pending' || needsMcpRecovery(name, report));
       const helperExpected = Object.keys(mcpConfig).some(key => key.startsWith('mcp_servers.cindy_helper.'));
       if (!helperExpected) { reportedHelperState = undefined; return; }
       const report = reports?.get('cindy_helper');
@@ -7153,19 +7157,29 @@ assertRouteCurrent();
               startup.threadDispatched = true;
             },
           };
+          const resumeThreadId = params.threadId;
+          registerCodexMcpContext(resumeThreadId, 'root');
           try {
-            return await host.request<ThreadResumeResponse>(Method.ThreadResume, params, requestOptions);
-          } catch (error) {
-            if (startup.retriedResume || !hostUsesCodexProxy || opts.remoteHostId || indexedRolloutMissing
-              || !isSavedModelProviderMismatch(error, threadModelProvider)) throw error;
-            startup.threadDispatched = false;
-            assertCurrentHost('provider history fork');
-            const fork = await host.request<ThreadResumeResponse>(Method.ThreadFork, params, requestOptions);
-            if (fork.thread.id === opts.resumeSessionId || fork.modelProvider !== threadModelProvider) {
-              throw new Error('Codex did not preserve the selected provider on the history fork');
+            let response: ThreadResumeResponse;
+            try {
+              response = await host.request<ThreadResumeResponse>(Method.ThreadResume, params, requestOptions);
+            } catch (error) {
+              if (startup.retriedResume || !hostUsesCodexProxy || opts.remoteHostId || indexedRolloutMissing
+                || !isSavedModelProviderMismatch(error, threadModelProvider)) throw error;
+              startup.threadDispatched = false;
+              assertCurrentHost('provider history fork');
+              response = await host.request<ThreadResumeResponse>(Method.ThreadFork, params, requestOptions);
+              if (response.thread.id === resumeThreadId || response.modelProvider !== threadModelProvider) {
+                throw new Error('Codex did not preserve the selected provider on the history fork');
+              }
+              providerHistoryFork = true;
             }
-            providerHistoryFork = true;
-            return fork;
+            assertCurrentHost('thread/resume');
+            threadId = response.thread.id;
+            registerRootCodexMcpContext();
+            return response;
+          } finally {
+            if (registeredRootCodexThreadId !== resumeThreadId) unregisterCodexMcpContext(resumeThreadId);
           }
         });
         let resp: ThreadResumeResponse;
@@ -7204,7 +7218,6 @@ assertRouteCurrent();
             if (actual !== expected) throw new Error('Codex resumed an unexpected history location');
           }
         }
-        threadId = resp.thread.id;
         hostedThreadModelCatalog = params.config?.model_catalog_json;
         logStartupContextFootprint(params.config);
         await captureHostedStartupSelection(resp);
@@ -7246,6 +7259,7 @@ assertRouteCurrent();
           serviceTier: serviceTierState.value ?? null,
         });
       } catch (e) {
+        if (registeredRootCodexThreadId) unregisterCodexMcpContext(registeredRootCodexThreadId);
         if (!startup.threadDispatched && (e instanceof CodexRouteSelectionChangedError || startup.signal.aborted)) throw e;
         let freshThreadStarted = false;
         if (!startup.retriedResume && opts.vendorOptions?._cindyRequireNativeResume !== true
@@ -7693,7 +7707,8 @@ assertRouteCurrent();
           assertRecoveryCurrent();
           await reportExpectedRuntimeMcpAvailability(reports, recoverySignal);
           assertRecoveryCurrent();
-          if (![...reports.values()].some(report => report?.state === 'failed')) {
+          const failedServers = [...reports].filter(([name, report]) => needsMcpRecovery(name, report)).map(([name]) => name);
+          if (!failedServers.length) {
             const onlyOrcaNeedsRecheck = reports.has('cindy_orca') && !reports.get('cindy_orca')
               && [...reports].every(([name, report]) => name === 'cindy_orca' || (report && report.state !== 'pending'));
             if (onlyOrcaNeedsRecheck) mcpRecoveryNotBefore = orcaProbeNotBefore;
@@ -7705,7 +7720,7 @@ assertRouteCurrent();
           mcpRecoveryNotBefore = Date.now() + 30_000 * mcpRecoveryAttempts;
           log.info('recovering failed Codex task MCP', {
             threadId, attempt: mcpRecoveryAttempts,
-            servers: [...reports].filter(([, report]) => report?.state === 'failed').map(([name]) => name),
+            servers: failedServers,
           });
           await withMcpDiscoveryContext(async () => {
             assertRecoveryCurrent();

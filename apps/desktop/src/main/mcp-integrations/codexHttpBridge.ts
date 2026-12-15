@@ -144,7 +144,7 @@ let nextTransportActivitySeq = 0;
 
 function selectRemoteInjectableServerNames(
   available: readonly string[],
-  gates: { collabEnabled: boolean; memoryEnabled: boolean; botHelperEnabled?: boolean; appServerNames?: readonly string[] },
+  gates: { collabEnabled: boolean; memoryEnabled: boolean; botHelperEnabled?: boolean; appServerNames?: readonly string[]; mekaVcsEnabled?: boolean },
 ): string[] {
   return [
     ...available.filter(name => appServerIds().includes(name) && (gates.appServerNames === undefined || gates.appServerNames.includes(name))),
@@ -154,6 +154,9 @@ function selectRemoteInjectableServerNames(
       : []),
     ...(gates.memoryEnabled && available.includes(REMOTE_MEMORY_SERVER_NAME)
       ? [REMOTE_MEMORY_SERVER_NAME]
+      : []),
+    ...(gates.mekaVcsEnabled && available.includes(MEKA_VCS_MCP_SERVER_NAME)
+      ? [MEKA_VCS_MCP_SERVER_NAME]
       : []),
   ];
 }
@@ -888,7 +891,7 @@ async function dispatchToTransport(opts: DispatchOpts): Promise<void> {
             threadContextStore,
             threadInstanceQuery,
           );
-          if (!activeContext && !threadId && threadInstanceQuery !== null
+          if (!activeContext && threadInstanceQuery !== null
             && parsedBody && !Array.isArray(parsedBody)
             && (parsedBody as { method?: unknown }).method === 'tools/list') {
             activeContext = discoveryContexts.get(threadInstanceQuery);

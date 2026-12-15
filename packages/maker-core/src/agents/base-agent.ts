@@ -284,6 +284,7 @@ export type CodexSubagentRoutingProfile = 'default' | 'configured' | 'oauth-defa
 export interface CodexSessionMcpConfigInput {
   vendorOptions?: Record<string, unknown>;
   workingDir?: string;
+  remoteHostId?: string;
 }
 
 export interface CodexDownshiftModelRejection {
