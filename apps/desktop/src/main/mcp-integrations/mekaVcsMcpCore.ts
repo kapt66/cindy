@@ -12,7 +12,8 @@ const instanceId = z.string().min(1).max(128).refine(value => /^[A-Za-z0-9._-]+$
 const relativePath = z.string().min(1).max(4096).refine(value =>
   !/[\\:\p{Cc}]/u.test(value) && value.split('/').every(part => part && part !== '.' && part !== '..'));
 const branch = z.string().min(1).max(120).refine(value => /^[^-\s\p{Cc}][^\s\p{Cc}]*$/u.test(value), 'Invalid Git ref');
-const numberId = z.string().min(1).max(16).refine(value => /^[1-9]\d{0,15}$/u.test(value) && Number.isSafeInteger(Number(value)), 'Invalid numeric ID');
+const isNumberId = (value: string) => /^[1-9]\d{0,15}$/u.test(value) && Number.isSafeInteger(Number(value));
+const numberId = z.string().min(1).max(16).refine(isNumberId, 'Invalid numeric ID');
 const workspacePath = z.string().trim().min(1).max(4096);
 const fields = {
   jiraKey: z.string().trim().refine(value => /^[A-Za-z][A-Za-z0-9_]{0,47}-[1-9]\d{0,14}$/u.test(value), 'Invalid Jira issue key'),
@@ -34,7 +35,11 @@ const p4Exec = z.strictObject({
   }
 });
 const p4Review = z.strictObject({ ...fields, workspacePath: workspacePath.optional(), files: z.array(relativePath).min(1).max(4096).optional(),
-  changelist: numberId.optional(), updateReviewId: numberId.optional(),
+  changelist: z.string().min(1).max(16)
+    .refine(value => value.toLowerCase() === 'default' || isNumberId(value), 'Expected default or a numbered changelist')
+    .transform(value => value.toLowerCase() === 'default' ? undefined : value).optional()
+    .describe('Omit or use default to create a new pending changelist. Use a number to select an existing changelist.'),
+  updateReviewId: numberId.optional(),
   revertAfterShelve: z.boolean().default(true).describe('Revert the selected local files after Swarm confirms the review and the shelf is verified. Defaults to true.') });
 const gitTarget = {
   instanceId: instanceId.optional().describe('Omit for the current MCPRouter session or its only bound instance. Use meka_review_lookup with mode instances to discover choices.'),

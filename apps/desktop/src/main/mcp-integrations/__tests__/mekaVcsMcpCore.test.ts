@@ -227,6 +227,18 @@ describe('Meka native VCS server', () => {
     expect(ports.p4Exec).toHaveBeenCalledTimes(scopes.length);
   }));
 
+  it('accepts default changelists for new reviews and preserves explicitly numbered changelists', () => withClient(async ({ client, ports }) => {
+    for (const changelist of ['default', 'DeFaUlT', '42']) {
+      await expect(call(client, 'meka_p4_request_review', { ...draft, files: ['game.ts'], changelist }))
+        .resolves.toMatchObject({ ok: true, changelist: '43' });
+    }
+    expect(ports.p4Review.mock.calls.map(([input]) => input.changelist)).toEqual([undefined, undefined, '42']);
+    await expect(call(client, 'meka_p4_request_review', { ...draft, changelist: 'unknown' })).resolves.toMatchObject({
+      error: { code: 'MEKA_VCS_INVALID_INPUT', summary: expect.stringContaining('changelist') },
+    });
+    expect(ports.p4Review).toHaveBeenCalledTimes(3);
+  }));
+
   it('requires an exact Jira match and disambiguates reviewers before publishing', () => withClient(async ({ client, ports }) => {
     ports.jira.mockResolvedValueOnce({ items: [{ key: 'GAME-122', summary: 'Similar issue' }] });
     await expect(call(client, 'meka_p4_request_review', draft)).resolves.toMatchObject({ error: { code: 'JIRA_ISSUE_NOT_FOUND' } });
