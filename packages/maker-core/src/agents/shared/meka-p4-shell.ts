@@ -3,20 +3,30 @@ export function mekaGitReviewRequired(remoteHostId: string | null | undefined, v
     (!remoteHostId && vendorOptions?.source === 'meka' && vendorOptions.mekaMcprReviewBound === true);
 }
 
-export function mekaReviewShellGuidance(tool: string, input: unknown, p4Guard: boolean, gitGuard: boolean): string | undefined {
-  if (!p4Guard && !gitGuard) return;
-  if (!/^(?:bash|powershell|pwsh)$/iu.test(tool) || !input || typeof input !== 'object') return;
+export function mekaReviewShellGuidance(tool: string, input: unknown, p4Guard: boolean, gitGuard: boolean, depth = 0): string | undefined {
+  if ((!p4Guard && !gitGuard) || depth > 8) return;
+  if (!/^(?:bash|sh|cmd|powershell|pwsh)$/iu.test(tool) || !input || typeof input !== 'object') return;
   const command = (input as { command?: unknown }).command;
   if (typeof command !== 'string') return;
-  const executable = /^[ \t]*&?[ \t]*(?:[A-Za-z_]\w*=(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"'|;&])*[ \t]+)*(?:(?:command|exec|env)[ \t]+(?:[A-Za-z_]\w*=(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"'|;&])*[ \t]+)*)?(?:"(?:[^"\r\n]*[\\/])?(p4|git)(?:\.exe)?"|'(?:[^'\r\n]*[\\/])?(p4|git)(?:\.exe)?'|(?:[^\s;|&]*[\\/])?(p4|git)(?:\.exe)?)(?=\s|$)/iu;
-  const bash = /^bash$/iu.test(tool);
+  const executable = /^[ \t]*&?[ \t]*(?:[A-Za-z_]\w*=(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"'|;&])*[ \t]+)*(?:(?:command|exec|env)[ \t]+(?:[A-Za-z_]\w*=(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"'|;&])*[ \t]+)*)?(?:"(?:[^"\r\n]*[\\/])?(p4|git|bash|sh|cmd|powershell|pwsh)(?:\.exe)?"|'(?:[^'\r\n]*[\\/])?(p4|git|bash|sh|cmd|powershell|pwsh)(?:\.exe)?'|(?:[^\s;|&]*[\\/])?(p4|git|bash|sh|cmd|powershell|pwsh)(?:\.exe)?)(?=\s|$)/iu;
+  const bash = /^(?:bash|sh)$/iu.test(tool);
   const check = (segment: string) => {
     const line = bash ? segment.replace(/\\\r?\n/gu, '') : segment.replace(/\x60\r?\n/gu, '');
     const match = executable.exec(line);
     const program = (match?.[1] ?? match?.[2] ?? match?.[3])?.toLowerCase();
     if (p4Guard && program === 'p4') return 'Use meka_p4_exec for Perforce operations or meka_p4_request_review to shelve and request review.';
-    if (!gitGuard || program !== 'git' || !match) return;
-    const args = line.slice(match[0].length).match(/(?:[^\s"';|&]+|"[^"\r\n]*"|'[^'\r\n]*')+/gu) ?? [];
+    if (!program || !match) return;
+    const tail = line.slice(match[0].length).trimStart();
+    if (/^(?:bash|sh|cmd|powershell|pwsh)$/u.test(program)) {
+      const wrapped = (program === 'cmd' ? /^(?:\/[dsq][ \t]+)*\/[ck][ \t]+([\s\S]*)$/iu
+        : /^(?:(?:-nologo|-noprofile|-noninteractive|-[a-z]*l)[ \t]+)*(?:-c|-lc|-cl|-command)[ \t]+([\s\S]*)$/iu).exec(tail)?.[1];
+      if (!wrapped) return;
+      const quoted = /^(['"])([\s\S]*)\1$/u.exec(wrapped.trim());
+      const nested = quoted ? quoted[2] : wrapped.trim().replace(/^\{([\s\S]*)\}$/u, '$1');
+      return mekaReviewShellGuidance(program, { command: nested }, p4Guard, gitGuard, depth + 1);
+    }
+    if (!gitGuard || program !== 'git') return;
+    const args = tail.match(/(?:[^\s"';|&]+|"[^"\r\n]*"|'[^'\r\n]*')+/gu) ?? [];
     for (let index = 0; index < args.length; index++) {
       const arg = args[index].replace(/['"]/gu, '');
       if (/^(?:-C|-c|--git-dir|--work-tree|--namespace|--super-prefix|--config-env|--attr-source)$/u.test(arg)) {

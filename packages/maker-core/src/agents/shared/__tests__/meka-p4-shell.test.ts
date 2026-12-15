@@ -13,6 +13,10 @@ describe('Meka Perforce shell guidance', () => {
     ['bash', 'env P4CLIENT=ws p4 shelve'],
     ['bash', "cd Game && P4CLIENT='work space' env P4PORT=example.test P4CONFIG= p4 opened"],
     ['Bash', 'env P4CONFIG=prefix"with space" ./bin/p4 diff'],
+    ['Bash', 'bash -lc "cd Game && p4 shelve -c 42"'],
+    ['Bash', "sh -c 'p4 status'"],
+    ['PowerShell', 'cmd.exe /d /c "p4 submit -c 42"'],
+    ['PowerShell', 'powershell.exe -NoProfile -Command "p4 shelve -c 42"'],
   ])('redirects a direct %s command', (tool, command) => {
     expect(mekaP4ShellGuidance(tool, { command })).toContain('meka_p4_request_review');
   });
@@ -33,6 +37,9 @@ describe('Meka Git review shell guidance', () => {
     ['Bash', 'git -C /repo \\\n commit -m update'],
     ['PowerShell', '& "C:\\Program Files\\Git\\bin\\git.exe" -C "C:\\work tree" push'],
     ['PowerShell', 'git status; & git.exe -C C:\\work commit -m update'],
+    ['Bash', "bash -c 'sh -c \"git push\"'"],
+    ['PowerShell', 'cmd /c git push origin topic'],
+    ['PowerShell', "pwsh -Command 'git commit -m update'"],
   ])('redirects %s mutations only in MCPRouter review sessions', (tool, command) => {
     const reason = mekaReviewShellGuidance(tool, { command }, false, mekaGitReviewRequired('mcpr:game-1'));
     expect(reason).toContain('[MEKA_GIT_REVIEW_REQUIRED]');
@@ -43,7 +50,8 @@ describe('Meka Git review shell guidance', () => {
   });
 
   it.each(['git status', 'git -C /repo diff', 'git log --grep=commit', 'git show HEAD:git-commit.md',
-    'echo "git push"; git status', 'git help commit', 'git --help commit', 'git commit --help', './build.sh'] )(
+    'echo "git push"; git status', 'git help commit', 'git --help commit', 'git commit --help', './build.sh',
+    'bash -c "git status"', 'cmd /c "git diff"', "powershell -Command 'git log'"] )(
     'permits read-only commands and ordinary shell actions in MCPRouter sessions (%s)',
     command => { expect(mekaReviewShellGuidance('Bash', { command }, true, true)).toBeUndefined(); },
   );
