@@ -269,15 +269,16 @@ function cli(profile: P4CliProfile, writableRoots: WritableRoots, env: NodeJS.Pr
       if (format !== 'tagged' || !error) throw fail(stderr + '\n' + stdout, undefined, parseError);
       rows = [];
     }
-    const statusRead = args[0] === 'status' || (args[0] === 'opened' && Boolean(input.captureOutput));
-    const emptyStatusMessage = /(?:^\s*(?:error:\s*)?| - )(?:no file\(s\) to reconcile|no such file\(s\)|(?:file\(s\) )?not opened on this client|file\(s\) not opened anywhere|no matching files)\.?$/iu;
+    const scopedRead = args[0] === 'status' || (['opened', 'diff'].includes(args[0]) && Boolean(input.captureOutput));
+    const emptyReadMessage = args[0] === 'diff' ? /(?:^\s*(?:error:\s*)?| - )file\(s\) not opened for edit\.?$/iu
+      : /(?:^\s*(?:error:\s*)?| - )(?:no file\(s\) to reconcile|no such file\(s\)|(?:file\(s\) )?not opened on this client|file\(s\) not opened anywhere|no matching files)\.?$/iu;
     const empty = (row: P4Record) => {
-      if (beginWrite || !['fstat', 'opened', 'files', 'changes', 'reconcile', 'status'].includes(args[0])) return false;
+      if (beginWrite || (!scopedRead && !['fstat', 'opened', 'files', 'changes', 'reconcile'].includes(args[0]))) return false;
       const message = row.fmt0?.replace(/\|[^\]]*\]/gu, '') ?? row.data ?? '';
-      if (statusRead) {
+      if (scopedRead) {
         const severity = Number(row.severity);
         return (severity === 2 || severity === 3) && (Number(row.generic) === 17 || (format === 'tagged' && !row.generic)) &&
-          emptyStatusMessage.test(row.data?.trim() || message.replace(/^\[%argc% - /u, '').trim());
+          emptyReadMessage.test(row.data?.trim() || message.replace(/^\[%argc% - /u, '').trim());
       }
       if (format === 'tagged' && !row.generic) {
         return /(?:^| - )(?:no such file\(s\)|file\(s\) not opened on this client|no file\(s\) to reconcile|no matching files|no shelved file\(s\))\.?$/iu.test(message);
@@ -290,9 +291,9 @@ function cli(profile: P4CliProfile, writableRoots: WritableRoots, env: NodeJS.Pr
     }
     const records = rows.filter(row => !empty(row));
     const errors = records.filter(row => Number(row.severity) >= 2);
-    const stderrLines = statusRead ? stderr.split(/\r?\n/u).map(line => line.trim()).filter(Boolean) : [];
-    const emptyExit = statusRead
-      ? typeof error?.code === 'number' && stderrLines.every(line => emptyStatusMessage.test(line)) &&
+    const stderrLines = scopedRead ? stderr.split(/\r?\n/u).map(line => line.trim()).filter(Boolean) : [];
+    const emptyExit = scopedRead
+      ? typeof error?.code === 'number' && stderrLines.every(line => emptyReadMessage.test(line)) &&
         (records.length < rows.length || stderrLines.length > 0)
       : rows.length > 0 && records.length === 0;
     if (errors.length || (error && (error.signal || !emptyExit))) {
@@ -300,8 +301,8 @@ function cli(profile: P4CliProfile, writableRoots: WritableRoots, env: NodeJS.Pr
       throw fail(messages, errors[0]?.code0);
     }
     if (input.captureOutput) {
-      const messages = statusRead ? [...new Set([...rows.filter(empty).map(row => (row.data ?? row.fmt0 ?? '').trim()),
-        ...stderrLines.filter(line => emptyStatusMessage.test(line))])] : [];
+      const messages = scopedRead ? [...new Set([...rows.filter(empty).map(row => (row.data ?? row.fmt0 ?? '').trim()),
+        ...stderrLines.filter(line => emptyReadMessage.test(line))])] : [];
       input.captureOutput({ exitCode: error ? typeof error.code === 'number' ? error.code : null : 0,
         stdout: args[0] === 'tickets' ? '' : decodeP4DiagnosticOutput(result.stdout), stderr, messages });
     }
@@ -1425,9 +1426,11 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
           } : undefined);
           return { ok: true, exitCode: output?.exitCode ?? 0,
             stdout: redactSubmitCredentials(output?.stdout ?? JSON.stringify(records)), stderr: redactSubmitCredentials(output?.stderr ?? ''),
-            ...(status ? { scope: openedStatus ? 'opened' : 'files',
+            ...(status || subcommand === 'diff' ? {
               records: records.map(row => Object.fromEntries(Object.entries(row).map(([field, value]) => [field, redactSubmitCredentials(value)]))),
               messages: output?.messages.map(redactSubmitCredentials) ?? [],
+            } : {}),
+            ...(status ? { scope: openedStatus ? 'opened' : 'files',
               ...(openedStatus ? { hint: "Pass files: ['path/to/dir/...'] or specific file paths to check for unopened local changes." } : {}),
             } : {}) };
         } finally {

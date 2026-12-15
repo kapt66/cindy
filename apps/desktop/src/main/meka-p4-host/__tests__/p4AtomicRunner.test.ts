@@ -671,12 +671,17 @@ describe('P4 CLI discovery and settings', () => {
     }
   });
 
-  it.each([0, 1])('preserves tagged status results and empty warnings at exit %s', async exitCode => {
+  it.each([
+    { subcommand: 'status' as const, exitCode: 0, emptyMessage: 'no file(s) to reconcile.' },
+    { subcommand: 'status' as const, exitCode: 1, emptyMessage: 'no file(s) to reconcile.' },
+    { subcommand: 'diff' as const, exitCode: 0, emptyMessage: 'file(s) not opened for edit.' },
+    { subcommand: 'diff' as const, exitCode: 1, emptyMessage: 'file(s) not opened for edit.' },
+  ])('preserves tagged $subcommand results and empty warnings at exit $exitCode', async ({ subcommand, exitCode, emptyMessage }) => {
     const executable = path.join(root, 'test-p4');
     await writeFile(executable, 'fixture executable');
     const file = path.join(directory, 'a.txt');
     const record = { depotFile: '//depot/a.txt', clientFile: file, action: 'add', change: 'default' };
-    const message = file + ' - no file(s) to reconcile.';
+    const message = file + ' - ' + emptyMessage;
     const warning = { data: message + '\n', generic: 17, severity: 2 };
     let diagnostic = warning;
     let stderr = '';
@@ -688,8 +693,10 @@ describe('P4 CLI discovery and settings', () => {
       return p4Child([record, diagnostic].map(row => JSON.stringify(row)).join('\n'), 99_999, stderr, exitCode);
     });
     try {
-      const input = { directory, subcommand: 'status' as const, files: ['a.txt'] };
-      await expect(runner.execScoped(input)).resolves.toMatchObject({ ok: true, exitCode, scope: 'files', records: [record], messages: [message] });
+      const input = { directory, subcommand, files: ['a.txt'] };
+      await expect(runner.execScoped(input)).resolves.toMatchObject({
+        ok: true, exitCode, ...(subcommand === 'status' ? { scope: 'files' } : {}), records: [record], messages: [message],
+      });
       diagnostic = { ...warning, data: file + ' - not in client view.\n' };
       await expect(runner.execScoped(input)).rejects.toMatchObject({ code: 'P4_NOT_IN_CLIENT_VIEW' });
       if (exitCode) {
