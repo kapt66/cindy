@@ -1337,15 +1337,21 @@ describe('Meka review submission', () => {
 
   it('preserves the Swarm subject and body without repeating them in the metadata', async () => {
     const { service, deps } = fixture();
+    const reviewer = { id: 43, name: '周文康', email: 'zhouwenkang@xd.com', disciplines: ['program'] };
+    const answer = deps.request.getMockImplementation()!;
+    deps.request.mockImplementation((route, ctx, body) => route.startsWith('/api/people')
+      ? Promise.resolve({ items: [reviewer] })
+      : answer(route, ctx, body));
     const detail = 'Fix 50% | map=a,b --- keep body.\nAdd coverage.';
     const result = await service.submitBatch({ originSessionId, jiraKey, jiraTitle: 'Game 50% | map=a,b --- title',
-      submitSummary: 'Fix 50% | map=a,b --- startup', reviewers, items: [{ ...item, description: detail }] });
+      submitSummary: 'Fix 50% | map=a,b --- startup', reviewers: [reviewer.email], items: [{ ...item, description: detail }] });
     const subject = 'SAGA-101 Game 50% | map=a,b --- title。Fix 50% | map=a,b --- startup';
-    const description = subject + '\n\n' + detail + '\n\nMeka-Meta: jira=SAGA-101 | reviewers=kai@example.invalid ---';
+    const description = subject + '\n\n' + detail + '\n\nMeka-Meta: jira=SAGA-101 | reviewers=zhouwenkang@xd.com ---';
     expect(result.runs).toMatchObject([{ submitTitle: subject, publishStatus: 'created' }]);
     expect(deps.publishLocalP4Review).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
       paths: ['game.ts'], description, reviewDescription: description,
     }), expect.anything());
+    expect(deps.publishLocalP4Review.mock.lastCall?.[1]).not.toHaveProperty('swarmReviewers');
     expect(deps.notifySubmitted).toHaveBeenCalledOnce();
   });
 

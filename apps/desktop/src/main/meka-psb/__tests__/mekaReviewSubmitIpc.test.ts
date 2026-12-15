@@ -549,34 +549,34 @@ it('publishes a local review and wakes PSB without an installed workspace plugin
     files: [{ path: 'game.ts', action: 'edit', isBinary: false }] }] });
   mocks.publishP4.mockResolvedValue({ status: 'created', externalP4Review, bindRun, revertAfterShelve });
   const fetch = vi.fn(async (url: URL, _init?: RequestInit) => Response.json({ data: url.pathname.endsWith('/people') ? { items: [
-    { id: 'person', name: 'Kai', email: 'kai@example.invalid', disciplines: ['program'], swarmUsername: 'kai-p4' },
+    { id: 'person', name: '周文康', email: 'zhouwenkang@xd.com', disciplines: ['program'] },
   ] } : url.pathname.endsWith('/candidates/resolve') ? { projectKey: 'SAGA', jiraKey: 'SAGA-101', batchId: 'batch-1', candidates: [candidate] }
     : { projectKey: 'SAGA', items: [] } }));
   vi.stubGlobal('fetch', fetch);
   await expect(invoke('availability', { sessionId })).resolves.toMatchObject({ available: true });
   const detail = 'Line one\nLine two';
   const { targetType, targetKey, repoKey, sourceKind } = candidate;
-  await expect(invoke('submit-batch', { originSessionId: sessionId, jiraKey: 'SAGA-101', jiraTitle: 'Game update', reviewers: ['kai@example.invalid'],
+  await expect(invoke('submit-batch', { originSessionId: sessionId, jiraKey: 'SAGA-101', jiraTitle: 'Game update', reviewers: ['zhouwenkang@xd.com'],
     revertP4AfterShelve: true,
     items: [{ targetType, targetKey, repoKey, sourceKind, sessionId, selectedPaths: ['game.ts'], submitSummary: 'Repair startup', description: detail }] }))
     .resolves.toMatchObject({ batchId: 'batch-1', runs: [{ publishStatus: 'created',
       changelistId: '42', reviewId: '35', reviewUrl: externalP4Review.reviewUrl,
       localRevert: { status: 'reverted', revertedCount: 1 } }] });
   const description = 'SAGA-101 Game update。Repair startup\n\n' + detail + '\n\n' +
-    'Meka-Meta: jira=SAGA-101 | reviewers=kai@example.invalid ---';
+    'Meka-Meta: jira=SAGA-101 | reviewers=zhouwenkang@xd.com ---';
   expect(mocks.publishP4).toHaveBeenCalledExactlyOnceWith(expect.anything(), expect.objectContaining({
     directory: canonicalDir, description, reviewDescription: description,
-    swarmReviewers: ['kai-p4'], paths: ['game.ts'],
+    paths: ['game.ts'],
   }), expect.anything(), undefined);
+  expect(mocks.publishP4.mock.lastCall?.[1]).not.toHaveProperty('swarmReviewers');
+  expect(mocks.readReviewUsers).not.toHaveBeenCalled();
   expect(bindRun).not.toHaveBeenCalled();
   expect(revertAfterShelve).toHaveBeenCalledOnce();
   expect(JSON.parse(String(fetch.mock.calls.find(([url]) => url.pathname.endsWith('/ingest-hint'))?.[1]?.body)))
     .toEqual({ targetType: 'local_p4', projectKey: 'SAGA', reviewId: '35' });
 });
 
-it.each([
-  { added: false, ambiguous: false }, { added: false, ambiguous: true }, { added: true, ambiguous: false },
-])('validates Native P4 reviewer identity and selected unopened files (%j)', async ({ added, ambiguous }) => {
+it.each([false, true])('uses PSB reviewers and validates unopened files in Agent P4 review (unopened=%s)', async added => {
   const sessionId = 'native-review-session';
   const directory = 'C:/workspace/game';
   const originScope = { kind: 'local_session' };
@@ -588,7 +588,7 @@ it.each([
   mocks.workspaces.mockResolvedValue({ originSessionId: sessionId, originScope, localCandidates: [candidate], linkedRemoteWorkspaces: [] });
   mocks.scan.mockResolvedValue({ originSessionId: sessionId, results: [{ directory, hasChanges: true,
     files: [{ path: 'game.ts', action: 'edit', isBinary: false }] }] });
-  mocks.readReviewUsers.mockResolvedValue([{ User: 'zhouwenkang', Email: null }, ...(ambiguous ? [{ User: 'zhouwenkang.pin', Email: null }] : [])]);
+  mocks.readReviewUsers.mockResolvedValue([]);
   mocks.readUnopenedAdds.mockResolvedValue(['new.ts']);
   mocks.publishP4.mockResolvedValue({ status: 'created', externalP4Review: { changelist: 42, reviewId: '35' } });
   vi.stubGlobal('fetch', vi.fn(async (url: URL) => Response.json({ data: url.pathname.endsWith('/people') ? { items: [reviewer] }
@@ -598,15 +598,20 @@ it.each([
   const request = ports.p4Review({ jiraKey: 'SAGA-101', summary: 'Game update', description: 'Details',
     reviewers: [reviewer.email], files: [added ? 'new.ts' : 'game.ts'], revertAfterShelve: true },
   { jiraKey: 'SAGA-101', jiraTitle: 'Game update', reviewers: [reviewer] });
-  if (ambiguous || added) {
-    await expect(request).rejects.toMatchObject({ details: ambiguous
-      ? { code: 'REVIEWER_AMBIGUOUS', suggestedActions: ['zhouwenkang', 'zhouwenkang.pin'] }
-      : { code: 'P4_FILES_NOT_OPENED_FOR_ADD', cause: { conflictingPaths: ['new.ts'] }, suggestedActions: [expect.stringContaining('add or reconcile')] } });
+  if (added) {
+    await expect(request).rejects.toMatchObject({ details: {
+      code: 'P4_FILES_NOT_OPENED_FOR_ADD', cause: { conflictingPaths: ['new.ts'] }, suggestedActions: [expect.stringContaining('add or reconcile')],
+    } });
     expect(mocks.publishP4).not.toHaveBeenCalled();
   } else {
     await expect(request).resolves.toMatchObject({ publishStatus: 'created', reviewId: '35' });
-    expect(mocks.publishP4).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ swarmReviewers: ['zhouwenkang'] }), expect.anything(), undefined);
+    const metadata = 'Meka-Meta: jira=SAGA-101 | reviewers=zhouwenkang@xd.com ---';
+    expect(mocks.publishP4).toHaveBeenCalledExactlyOnceWith(expect.anything(), expect.objectContaining({
+      description: expect.stringContaining(metadata), reviewDescription: expect.stringContaining(metadata),
+    }), expect.anything(), undefined);
+    expect(mocks.publishP4.mock.lastCall?.[1]).not.toHaveProperty('swarmReviewers');
   }
+  expect(mocks.readReviewUsers).not.toHaveBeenCalled();
 });
 
 it('wires terminal Swarm detection and local index invalidation through scan-repo IPC', async () => {

@@ -19,7 +19,6 @@ import { isPsbProjectId, PSB_REMOTE_PROJECT_ROUTES } from '../../shared/psb-remo
 import { DEFAULT_REMOTE_PROJECT_BACKEND, type RemoteProjectBackend } from '../../shared/remoteProjectBackend.js';
 import type { MekaP4CandidateChanges, MekaP4CandidateWorkspaces, MekaReviewOriginScope } from '../cindy-brain/mekaP4Slot.js';
 import type { NativeP4ReviewInput, NativeP4ReviewResult } from '../cindy-brain/mekaP4HostRoute.js';
-import { swarmReviewerLookup } from '../meka-p4-host/p4SwarmClient.js';
 import { mapWithConcurrency } from '../git-review/cappedDiff.js';
 import { createLogger } from '../logger.js';
 import { SHARED_MEKA_REVIEW_LOG_APPROVAL_TIMEOUT_MS, SHARED_MEKA_REVIEW_UNSHELVE_TIMEOUT_MS, type MekaReviewAction, type SharedMekaReviewContext } from '../mcp-apps/sharedMekaReview.js';
@@ -48,7 +47,6 @@ type McprBindings = NonNullable<MekaP4CandidateWorkspaces['linkedMcprProjects']>
 type NativeReviewer = MekaReviewReviewerOption & { gitlabUsername?: string };
 type NativeReviewOptions = {
   signal: AbortSignal; changelist?: number; updateReviewId?: string; targetBranch?: string;
-  swarmReviewers?: string[];
 };
 type ReviewOperations = Omit<MekaReviewSubmitBridge, 'onOpenRequested' | 'analyzeScope' | 'submitBatch'> & {
   submitBatch(input: Parameters<MekaReviewSubmitBridge['submitBatch']>[0], native?: NativeReviewOptions): Promise<MekaReviewSubmitBatchResponse>;
@@ -1551,8 +1549,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
               row.item.localCheckAssignee];
             return [state, files, selectedPaths, digests, wireCandidates.get(identity), intent];
           })]) : undefined;
-          const swarmReviewers = native?.swarmReviewers ?? emails.map(email => swarmReviewerLookup(email, allowed.get(email)?.swarmUsername));
-          return { projectKey, batchId, deviceId, wireCandidates, selections, fingerprint, swarmReviewers, originScope, jiraTitle: jira?.summary ?? params.jiraTitle };
+          return { projectKey, batchId, deviceId, wireCandidates, selections, fingerprint, originScope, jiraTitle: jira?.summary ?? params.jiraTitle };
         };
         const proposed = exclusive ? await runApprovalPhase('submit-batch', ctx, 23_000, prepare) : await prepare(ctx);
         if (exclusive) {
@@ -1574,7 +1571,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
           if (verified.fingerprint !== proposed.fingerprint) {
             throw createIpcError('MEKA_REVIEW_SELECTION_CHANGED', '审批期间 Jira 或仓库状态已变化，请重新发起提审。');
           }
-          const { projectKey, batchId, selections, jiraTitle, swarmReviewers } = verified;
+          const { projectKey, batchId, selections, jiraTitle } = verified;
           const authorEmail = deps.localReviewOwner?.().email ?? undefined;
           const titleFor = (submitSummary: string | undefined, description: string | undefined) =>
             formatMekaReviewTitle({ jiraKey, jiraTitle, submitSummary, description });
@@ -1621,7 +1618,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
                 const publication = await deps.publishLocalP4Review(candidate, { originSessionId: params.originSessionId, sessionId: candidate.sessionId,
                   directory: candidate.canonicalDir, batchId, projectKey, jiraKey, paths: selectedPaths, depotRoot: candidate.depotRoot ?? undefined,
                   description, reviewDescription: description,
-                  allowReopenFromChangelists: item.allowReopenFromChangelists, swarmReviewers,
+                  allowReopenFromChangelists: item.allowReopenFromChangelists,
                   ...(updateTarget ? { reuseChangelist: updateTarget.changelist, reuseMode: 'extend', existingReviewId: updateTarget.reviewId,
                     expectedRevision: updateTarget.revision } : nativeCl ? { reuseChangelist: nativeCl,
                     reuseMode: native?.updateReviewId ? 'extend' : 'exact', existingReviewId: native?.updateReviewId,
