@@ -1286,19 +1286,42 @@ describe('controlled P4 operations', () => {
     expect(execP4.mock.calls.map(([args]) => args)).toEqual([['info'], ['opened', path.join(spec(directory), '...')]]);
   });
 
-  it.each([undefined, ['a.txt']])('uses the built-in patch generator with a Windows null diff executable for %j', async files => {
+  it.each([
+    { platform: 'win32', nullDevice: String.raw`\\.\nul` },
+    { platform: 'darwin', nullDevice: '/dev/null' },
+    { platform: 'linux', nullDevice: '/dev/null' },
+  ])('uses internal diffs and noninteractive P4 commands with $platform helper settings', async ({ nullDevice }) => {
     const executable = path.join(root, 'test-p4');
     await writeFile(executable, 'fixture executable');
     const file = path.join(directory, 'a.txt');
     await writeFile(file, 'new\n');
-    const nullDevice = String.raw`\\.\nul`;
-    const commands: string[] = [];
+    const previousNullDevice = Object.getOwnPropertyDescriptor(os, 'devNull')!;
+    const helperEnv = { P4DIFF: nullDevice, P4DIFFUNICODE: nullDevice, P4EDITOR: nullDevice,
+      P4PAGER: nullDevice, P4MERGE: nullDevice, P4MERGEUNICODE: nullDevice };
+    const commands: string[][] = [];
     const runner = createP4AtomicRunner({ cli: { executable, sha256: hash('fixture executable'),
-      env: { P4DIFF: nullDevice, P4DIFFUNICODE: nullDevice }, writableRoots: [directory] } });
+      env: { P4DIFF: 'external-diff', P4EDITOR: 'external-editor', P4PAGER: 'external-pager',
+        P4MERGE: 'external-merge' }, writableRoots: [directory] } });
+    const rootScope = path.join(spec(directory), '...');
+    const expectedCommands = [
+      { input: { subcommand: 'status', files: ['a.txt'] }, command: ['status', spec(file)] },
+      { input: { subcommand: 'opened' }, command: ['opened', rootScope] },
+      { input: { subcommand: 'changes' }, command: ['changes', '-m', '50', rootScope] },
+      { input: { subcommand: 'describe', changelist: '42' }, command: ['describe', '-s', '42'] },
+      { input: { subcommand: 'client' }, command: ['client', '-o', 'dev'] },
+      { input: { subcommand: 'add', files: ['a.txt'] }, command: ['add', spec(file)] },
+      { input: { subcommand: 'edit', files: ['a.txt'] }, command: ['edit', spec(file)] },
+      { input: { subcommand: 'revert', files: ['a.txt'] }, command: ['revert', spec(file)] },
+      { input: { subcommand: 'reconcile', files: ['a.txt'], preview: true }, command: ['reconcile', '-n', spec(file)] },
+      { input: { subcommand: 'reconcile', files: ['a.txt'] }, command: ['reconcile', spec(file)] },
+    ] as const;
     const launch = vi.mocked(spawn).mockImplementation((program, argv, options) => {
-      if (program !== executable) return p4Child('Unexpected executable', 99_999, '', 1);
-      const [command] = p4Command(argv as string[]);
-      commands.push(command);
+      expect(program).toBe(executable);
+      expect(argv?.[0]).toBe('--no-script');
+      expect(options!.env).toMatchObject(helperEnv);
+      const args = p4Command(argv as string[]);
+      const [command] = args;
+      commands.push(args);
       if (command === 'info') return p4Child(JSON.stringify({ clientName: 'dev', userName: 'user', serverAddress: 'p4.example:1666' }));
       if (command === 'where') return p4Child(JSON.stringify({ path: file }));
       if (command === 'fstat') return p4Child(JSON.stringify({ depotFile: '//depot/a.txt', clientFile: file,
@@ -1313,15 +1336,28 @@ describe('controlled P4 operations', () => {
         });
         return child;
       }
+      if (expectedCommands.some(expected => JSON.stringify(expected.command) === JSON.stringify(args))) return p4Child('');
       return p4Child('', 99_999, 'Execution Failed: ' + nullDevice, 1);
     });
     try {
-      await expect(runner.execScoped({ directory, subcommand: 'diff', files })).resolves.toMatchObject({
-        ok: true, exitCode: 0, stderr: '', stdout: expect.stringContaining('-old\n+new'),
-        records: [expect.objectContaining({ path: 'a.txt', action: 'edit' })],
-      });
-      expect(commands).toEqual(files ? ['info', 'where', 'fstat', 'print'] : ['info', 'fstat', 'print']);
-    } finally { launch.mockReset(); }
+      Object.defineProperty(os, 'devNull', { ...previousNullDevice, value: nullDevice });
+      for (const files of [undefined, ['a.txt']]) {
+        await expect(runner.execScoped({ directory, subcommand: 'diff', files })).resolves.toMatchObject({
+          ok: true, exitCode: 0, stderr: '', stdout: expect.stringContaining('-old\n+new'),
+          records: [expect.objectContaining({ path: 'a.txt', action: 'edit' })],
+        });
+        expect(commands.splice(0).map(([name]) => name)).toEqual(files ? ['info', 'where', 'fstat', 'print'] : ['info', 'fstat', 'print']);
+      }
+      for (const { input, command } of expectedCommands) {
+        await expect(runner.execScoped({ directory, ...input, files: 'files' in input ? [...input.files] : undefined }))
+          .resolves.toMatchObject({ ok: true, exitCode: 0 });
+        expect(commands.pop()).toEqual(command);
+        commands.length = 0;
+      }
+    } finally {
+      Object.defineProperty(os, 'devNull', previousNullDevice);
+      launch.mockReset();
+    }
   });
 
   it('shows adds and reports binary and oversized files without a patch', async () => {
