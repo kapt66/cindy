@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type JSX } f
 import { useTranslation } from 'react-i18next';
 
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
-import { isDataOwnerPushCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { isDataOwnerPushCurrent, isDataOwnerPushStampCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { useStableCallback } from '@/hooks/useStableCallback';
 import { toast } from '@/lib/toast';
 
@@ -196,12 +196,15 @@ export function MekaReviewSubmitDialogHost({ navigation }: { navigation?: MekaRe
       if (id) {
         setRecoveryVisit(null);
         setDiagnosticsTarget(null);
-        setTarget({ ...payload, sessionId: id });
+        setTarget(previous => previous?.sessionId === id && previous.deviceId === payload.deviceId &&
+          !previous.updateTarget && !payload.updateTarget && previous.prefill && !payload.prefill
+          ? previous : { ...payload, sessionId: id });
       } else toast.warning(t('mekaReviewSubmit.needEligibleSession', '请先切换到可提审的 Meka 任务'));
     };
     const offLocal = subscribeOpenMekaReviewDialog(open);
-    const offIpc = window.electronAPI?.mekaReviewSubmit?.onOpenRequested((payload) => {
-      open({ ...payload, sessionId: payload.sessionId ?? null });
+    const offIpc = window.electronAPI?.mekaReviewSubmit?.onOpenRequested(({ sessionId, updateTarget, source, prefill }, ownerStamp) => {
+      if ((source === 'mcp' || prefill !== undefined) && !isDataOwnerPushStampCurrent(ownerStamp)) return;
+      open({ sessionId: sessionId ?? null, updateTarget, prefill });
     });
     const offLocalDiagnostics = subscribeOpenMekaReviewDiagnostics(payload => {
       setTarget(null);
@@ -246,6 +249,7 @@ export function MekaReviewSubmitDialogHost({ navigation }: { navigation?: MekaRe
       sessionId={target?.sessionId ?? null}
       deviceId={target?.deviceId}
       updateTarget={target?.updateTarget}
+      prefill={target?.prefill}
       onClose={() => setTarget(null)}
       onOpenDiagnostics={() => { if (target) openDiagnostics(target, true); }}
     />

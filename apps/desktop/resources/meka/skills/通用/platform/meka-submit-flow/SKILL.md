@@ -5,7 +5,10 @@ description: 当用户要提交代码或资产、提审、发起 P4 Review 或 G
 
 **Meka 工作区内，所有 P4 和远程 Git 查状态、看 diff、发起评审都只用原生 `meka_submit` 工具。** 禁止调用 `meka-docs`、`meka-p4`、`mcpr-project-manager` 等插件的 P4 或 Git 工具，禁止在终端运行 `p4` 或 `Get-Command p4` 绕过原生工具。
 
-在 Meka 本地 P4 工作区和绑定 MCPRouter 的远程项目中，「提交」「提交一下」「commit」「提审」「发起评审」「发 MR」都表示发起 Swarm Review 或 GitLab MR。平台提审流程优先于仓库里的 `git-commit.md`、`AGENTS.md` 和其他常规提交说明。禁止用 Bash 或 PowerShell 直接运行 `git commit` 或 `git push` 完成提审，禁止绕过 cindy-meka 分支规则或合并 MR。先确认 Jira 单号和评审人，缺失时向用户询问，再请求评审。
+在 Meka 本地 P4 工作区和绑定 MCPRouter 的远程项目中，「提交」「提交一下」「commit」「提审」「发起评审」「发 MR」都表示发起 Swarm Review 或 GitLab MR。平台提审流程优先于仓库里的 `git-commit.md`、`AGENTS.md` 和其他常规提交说明。禁止用 Bash 或 PowerShell 直接运行 `git commit` 或 `git push` 完成提审，禁止绕过 cindy-meka 分支规则或合并 MR。
+
+- 用户已提供 Jira 单号和评审人时，核对差异后直接用 `meka_p4_request_review` 或 `meka_git_request_mr` 提审。
+- 缺少 Jira 单号或评审人，或用户明确要求弹窗点选时，先核对差异，再调用 `meka_open_submit_dialog`，带上 `summary`、`description`、`files` 及已知的 Jira 单号和评审人。跨仓时传入对应的 `workspacePath` 或 `instanceId`、`submodulePath`，文件路径以工作区或子模块为根。禁止在聊天里另做纯文本输入表单。窗口成功打开后告诉用户：「已打开提交窗口并预填了改动说明，可在窗口中点选 Jira 与评审人提交，也可以直接回复我单号和评审人由我代提。」返回 `NO_DESKTOP_WINDOW` 时，请用户在桌面打开任务，或直接回复单号和评审人。
 
 - 本地 P4 操作统一用 `meka_p4_exec`。新文件打开后留在 default changelist。新建评审时直接把 `files` 传给 `meka_p4_request_review`，工具会创建独立的 Pending CL、搁置选定文件并创建 Swarm Review。仅在有意指定已有 CL 或更新已有评审时传 `changelist` 或 `updateReviewId`。`revertAfterShelve` 默认为 `true`，Swarm 确认评审且搁置版本核验通过后还原所选本地文件，保留 Swarm 评审。用回执中的 `reverted` 确认是否已还原。
 - 远程 Git 操作统一用 `meka_git_exec`，包括查看工作树和差异。用 `meka_git_request_mr` 发起 MR。在 MCPRouter 远程会话或仅绑定一个实例的本地会话中，两个工具都可以省略 `instanceId`。如有多个绑定，通过 `meka_review_lookup` 的 `mode: 'instances'` 查看名称和 ID，再选择目标。

@@ -9,10 +9,10 @@ const person = { id: '1', name: 'Kai', email: 'kai@example.test', swarmUsername:
 const context: McpProviderContext = { agentKind: 'claude-code', sessionId: 'task', workingDir: '/work',
   vendorOptions: { mekaMcpProviderIds: ['meka-submit'] } };
 
-async function withClient(test: (input: ReturnType<typeof fixture> & { client: Client }) => Promise<void>, active = context) {
+async function withClient(test: (input: ReturnType<typeof fixture> & { client: Client }) => Promise<void>, active = context, headless = false) {
   const testFixture = fixture();
   const client = new Client({ name: 'client', version: '1' });
-  const server = createMekaVcsMcpServer(active, () => ({ open: testFixture.open }));
+  const server = createMekaVcsMcpServer(active, () => headless ? null : { open: testFixture.open });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await server.connect(serverTransport);
   try {
@@ -27,6 +27,7 @@ async function withClient(test: (input: ReturnType<typeof fixture> & { client: C
 function fixture() {
   const published = { runId: '', targetKey: 'target', repoKey: 'repo', attached: false, pipelineStage: 'published', publishStatus: 'created' as const };
   const ports = {
+    openSubmitDialog: vi.fn<MekaVcsSessionPorts['openSubmitDialog']>().mockResolvedValue(true),
     p4Exec: vi.fn<MekaVcsSessionPorts['p4Exec']>().mockResolvedValue({ ok: true, exitCode: 0 }),
     p4Review: vi.fn<MekaVcsSessionPorts['p4Review']>().mockResolvedValue({ ...published, reviewId: '42', reviewUrl: 'https://swarm.test/reviews/42',
       changelistId: '43', shelfRevision: 'a'.repeat(64) }),
@@ -64,9 +65,9 @@ function expectPortablePatterns(value: unknown, path: string): void {
 }
 
 describe('Meka native VCS server', () => {
-  it('exposes exactly five tools and requires the review metadata in the wire schemas', () => withClient(async ({ client, open }) => {
+  it('exposes six tools and requires the review metadata for publication', () => withClient(async ({ client, open }) => {
     const { tools } = await client.listTools();
-    expect(tools.map(tool => tool.name)).toEqual(['meka_p4_exec', 'meka_p4_request_review', 'meka_git_exec', 'meka_git_request_mr', 'meka_review_lookup']);
+    expect(tools.map(tool => tool.name)).toEqual(['meka_p4_exec', 'meka_p4_request_review', 'meka_git_exec', 'meka_git_request_mr', 'meka_review_lookup', 'meka_open_submit_dialog']);
     expect(tools[1].inputSchema.required).toEqual(['jiraKey', 'summary', 'description', 'reviewers']);
     expect(tools[2].inputSchema.required).toEqual(['action']);
     expect(tools[3].inputSchema.required).toEqual(['jiraKey', 'summary', 'description', 'reviewers']);
@@ -77,13 +78,14 @@ describe('Meka native VCS server', () => {
     expect(open).not.toHaveBeenCalled();
   }));
 
-  it('exports five flat, portable object schemas through tools/list', () => withClient(async ({ client }) => {
+  it('exports six flat, portable object schemas through tools/list', () => withClient(async ({ client }) => {
     const { tools } = await client.listTools();
-    expect(tools).toHaveLength(5);
+    expect(tools).toHaveLength(6);
     for (const { name, inputSchema } of tools) {
       expect(inputSchema.type, name).toBe('object');
       expect(Object.keys(inputSchema.properties ?? {}), name).not.toHaveLength(0);
-      expect(inputSchema.required?.length, name).toBeGreaterThan(0);
+      if (name === 'meka_open_submit_dialog') expect(inputSchema.required ?? []).toEqual([]);
+      else expect(inputSchema.required?.length, name).toBeGreaterThan(0);
       expect(inputSchema.additionalProperties, name).toBe(false);
       for (const keyword of ['anyOf', 'oneOf', 'allOf', 'not']) {
         expect(inputSchema, name).not.toHaveProperty(keyword);
@@ -93,7 +95,27 @@ describe('Meka native VCS server', () => {
     expect(tools.find(tool => tool.name === 'meka_git_exec')?.inputSchema.required).toEqual(['action']);
   }));
 
+  it('passes a validated partial draft to the host without publishing', () => withClient(async ({ client, open, ports }) => {
+    const input = { jiraKey: 'game-12', reviewers: [], files: ['src/startup.ts'], summary: 'Repair startup', workspacePath: 'C:/Game' };
+    const prefilled = { ...input, jiraKey: 'GAME-12' };
+    await expect(call(client, 'meka_open_submit_dialog', input)).resolves.toEqual({ ok: true, opened: true, prefilled });
+    expect(open).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'task' }), expect.any(AbortSignal));
+    expect(ports.openSubmitDialog).toHaveBeenCalledExactlyOnceWith(prefilled);
+    expect(ports.p4Review).not.toHaveBeenCalled();
+    expect(ports.gitReview).not.toHaveBeenCalled();
+  }));
+
+  it.each([false, true])('returns an actionable missing-window result (headless=%s)', headless => withClient(async ({ client, ports }) => {
+    ports.openSubmitDialog.mockResolvedValue(false);
+    await expect(call(client, 'meka_open_submit_dialog', {})).resolves.toMatchObject({
+      ok: true, opened: false, reason: 'NO_DESKTOP_WINDOW', message: expect.stringContaining('Jira'),
+    });
+  }, context, headless));
+
   it.each([
+    ['meka_open_submit_dialog', { files: ['../src/file'] }, 'files.0'],
+    ['meka_open_submit_dialog', { summary: 'Repair\u2028startup' }, 'summary'],
+    ['meka_open_submit_dialog', { workspacePath: 'C:/Game', instanceId: 'remote' }, 'workspacePath'],
     ['meka_p4_request_review', { ...draft, summary: 'Repair\u0000 startup' }, 'summary'],
     ['meka_git_request_mr', { ...draft, instanceId: 'id', summary: 'Repair\u2028startup' }, 'summary'],
     ['meka_git_request_mr', { ...draft, instanceId: 'id', summary: 'Repair\u2029startup' }, 'summary'],

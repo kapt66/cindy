@@ -3479,6 +3479,23 @@ function desktopMekaReviewWindow(sessionId?: string | null) {
     ?? windows.find(window => window.isFocused()) ?? windows[0];
 }
 
+export async function openDesktopMekaReviewDialog(
+  sessionId: string, isCurrent: () => boolean,
+  resolvePrefill: () => Promise<import('../../shared/meka-review-submit.js').MekaReviewSubmitPrefill>,
+): Promise<boolean> {
+  const stamp = getGhostOwnerPushStamp();
+  if (!stamp?.dataOwnerId || !isCurrent() || isAppSessionBoundaryPending()) return false;
+  const windows = mainShellWindows().filter(window => ghostSessionFocusByWebContents.get(window.webContents.id) === sessionId);
+  const contents = (windows.find(window => window.isFocused()) ?? windows[0])?.webContents;
+  if (!contents || contents.isDestroyed()) return false;
+  const prefill = await resolvePrefill();
+  if (contents.isDestroyed() || !isMainShellWindowUrl(contents.getURL()) ||
+    ghostSessionFocusByWebContents.get(contents.id) !== sessionId ||
+    !isCurrent() || isAppSessionBoundaryPending() || !isGhostOwnerStampCurrent(stamp)) return false;
+  sendGhostContentsPush(contents, 'meka-review-submit:open-requested', { sessionId, source: 'mcp', prefill }, stamp);
+  return true;
+}
+
 export function requestDesktopMekaReviewActionConfirm(
   input: import('../../shared/meka-review-submit.js').MekaReviewActionConfirmOptions, signal: AbortSignal,
 ): Promise<import('../../shared/meka-review-submit.js').MekaReviewActionConfirmResult> {

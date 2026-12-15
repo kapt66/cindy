@@ -642,8 +642,20 @@ export interface MekaReviewUpdateTarget {
   workspaceReverted?: boolean;
 }
 
+export interface MekaReviewSubmitPrefill {
+  jiraKey?: string;
+  reviewers?: string[];
+  summary?: string;
+  description?: string;
+  files?: string[];
+  workspacePath?: string;
+  instanceId?: string;
+  submodulePath?: string;
+}
+
 export interface MekaReviewOpenRequestedPayload {
   updateTarget?: MekaReviewUpdateTarget;
+  prefill?: MekaReviewSubmitPrefill;
   sessionId?: string | null;
   source?: 'plugin_panel' | 'header' | string;
 }
@@ -748,7 +760,7 @@ export interface MekaReviewSubmitBridge {
   analyzeScope: (params: MekaReviewScopeAnalyzeRequest & { deviceId?: string | null }) => Promise<MekaReviewScopeAnalyzeResult>;
   cancel: (params: { requestId: string; deviceId?: string | null }) => Promise<{ cancelled: boolean }>;
   submitBatch: (params: MekaReviewSubmitBatchRequest & { deviceId?: string | null }) => Promise<MekaReviewSubmitBatchResponse>;
-  onOpenRequested: (callback: (payload: MekaReviewOpenRequestedPayload) => void) => () => void;
+  onOpenRequested: (callback: (payload: MekaReviewOpenRequestedPayload, ownerStamp?: unknown) => void) => () => void;
   diagnose?: (params?: MekaReviewDiagnosticsRequest) => Promise<MekaReviewDiagnosticsReport>;
   saveDiagnostics?: (params: MekaReviewSaveDiagnosticsRequest) => Promise<MekaReviewSaveDiagnosticsResponse>;
   onDiagnosticsRequested?: (callback: (payload: MekaReviewDiagnosticsRequestedPayload) => void) => () => void;

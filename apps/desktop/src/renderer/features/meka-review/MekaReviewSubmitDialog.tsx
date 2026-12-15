@@ -37,6 +37,7 @@ import type {
   MekaReviewSubmitBatchRequest,
   MekaReviewSubmitBatchResponse,
   MekaReviewSubmitBridge,
+  MekaReviewSubmitPrefill,
   MekaReviewUnshelveResult,
   MekaReviewUpdateTarget,
 } from '../../../shared/meka-review-submit';
@@ -63,6 +64,7 @@ export interface MekaReviewSubmitDialogProps {
   sessionId: string | null;
   deviceId?: string | null;
   updateTarget?: MekaReviewUpdateTarget;
+  prefill?: MekaReviewSubmitPrefill;
   onClose: () => void;
   onSubmitted?: (result: MekaReviewSubmitBatchResponse) => void;
   onOpenDiagnostics?: () => void;
@@ -72,6 +74,34 @@ type ApprovalAction = { type: 'list' | 'submit' } | { type: 'add'; projectId: st
 type Picker = { type: 'jira' | 'reviewers' | 'addRepo' } | { type: 'files'; repoKey: string };
 type FileSelection = Map<string, ReadonlyMap<string, string | null>>;
 type RepoDraft = { summary?: string; detail?: string };
+
+function matchesPrefillRepo(prefill: MekaReviewSubmitPrefill, repo: MekaReviewCandidateRepo): boolean {
+  if (prefill.workspacePath) {
+    const directoryKey = (value: string) => {
+      const normalized = value.replaceAll('\\', '/').replace(/\/+$/u, '');
+      return /^[A-Za-z]:\/|^\/\//u.test(normalized) ? normalized.toLowerCase() : normalized;
+    };
+    return repo.targetType === 'local_p4' && !!repo.canonicalDir &&
+      directoryKey(repo.canonicalDir) === directoryKey(prefill.workspacePath);
+  }
+  if (prefill.instanceId || prefill.submodulePath) {
+    return repo.targetType === 'mcpr_remote_git' && repo.targetKey ===
+      'mcpr:' + prefill.instanceId + (prefill.submodulePath ? '#' + prefill.submodulePath : '');
+  }
+  return true;
+}
+
+function matchPrefillReviewers(names: string[], options: MekaReviewReviewerOption[]): MekaReviewReviewerOption[] {
+  const normalize = (value: string) => value.trim().toLowerCase().replace(/^@/u, '');
+  const matches = new Map<string, MekaReviewReviewerOption>();
+  for (const name of names) {
+    const key = normalize(name);
+    const people = options.filter(person => [person.email, person.name, person.id, person.swarmUsername, person.assignee]
+      .some(value => value && normalize(value) === key));
+    if (people.length === 1) matches.set(reviewerEmail(people[0]), people[0]);
+  }
+  return [...matches.values()].slice(0, REVIEWERS_MAX);
+}
 type FileSelectionState = { selection: FileSelection; manualFilesRepos: Set<string> };
 type RepoDraftState = { repoDrafts: Map<string, RepoDraft>; manualTextRepos: Set<string> };
 type AnalysisFeedback = {
@@ -326,9 +356,10 @@ export function MekaReviewSubmitDialog(props: MekaReviewSubmitDialogProps): JSX.
     {...props} draftScope={props.sessionId && !props.updateTarget ? scope : undefined} />;
 }
 
-function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose, onSubmitted, onOpenDiagnostics, draftScope }:
+function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, prefill: incomingPrefill, onClose, onSubmitted, onOpenDiagnostics, draftScope }:
   MekaReviewSubmitDialogProps & { draftScope?: string }): JSX.Element {
   const { t } = useTranslation();
+  const prefill = updateTarget ? undefined : incomingPrefill;
   const updateScope = updateTarget ? updateTarget.targetType === 'local_p4' ? 'local' : 'remote' : undefined;
   const repoScopes = updateScope === 'local' ? LOCAL_SCOPE : updateScope === 'remote' ? REMOTE_SCOPE : SCOPES;
   const allowedShelfCl = updateScope === 'local' && updateTarget?.clNumber ? String(updateTarget.clNumber) : undefined;
@@ -391,7 +422,10 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
   const [addable, setAddable] = useState<MekaReviewListAddableReposResult>();
   const canAddRepos = !updateTarget && permissionsReady &&
     (addNeedsApproval ? Boolean(bridge?.listAddableRepos && bridge.addRepo) : addable?.supported);
-  const [extraRemoteProjectIds, setExtraRemoteProjectIds] = useState<string[]>([]);
+  const [addedRemoteProjectIds, setExtraRemoteProjectIds] = useState<string[]>([]);
+  const prefillInstance = prefill?.instanceId;
+  const extraRemoteProjectIds = useMemo(() => prefillInstance && !addedRemoteProjectIds.includes(prefillInstance)
+    ? [...addedRemoteProjectIds, prefillInstance] : addedRemoteProjectIds, [addedRemoteProjectIds, prefillInstance]);
   const manualRepoKeys = useRef(new Map<string, Set<string>>());
   const [refreshingRepos, setRefreshingRepos] = useState(false);
   const hasAnyLoading = refreshingRepos || tasks.hasAnyLoading();
@@ -409,8 +443,12 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
     analysisHint: (failureSummary ? t('mekaReviewSubmit.updateAnalysisHint', '修复本次初检指出的问题：{{summary}}', { summary: failureSummary }) : '')
       .slice(0, MEKA_REVIEW_ANALYSIS_HINT_MAX_LENGTH),
     reviewers: scopedReviewerSelection(updateTarget.reviewers),
-  } : (draftScope ? readReviewSubmitSessionDraft(draftScope) : undefined) ?? { analysisHint: '' });
+  } : (draftScope && !prefill ? readReviewSubmitSessionDraft(draftScope) : undefined) ?? { analysisHint: '' });
   const { jira, analysisHint, reviewers: reviewerSelection } = sessionDraft;
+  const manualJira = useRef(false);
+  const manualReviewers = useRef(false);
+  const manualFileChanges = useRef(new Set<string>());
+  const appliedFiles = useRef<{ input: MekaReviewSubmitPrefill; keys: string[] } | undefined>(undefined);
   const lockedJiraKey = updateTarget?.jiraKey;
   const reportLockedJiraError = useEffectEvent((error: unknown) => {
     toast.warning(formatMekaReviewError(t, 'jiraSearch', { status: 'error', error }));
@@ -438,9 +476,10 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
   const jiraScope = useRef({ key: jira?.key });
   const [reviewChoices, setReviewChoices] = useState(() => new Map<string, string | null>());
   const setReviewerSelection = (reviewers: MekaReviewReviewerOption[]) => {
+    manualReviewers.current = true;
     setSessionDraft((previous) => ({ ...previous, reviewers }));
   };
-  const [{ repoDrafts, manualTextRepos }, setRepoDraftState] = useState<RepoDraftState>(() => ({
+  const [{ repoDrafts: savedRepoDrafts, manualTextRepos }, setRepoDraftState] = useState<RepoDraftState>(() => ({
     repoDrafts: new Map(), manualTextRepos: new Set(),
   }));
   const [reviewerOptions, setReviewerOptions] = useState<MekaReviewReviewerOption[]>();
@@ -450,6 +489,16 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
   const [showEmptyRepos, setShowEmptyRepos] = useState(false);
   const [showSubmittedRepos, setShowSubmittedRepos] = useState(false);
   const repos = useMemo(() => SCOPES.flatMap((scope) => discoveries[scope]?.candidates ?? []), [discoveries]);
+  const repoDrafts = useMemo(() => {
+    if (!prefill?.summary && !prefill?.description) return savedRepoDrafts;
+    const drafts = new Map(savedRepoDrafts);
+    for (const repo of repos) {
+      if (!matchesPrefillRepo(prefill, repo)) continue;
+      const key = repoIdentity(repo);
+      drafts.set(key, { summary: prefill.summary, detail: prefill.description, ...savedRepoDrafts.get(key) });
+    }
+    return drafts;
+  }, [prefill, repos, savedRepoDrafts]);
   const remoteHostId = session?.remoteHostId;
   const remoteProject = !deviceId && isMekaReviewRemoteHostId(remoteHostId) && (
     parseMcprRemoteHostId(remoteHostId) !== null ||
@@ -515,10 +564,15 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
     });
   }, [api, deviceId, sessionId, tasks]);
 
-  const shouldLoadReviewers = Boolean(updateTarget?.reviewers?.length) || collabEmails.size > 0 || picker?.type === 'reviewers';
+  const shouldLoadReviewers = Boolean(updateTarget?.reviewers?.length || prefill?.reviewers?.length) || collabEmails.size > 0 || picker?.type === 'reviewers';
   useEffect(() => {
     if (shouldLoadReviewers && tasks.getSnapshot().reviewers.status === 'idle') loadReviewers();
   }, [loadReviewers, shouldLoadReviewers, tasks]);
+  useEffect(() => {
+    if (!prefill?.reviewers?.length || !reviewerOptions || manualReviewers.current) return;
+    const matches = matchPrefillReviewers(prefill.reviewers, reviewerOptions);
+    setSessionDraft(previous => ({ ...previous, reviewers: matches }));
+  }, [prefill?.reviewers, reviewerOptions]);
   const defaultReviewers = useMemo(() => reviewerOptions
     ?.filter((person) => collabEmails.has(reviewerEmail(person))).slice(0, REVIEWERS_MAX) ?? [], [collabEmails, reviewerOptions]);
   const reviewers = updateTarget && reviewerSelection && reviewerOptions
@@ -526,8 +580,8 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
     : reviewerSelection ?? defaultReviewers;
   const rememberedReviewers = reviewerSelection ?? (defaultReviewers.length ? defaultReviewers : undefined);
   useEffect(() => {
-    if (draftScope) saveReviewSubmitSessionDraft(draftScope, { jira, analysisHint, reviewers: rememberedReviewers });
-  }, [draftScope, jira, analysisHint, rememberedReviewers]);
+    if (draftScope && !prefill) saveReviewSubmitSessionDraft(draftScope, { jira, analysisHint, reviewers: rememberedReviewers });
+  }, [draftScope, jira, analysisHint, rememberedReviewers, prefill]);
 
   const updateRepo = useCallback((candidate: MekaReviewCandidateRepo) => {
     const key = repoIdentity(candidate);
@@ -597,7 +651,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
       else tasks.cancel(REPO_SCOPES[scope]);
     }
   });
-  useEffect(() => { loadCurrentRepos(); }, [loadRepos, repoScopes]);
+  useEffect(() => { loadCurrentRepos(); }, [loadRepos, repoScopes, prefillInstance]);
 
   const refreshRepos = async (rescan = true) => {
     if (!bridge || !sessionId || !permissionsReady || hasAnyLoading || tasks.hasAnyLoading()) return;
@@ -698,7 +752,8 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
     }).then(() => toastTaskFailure(slot));
   };
 
-  const selectJira = (issue?: MekaReviewJiraIssue) => {
+  const selectJira = (issue?: MekaReviewJiraIssue, fromPrefill = false) => {
+    if (!fromPrefill) manualJira.current = true;
     if (issue?.key !== jira?.key) {
       jiraScope.current = { key: issue?.key };
       setReviewChoices(new Map());
@@ -710,16 +765,38 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
       })));
       for (const scope of SCOPES) void loadRepos(scope, false, extraRemoteProjectIds);
       tasks.cancel('aiAnalyze');
-      setFileSelection((previous) => ({ ...previous, manualFilesRepos: new Set() }));
-      setRepoDraftState({ repoDrafts: new Map(), manualTextRepos: new Set() });
+      if (!prefill) {
+        setFileSelection((previous) => ({ ...previous, manualFilesRepos: new Set() }));
+        setRepoDraftState({ repoDrafts: new Map(), manualTextRepos: new Set() });
+      }
     }
     setSessionDraft((previous) => ({
       ...previous,
       jira: issue,
       analysisHint: issue && issue.key === previous.jira?.key ? previous.analysisHint : '',
     }));
-    setPicker(undefined);
+    if (!fromPrefill) setPicker(undefined);
   };
+  const applyJiraPrefill = useEffectEvent((issue: MekaReviewJiraIssue) => {
+    if (!manualJira.current) selectJira(issue, true);
+  });
+  const prefillJira = prefill?.jiraKey;
+  useEffect(() => {
+    if (!bridge || !permissionsReady || !sessionId || !prefillJira || manualJira.current) return;
+    const requestId = crypto.randomUUID();
+    let pending = true;
+    void bridge.searchJira({ sessionId, query: prefillJira, projectKey: prefillJira.split('-')[0], requestId }).then(({ items }) => {
+      if (!pending) return;
+      pending = false;
+      const issue = items.find(({ key }) => key.toUpperCase() === prefillJira.toUpperCase());
+      if (issue) applyJiraPrefill(issue);
+    }, () => { pending = false; });
+    return () => {
+      if (!pending) return;
+      pending = false;
+      void cancelRequest(requestId).catch(() => undefined);
+    };
+  }, [bridge, cancelRequest, permissionsReady, prefillJira, sessionId]);
 
   const reviewFor = useCallback((repo: MekaReviewCandidateRepo) => updateTarget
     ? repo.openReviews?.find(review => review.runId === updateTarget.runId)
@@ -732,6 +809,40 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
   useEffect(() => {
     setFileSelection(previous => retainRepoSelections(previous, repos, shelfFor, updateTarget));
   }, [repos, shelfFor, updateTarget]);
+  useEffect(() => {
+    if (!prefill?.files || appliedFiles.current?.input === prefill || !permissionsReady) return;
+    const scopes = prefill.workspacePath ? LOCAL_SCOPE : prefill.instanceId ? REMOTE_SCOPE : repoScopes;
+    if (scopes.some(scope => ['idle', 'loading'].includes(task[REPO_SCOPES[scope]].status))) return;
+    const eligible = repos.filter(repo => matchesPrefillRepo(prefill, repo));
+    if (eligible.some(repo => task[repoScanSlot(repo)]?.status === 'loading' ||
+      (repo.vcsState === 'scanning' && !isTaskFailure(task[repoScanSlot(repo)])))) return;
+    const requested = new Set(prefill.files);
+    const matches = new Map<string, number>();
+    for (const repo of eligible) {
+      for (const file of repo.changedFiles) {
+        if (!file.submittedReview && requested.has(file.path)) matches.set(file.path, (matches.get(file.path) ?? 0) + 1);
+      }
+    }
+    const unique = new Set([...matches].filter(([, count]) => count === 1).map(([file]) => file));
+    const selectedRepos = new Map<string, ReadonlyMap<string, string | null>>();
+    for (const repo of eligible) {
+      const key = repoIdentity(repo);
+      if (manualFileChanges.current.has(key) || repo.scanError || repo.scanErrorDetails || isTaskFailure(task[repoScanSlot(repo)]) ||
+        (repo.vcsState && repo.vcsState !== 'ready')) continue;
+      const pendingPaths = new Set(repo.changedFiles.filter(file => !file.submittedReview && unique.has(file.path)).map(file => file.path));
+      const selected = captureFileSelection(repo, pendingPaths, shelfFor(repo));
+      if (selected.size > 0) selectedRepos.set(key, selected);
+    }
+    const priorKeys = appliedFiles.current?.keys ?? [];
+    appliedFiles.current = { input: prefill, keys: [...selectedRepos.keys()] };
+    if (!priorKeys.length && !selectedRepos.size) return;
+    setFileSelection(previous => {
+      const selection = new Map([...previous.selection].filter(([key]) =>
+        !priorKeys.includes(key) || manualFileChanges.current.has(key)));
+      for (const [key, selected] of selectedRepos) selection.set(key, selected);
+      return { ...previous, selection };
+    });
+  }, [permissionsReady, prefill, repoScopes, repos, shelfFor, task]);
 
   const rows = repos.map((repo, index) => {
     const key = repoIdentity(repo);
@@ -1546,6 +1657,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
             selectedPaths={filePicker.paths}
             onRepoUpdated={updateRepo}
             onConfirm={(paths) => {
+              manualFileChanges.current.add(filePicker.key);
               const selected = captureFileSelection(filePicker.repo, new Set(paths), filePicker.shelfCl);
               if (selected.size !== filePicker.paths.length || filePicker.paths.some((path) => !selected.has(path))) {
                 tasks.cancel('aiAnalyze');
