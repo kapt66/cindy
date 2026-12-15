@@ -1803,7 +1803,6 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
             const scope = { journalDirectory: binding.journalDirectory, root: workspace.root, identity: receipt.identity, writableRoots,
               assertCurrent: () => assertCurrent({ ...options, signal }) };
             await recordP4SubmittedReview(scope, { changelist, shelfRevision: shelf.version, digestFormat: shelf.digestFormat, files: shelf.digests,
-              ...(publication ? { psbRegistered: false } : {}),
               jiraKey: planned.jiraKey ?? input.jiraKey, ...(publication ?? (previous?.shelfVersion === shelf.version ? previous : undefined)) })
               .catch(() => undefined);
           }

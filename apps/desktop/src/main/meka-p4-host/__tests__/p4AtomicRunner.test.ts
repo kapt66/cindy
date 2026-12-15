@@ -894,7 +894,7 @@ describe('controlled P4 operations', () => {
     expect(files).toHaveLength(3);
     expect(files.map(file => file.submittedReview)).toEqual(Array.from({ length: 3 }, () => ({ kind: 'p4', changelistId: '31',
       reviewId: '55', reviewUrl: 'https://p4swarm.xindong.com/reviews/55', shelfRevision: shelf.shelfRevision, jiraKey: 'DEV-8',
-      submittedAt: expect.any(Number), psbRegistered: false })));
+      submittedAt: expect.any(Number) })));
     expect(f.calls.map(([cmd, flag]) => [cmd, flag].filter(Boolean).join(' ')).sort()).toEqual(['fstat -Ro', 'fstat -Rs', 'info']);
     expect((await f.runner.scanWorkspaceChanges({ directory, mode: 'reconcile' })).files.every(file => file.submittedReview)).toBe(true);
 
