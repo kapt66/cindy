@@ -46,7 +46,7 @@ const p4Review = z.strictObject({ ...fields, workspacePath: workspacePath.option
     .transform(value => value.toLowerCase() === 'default' ? undefined : value).optional()
     .describe('Omit or use default to create a new pending changelist. Use a number to select an existing changelist.'),
   updateReviewId: numberId.optional(),
-  revertAfterShelve: z.boolean().default(true).describe('Revert the selected local files after Swarm confirms the review and the shelf is verified. Defaults to true.') });
+  keepLocalEdits: z.boolean().optional().describe('Leave unset to revert local files after Swarm confirms the review. Set true ONLY when the user explicitly asks to keep local edits.') });
 const gitTarget = {
   instanceId: instanceId.optional().describe('Omit for the current MCPRouter session or its only bound instance. Use meka_review_lookup with mode instances to discover choices.'),
   submodulePath: relativePath.max(512).optional(),
@@ -117,7 +117,8 @@ const lookup = z.strictObject({ mode: z.enum(['jira', 'reviewers', 'status', 'di
 });
 
 export type MekaP4ExecInput = z.output<typeof p4Exec>;
-export type MekaP4ReviewInput = z.output<typeof p4Review>;
+type MekaP4ReviewToolInput = z.output<typeof p4Review>;
+export type MekaP4ReviewInput = Omit<MekaP4ReviewToolInput, 'keepLocalEdits'> & { revertAfterShelve: boolean };
 type GitExecParams = z.output<typeof gitExec>;
 export type MekaGitExecInput = {
   [Action in GitExecAction]: Pick<GitExecParams, keyof typeof gitTarget | typeof gitExecFields[Action][number]> &
@@ -224,9 +225,9 @@ const tools = {
   meka_p4_exec: { schema: p4Exec, description: 'Run a Perforce operation in a task workspace. Status lists opened files for an omitted or workspace-wide scope. Pass file paths or directory/... to scan for unopened changes. Diff shows opened changes, optionally filtered by file. To request review, use meka_p4_request_review.',
     run: (input: MekaP4ExecInput, ports: MekaVcsSessionPorts) => ports.p4Exec(input) },
   meka_p4_request_review: { schema: p4Review, description: 'Use this after meka_p4_exec for commit or review requests in Meka Perforce workspaces. For a new Swarm review, pass files directly. The tool creates a separate pending changelist, shelves the selected changes, and requests review. Leave new files in the default changelist after opening them. Pass changelist or updateReviewId only when deliberately targeting an existing changelist or review. Use meka_open_submit_dialog if the Jira key or reviewers are missing. ' + reviewTextFormat,
-    async run(input: MekaP4ReviewInput, ports: MekaVcsSessionPorts) {
+    async run({ keepLocalEdits, ...input }: MekaP4ReviewToolInput, ports: MekaVcsSessionPorts) {
       const identity = await resolveIdentity(input, ports);
-      const result = await ports.p4Review(input, identity);
+      const result = await ports.p4Review({ ...input, revertAfterShelve: !keepLocalEdits }, identity);
       checkReceipt(result);
       return { ok: true, reviewId: result.reviewId, reviewUrl: result.reviewUrl, changelist: result.changelistId,
         shelfRevision: result.shelfRevision, reverted: result.localRevert?.status === 'reverted',

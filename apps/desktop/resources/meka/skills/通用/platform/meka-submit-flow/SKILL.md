@@ -10,7 +10,7 @@ description: 当用户要提交代码或资产、提审、发起 P4 Review 或 G
 - 用户已提供 Jira 单号和评审人时，核对差异后直接用 `meka_p4_request_review` 或 `meka_git_request_mr` 提审。
 - 缺少 Jira 单号或评审人，或用户明确要求弹窗点选时，先核对差异，再调用 `meka_open_submit_dialog`，带上 `summary`、`description`、`files` 及已知的 Jira 单号和评审人。跨仓时传入对应的 `workspacePath` 或 `instanceId`、`submodulePath`，文件路径以工作区或子模块为根。禁止在聊天里另做纯文本输入表单。窗口成功打开后告诉用户：「已打开提交窗口并预填了改动说明，可在窗口中点选 Jira 与评审人提交，也可以直接回复我单号和评审人由我代提。」返回 `NO_DESKTOP_WINDOW` 时，请用户在桌面打开任务，或直接回复单号和评审人。
 
-- 本地 P4 操作统一用 `meka_p4_exec`。新文件打开后留在 default changelist。新建评审时直接把 `files` 传给 `meka_p4_request_review`，工具会创建独立的 Pending CL、搁置选定文件并创建 Swarm Review。仅在有意指定已有 CL 或更新已有评审时传 `changelist` 或 `updateReviewId`。`revertAfterShelve` 默认为 `true`，Swarm 确认评审且搁置版本核验通过后还原所选本地文件，保留 Swarm 评审。用回执中的 `reverted` 确认是否已还原。
+- 本地 P4 操作统一用 `meka_p4_exec`。新文件打开后留在 default changelist。新建评审时直接把 `files` 传给 `meka_p4_request_review`，工具会创建独立的 Pending CL、搁置选定文件并创建 Swarm Review。仅在有意指定已有 CL 或更新已有评审时传 `changelist` 或 `updateReviewId`。Swarm 确认评审且搁置版本核验通过后，默认安全还原所选本地文件，保留 Swarm 评审。仅当用户明确要求保留本地改动时才传 `keepLocalEdits: true`。用回执中的 `reverted` 确认是否已还原。
 - 远程 Git 操作统一用 `meka_git_exec`，包括查看工作树和差异。用 `meka_git_request_mr` 发起 MR。在 MCPRouter 远程会话或仅绑定一个实例的本地会话中，两个工具都可以省略 `instanceId`。如有多个绑定，通过 `meka_review_lookup` 的 `mode: 'instances'` 查看名称和 ID，再选择目标。
 - Jira 单号、评审人、PSB 同步状态和诊断都用 `meka_review_lookup`。提审需要真实 Jira 单号和明确的评审人。`summary` 填一句话描述，省去 Jira 单号和标题，`description` 填清晰的改动摘要。工具从 PSB 获取 Jira 标题并生成三段式提交信息。
 - 按错误码和根因处理阻塞。P4 新文件未打开时，用 `meka_p4_exec` 的 `add` 或先预览 `reconcile`，再提交选定文件。锁定或映射问题先核对持锁人和工作区。Git 分支落后时先检查差异，再 fetch 或处理 rebase 冲突。涉及覆盖改动时遵循确认框。

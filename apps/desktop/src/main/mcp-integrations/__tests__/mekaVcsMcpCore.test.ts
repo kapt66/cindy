@@ -93,6 +93,9 @@ describe('Meka native VCS server', () => {
       expectPortablePatterns(inputSchema, name);
     }
     expect(tools.find(tool => tool.name === 'meka_git_exec')?.inputSchema.required).toEqual(['action']);
+    const p4 = tools.find(tool => tool.name === 'meka_p4_request_review')?.inputSchema.properties;
+    expect(p4).toHaveProperty('keepLocalEdits');
+    expect(p4).not.toHaveProperty('revertAfterShelve');
   }));
 
   it('passes a validated partial draft to the host without publishing', () => withClient(async ({ client, open, ports }) => {
@@ -293,8 +296,10 @@ describe('Meka native VCS server', () => {
     await expect(call(client, 'meka_p4_request_review', draft)).resolves.toMatchObject({
       ok: true, reverted: false, reviewId: '42', localRevert: { status: 'skipped', skippedFiles: ['source.cpp'] },
     });
-    await expect(call(client, 'meka_p4_request_review', { ...draft, revertAfterShelve: false })).resolves.toMatchObject({ ok: true, reverted: false });
+    await expect(call(client, 'meka_p4_request_review', { ...draft, keepLocalEdits: true })).resolves.toMatchObject({ ok: true, reverted: false });
     expect(ports.p4Review).toHaveBeenLastCalledWith(expect.objectContaining({ revertAfterShelve: false }), expect.anything());
+    await call(client, 'meka_p4_request_review', { ...draft, keepLocalEdits: false });
+    expect(ports.p4Review).toHaveBeenLastCalledWith(expect.objectContaining({ revertAfterShelve: true }), expect.anything());
   }));
 
   it('blocks submission and direct pushes, confirms destructive Git writes, and preserves command output', () => withClient(async ({ client, ports }) => {
