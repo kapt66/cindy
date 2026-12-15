@@ -364,6 +364,57 @@ it('routes an MCPR session to its bound instance only', async () => {
   expect(mocks.routerCapability).toHaveBeenCalledOnce();
 });
 
+it('pages concise Jira review summaries and fetches complete terminal details by either identifier', async () => {
+  const originScope = { kind: 'local_session' };
+  mocks.auth.mockReturnValue({ isAuthenticated: true, dataOwnerId: 'owner', user: { id: 'member', membershipKind: 'org', orgSlug: 'test-org' } });
+  mocks.readOrigin.mockResolvedValue({ originScope });
+  const runs = Array.from({ length: 63 }, (_, index) => ({
+    id: 'run-' + index, jiraKey: 'SAGA-30', repoKey: 'mcpr:game', targetType: 'mcpr_remote_git',
+    externalReview: { mergeRequestIid: 100 + index, mergeRequestUrl: 'https://gitlab.test/game/-/merge_requests/' + (100 + index) },
+    submitTitle: 'SAGA-30 Repair startup', pipelineStage: index < 24 ? 'pending_local_check' : index % 2 ? 'completed' : 'cancelled',
+    requestedReviewers: ['kai@example.test'], ownerEmail: 'owner@example.test', createdAt: index, updatedAt: index + 1,
+    upstreamIngest: { needsTriage: index === 0 },
+    description: 'full description '.repeat(250), rawDiff: 'diff line '.repeat(250), logs: ['raw log '.repeat(250)],
+  }));
+  const fetch = vi.fn(async (url: URL) => {
+    const id = url.pathname.split('/').at(-1);
+    if (id !== 'runs') {
+      return Response.json({ data: { run: runs.find(run => run.id === id), history: [{ event: 'finished' }] } });
+    }
+    const offset = Number(url.searchParams.get('offset'));
+    const limit = Number(url.searchParams.get('limit'));
+    const filtered = url.searchParams.get('activeOnly') === 'true' ? runs.filter(run => run.pipelineStage === 'pending_local_check') : runs;
+    return Response.json({ data: { items: filtered.slice(offset, offset + limit), page: { total: filtered.length } } });
+  });
+  vi.stubGlobal('fetch', fetch);
+  const ports = await mocks.setNativePorts.mock.lastCall![0]!.open({ sessionId: 'review-status', workingDir: '/repo' }, new AbortController().signal);
+  const list = { mode: 'status', jiraKey: 'saga-30' } as const;
+  const result = await ports.status(list);
+  expect(result).toMatchObject({ syncStatus: 'synced', totalCount: 63, activeCount: 24, returnedCount: 20, hasMore: true,
+    items: expect.arrayContaining([expect.objectContaining({ id: 'run-0', externalId: '100', mrUrl: runs[0].externalReview.mergeRequestUrl,
+      pipelineStage: 'pending_local_check', requestedReviewers: ['kai@example.test'], needsTriage: true })]),
+  });
+  const serialized = JSON.stringify(result);
+  expect(serialized.length).toBeLessThan(10_000);
+  for (const excluded of ['"completed"', '"cancelled"', '"description"', '"rawDiff"', '"logs"']) expect(serialized).not.toContain(excluded);
+  await expect(ports.status({ ...list, offset: 20 })).resolves.toMatchObject({
+    returnedCount: 4, hasMore: false, items: expect.arrayContaining([expect.objectContaining({ id: 'run-20' })]),
+  });
+  await expect(ports.status({ ...list, includeHistory: true, limit: 2, offset: 55 })).resolves.toMatchObject({
+    returnedCount: 2, totalCount: 63, activeCount: 24, hasMore: true,
+    items: [{ id: 'run-55', pipelineStage: 'completed' }, { id: 'run-56', pipelineStage: 'cancelled' }],
+  });
+  await expect(ports.status({ mode: 'status', runId: 'run-55' })).resolves.toEqual({
+    syncStatus: 'synced', run: runs[55], history: [{ event: 'finished' }],
+  });
+  await expect(ports.status({ mode: 'status', repoKey: 'mcpr:game', externalId: '156' })).resolves.toEqual({
+    syncStatus: 'synced', items: [runs[56]], history: [{ event: 'finished' }],
+  });
+  const listRequests = fetch.mock.calls.map(([url]) => url).filter(url => url.pathname.endsWith('/runs'));
+  expect(listRequests.every(url => url.searchParams.has('repoKey') || url.searchParams.get('jiraKey') === 'SAGA-30')).toBe(true);
+  expect(listRequests.some(url => url.searchParams.get('activeOnly') === 'true' && url.searchParams.get('limit') === '20')).toBe(true);
+});
+
 it('defaults to a unique project binding and reports only named instances bound to the local task', async () => {
   const sessionId = 'local-git-session';
   const originScope = { kind: 'local_session' };

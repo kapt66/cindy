@@ -83,7 +83,16 @@ const lookup = z.strictObject({ mode: z.enum(['jira', 'reviewers', 'status', 'di
   query: z.string().trim().min(1).max(512).optional(),
   projectKey: z.string().min(1).max(48).refine(value => /^[A-Za-z][A-Za-z0-9_]*$/u.test(value), 'Invalid Jira project key').optional(),
   jiraKey: fields.jiraKey.optional(), runId: z.string().min(1).max(128).refine(value => /^[A-Za-z0-9_:-]+$/u.test(value), 'Invalid review run ID').optional(),
-  repoKey: z.string().trim().min(1).max(512).optional(), externalId: numberId.optional() });
+  repoKey: z.string().trim().min(1).max(512).optional(), externalId: numberId.optional(),
+  includeHistory: z.boolean().optional().describe('Include completed and cancelled reviews in a status list. Defaults to false.'),
+  limit: z.int().min(1).max(50).optional().describe('Status results per page. Defaults to 20.'),
+  offset: z.int().min(0).optional().describe('Status list offset. Defaults to 0.'),
+}).superRefine((input, ctx) => {
+  if (input.mode === 'status' && !input.runId && !input.externalId) return;
+  for (const field of ['includeHistory', 'limit', 'offset'] as const) {
+    if (input[field] !== undefined) ctx.addIssue({ code: 'custom', path: [field], message: 'Available only for status lists' });
+  }
+});
 
 export type MekaP4ExecInput = z.output<typeof p4Exec>;
 export type MekaP4ReviewInput = z.output<typeof p4Review>;
@@ -221,7 +230,7 @@ const tools = {
       return { ok: true, mrUrl: result.mergeRequestUrl, mrIid: result.mergeRequestIid, branch: result.branch, commitSha: result.commitSha,
         diagnostics: result.diagnostics, ...receiptIdentity(identity) };
     } },
-  meka_review_lookup: { schema: lookup, description: 'Read Jira issues, search the reviewer directory, list bound MCPRouter instances, check PSB synchronization, or diagnose this task’s review setup.',
+  meka_review_lookup: { schema: lookup, description: 'Read Jira issues, search the reviewer directory, list bound MCPRouter instances, check PSB synchronization, or diagnose this task’s review setup. Status lists active review summaries by default. Use runId or externalId with a repository or Jira filter for details.',
     async run(input: MekaReviewLookupInput, ports: MekaVcsSessionPorts) {
       if (input.mode === 'instances') return { instances: await ports.listGitInstances() };
       if (input.mode === 'jira') return ports.jira({ query: input.jiraKey ?? input.query, projectKey: input.projectKey ?? input.jiraKey?.split('-')[0] });

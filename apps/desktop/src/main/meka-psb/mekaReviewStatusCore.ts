@@ -1,0 +1,105 @@
+import { SubmitError, redactSubmitCredentials } from '../../shared/meka-submit-error.js';
+import type { MekaReviewLookupInput } from '../mcp-integrations/mekaVcsMcpCore.js';
+import { mekaObject } from './mekaPsbModelAccess.js';
+
+type StatusInput = Pick<MekaReviewLookupInput, 'runId' | 'jiraKey' | 'projectKey' | 'repoKey' | 'externalId' | 'includeHistory' | 'limit' | 'offset'>;
+type ReviewRun = Record<string, unknown>;
+const runsPath = '/api/auto-review/runs';
+
+function statusError(code: string, summary: string, layer: 'psb' | 'scope_policy') {
+  return new SubmitError({ code, summary, layer, stage: 'discover', recoverable: true, recoveryStrategy: 'user_action', suggestedActions: [] });
+}
+
+function externalId(run: ReviewRun) {
+  const id = run.externalId ?? run.swarmReviewId ?? run.reviewId ?? mekaObject(run.externalReview)?.mergeRequestIid ?? run.mergeRequestIid;
+  return typeof id === 'number' || typeof id === 'string' ? String(id) : undefined;
+}
+
+function text(value: unknown, max: number) {
+  return typeof value === 'string' ? redactSubmitCredentials(value).slice(0, max) : undefined;
+}
+
+function reviewSummary(run: ReviewRun) {
+  const external = mekaObject(run.externalReview);
+  const ingest = mekaObject(run.upstreamIngest);
+  return {
+    id: text(run.id, 128),
+    jiraKey: text(run.jiraKey, 80),
+    targetType: text(run.targetType, 64),
+    repoKey: text(run.repoKey, 512),
+    externalId: text(externalId(run), 128),
+    reviewUrl: text(run.reviewUrl, 1024),
+    mrUrl: text(run.mrUrl ?? run.mergeRequestUrl ?? external?.mergeRequestUrl, 1024),
+    submitTitle: text(run.submitTitle ?? run.displayTitle, 256),
+    pipelineStage: text(run.pipelineStage, 64),
+    requestedReviewers: Array.isArray(run.requestedReviewers)
+      ? run.requestedReviewers.slice(0, 32).flatMap(email => text(email, 254) ?? []) : [],
+    ownerEmail: text(run.ownerEmail, 254),
+    createdAt: typeof run.createdAt === 'number' ? run.createdAt : text(run.createdAt, 40),
+    updatedAt: typeof run.updatedAt === 'number' ? run.updatedAt : text(run.updatedAt, 40),
+    needsTriage: run.needsTriage === true || ingest?.needsTriage === true || ingest?.ownerUnclaimed === true ||
+      ingest?.jiraMissing === true || ingest?.reviewersMissing === true,
+  };
+}
+
+export async function lookupMekaReviewStatus(input: StatusInput, request: (route: string) => Promise<unknown>) {
+  const readDetail = async (id: string) => {
+    const body = mekaObject(await request(runsPath + '/' + encodeURIComponent(id)));
+    if (!body || !mekaObject(body.run)) throw statusError('MEKA_REVIEW_UNAVAILABLE', 'PSB returned invalid review details.', 'psb');
+    return body;
+  };
+  if (input.runId) return { ...await readDetail(input.runId), syncStatus: 'synced' };
+  if (!input.jiraKey && !input.repoKey && !input.projectKey) {
+    throw statusError('MEKA_REVIEW_INVALID_INPUT', 'Status requires runId, jiraKey, repoKey or projectKey. Use repoKey to disambiguate externalId.', 'scope_policy');
+  }
+
+  const filter = new URLSearchParams();
+  if (input.jiraKey) filter.set('jiraKey', input.jiraKey.toUpperCase());
+  if (input.repoKey) filter.set('repoKey', input.repoKey);
+  if (input.projectKey) filter.set('projectKey', input.projectKey.toUpperCase());
+  const readPage = async (limit: number, offset: number, activeOnly: boolean) => {
+    const query = new URLSearchParams(filter);
+    query.set('limit', String(limit));
+    query.set('offset', String(offset));
+    if (activeOnly) query.set('activeOnly', 'true');
+    const body = mekaObject(await request(runsPath + '?' + query));
+    const total = mekaObject(body?.page)?.total;
+    if (!Array.isArray(body?.items) || typeof total !== 'number' || !Number.isSafeInteger(total) || total < 0) {
+      throw statusError('MEKA_REVIEW_UNAVAILABLE', 'PSB returned invalid review pagination.', 'psb');
+    }
+    const items = body.items.map((value: unknown) => mekaObject(value)).filter((row): row is ReviewRun => row !== null);
+    return { items, total };
+  };
+
+  if (input.externalId) {
+    const pageSize = 50;
+    let id: string | undefined;
+    for (let offset = 0; ; offset += pageSize) {
+      const page = await readPage(pageSize, offset, false);
+      for (const run of page.items) {
+        if (externalId(run) !== input.externalId || typeof run.id !== 'string') continue;
+        if (id && id !== run.id) {
+          throw statusError('MEKA_REVIEW_INVALID_INPUT', 'Multiple reviews match externalId. Specify repoKey or runId.', 'scope_policy');
+        }
+        id = run.id;
+      }
+      if (!page.items.length || offset + pageSize >= page.total) break;
+    }
+    if (!id) return { syncStatus: 'pending', items: [] };
+    const { run, ...details } = await readDetail(id);
+    return { ...details, syncStatus: 'synced', items: [run] };
+  }
+
+  const offset = input.offset ?? 0;
+  const activeOnly = input.includeHistory !== true;
+  const [page, counts] = await Promise.all([readPage(input.limit ?? 20, offset, activeOnly), readPage(1, 0, !activeOnly)]);
+  const items = page.items.map(reviewSummary);
+  return {
+    syncStatus: page.total ? 'synced' : 'pending',
+    items,
+    totalCount: activeOnly ? counts.total : page.total,
+    activeCount: activeOnly ? page.total : counts.total,
+    returnedCount: items.length,
+    hasMore: offset + items.length < page.total,
+  };
+}

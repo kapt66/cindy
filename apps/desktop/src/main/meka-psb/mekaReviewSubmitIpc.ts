@@ -1,6 +1,7 @@
 import { SubmitError, readStructuredSubmitError, redactSubmitCredentials, serializeSubmitErrorMessage, submitErrorMessage, toStructuredSubmitError, type SubmitIpcFailure, type StructuredSubmitError } from '../../shared/meka-submit-error.js';
 import { setMekaSubmitRuntimePorts } from '../mcp-integrations/meka-runtime-mcp.js';
 import type { MekaReviewIdentity, MekaVcsMcpPorts } from '../mcp-integrations/mekaVcsMcpCore.js';
+import { lookupMekaReviewStatus } from './mekaReviewStatusCore.js';
 import type { MekaReviewCandidateRepo } from '../../shared/meka-review-submit.js';
 import { app, BrowserWindow, dialog, ipcMain, type IpcMainInvokeEvent, type WebContents } from 'electron';
 import { randomUUID } from 'node:crypto';
@@ -711,28 +712,7 @@ function createNativeVcsRuntime() {
         },
         jira: input => review.searchJira({ ...input, sessionId }),
         reviewers: () => review.listNativeReviewers({ sessionId }),
-        async status(input) {
-          if (input.runId) {
-            const body = mekaObject(await request('/api/auto-review/runs/' + encodeURIComponent(input.runId), ctx));
-            return { syncStatus: 'synced', run: body?.run };
-          }
-          if (!input.jiraKey && (!input.repoKey || !input.externalId)) {
-            throwReviewError('MEKA_REVIEW_INVALID_INPUT', 'Status requires runId, jiraKey, or repoKey with externalId.');
-          }
-          const query = new URLSearchParams({ limit: '100' });
-          if (input.jiraKey) query.set('jiraKey', input.jiraKey.toUpperCase());
-          if (input.repoKey) query.set('repoKey', input.repoKey);
-          const body = mekaObject(await request('/api/auto-review/runs?' + query, ctx));
-          if (!Array.isArray(body?.items)) throwReviewError('MEKA_REVIEW_UNAVAILABLE', 'PSB returned an invalid review status list.');
-          const items = body.items.filter(value => {
-            const row = mekaObject(value);
-            if (!row || (input.repoKey && row.repoKey !== input.repoKey) || (input.jiraKey && row.jiraKey !== input.jiraKey.toUpperCase())) return false;
-            if (!input.externalId) return true;
-            const id = row.swarmReviewId ?? row.reviewId ?? mekaObject(row.externalReview)?.mergeRequestIid ?? row.mergeRequestIid;
-            return String(id) === input.externalId;
-          });
-          return { syncStatus: items.length ? 'synced' : 'pending', items };
-        },
+        status: input => lookupMekaReviewStatus(input, route => request(route, ctx)),
         async diagnose(input) {
           const report = await collectMekaReviewDiagnostics({ sessionId, runId: input.runId, jiraKey: input.jiraKey }, current, { signal });
           return { report, markdown: renderMekaReviewDiagnosticsMarkdown(report) };

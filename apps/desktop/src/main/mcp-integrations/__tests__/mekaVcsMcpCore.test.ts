@@ -282,6 +282,19 @@ describe('Meka native VCS server', () => {
     expect(ports.gitExec).toHaveBeenCalledExactlyOnceWith(reset, true);
   }));
 
+  it('passes status pagination through the flat input schema and bounds page size', () => withClient(async ({ client, ports }) => {
+    const input = { mode: 'status', jiraKey: 'GAME-12', includeHistory: true, limit: 50, offset: 20 };
+    await call(client, 'meka_review_lookup', input);
+    expect(ports.status).toHaveBeenCalledExactlyOnceWith(input);
+    await expect(call(client, 'meka_review_lookup', { ...input, limit: 51 })).resolves.toMatchObject({
+      error: { code: 'MEKA_VCS_INVALID_INPUT', summary: expect.stringContaining('limit') },
+    });
+    await expect(call(client, 'meka_review_lookup', { ...input, offset: -1 })).resolves.toMatchObject({
+      error: { code: 'MEKA_VCS_INVALID_INPUT', summary: expect.stringContaining('offset') },
+    });
+    expect(ports.status).toHaveBeenCalledOnce();
+  }));
+
   it('projects each read-only lookup result', () => withClient(async ({ client }) => {
     await expect(call(client, 'meka_review_lookup', { mode: 'jira', jiraKey: 'GAME-12' })).resolves.toMatchObject({ items: [{ summary: 'Startup issue' }] });
     await expect(call(client, 'meka_review_lookup', { mode: 'reviewers', query: 'kai-p4' })).resolves.toEqual({ items: [person] });
