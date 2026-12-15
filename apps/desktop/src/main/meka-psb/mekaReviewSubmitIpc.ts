@@ -47,7 +47,7 @@ import { P4CliDiagnostic } from '../meka-p4-host/p4CliDiscovery.js';
 import { createP4AtomicRunner, trustedExecutable } from '../meka-p4-host/p4AtomicRunner.js';
 import { matchSwarmReviewer } from '../meka-p4-host/p4SwarmClient.js';
 import { abortAllActiveP4Processes } from '../meka-p4-host/p4ProcessControl.js';
-import { bindWorkspace, containsPath, pathKey } from '../meka-p4-host/p4WorkspaceFiles.js';
+import { bindWorkspace, containsPath, pathKey, workspaceDirectory } from '../meka-p4-host/p4WorkspaceFiles.js';
 import { regenerateTitleMaterial } from '../localDb/latestMessageText.js';
 import { getMekaProjectById } from '../localDb/ipc/mekaProjects.js';
 import { normalizePluginTaskAgentDeviceId, readPluginTaskConfig } from '../cindy-brain/pluginTaskPrefsStore.js';
@@ -561,9 +561,15 @@ function createNativeVcsRuntime() {
       };
       const localWorkspace = async (selected?: string) => {
         const candidates = (await workspaces('local'))?.localCandidates ?? [];
-        const root = selected ? candidates.find(candidate => pathKey(candidate.canonicalDir) === pathKey(selected))
+        const root = selected ? candidates
+          .filter(candidate => path.isAbsolute(selected) && containsPath(candidate.canonicalDir, selected))
+          .sort((left, right) => right.canonicalDir.length - left.canonicalDir.length)[0]
           : candidates.find(candidate => candidate.sessionId === sessionId && containsPath(candidate.canonicalDir, active.workingDir));
         if (!root) throwReviewError('MEKA_REVIEW_SELECTION_CHANGED', 'Specify a bound Perforce workspace directory from this task.');
+        if (selected) {
+          const canonical = await workspaceDirectory(selected, root.canonicalDir).catch(() => null);
+          if (!canonical) throwReviewError('MEKA_REVIEW_SELECTION_CHANGED', 'The selected directory could not be verified inside the bound Perforce workspace.');
+        }
         beforeDispatch();
         return root.canonicalDir;
       };

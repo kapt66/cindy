@@ -22,7 +22,7 @@ const fields = {
   reviewers: z.array(z.string().trim().min(1).max(254)).min(1).max(32),
 };
 const p4Exec = z.strictObject({
-  workspacePath: workspacePath.optional(),
+  workspacePath: workspacePath.optional().describe('A bound Perforce workspace or a directory within it. Specify files relative to the bound workspace root.'),
   subcommand: z.enum(['info', 'status', 'opened', 'diff', 'add', 'edit', 'delete', 'reconcile', 'reopen', 'revert', 'sync',
     'changes', 'describe', 'shelve', 'unshelve', 'client']),
   files: z.array(relativePath).max(4096).optional(),

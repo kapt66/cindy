@@ -1,5 +1,7 @@
 import { unwrapSubmitIpcResult } from '../../../shared/meka-submit-error.js';
 import { EventEmitter } from 'node:events';
+import { mkdir, mkdtemp, realpath, rm, symlink } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 import type { IpcMainInvokeEvent } from 'electron';
@@ -28,7 +30,7 @@ const mocks = vi.hoisted(() => ({
   reviewWarn: vi.fn(), connectionToken: vi.fn(), invalidateConnectionToken: vi.fn(),
   setNativePorts: vi.fn<(ports: MekaVcsMcpPorts | null) => void>(),
   invalidators: new Set<() => void>(),
-  readReviewUsers: vi.fn(), readUnopenedAdds: vi.fn(),
+  readReviewUsers: vi.fn(), readUnopenedAdds: vi.fn(), p4Exec: vi.fn(),
 }));
 
 vi.mock('electron', () => ({ app: { once: mocks.appOnce, getVersion: () => '1.2.3' }, BrowserWindow: { fromWebContents: () => null },
@@ -99,7 +101,7 @@ vi.mock('@earendil-works/pi-ai/api/openai-completions', () => ({ streamSimple: (
 vi.mock('../../meka-p4-host/p4ProcessControl.js', () => ({ abortAllActiveP4Processes: mocks.abortP4 }));
 vi.mock('../../meka-p4-host/p4AtomicRunner.js', async importOriginal => ({
   ...await importOriginal<typeof import('../../meka-p4-host/p4AtomicRunner.js')>(),
-  createP4AtomicRunner: () => ({ readReviewUsers: mocks.readReviewUsers, readUnopenedAdds: mocks.readUnopenedAdds }),
+  createP4AtomicRunner: () => ({ readReviewUsers: mocks.readReviewUsers, readUnopenedAdds: mocks.readUnopenedAdds, execScoped: mocks.p4Exec }),
 }));
 vi.mock('../../remote-workspace/index.js', () => ({ getPsbRemoteService: mocks.remoteService }));
 vi.mock('../../logger.js', async importOriginal => {
@@ -382,6 +384,35 @@ it('defaults to a unique project binding and reports only named instances bound 
   await expect(ports.listGitInstances()).resolves.toEqual(instances);
   await expect(ports.gitExec({ action: 'status', instanceId: 'unbound-instance' })).rejects.toThrow('outside the active task');
   expect(mocks.routerCapability).not.toHaveBeenCalled();
+});
+
+it('runs scoped P4 at the bound workspace root and rejects paths outside it', async () => {
+  const temp = await mkdtemp(path.join(os.tmpdir(), 'meka-p4-native-workspace-'));
+  try {
+    const base = await realpath(temp);
+    const sessionId = 'local-p4-scope';
+    const canonicalDir = path.join(base, 'project');
+    const child = path.join(canonicalDir, 'unity');
+    const sibling = path.join(base, 'project-other');
+    const escape = path.join(canonicalDir, 'escape');
+    await mkdir(child, { recursive: true });
+    await mkdir(sibling);
+    await symlink(sibling, escape, process.platform === 'win32' ? 'junction' : 'dir');
+    const originScope = { kind: 'local_session' };
+    mocks.readOrigin.mockResolvedValue({ originScope });
+    mocks.workspaces.mockResolvedValue({ originSessionId: sessionId, originScope,
+      localCandidates: [{ canonicalDir, sessionId }], linkedRemoteWorkspaces: [] });
+    mocks.p4Exec.mockResolvedValue({ ok: true, scope: 'opened' });
+    const ports = await mocks.setNativePorts.mock.lastCall![0]!.open({ sessionId, workingDir: canonicalDir }, new AbortController().signal);
+    await expect(ports.p4Exec({ subcommand: 'status', workspacePath: child })).resolves.toMatchObject({ ok: true });
+    expect(mocks.p4Exec).toHaveBeenCalledExactlyOnceWith({ directory: canonicalDir, subcommand: 'status', workspacePath: child });
+    for (const workspacePath of [sibling, escape, path.join(canonicalDir, 'missing')]) {
+      await expect(ports.p4Exec({ subcommand: 'status', workspacePath })).rejects.toMatchObject({ code: 'MEKA_REVIEW_SELECTION_CHANGED' });
+    }
+    expect(mocks.p4Exec).toHaveBeenCalledOnce();
+  } finally {
+    await rm(temp, { recursive: true, force: true });
+  }
 });
 
 it('projects an actionable failure for a PSB workspace without an MCPRouter publication target', async () => {
