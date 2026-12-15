@@ -25,10 +25,12 @@ async function withClient(test: (input: ReturnType<typeof fixture> & { client: C
 }
 
 function fixture() {
-  const published = { runId: '', targetKey: 'target', repoKey: 'repo', attached: false, pipelineStage: 'published', publishStatus: 'created' as const };
+  const published = { runId: '', targetKey: 'target', repoKey: 'repo', attached: false, pipelineStage: 'published', publishStatus: 'created' as const,
+    fileCount: 6, files: ['a.ts', 'b.ts', 'c.ts', 'd.ts', 'e.ts', 'f.ts'] };
   const ports = {
     openSubmitDialog: vi.fn<MekaVcsSessionPorts['openSubmitDialog']>().mockResolvedValue(true),
     readP4RevertPreference: vi.fn<MekaVcsSessionPorts['readP4RevertPreference']>().mockResolvedValue(true),
+    psbReviewUrl: (key: string) => 'https://psb.test/cindy-meka/auto-review?q=' + key,
     p4Exec: vi.fn<MekaVcsSessionPorts['p4Exec']>().mockResolvedValue({ ok: true, exitCode: 0 }),
     p4Review: vi.fn<MekaVcsSessionPorts['p4Review']>().mockResolvedValue({ ...published, reviewId: '42', reviewUrl: 'https://swarm.test/reviews/42',
       changelistId: '43', shelfRevision: 'a'.repeat(64) }),
@@ -107,6 +109,19 @@ describe('Meka native VCS server', () => {
     expect(ports.openSubmitDialog).toHaveBeenCalledExactlyOnceWith(prefilled);
     expect(ports.p4Review).not.toHaveBeenCalled();
     expect(ports.gitReview).not.toHaveBeenCalled();
+  }));
+
+  it('exposes the confirmed publication and a bounded file preview for both tools', () => withClient(async ({ client, ports }) => {
+    ports.jira.mockResolvedValue({ items: [{ key: 'GAME-12', summary: 'Startup', url: 'https://jira.test/browse/GAME-12' }] });
+    const common = { summary: draft.summary, jiraKey: 'GAME-12', jiraTitle: 'Startup', jiraUrl: 'https://jira.test/browse/GAME-12',
+      psbUrl: 'https://psb.test/cindy-meka/auto-review?q=GAME-12', reviewers: [person.email], reviewerNames: ['Kai'],
+      filesCount: 6, files: ['a.ts', 'b.ts', 'c.ts', 'd.ts', 'e.ts'] };
+    await expect(call(client, 'meka_p4_request_review', draft)).resolves.toMatchObject({
+      ...common, kind: 'p4_review', reviewId: '42', changelist: '43',
+    });
+    await expect(call(client, 'meka_git_request_mr', { ...draft, instanceId: 'remote', submodulePath: 'lib/ui' })).resolves.toMatchObject({
+      ...common, kind: 'gitlab_mr', mrIid: '12', repository: 'repo', submodulePath: 'lib/ui',
+    });
   }));
 
   it.each([false, true])('returns an actionable missing-window result (headless=%s)', headless => withClient(async ({ client, ports }) => {

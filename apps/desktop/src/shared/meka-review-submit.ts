@@ -585,6 +585,7 @@ export interface MekaReviewSubmitBatchRunReceipt {
   targetType?: MekaReviewTargetType;
   repoKind?: MekaReviewRepoKind;
   fileCount?: number;
+  files?: string[];
   submitTitle?: string;
   submitSummary?: string;
   remoteRepoAddress?: string;

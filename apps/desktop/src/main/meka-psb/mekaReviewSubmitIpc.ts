@@ -679,6 +679,7 @@ function createNativeVcsRuntime() {
           return publish(candidate, input.files, input, identity, { changelist: input.changelist ? Number(input.changelist) : undefined,
             updateReviewId: input.updateReviewId, swarmReviewers });
         },
+        psbReviewUrl: jiraKey => new URL('/cindy-meka/auto-review?' + new URLSearchParams({ q: jiraKey }), resolvePsbEndpoint().origin).href,
         async readP4RevertPreference() {
           const settings = await getMekaP4SettingsService().get();
           beforeDispatch();

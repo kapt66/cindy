@@ -6,6 +6,7 @@ import { SubmitError, redactSubmitErrorText, toStructuredSubmitError } from '../
 import { MEKA_REVIEW_DESCRIPTION_MAX_LENGTH, MEKA_REVIEW_SUMMARY_MAX_LENGTH, type MekaReviewSubmitBatchRunReceipt,
   type MekaReviewSubmitPrefill } from '../../shared/meka-review-submit.js';
 import { parseMcprRemoteHostId } from '../../shared/meka-router.js';
+import { safeMekaSubmitHttpsUrl } from '../../shared/meka-submit-receipt.js';
 
 export const MEKA_SUBMIT_PROVIDER_ID = 'meka-submit';
 export const MEKA_VCS_MCP_SERVER_NAME = 'meka_submit';
@@ -129,17 +130,18 @@ export type MekaGitInstance = { instanceId: string; name: string };
 type WithGitInstance<T> = T & { instanceId: string };
 export type MekaReviewLookupInput = z.output<typeof lookup>;
 type Reviewer = { id: string; name: string; email: string; assignee?: string | null; swarmUsername?: string; gitlabUsername?: string };
-export type MekaReviewIdentity = { jiraKey: string; jiraTitle: string; reviewers: Reviewer[] };
+export type MekaReviewIdentity = { jiraKey: string; jiraTitle: string; jiraUrl?: string; reviewers: Reviewer[] };
 export interface MekaVcsSessionPorts {
   openSubmitDialog(prefill: MekaReviewSubmitPrefill): Promise<boolean>;
   readP4RevertPreference(): Promise<boolean>;
+  psbReviewUrl(jiraKey: string): string;
   p4Exec(input: MekaP4ExecInput): Promise<unknown>;
   p4Review(input: MekaP4ReviewInput, identity: MekaReviewIdentity): Promise<MekaReviewSubmitBatchRunReceipt>;
   resolveGitInstance(): Promise<{ instanceId: string } | { instances: MekaGitInstance[] }>;
   listGitInstances(): Promise<MekaGitInstance[]>;
   gitExec(input: WithGitInstance<MekaGitExecInput>, confirmedDestructive?: true): Promise<unknown>;
   gitReview(input: WithGitInstance<MekaGitReviewInput>, identity: MekaReviewIdentity): Promise<MekaReviewSubmitBatchRunReceipt>;
-  jira(input: { query?: string; projectKey?: string }): Promise<{ items: { key: string; summary: string }[] }>;
+  jira(input: { query?: string; projectKey?: string }): Promise<{ items: { key: string; summary: string; url?: string | null }[] }>;
   reviewers(): Promise<{ items: Reviewer[] }>;
   status(input: MekaReviewLookupInput): Promise<unknown>;
   diagnose(input: MekaReviewLookupInput): Promise<unknown>;
@@ -205,11 +207,20 @@ async function resolveIdentity(input: z.output<z.ZodObject<typeof fields>>, port
     const person = matches[0];
     people.set(person.email.toLowerCase(), person);
   }
-  return { jiraKey, jiraTitle: issue.summary, reviewers: [...people.values()] };
+  const jiraUrl = safeMekaSubmitHttpsUrl(issue.url);
+  return { jiraKey, jiraTitle: issue.summary, ...(jiraUrl && { jiraUrl }), reviewers: [...people.values()] };
 }
 
-function receiptIdentity(identity: MekaReviewIdentity) {
-  return { ...identity, reviewers: identity.reviewers.map(person => person.email) };
+function receiptFields(result: MekaReviewSubmitBatchRunReceipt, identity: MekaReviewIdentity, summary: string, ports: MekaVcsSessionPorts) {
+  return {
+    ...identity,
+    summary,
+    psbUrl: safeMekaSubmitHttpsUrl(ports.psbReviewUrl(identity.jiraKey)),
+    filesCount: result.fileCount,
+    files: result.files?.slice(0, 5) ?? [],
+    reviewers: identity.reviewers.map(person => person.email),
+    reviewerNames: identity.reviewers.map(person => person.name || person.email),
+  };
 }
 
 function checkReceipt(result: MekaReviewSubmitBatchRunReceipt) {
@@ -231,9 +242,9 @@ const tools = {
       const revertAfterShelve = keepLocalEdits === undefined ? await ports.readP4RevertPreference() : !keepLocalEdits;
       const result = await ports.p4Review({ ...input, revertAfterShelve }, identity);
       checkReceipt(result);
-      return { ok: true, reviewId: result.reviewId, reviewUrl: result.reviewUrl, changelist: result.changelistId,
+      return { ok: true, kind: 'p4_review', reviewId: result.reviewId, reviewUrl: result.reviewUrl, changelist: result.changelistId,
         shelfRevision: result.shelfRevision, reverted: result.localRevert?.status === 'reverted',
-        localRevert: result.localRevert, ...receiptIdentity(identity) };
+        localRevert: result.localRevert, ...receiptFields(result, identity, input.summary, ports) };
     } },
   meka_git_exec: { schema: gitExec, description: 'Inspect or work on a bound remote Git repository. For read or write, provide subcommand and optionally args and timeoutMs. Compare accepts targetBranch. Diff accepts baseRef, headRef, mode, and paths. Fetch, preview, and status take only the repository target.',
     async run(input: MekaGitExecInput, ports: MekaVcsSessionPorts) {
@@ -255,8 +266,9 @@ const tools = {
       const identity = await resolveIdentity(input, ports);
       const result = await ports.gitReview(target, identity);
       checkReceipt(result);
-      return { ok: true, mrUrl: result.mergeRequestUrl, mrIid: result.mergeRequestIid, branch: result.branch, commitSha: result.commitSha,
-        diagnostics: result.diagnostics, ...receiptIdentity(identity) };
+      return { ok: true, kind: 'gitlab_mr', mrUrl: result.mergeRequestUrl, mrIid: result.mergeRequestIid, branch: result.branch,
+        repository: result.displayName ?? result.repoKey, submodulePath: target.submodulePath, commitSha: result.commitSha,
+        diagnostics: result.diagnostics, ...receiptFields(result, identity, input.summary, ports) };
     } },
   meka_review_lookup: { schema: lookup, description: 'Read Jira issues, search the reviewer directory, list bound MCPRouter instances, check PSB synchronization, or diagnose this task’s review setup. Status lists active review summaries by default. Use runId or externalId with a repository or Jira filter for details.',
     async run(input: MekaReviewLookupInput, ports: MekaVcsSessionPorts) {
