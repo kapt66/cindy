@@ -3,7 +3,7 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { SubmitError, redactSubmitErrorText, toStructuredSubmitError } from '../../shared/meka-submit-error.js';
-import type { MekaReviewSubmitBatchRunReceipt } from '../../shared/meka-review-submit.js';
+import { MEKA_MCPR_REVIEW_DESCRIPTION_LIMIT, type MekaReviewSubmitBatchRunReceipt } from '../../shared/meka-review-submit.js';
 import { parseMcprRemoteHostId } from '../../shared/meka-router.js';
 
 export const MEKA_SUBMIT_PROVIDER_ID = 'meka-submit';
@@ -68,7 +68,8 @@ const gitExec = z.strictObject({
     ctx.addIssue({ code: 'custom', path: ['subcommand'], message: 'Required for action ' + input.action });
   }
 });
-const gitReview = z.strictObject({ ...fields, ...gitTarget, paths: z.array(relativePath).min(1).max(128).optional(), targetBranch: branch.optional() });
+const gitReview = z.strictObject({ ...fields, description: fields.description.max(MEKA_MCPR_REVIEW_DESCRIPTION_LIMIT), ...gitTarget,
+  paths: z.array(relativePath).min(1).max(128).optional(), targetBranch: branch.optional() });
 const lookup = z.strictObject({ mode: z.enum(['jira', 'reviewers', 'status', 'diagnose']),
   query: z.string().trim().min(1).max(512).optional(),
   projectKey: z.string().min(1).max(48).refine(value => /^[A-Za-z][A-Za-z0-9_]*$/u.test(value), 'Invalid Jira project key').optional(),
@@ -153,10 +154,12 @@ function checkReceipt(result: MekaReviewSubmitBatchRunReceipt) {
   throw failure('REVIEW_PUBLICATION_UNCONFIRMED', result.publishError || 'The upstream review receipt was not confirmed.');
 }
 
+const reviewTextFormat = 'Set summary to one sentence about the change, without the Jira key or title, and description to the change details. The review starts with the Jira key, Jira title and summary, followed by the change details and platform metadata.';
+
 const tools = {
   meka_p4_exec: { schema: p4Exec, description: 'Run a Perforce operation in a task workspace. Status lists opened files by default. Pass file paths or directory/... to scan for local changes. To request review, use meka_p4_request_review.',
     run: (input: MekaP4ExecInput, ports: MekaVcsSessionPorts) => ports.p4Exec(input) },
-  meka_p4_request_review: { schema: p4Review, description: 'Shelve selected changes and request or update a Swarm review with an exact Jira key and reviewers.',
+  meka_p4_request_review: { schema: p4Review, description: 'Shelve selected changes and request or update a Swarm review with an exact Jira key and reviewers. ' + reviewTextFormat,
     async run(input: MekaP4ReviewInput, ports: MekaVcsSessionPorts) {
       const identity = await resolveIdentity(input, ports);
       const result = await ports.p4Review(input, identity);
@@ -177,7 +180,7 @@ const tools = {
       if (!await ports.confirmGitWrite(input)) throw failure('GIT_WRITE_CANCELLED', 'The desktop confirmation for Git ' + input.subcommand + ' was declined.');
       return ports.gitExec(input, true);
     } },
-  meka_git_request_mr: { schema: gitReview, description: 'Publish changes through the project’s GitLab merge-request workflow with an exact Jira key and reviewers.',
+  meka_git_request_mr: { schema: gitReview, description: 'Publish changes through the project’s GitLab merge-request workflow with an exact Jira key and reviewers. ' + reviewTextFormat,
     async run(input: MekaGitReviewInput, ports: MekaVcsSessionPorts) {
       const identity = await resolveIdentity(input, ports);
       const result = await ports.gitReview(input, identity);

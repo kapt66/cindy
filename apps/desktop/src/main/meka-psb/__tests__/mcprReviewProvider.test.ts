@@ -357,9 +357,16 @@ describe('MCPRouter remote project review provider', () => {
     const { provider, callPluginCapability } = fixture(request => ok(request, {
       status: 'blocked', reason: 'push-denied', message: 'GitLab rejected the push',
     }));
-    await expect(provider.publishReview([{ ...rootItem, ...metadata, description: 'Body 50% | map=a,b --- text\nSecond line.' }])).rejects.toMatchObject({ details: { code: 'push-denied' } });
-    expect(callPluginCapability.mock.lastCall?.[0].input).toMatchObject({ ...metadata, description: 'Body 50% | map=a,b --- text\nSecond line.' });
+    const body = 'Body 50% | map=a,b --- text\nSecond line.';
+    const description = body + '\n' + '界'.repeat(999 - body.length);
+    await expect(provider.publishReview([{ ...rootItem, ...metadata, description }])).rejects.toMatchObject({ details: { code: 'push-denied' } });
+    expect(callPluginCapability.mock.lastCall?.[0].input).toMatchObject({ ...metadata, description });
     expect(callPluginCapability.mock.lastCall?.[0].input).not.toHaveProperty('authorEmail');
+    callPluginCapability.mockClear();
+    await expect(provider.publishReview([{ ...rootItem, ...metadata, description: description + '更新' }])).rejects.toMatchObject({
+      details: { code: 'MCPR_REVIEW_DESCRIPTION_TOO_LONG', stage: 'preflight' },
+    });
+    expect(callPluginCapability).not.toHaveBeenCalled();
   });
 
   it('reads nested preview and diff failures, including the safe session-open message signature', async () => {

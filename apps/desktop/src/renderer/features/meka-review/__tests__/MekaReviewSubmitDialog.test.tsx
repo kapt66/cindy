@@ -2074,6 +2074,7 @@ describe('MekaReviewSubmitDialog', () => {
     expect(detailToggle).toHaveProperty('disabled', true);
     expect(depot.getByRole('textbox', { name: '详细说明' })).toHaveProperty('disabled', true);
     const [request] = bridge.submitBatch.mock.calls[0];
+    expect(request).toMatchObject({ jiraKey: jira.key, jiraTitle: jira.summary });
     expect(request).not.toHaveProperty('submitSummary');
     expect(request.items.map(({ targetKey, selectedPaths, submitSummary, description }) => ({ targetKey, selectedPaths, submitSummary, description }))).toEqual([
       { targetKey: local.targetKey, selectedPaths: ['auth/login.ts'], submitSummary: '登录时同步刷新令牌', description: '同步令牌刷新。\n补充并发测试。' },

@@ -537,7 +537,7 @@ describe('MCPR review', () => {
     expect(result.batchId).toMatch(mixed ? /^batch-1$/u : /^[a-f0-9-]{36}$/u);
     expect(result).toMatchObject({ jiraKey, jiraTitle: 'Game', reviewers, autoMerge: true,
       runs: [
-        ...(mixed ? [{ repoKind: 'p4', targetType: 'local_p4', fileCount: 1, submitTitle: '[SAGA-101] Fix', submitSummary: 'Fix',
+        ...(mixed ? [{ repoKind: 'p4', targetType: 'local_p4', fileCount: 1, submitTitle: 'SAGA-101 Game。Fix', submitSummary: 'Fix',
           changelistId: '6612134', reviewId: '35', reviewUrl: 'https://swarm.example.test/reviews/35' }] : []),
         { repoKind: 'git_root', targetType: 'mcpr_remote_git', displayName: 'Remote game', fileCount: 2,
           branch: receipt.sourceBranch, targetBranch: receipt.targetBranch, mergeRequestIid: '17',
@@ -545,11 +545,12 @@ describe('MCPR review', () => {
         { repoKind: 'git_submodule', targetType: 'mcpr_remote_git', mergeRequestIid: '18', mergeRequestUrl: moduleReceipt.mergeRequestUrl },
       ] });
     expect(provider.publishReview).toHaveBeenNthCalledWith(2, [
-      expect.objectContaining({ remoteProjectId: 'mcpr-id', selectedPaths: ['game.ts', 'tools'], submitTitle: '[SAGA-101] Fix', description }),
+      expect.objectContaining({ remoteProjectId: 'mcpr-id', selectedPaths: ['game.ts', 'tools'], submitTitle: 'SAGA-101 Game。Fix',
+        jiraKey, jiraTitle: 'Game', summary: 'Fix', description, reviewers }),
     ]);
     expect(provider.publishReview).toHaveBeenNthCalledWith(1, [
       expect.objectContaining({ submodulePath: 'tools', submoduleTargetBranch: 'tools-stable', type: 'feature',
-        selectedPaths: ['game.ts'], submitTitle: '[SAGA-101] Fix', description }),
+        selectedPaths: ['game.ts'], submitTitle: 'SAGA-101 Game。Fix', jiraKey, jiraTitle: 'Game', summary: 'Fix', description, reviewers }),
     ]);
     expect(mcprProvider).toHaveBeenLastCalledWith(expect.anything(), { tools: moduleReceipt.commitSha });
     const rootPublication = provider.publishReview.mock.lastCall![0][0];
@@ -699,13 +700,15 @@ describe('Meka review submission', () => {
 
   it('formats one-line review titles and strips an existing Jira prefix from legacy descriptions', () => {
     expect(formatMekaReviewTitle({ jiraKey, jiraTitle: 'Game\nstartup', submitSummary: 'Fix initialization' }))
-      .toBe('SAGA-101 Game startup - Fix initialization');
+      .toBe('SAGA-101 Game startup。Fix initialization');
+    expect(formatMekaReviewTitle({ jiraKey, jiraTitle: 'Game startup。', submitSummary: 'Fix initialization' }))
+      .toBe('SAGA-101 Game startup。Fix initialization');
     expect(formatMekaReviewTitle({ jiraKey, jiraTitle: 'Game startup' })).toBe('SAGA-101 Game startup');
     expect(formatMekaReviewTitle({ jiraKey, submitSummary: 'Fix initialization' })).toBe('SAGA-101 Fix initialization');
     expect(formatMekaReviewTitle({ jiraKey, description: '[saga-101] Fix initialization' })).toBe('SAGA-101 Fix initialization');
     expect(formatMekaReviewTitle({ jiraKey, description: 'SAGA-101' })).toBe(jiraKey);
     expect(formatMekaReviewTitle({ fallbackEmpty: 'New\nreview' })).toBe('New review');
-    expect(formatMekaReviewTitle({ jiraKey, jiraTitle: 'a'.repeat(250) })).toHaveLength(200);
+    expect(formatMekaReviewTitle({ jiraKey, jiraTitle: 'a'.repeat(250) })).toBe(jiraKey + ' ' + 'a'.repeat(250));
   });
 
   it('removes controls and fullwidth punctuation from a legacy Jira prefix', () => {
@@ -713,11 +716,11 @@ describe('Meka review submission', () => {
       .toBe('SAGA-101 Fix startup');
   });
 
-  it('preserves a complete surrogate pair at the 200-unit title limit', () => {
+  it('preserves Unicode titles beyond the former 200-unit limit', () => {
     const prefix = 'a'.repeat(198);
     const pair = '\u{1F680}';
-    expect(formatMekaReviewTitle({ fallbackEmpty: prefix + pair + 'tail' })).toBe(prefix + pair);
-    expect(formatMekaReviewTitle({ fallbackEmpty: prefix + 'a' + pair + 'tail' })).toBe(prefix + 'a');
+    expect(formatMekaReviewTitle({ fallbackEmpty: prefix + pair + 'tail' })).toBe(prefix + pair + 'tail');
+    expect(formatMekaReviewTitle({ fallbackEmpty: prefix + 'a' + pair + 'tail' })).toBe(prefix + 'a' + pair + 'tail');
   });
 
   it('lists preview candidates and retains host-verified local and remote diff bindings', async () => {
@@ -1323,16 +1326,17 @@ describe('Meka review submission', () => {
     const detail = 'Fix 50% | map=a,b --- keep body.\nAdd coverage.';
     const result = await service.submitBatch({ originSessionId, jiraKey, jiraTitle: 'Game 50% | map=a,b --- title',
       submitSummary: 'Fix 50% | map=a,b --- startup', reviewers, items: [{ ...item, description: detail }] });
-    expect(result.runs).toMatchObject([{ submitTitle: '[SAGA-101] Fix 50% | map=a,b --- startup', publishStatus: 'created' }]);
+    const subject = 'SAGA-101 Game 50% | map=a,b --- title。Fix 50% | map=a,b --- startup';
+    const description = subject + '\n\n' + detail + '\n\nMeka-Meta: jira=SAGA-101 | reviewers=kai@example.invalid | author= | ' +
+      'jira_title=Game 50%25 %7C map%3Da%2Cb %2D%2D%2D title | summary=Fix 50%25 %7C map%3Da%2Cb %2D%2D%2D startup ---';
+    expect(result.runs).toMatchObject([{ submitTitle: subject, publishStatus: 'created' }]);
     expect(deps.publishLocalP4Review).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
-      paths: ['game.ts'], description: '[SAGA-101] Fix 50% | map=a,b --- startup\n\n' + detail,
-      reviewDescription: '[SAGA-101] Fix 50% | map=a,b --- startup\nMeka-Meta: jira=SAGA-101 | reviewers=kai@example.invalid | author= | ' +
-        'jira_title=Game 50%25 %7C map%3Da%2Cb %2D%2D%2D title | summary=Fix 50%25 %7C map%3Da%2Cb %2D%2D%2D startup ---\n\n' + detail,
+      paths: ['game.ts'], description, reviewDescription: description,
     }), expect.anything());
     expect(deps.notifySubmitted).toHaveBeenCalledOnce();
   });
 
-  it('fits the full Swarm metadata header in the PSB window without splitting escaped or Unicode characters', async () => {
+  it('keeps the full encoded Swarm footer within its own UTF-8 byte limit', async () => {
     const { deps } = fixture();
     const longReviewers = Array.from({ length: 20 }, (_, index) => 'a'.repeat(210) + index + '@example.invalid');
     const answer = deps.request.getMockImplementation()!;
@@ -1340,30 +1344,26 @@ describe('Meka review submission', () => {
       ? Promise.resolve({ items: longReviewers.map((email, id) => ({ id, name: 'Reviewer ' + id, email, disciplines: ['program'] })) })
       : answer(route, ctx, body));
     const service = createMekaReviewSubmitService({ ...deps, localReviewOwner: () => ({ email: 'author@example.invalid' }) });
-    const title = '🎮---%|=,'.repeat(1_000);
+    const title = '🎮---%|=,'.repeat(120);
     const summary = 'Keep 🎮 50% | startup';
-    const description = 'Review body.\nSecond line.';
+    const description = 'Review body.\n\n' + '界'.repeat(1000);
     const response = await service.submitBatch({ originSessionId, jiraKey, jiraTitle: title, submitSummary: summary,
       reviewers: longReviewers, items: [{ ...item, description }] });
     expect(response.runs).toMatchObject([{ publishStatus: 'created' }]);
     const reviewDescription = deps.publishLocalP4Review.mock.lastCall?.[1].reviewDescription ?? '';
-    const [header, body] = reviewDescription.split('\n\n');
-    expect(Buffer.byteLength(header + '\n\n')).toBeLessThanOrEqual(8_192);
-    expect(body).toBe(description);
-    const [heading, metadataLine] = header.split('\n');
-    expect(heading).toBe('[SAGA-101] ' + summary);
+    const parts = reviewDescription.split('\n\n');
+    const metadataLine = parts.pop()!;
+    expect(Buffer.byteLength(metadataLine)).toBeLessThanOrEqual(8_192);
+    expect(Buffer.byteLength(reviewDescription)).toBeGreaterThan(8_192);
+    expect(parts.join('\n\n')).toBe(jiraKey + ' ' + title + '。' + summary + '\n\n' + description);
     expect(metadataLine).toMatch(new RegExp('^Meka-Meta: jira=SAGA-101 \\| reviewers=' + RegExp.escape(longReviewers.join(','))));
     const metadata = /^.+ \| author=author@example\.invalid \| jira_title=(.*) \| summary=(.*) ---$/u.exec(metadataLine);
     expect(metadata).not.toBeNull();
-    const decodedTitle = decodeURIComponent(metadata![1]);
-    expect(decodedTitle.length).toBeGreaterThan(0);
-    expect(decodedTitle).toBe(decodedTitle.toWellFormed());
-    expect(title.startsWith(decodedTitle)).toBe(true);
-    expect(decodedTitle.length).toBeLessThan(title.length);
+    expect(decodeURIComponent(metadata![1])).toBe(title);
     expect(decodeURIComponent(metadata![2])).toBe(summary);
   });
 
-  it('rejects identities that cannot fit in the Swarm metadata header before publishing', async () => {
+  it('rejects identities that cannot fit in the Swarm metadata footer before publishing', async () => {
     const { deps, service } = fixture();
     const domain = ('a'.repeat(62) + '.').repeat(2) + 'b'.repeat(58) + '.test';
     const longReviewers = Array.from({ length: 32 }, (_, index) => 'a'.repeat(62) + String(index).padStart(2, '0') + '@' + domain);

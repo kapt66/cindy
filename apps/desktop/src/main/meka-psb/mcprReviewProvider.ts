@@ -4,7 +4,7 @@ import {
   MCPR_CAPABILITY_CONTRACT_VERSION,
   type McprCallResponse,
 } from '../../shared/mcpr-plugin-capability.js';
-import { isP4SubmittedReview, maxSelectedFilesForTarget, type MekaReviewChangedFile, type MekaReviewFileDiffResponse, type MekaReviewFileSubmittedP4Review,
+import { isP4SubmittedReview, maxSelectedFilesForTarget, MEKA_MCPR_REVIEW_DESCRIPTION_LIMIT, type MekaReviewChangedFile, type MekaReviewFileDiffResponse, type MekaReviewFileSubmittedP4Review,
   type MekaReviewFileSubmittedReview } from '../../shared/meka-review-submit.js';
 import { mapWithConcurrency } from '../git-review/cappedDiff.js';
 import type { MekaRouterService } from '../meka-settings/routerService.js';
@@ -329,7 +329,14 @@ function preparePublish(item: McprReviewPublishItem) {
   for (const path of paths) assertPath(path);
   const title = singleLine(item.submitTitle, 255);
   if (!title) throw new Error('提审标题不能为空');
-  const description = multiline(item.description ?? '', 1000);
+  const description = multiline(item.description ?? '', item.jiraKey ? Infinity : MEKA_MCPR_REVIEW_DESCRIPTION_LIMIT);
+  if (description.length > MEKA_MCPR_REVIEW_DESCRIPTION_LIMIT) {
+    throw new SubmitError(toStructuredSubmitError(undefined, {
+      code: 'MCPR_REVIEW_DESCRIPTION_TOO_LONG', layer: 'scope_policy', stage: 'preflight',
+      summary: 'MCPRouter accepts at most ' + MEKA_MCPR_REVIEW_DESCRIPTION_LIMIT + ' characters of review description.',
+      suggestedActions: ['Shorten the change details and retry.'],
+    }));
+  }
   const message = item.message === undefined ? title : multiline(item.message, 4096);
   if (!message) throw new Error('提交说明不能为空');
   return {

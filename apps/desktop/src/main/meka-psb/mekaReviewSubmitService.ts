@@ -446,40 +446,25 @@ function sharedReceiptText(value: string | undefined, localDirectories: readonly
 }
 
 const jiraKeyPattern = /^[A-Z][A-Z0-9_]*-[1-9]\d*$/u;
-const psbReviewHeaderLimit = 8_192;
+const psbReviewMetadataLimit = 8_192;
 
-function encodeReviewMetadata(value: string, budget = Infinity): string {
+function encodeReviewMetadata(value: string): string {
   const normalized = value.toWellFormed().replace(/[\p{Cc}\s]+/gu, ' ').trim();
-  const encode = (token: string) => token === '---' ? '%2D%2D%2D' : /[%|=,]/u.test(token) ? encodeURIComponent(token) : token;
-  let encoded = '';
-  for (const [token] of normalized.matchAll(/---|./gu)) {
-    const part = encode(token);
-    budget -= Buffer.byteLength(part);
-    if (budget < 0) break;
-    encoded += part;
-  }
-  return encoded;
+  return normalized.replace(/---|[%|=,]/gu, token => token === '---' ? '%2D%2D%2D' : encodeURIComponent(token));
 }
 
-function p4ReviewHeader(title: string, jiraKey: string, reviewers: string[], author: string, jiraTitle: string, summary: string): string {
-  const singleLineTitle = title.replace(/[\p{Cc}\u2028\u2029]+/gu, ' ').trim().toWellFormed();
-  const heading = singleLineTitle.startsWith('[' + jiraKey + ']') ? singleLineTitle
-    : '[' + jiraKey + '] ' + singleLineTitle.slice(jiraKey.length).trimStart();
-  const prefix = heading + '\nMeka-Meta: jira=' + encodeReviewMetadata(jiraKey) + ' | reviewers=' +
-    reviewers.map(email => encodeReviewMetadata(email)).join(',') + ' | author=' + encodeReviewMetadata(author) + ' | jira_title=';
-  const summaryField = ' | summary=';
-  const terminator = ' ---';
-  const budget = psbReviewHeaderLimit - Buffer.byteLength(prefix + summaryField + terminator + '\n\n');
-  if (budget < 0) {
+function p4ReviewMetadata(jiraKey: string, reviewers: string[], author: string, jiraTitle: string, summary: string): string {
+  const metadata = 'Meka-Meta: jira=' + encodeReviewMetadata(jiraKey) + ' | reviewers=' +
+    reviewers.map(encodeReviewMetadata).join(',') + ' | author=' + encodeReviewMetadata(author) +
+    ' | jira_title=' + encodeReviewMetadata(jiraTitle) + ' | summary=' + encodeReviewMetadata(summary) + ' ---';
+  if (Buffer.byteLength(metadata) > psbReviewMetadataLimit) {
     throw new SubmitError(toStructuredSubmitError(undefined, {
       code: 'MEKA_REVIEW_METADATA_TOO_LARGE', layer: 'scope_policy', stage: 'preflight',
-      summary: 'The review title and identity metadata exceed the PSB header limit.',
-      suggestedActions: ['Shorten the summary or select fewer reviewers and try again.'],
+      summary: 'The Meka-Meta line exceeds the PSB limit of 8192 UTF-8 bytes.',
+      suggestedActions: ['Shorten the summary, select fewer reviewers, or check the Jira title length.'],
     }));
   }
-  const encodedSummary = encodeReviewMetadata(summary, budget);
-  const encodedTitle = encodeReviewMetadata(jiraTitle, budget - Buffer.byteLength(encodedSummary));
-  return prefix + encodedTitle + summaryField + encodedSummary + terminator;
+  return metadata;
 }
 const maxDiffBytes = 128 * 1024;
 const approvalText = (text: string, limit: number) => text.replace(/[\p{Cc}\p{Cf}]+/gu, ' ').slice(0, limit).trim();
@@ -1610,10 +1595,9 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
           }
           const { projectKey, batchId, selections, jiraTitle, swarmReviewers } = verified;
           const authorEmail = deps.localReviewOwner?.().email ?? undefined;
-          const titleWithSummary = (summary: string) => '[' + jiraKey + '] ' + summary;
-          const submitTitle = params.submitSummary ? titleWithSummary(params.submitSummary) : formatMekaReviewTitle({ ...params, jiraKey, jiraTitle, description: params.items[0]?.description });
-          const titleFor = (itemSummary: string | undefined) => itemSummary
-            ? titleWithSummary(itemSummary) : submitTitle;
+          const titleFor = (submitSummary: string | undefined, description: string | undefined) =>
+            formatMekaReviewTitle({ jiraKey, jiraTitle, submitSummary, description });
+          const submitTitle = titleFor(params.submitSummary, params.items[0]?.description);
           const localReviews = new Map<string, LocalP4Publication>();
           const failedChangelists = new Map<string, number>();
           const remoteReviews = new Map<string, RemoteProjectReviewReceipt>();
@@ -1649,14 +1633,13 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
                 recordLocalPublicationFailure(identity, localP4PublicationFailure(undefined));
                 return;
               }
-              const title = titleFor(itemSummary);
-              const detail = item.description?.trim();
+              const title = titleFor(itemSummary, item.description);
               try {
-                const head = p4ReviewHeader(title, jiraKey, emails, authorEmail ?? '', jiraTitle ?? '', itemSummary ?? title);
+                const metadata = p4ReviewMetadata(jiraKey, emails, authorEmail ?? '', jiraTitle ?? '', itemSummary ?? '');
+                const description = [title, item.description?.trim() ?? '', metadata].join('\n\n').toWellFormed();
                 const publication = await deps.publishLocalP4Review(candidate, { originSessionId: params.originSessionId, sessionId: candidate.sessionId,
                   directory: candidate.canonicalDir, batchId, projectKey, jiraKey, paths: selectedPaths, depotRoot: candidate.depotRoot ?? undefined,
-                  description: [title, detail].filter(Boolean).join('\n\n').slice(0, 4000).toWellFormed(),
-                  reviewDescription: [head, detail].filter(Boolean).join('\n\n'),
+                  description, reviewDescription: description,
                   allowReopenFromChangelists: item.allowReopenFromChangelists, swarmReviewers,
                   ...(updateTarget ? { reuseChangelist: updateTarget.changelist, reuseMode: 'extend', existingReviewId: updateTarget.reviewId,
                     expectedRevision: updateTarget.revision } : nativeCl ? { reuseChangelist: nativeCl,
@@ -1686,7 +1669,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
               for (const { candidate, selectedPaths, itemSummary, item, identity, updateTarget } of rows.sort((a, b) => depth(b) - depth(a))) {
                 publishCtx.beforeDispatch();
                 const publication: McprReviewPublishItem = { remoteProjectId, submodulePath: candidate.submodulePath, selectedPaths,
-                  submitTitle: titleFor(itemSummary), description: item.description,
+                  submitTitle: titleFor(itemSummary, item.description), description: item.description,
                   jiraKey, jiraTitle, summary: itemSummary, reviewers: emails,
                   ...(native?.targetBranch && candidate.submodulePath ? { submoduleTargetBranch: native.targetBranch } : {}),
                   ...(updateTarget ? { branch: updateTarget.sourceBranch, existingBranch: updateTarget.sourceBranch,
@@ -1738,7 +1721,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
               });
           }
           ctx.beforeDispatch();
-          const runs = await mapWithConcurrency(selections, 4, async ({ candidate, identity, selectedPaths, itemSummary, updateTarget }) => {
+          const runs = await mapWithConcurrency(selections, 4, async ({ candidate, identity, selectedPaths, itemSummary, item, updateTarget }) => {
             const remote = remoteReviews.get(identity);
             const local = localReviews.get(identity);
             const shelf = local?.externalP4Review;
@@ -1780,7 +1763,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
               ...(publishErrorDetails ? { publishError: publishErrorDetails.summary, publishErrorDetails } : {}),
               targetType: candidate.targetType, repoKind: resolveMekaReviewRepoKind(candidate.targetType, candidate.rootCheckout),
               displayName: visibleText(candidate.displayName), fileCount: selectedPaths.length, updated: Boolean(updateTarget),
-              submitSummary: visibleText(itemSummary), submitTitle: visibleText(titleFor(itemSummary)) ?? jiraKey,
+              submitSummary: visibleText(itemSummary), submitTitle: visibleText(titleFor(itemSummary, item.description)) ?? jiraKey,
               ...(cl !== undefined ? { changelistId: String(cl) } : {}),
               ...(shelf ? { reviewId: shelf.reviewId, reviewUrl: receiptUrl(shelf.reviewUrl)?.href, shelfRevision: shelf.shelfRevision } : {}),
               ...(remote ? { mergeRequestIid: String(remote.mergeRequestIid), mergeRequestUrl: receiptUrl(remote.mergeRequestUrl)?.href,

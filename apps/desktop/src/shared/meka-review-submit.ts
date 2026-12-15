@@ -12,6 +12,7 @@ export function isMekaReviewRemoteHostId(remoteHostId: string | null | undefined
 }
 
 export type MekaReviewRepoKind = 'p4' | 'git_root' | 'git_submodule';
+export const MEKA_MCPR_REVIEW_DESCRIPTION_LIMIT = 1_000;
 export const MEKA_REVIEW_VCS_STATES = ['ready', 'stale', 'never_checked', 'scanning', 'local_pending',
   'error', 'offline', 'uninitialized', 'unknown'] as const;
 export type MekaReviewVcsState = typeof MEKA_REVIEW_VCS_STATES[number];
@@ -790,9 +791,8 @@ export function formatMekaReviewTitle(input: {
   fallbackEmpty?: string;
 }): string {
   const singleLine = (value?: string | null) => (value ?? '')
-    .replace(/[\s\p{Z}]+/gu, ' ')
-    .replace(/\p{Cc}/gu, '')
-    .replace(/ +/gu, ' ')
+    .toWellFormed()
+    .replace(/[\s\p{Cc}]+/gu, ' ')
     .trim();
   const jiraKey = singleLine(input.jiraKey);
   const jiraTitle = singleLine(input.jiraTitle);
@@ -803,8 +803,8 @@ export function formatMekaReviewTitle(input: {
     const prefix = new RegExp('^(?:\\[' + escapedKey + '\\]|' + escapedKey + '(?![\\w-]))[ :：–—-]*', 'iu');
     description = description.replace(prefix, '');
   }
-  const detail = [jiraTitle, submitSummary].filter(Boolean).join(' - ') || description;
-  const title = [jiraKey, detail].filter(Boolean).join(' ') || singleLine(input.fallbackEmpty);
-  const last = title.codePointAt(199) ?? 0;
-  return title.slice(0, last > 0xffff ? 199 : 200).trimEnd();
+  const detail = jiraTitle && submitSummary
+    ? jiraTitle + (jiraTitle.endsWith('。') ? '' : '。') + submitSummary
+    : jiraTitle || submitSummary || description;
+  return [jiraKey, detail].filter(Boolean).join(' ') || singleLine(input.fallbackEmpty);
 }

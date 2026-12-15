@@ -409,13 +409,14 @@ it('publishes a local review and wakes PSB without an installed workspace plugin
   const { targetType, targetKey, repoKey, sourceKind } = candidate;
   await expect(invoke('submit-batch', { originSessionId: sessionId, jiraKey: 'SAGA-101', jiraTitle: 'Game update', reviewers: ['kai@example.invalid'],
     revertP4AfterShelve: true,
-    items: [{ targetType, targetKey, repoKey, sourceKind, sessionId, selectedPaths: ['game.ts'], description: detail }] }))
+    items: [{ targetType, targetKey, repoKey, sourceKind, sessionId, selectedPaths: ['game.ts'], submitSummary: 'Repair startup', description: detail }] }))
     .resolves.toMatchObject({ batchId: 'batch-1', runs: [{ publishStatus: 'created',
       changelistId: '42', reviewId: '35', reviewUrl: externalP4Review.reviewUrl,
       localRevert: { status: 'reverted', revertedCount: 1 } }] });
+  const description = 'SAGA-101 Game update。Repair startup\n\n' + detail + '\n\n' +
+    'Meka-Meta: jira=SAGA-101 | reviewers=kai@example.invalid | author= | jira_title=Game update | summary=Repair startup ---';
   expect(mocks.publishP4).toHaveBeenCalledExactlyOnceWith(expect.anything(), expect.objectContaining({
-    directory: canonicalDir, description: 'SAGA-101 Game update\n\n' + detail,
-    reviewDescription: expect.stringMatching(/^\[SAGA-101\] Game update\nMeka-Meta: jira=SAGA-101 \| reviewers=kai@example.invalid/u),
+    directory: canonicalDir, description, reviewDescription: description,
     swarmReviewers: ['kai-p4'], paths: ['game.ts'],
   }), expect.anything(), undefined);
   expect(bindRun).not.toHaveBeenCalled();
