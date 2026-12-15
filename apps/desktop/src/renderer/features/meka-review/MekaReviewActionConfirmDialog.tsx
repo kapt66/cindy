@@ -299,7 +299,9 @@ export function MekaReviewActionConfirmDialog({ request, bridge, onFinish, onRel
           </header>
           <div className="min-h-0 overflow-y-auto px-5 py-4" aria-busy={submitting}>
             <fieldset className="min-w-0 space-y-4" disabled={submitting}>
-            <Dialog.Description className="whitespace-pre-wrap break-words text-13 text-[var(--text-secondary)]">
+            <Dialog.Description className={cn('whitespace-pre-wrap break-words text-13 text-[var(--text-secondary)]',
+              request.reviewAction === 'approve_high_risk' && request.description.startsWith('git ') &&
+              'rounded-md bg-[var(--surface)] px-3 py-2 font-mono text-[var(--text-primary)]')}>
               {request.description}
             </Dialog.Description>
             {upstreamClose && <div className="space-y-1">

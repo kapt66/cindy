@@ -26,6 +26,7 @@ const mocks = vi.hoisted(() => ({
   runtimeStates: vi.fn(), eventSource: vi.fn(),
   querySessions: vi.fn(), sessionSummary: vi.fn(), explicit: vi.fn(), utility: vi.fn(), ownerSnapshot: vi.fn(),
   requestApproval: vi.fn(), respondApproval: vi.fn(), unshelveP4: vi.fn(),
+  confirmGit: vi.fn(),
   runLocalCheckAutomation: vi.fn(), notifyAutomationChanged: vi.fn(), gitlabHosts: vi.fn(), gitlabToken: vi.fn(), mcprStatus: vi.fn(),
   reviewWarn: vi.fn(), connectionToken: vi.fn(), invalidateConnectionToken: vi.fn(),
   setNativePorts: vi.fn<(ports: MekaVcsMcpPorts | null) => void>(),
@@ -56,6 +57,7 @@ vi.mock('../../cindy-brain/index.js', () => ({
     getToken: mocks.connectionToken, invalidate: mocks.invalidateConnectionToken,
   }),
   notifyMekaWorkspaceReviewSubmitted: vi.fn(), readMekaWorkspaceReviewCapability: mocks.capability,
+  requestDesktopMekaReviewActionConfirm: mocks.confirmGit,
   notifyMekaWorkspaceManagedAutomationChanged: mocks.notifyAutomationChanged,
   requestMekaWorkspaceDiagnosticsSnapshot: mocks.requestSnapshot,
   setMekaReviewDiagnosticsCollector: mocks.setDiagnosticsCollector,
@@ -362,6 +364,23 @@ it('routes an MCPR session to its bound instance only', async () => {
     input: expect.objectContaining({ instanceId: 'bound-instance' }) }));
   await expect(ports.gitExec({ ...command, args: [...command.args], instanceId: 'other-instance' })).rejects.toThrow('outside the active task');
   expect(mocks.routerCapability).toHaveBeenCalledOnce();
+});
+
+it('shows the repository name and a readable command before a dangerous Git write', async () => {
+  const sessionId = 'git-confirmation';
+  const remoteHostId = 'mcpr:bound-instance';
+  const originScope = { kind: 'remote_mcpr_project', remoteProjectId: 'bound-instance' };
+  mocks.readOrigin.mockResolvedValue({ remoteHostId, originScope });
+  mocks.workspaces.mockResolvedValue({ originSessionId: sessionId, originScope, localCandidates: [], linkedRemoteWorkspaces: [] });
+  mocks.routerInstances.mockResolvedValue([{ id: 'bound-instance', projectName: 'Game Server' }]);
+  mocks.confirmGit.mockResolvedValue({ cancelled: false });
+  const signal = new AbortController().signal;
+  const ports = await mocks.setNativePorts.mock.lastCall![0]!.open({ sessionId, remoteHostId, workingDir: '/repo' }, signal);
+  await expect(ports.confirmGitWrite({ action: 'write', instanceId: 'bound-instance', submodulePath: 'libs/ui shell',
+    subcommand: 'reset', args: ['--hard', 'HEAD'] })).resolves.toBe(true);
+  expect(mocks.confirmGit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    reviewTitle: 'Game Server', description: "git -C 'libs/ui shell' reset --hard HEAD", tone: 'warning',
+  }), signal);
 });
 
 it('pages concise Jira review summaries and fetches complete terminal details by either identifier', async () => {

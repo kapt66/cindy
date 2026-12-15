@@ -720,10 +720,17 @@ function createNativeVcsRuntime() {
           return { report };
         },
         async confirmGitWrite(input) {
-          await authorizeGit(input.instanceId);
+          const bindings = await gitBindings();
+          if (!bindings.has(input.instanceId)) {
+            throwReviewError('MEKA_REVIEW_SELECTION_CHANGED', 'The MCPRouter instance is outside the active task.');
+          }
+          const [instance] = await namedGitInstances(new Map([[input.instanceId, bindings.get(input.instanceId)!]]));
+          const quote = (value: string) => /^[\w./:@+=-]+$/u.test(value) ? value : "'" + value.replaceAll("'", "'\\''") + "'";
+          const command = ['git', ...(input.submodulePath ? ['-C', input.submodulePath] : []), input.subcommand, ...input.args ?? []];
           const response = await requestDesktopMekaReviewActionConfirm({
-            reviewAction: 'approve_high_risk', sessionId, title: '确认远程 Git 操作', reviewTitle: input.instanceId,
-            description: redactSubmitCredentials(JSON.stringify([input.submodulePath ?? '.', 'git', input.subcommand, ...input.args ?? []])),
+            reviewAction: 'approve_high_risk', sessionId, title: '确认远程 Git 操作',
+            reviewTitle: instance.name === input.instanceId ? '远程 Git 仓库' : instance.name,
+            description: redactSubmitCredentials(command.map(quote).join(' ')),
             confirmLabel: '确认执行', tone: 'warning',
           }, signal);
           return !response.cancelled;
@@ -777,6 +784,7 @@ async function probeGitLab(assertCurrent: () => void, signal: AbortSignal): Prom
 
 export async function collectMekaReviewDiagnostics(input: MekaReviewDiagnosticsRequest, authorized: () => boolean, options: {
   shared?: boolean; allowGuestHostLogs?: true; pluginSnapshot?: MekaReviewPluginSnapshot; pluginInstance?: string; signal?: AbortSignal; scanAccessScope?: string;
+  compact?: boolean;
 } = {}) {
   const owner = getCurrentDbClientSnapshot();
   const account = getActiveAppSession();
@@ -784,7 +792,6 @@ export async function collectMekaReviewDiagnostics(input: MekaReviewDiagnosticsR
   const access = () => request.sessionId && owner ? readSessionCollabAccessMode(ownerScopedUserDataPath(), request.sessionId) : undefined;
   const current = () => {
     const mode = options.shared ? access() : undefined;
-  compact?: boolean;
     const active = getActiveAppSession();
     return authorized() && !isAppSessionBoundaryPending() && getCurrentDbClientSnapshot() === owner &&
       active.generation === account.generation && active.dataOwnerId === account.dataOwnerId &&
