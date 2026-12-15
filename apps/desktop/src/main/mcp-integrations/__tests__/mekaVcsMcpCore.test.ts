@@ -1,6 +1,7 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import type { McpProviderContext } from '@cindy/maker-core';
+import { readFile } from 'node:fs/promises';
 import { describe, expect, it, vi } from 'vitest';
 import { createMekaVcsMcpProvider, createMekaVcsMcpServer, type MekaVcsSessionPorts } from '../mekaVcsMcpCore.js';
 
@@ -99,6 +100,29 @@ describe('Meka native VCS server', () => {
     const p4 = tools.find(tool => tool.name === 'meka_p4_request_review')?.inputSchema.properties;
     expect(p4).toHaveProperty('keepLocalEdits');
     expect(p4).not.toHaveProperty('revertAfterShelve');
+  }));
+
+  it('guides split submissions and trusts the successful review receipt', () => withClient(async ({ client }) => {
+    const { tools } = await client.listTools();
+    const descriptions = new Map(tools.map(({ name, description }) => [name, description]));
+    const picker = descriptions.get('meka_pick_review_info');
+    expect(picker).toContain('call separately for each submission and include its number and scope in summary');
+    expect(picker).toContain('Do not prefill the previous Jira or reviewers unless');
+    expect(picker).toContain('Wait up to five minutes');
+    expect(descriptions.get('meka_p4_exec')).toContain('Omit files for diff to get all opened files and their diffs in one call');
+    expect(descriptions.get('meka_p4_exec')).toContain('relative to workspacePath or the workspace root');
+    for (const tool of ['meka_p4_request_review', 'meka_git_request_mr']) {
+      expect(descriptions.get(tool)).toContain('5–20 seconds');
+      expect(descriptions.get(tool)).toContain('confirms publication and any applicable local revert outcome');
+      expect(descriptions.get(tool)).toContain('Do not run opened, diff, or status to recheck');
+    }
+    const skill = await readFile(new URL('../../../../resources/meka/skills/通用/platform/meka-submit-flow/SKILL.md', import.meta.url), 'utf8');
+    expect(skill).toContain('每一笔都必须独立确认 Jira 单号和评审人');
+    expect(skill).toContain('禁止默认复用上一笔的 Jira 或评审人');
+    expect(skill).toContain('在 `summary` 写明当前笔次和范围');
+    expect(skill).toContain('省略 `files` 即可一次拿到所有 opened 文件和差异');
+    expect(skill).toContain('禁止再调用 `opened`、`diff` 或 `status` 复查');
+    expect(skill).toContain('禁止用 `cindy-ui` 代码块重绘结果卡片');
   }));
 
   it('returns both selections by default and only the requested fields for a single step', () => withClient(async ({ client, open, ports }) => {

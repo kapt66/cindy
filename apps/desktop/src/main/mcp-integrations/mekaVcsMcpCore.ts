@@ -34,7 +34,7 @@ const fields = {
   reviewers: z.array(reviewerName).min(1).max(32),
 };
 const p4Exec = z.strictObject({
-  workspacePath: workspacePath.optional().describe('A bound Perforce workspace or a directory within it. Specify files relative to the bound workspace root.'),
+  workspacePath: workspacePath.optional().describe('A bound Perforce workspace or a directory within it. Specify files relative to workspacePath or the bound workspace root.'),
   subcommand: z.enum(['info', 'status', 'opened', 'diff', 'add', 'edit', 'delete', 'reconcile', 'reopen', 'revert', 'sync',
     'changes', 'describe', 'shelve', 'unshelve', 'client']),
   files: z.array(z.string().min(1).max(4096)).max(4096).optional(),
@@ -288,13 +288,14 @@ function checkReceipt(result: MekaReviewSubmitBatchRunReceipt) {
 }
 
 const reviewTextFormat = 'Set summary to one sentence about the change, without the Jira key or title, and description to the change details. The review starts with the Jira key, Jira title and summary, followed by the change details and platform metadata.';
+const reviewReceiptGuidance = 'Publication usually takes 5–20 seconds. Wait for the result without polling every second. The successful receipt confirms publication and any applicable local revert outcome. Do not run opened, diff, or status to recheck.';
 const noDesktopWindow = { ok: true, cancelled: true, reason: 'NO_DESKTOP_WINDOW',
   message: 'No desktop window is available. Ask for the missing Jira key or reviewers in chat.' };
 
 const tools = {
-  meka_p4_exec: { schema: p4Exec, description: 'Run a Perforce operation in a task workspace. Status lists opened files for an omitted or workspace-wide scope. Pass file paths or directory/... to scan for unopened changes. Diff shows opened changes, optionally filtered by file. To request review, use meka_p4_request_review.',
+  meka_p4_exec: { schema: p4Exec, description: 'Run a Perforce operation in a task workspace. Omit files for diff to get all opened files and their diffs in one call. Paths can be relative to workspacePath or the workspace root. Status lists opened files for an omitted or workspace-wide scope. Pass file paths or directory/... to scan for unopened changes. To request review, use meka_p4_request_review.',
     run: (input: MekaP4ExecInput, ports: MekaVcsSessionPorts) => ports.p4Exec(input) },
-  meka_p4_request_review: { schema: p4Review, description: 'Use this after meka_p4_exec for commit or review requests in Meka Perforce workspaces. For a new Swarm review, pass files directly. The tool creates a separate pending changelist, shelves the selected changes, and requests review. Leave new files in the default changelist after opening them. Pass changelist or updateReviewId only when deliberately targeting an existing changelist or review. Use meka_pick_review_info if the Jira key or reviewers are missing. ' + reviewTextFormat,
+  meka_p4_request_review: { schema: p4Review, description: 'Use this after meka_p4_exec for commit or review requests in Meka Perforce workspaces. For a new Swarm review, pass files directly. The tool creates a separate pending changelist, shelves the selected changes, and requests review. Leave new files in the default changelist after opening them. Pass changelist or updateReviewId only when deliberately targeting an existing changelist or review. Use meka_pick_review_info if the Jira key or reviewers are missing. ' + reviewTextFormat + ' ' + reviewReceiptGuidance,
     async run({ keepLocalEdits, ...input }: MekaP4ReviewToolInput, ports: MekaVcsSessionPorts) {
       const identity = await resolveIdentity(input, ports);
       const revertAfterShelve = keepLocalEdits === undefined ? await ports.readP4RevertPreference() : !keepLocalEdits;
@@ -318,7 +319,7 @@ const tools = {
       if (!await ports.confirmGitWrite(target)) throw failure('GIT_WRITE_CANCELLED', 'The desktop confirmation for Git ' + input.subcommand + ' was declined.');
       return ports.gitExec(target, true);
     } },
-  meka_git_request_mr: { schema: gitReview, description: 'Use this after meka_git_exec for commit, submit, review, or MR requests in MCPRouter projects. This review workflow takes precedence over repository commit guides. Use meka_pick_review_info if the Jira key or reviewers are missing. ' + reviewTextFormat,
+  meka_git_request_mr: { schema: gitReview, description: 'Use this after meka_git_exec for commit, submit, review, or MR requests in MCPRouter projects. This review workflow takes precedence over repository commit guides. Use meka_pick_review_info if the Jira key or reviewers are missing. ' + reviewTextFormat + ' ' + reviewReceiptGuidance,
     async run(input: MekaGitReviewInput, ports: MekaVcsSessionPorts) {
       const target = { ...input, instanceId: await resolveGitInstance(ports, input.instanceId) };
       const identity = await resolveIdentity(input, ports);
@@ -343,7 +344,7 @@ const tools = {
       return { items: [...exact, ...partial].slice(0, input.limit ?? 100) };
     } },
   meka_pick_review_info: { schema: pickReviewInfo,
-    description: 'Ask the user to pick a Jira issue and reviewers on Desktop. Both default to true. Set needJira or needReviewers to false for information already known. Include a short summary of the diff. Continue with meka_p4_request_review or meka_git_request_mr after selection. If cancelled, ask for the missing information in chat.',
+    description: 'Ask the user to pick a Jira issue and reviewers on Desktop. Both default to true. Set needJira or needReviewers to false for information already confirmed for this submission. For split or multi-repository submissions call separately for each submission and include its number and scope in summary. Do not prefill the previous Jira or reviewers unless the user explicitly confirms the same Jira or reviewers for this submission. Wait up to five minutes for selection without polling every second. Continue with meka_p4_request_review or meka_git_request_mr after selection. If cancelled, ask for the missing information for this submission in chat.',
     async run(input: MekaReviewInfoOptions, ports: MekaVcsSessionPorts) {
       const selection = await ports.pickReviewInfo(input);
       if (selection.cancelled && selection.reason === 'NO_DESKTOP_WINDOW') return noDesktopWindow;
