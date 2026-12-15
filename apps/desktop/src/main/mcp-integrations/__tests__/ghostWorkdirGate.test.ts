@@ -4653,6 +4653,67 @@ describe('plugin page audience and shared tool execution', () => {
     }
     expect(dispatchMock).toHaveBeenCalledTimes(copies.length);
   });
+  it.each([
+    ['meka-docs', null],
+    [mekaDevRuntimeId('meka-docs'), null],
+    ['meka-docs', 'local'],
+  ] as const)('keeps Meka Docs available while redirecting Perforce calls for %s in %s', async (id, namespace) => {
+    const definition = pageGhost();
+    const wrappers = ['list_tools', 'call_tool'];
+    const p4Tools = ['p4_status', 'panel_open_submit'];
+    const ghost: InstalledGhost = {
+      ...definition,
+      namespace,
+      dir: path.join(tmpUserData, namespace ?? '_root', id),
+      manifest: { ...definition.manifest, id, name: 'Meka Docs', whenToUse: 'Find documents or submit Perforce changes here.',
+        tools: [...p4Tools, ...wrappers, 'read_document'].map(name => ({ name, description: 'Perforce and docs', exposure: 'startup' })),
+        mcpApps: { ui: { resources: [], tools: { list_tools: { visibility: ['app', 'model'] },
+          call_tool: { visibility: ['app', 'model'] }, panel_open_submit: { visibility: ['app', 'model'] } } } },
+      },
+    };
+    listMock.mockReturnValue([ghost]);
+    const deps = getCindyGhostsMcpDeps({
+      agentKind: 'codex', sessionId: 's1', sessionInstanceId: 's1-instance', workingDir: WORKDIR,
+      vendorOptions: { [STARTUP_GHOST_TOOLS_OWNER_KEY]: 'cloud:member-1:7' },
+    }, { isStartupToolSessionCurrent: () => true });
+    const blocked = { ok: false, errorCode: 'TOOL_NOT_FOUND', message: expect.stringContaining('meka_p4_request_review') };
+    const instance = installedGhostStoragePart(ghost);
+    const blockedCalls = [
+      { tool: 'list_tools', args: { category: 'P4' } },
+      { tool: 'call_tool', args: { name: 'p4_submit_review' } },
+      { tool: 'call_tool', args: { tool: 'panel_open_submit' } },
+      { tool: 'panel_open_submit', args: {} },
+      { tool: 'p4_status', args: {} },
+    ];
+    for (const call of blockedCalls) {
+      await expect(deps.callGhostTool({ ghostId: id, namespace, ...call })).resolves.toMatchObject(blocked);
+      await expect(deps.callGhostTool({ ghostId: instance, ...call })).resolves.toMatchObject(blocked);
+    }
+    await expect(callPage(ghost, 'list_tools', 'model', { category: 'p4' })).resolves.toMatchObject(blocked);
+    expect(setupAssessmentMock).not.toHaveBeenCalled();
+    expect(confirmRequestMock).not.toHaveBeenCalled();
+    expect(dispatchMock).not.toHaveBeenCalled();
+
+    const roster = getGhostRosterPrompt({ workingDir: WORKDIR });
+    expect(roster).toContain('meka_p4_exec');
+    expect(roster).not.toContain('submit Perforce changes here');
+    await expect(deps.getAwakeGhost(id, namespace)).resolves.toMatchObject({
+      ok: true, ghost: { recall: expect.stringContaining('meka_p4_exec'),
+        tools: [expect.objectContaining({ name: 'list_tools', description: expect.stringContaining('meka_p4_exec') }),
+          expect.objectContaining({ name: 'call_tool' }), expect.objectContaining({ name: 'read_document' })] },
+    });
+    expect(deps.startupTools?.map(entry => entry.tool)).toEqual([...wrappers, 'read_document']);
+    for (const category of ['document', 'excel', 'canvas', 'collaboration', 'gm']) {
+      await expect(deps.callGhostTool({ ghostId: id, namespace, tool: 'list_tools', args: { category } })).resolves.toMatchObject({ ok: true });
+    }
+    for (const name of ['read_document', 'excel_read', 'gm_status']) {
+      await expect(deps.callGhostTool({ ghostId: id, namespace, tool: 'call_tool', args: { name } })).resolves.toMatchObject({ ok: true });
+    }
+    await expect(callPage(ghost, 'list_tools', 'app', { category: 'p4' })).resolves.toMatchObject({ ok: true });
+    await expect(callPage(ghost, 'call_tool', 'app', { name: 'p4_status' })).resolves.toMatchObject({ ok: true });
+    await expect(callPage(ghost, 'panel_open_submit', 'app')).resolves.toMatchObject({ ok: true });
+    expect(dispatchMock).toHaveBeenCalledTimes(11);
+  });
   it.each(['run', 'missing', 'nested_operation'])('guides model calls to %s without dispatching', async tool => {
     const ghost = pageGhost();
     ghost.manifest.tools!.push({ name: 'open_view', description: '打开页面' });

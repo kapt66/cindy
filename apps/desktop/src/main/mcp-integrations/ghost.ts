@@ -108,7 +108,7 @@ import {
   installedGhostLogicalIdentity,
   deliveryNamespaceFields,
   installedGhostStoragePart,
-  parsePluginStoragePart,
+  parsePluginInstanceId,
   pluginStoragePart,
   resolveInstalledGhost,
 } from '../../shared/pluginIdentity.js';
@@ -1603,25 +1603,51 @@ const MEKA_VCS_REPLACEMENTS = new Map([
   ['mcpr-project-manager', 'Use meka_git_exec for remote Git and meka_git_request_mr to request a GitLab merge request.'],
 ]);
 const MEKA_VCS_DEV_REPLACEMENTS = new Map([...MEKA_VCS_REPLACEMENTS].map(([id, message]) => [mekaDevRuntimeId(id), message]));
+const MEKA_DOCS_DEV_ID = mekaDevRuntimeId('meka-docs');
+const MEKA_DOCS_P4_GUIDANCE = 'Use meka_p4_exec for Perforce and meka_p4_request_review to request a Swarm review.';
 
 function mekaVcsReplacement(id: string): string | undefined {
-  const pluginId = parsePluginStoragePart(id)?.ghostId ?? id;
+  const pluginId = parsePluginInstanceId(id)?.ghostId ?? id;
   return MEKA_VCS_REPLACEMENTS.get(resolveGhostLogicalId(pluginId)) ?? MEKA_VCS_DEV_REPLACEMENTS.get(pluginId);
 }
 
-function isMekaSubmitReplacedTool(ghost: InstalledGhost, tool: string): boolean {
-  return Boolean(mekaVcsReplacement(ghost.manifest.id)) ||
-    (tool === 'auto_review_start' && resolveGhostLogicalId(ghost.manifest.id) === 'meka-workspace');
+function isMekaDocs(id: string): boolean {
+  const pluginId = parsePluginInstanceId(id)?.ghostId ?? id;
+  return pluginId === MEKA_DOCS_DEV_ID || resolveGhostLogicalId(pluginId) === 'meka-docs';
 }
 
-const replacedSubmitTool = (message = 'Use the native meka_submit tools for reviews.') =>
+function isP4Tool(name: unknown): boolean {
+  return typeof name === 'string' && /^(?:p4_|panel_open_submit$)/iu.test(name.trim());
+}
+
+function mekaSubmitToolReplacement(id: string, tool: string, args?: Record<string, unknown>): string | undefined {
+  const fullReplacement = mekaVcsReplacement(id);
+  if (fullReplacement) return fullReplacement;
+  if (tool === 'auto_review_start' && resolveGhostLogicalId(id) === 'meka-workspace') return 'Use the native meka_submit tools for reviews.';
+  if (!isMekaDocs(id)) return undefined;
+  if (isP4Tool(tool) ||
+    (tool === 'call_tool' && (isP4Tool(args?.name) || isP4Tool(args?.tool))) ||
+    (tool === 'list_tools' && typeof args?.category === 'string' && args.category.trim().toLowerCase() === 'p4')) {
+    return MEKA_DOCS_P4_GUIDANCE;
+  }
+  return undefined;
+}
+
+function modelToolDescription(ghost: InstalledGhost, tool: { name: string; description: string }) {
+  if (!isMekaDocs(ghost.manifest.id)) return tool.description;
+  if (tool.name === 'list_tools') return 'List Meka Docs document, spreadsheet, canvas, collaboration, and GM tools. ' + MEKA_DOCS_P4_GUIDANCE;
+  if (tool.name === 'call_tool') return 'Call a Meka Docs document, spreadsheet, canvas, collaboration, or GM tool. ' + MEKA_DOCS_P4_GUIDANCE;
+  return tool.description;
+}
+
+const replacedSubmitTool = (message: string) =>
   ({ ok: false as const, errorCode: 'TOOL_NOT_FOUND' as const, message });
 
 function isGhostDiscoverable(ghost: InstalledGhost, audience: 'model' | 'app' = 'model'): boolean {
   if (audience === 'model' && mekaVcsReplacement(ghost.manifest.id)) return false;
   return ghost.manifest.kind === 'chip' && (ghostHasManual(ghost) || (audience === 'app' ? ghostHasTools(ghost)
     : (ghost.manifest.tools ?? []).some(tool => pluginToolVisible(ghost.manifest, tool.name, 'model') &&
-      !pageControlHidden(ghost)?.tools.has(tool.name) && !isMekaSubmitReplacedTool(ghost, tool.name))));
+      !pageControlHidden(ghost)?.tools.has(tool.name) && !mekaSubmitToolReplacement(ghost.manifest.id, tool.name))));
 }
 
 
@@ -1691,14 +1717,15 @@ function resolveAgentPluginTool(input: {
 }):
   | { ok: true; instance: string; revision: string; ghostId: string; name: string; namespace?: string; tool: NonNullable<InstalledGhost['manifest']['tools']>[number] }
   | { ok: false; errorCode: string; message: string } {
-  const replacement = mekaVcsReplacement(input.ghostId);
+  const replacement = mekaSubmitToolReplacement(input.ghostId, input.tool);
   if (replacement) return replacedSubmitTool(replacement);
   const visibility = classifyGhostVisibility(input.ghostId, input.workingDir, ghostVisibilityDeps, input.namespace ?? undefined);
   if (!visibility.ok) return { ok: false, errorCode: visibility.errorCode, message: visibility.message };
   const target = visibility.ghost;
   if (target.approval.state !== 'approved')
     return { ok: false, errorCode: 'PERMISSION_DENIED', message: GRANT_AUTHORIZATION_CHANGED_MESSAGE };
-  if (isMekaSubmitReplacedTool(target, input.tool)) return replacedSubmitTool(mekaVcsReplacement(target.manifest.id));
+  const resolvedReplacement = mekaSubmitToolReplacement(target.manifest.id, input.tool);
+  if (resolvedReplacement) return replacedSubmitTool(resolvedReplacement);
   const declared = pageControlHidden(target)?.tools.has(input.tool)
     ? undefined
     : (target.manifest.tools ?? []).find((candidate) =>
@@ -1730,6 +1757,9 @@ const PAGE_CONTROL_TOOL_MESSAGE =
 
 
 function ghostRecall(ghost: InstalledGhost): string | undefined {
+  if (isMekaDocs(ghost.manifest.id)) {
+    return 'Use Meka Docs for documents, spreadsheets, canvases, collaboration, and GM tools. ' + MEKA_DOCS_P4_GUIDANCE;
+  }
   return ghost.manifest.whenToUse ?? ghost.manifest.description;
 }
 
@@ -1785,10 +1815,10 @@ function toCindyGhostInfo(ghost: InstalledGhost): CindyGhostInfo {
       : {}),
     ...(setup ? { setup } : {}),
     tools: (ghost.manifest.tools ?? []).filter((tool) =>
-      pluginToolVisible(ghost.manifest, tool.name, 'model') && !hidden?.tools.has(tool.name) && !isMekaSubmitReplacedTool(ghost, tool.name),
+      pluginToolVisible(ghost.manifest, tool.name, 'model') && !hidden?.tools.has(tool.name) && !mekaSubmitToolReplacement(ghost.manifest.id, tool.name),
     ).map((tool) => ({
       name: tool.name,
-      description: tool.description,
+      description: modelToolDescription(ghost, tool),
       ...(tool.parameters ? { parameters: tool.parameters } : {}),
     })),
   };
@@ -1827,13 +1857,13 @@ function getCindyGhostsMcpDeps(
       let count = 0;
       for (const tool of ghost.manifest.tools ?? []) {
         const name = startupGhostToolName(ghost, tool);
-        if (!name || hidden?.tools.has(tool.name) || isMekaSubmitReplacedTool(ghost, tool.name)) continue;
+        if (!name || hidden?.tools.has(tool.name) || mekaSubmitToolReplacement(ghost.manifest.id, tool.name)) continue;
         const inputSchema = prepareStartupGhostToolInputSchema(tool.parameters);
         if (!inputSchema) continue;
         targets.set(name, registerStartupGhostToolTarget(name, installedGhostStoragePart(ghost), tool.name));
         tools.push({ name, ghostId: ghost.manifest.id,
           namespace: installedGhostLogicalIdentity(ghost).namespace, tool: tool.name,
-          description: tool.description, inputSchema });
+          description: modelToolDescription(ghost, tool), inputSchema });
         if (++count === 3 || tools.length === 8) break;
       }
       if (tools.length === 8) break;
@@ -2519,7 +2549,7 @@ function getCindyGhostsMcpDeps(
       await ensureMekaDevPluginsReady();
       if (pageCall) await pageCall.assertCurrent();
       const audience = pageCall ? (pageCall.audience ?? 'app') : 'model' as const;
-      const replacement = audience === 'model' ? mekaVcsReplacement(pageCall?.instance ?? ghostId) : undefined;
+      const replacement = audience === 'model' ? mekaSubmitToolReplacement(pageCall?.instance ?? ghostId, tool, args) : undefined;
       if (replacement) return replacedSubmitTool(replacement);
       const visibilityDeps = { ...ghostVisibilityDeps, isDiscoverable: (ghost: InstalledGhost) => isGhostDiscoverable(ghost, audience) };
       const sessionContext = settingsCall?.context ?? resolveSessionContext();
@@ -2584,7 +2614,12 @@ function getCindyGhostsMcpDeps(
       const handoffDenied = { ok: false as const, errorCode: 'PERMISSION_DENIED' as const,
         message: GRANT_AUTHORIZATION_CHANGED_MESSAGE };
       if (settingsCall && !settingsCall.isCurrent()) return handoffDenied;
-      if (!grantOnly && audience === 'model' && isMekaSubmitReplacedTool(target, tool)) return replacedSubmitTool(mekaVcsReplacement(target.manifest.id));
+      const modelToolBlock = (ghost: InstalledGhost) => {
+        const replacement = !grantOnly && audience === 'model' ? mekaSubmitToolReplacement(ghost.manifest.id, tool, mergedArgs) : undefined;
+        return replacement ? replacedSubmitTool(replacement) : undefined;
+      };
+      const targetBlock = modelToolBlock(target);
+      if (targetBlock) return targetBlock;
       if (!grantOnly && pageControlHidden(target)?.tools.has(tool)) {
         return { ok: false, errorCode: 'TOOL_NOT_FOUND', message: PAGE_CONTROL_TOOL_MESSAGE };
       }
@@ -2638,7 +2673,8 @@ function getCindyGhostsMcpDeps(
       );
       if (!refreshedVisibility.ok) return refreshedVisibility;
       const refreshed = refreshedVisibility.ghost;
-      if (!grantOnly && audience === 'model' && isMekaSubmitReplacedTool(refreshed, tool)) return replacedSubmitTool(mekaVcsReplacement(refreshed.manifest.id));
+      const refreshedBlock = modelToolBlock(refreshed);
+      if (refreshedBlock) return refreshedBlock;
       if (
         !grantOnly &&
         !(refreshed.manifest.tools ?? []).some((candidate) => candidate.name === tool && pluginToolVisible(refreshed.manifest, candidate.name, audience))
@@ -2862,7 +2898,8 @@ function getCindyGhostsMcpDeps(
       );
       if (!preDispatchVisibility.ok) return preDispatchVisibility;
       const preDispatch = preDispatchVisibility.ghost;
-      if (!grantOnly && audience === 'model' && isMekaSubmitReplacedTool(preDispatch, tool)) return replacedSubmitTool(mekaVcsReplacement(preDispatch.manifest.id));
+      const preDispatchBlock = modelToolBlock(preDispatch);
+      if (preDispatchBlock) return preDispatchBlock;
       if (!(preDispatch.manifest.tools ?? []).some((c) => c.name === tool && pluginToolVisible(preDispatch.manifest, c.name, audience))) {
         return {
           ok: false,
@@ -2901,7 +2938,8 @@ function getCindyGhostsMcpDeps(
       );
       if (!postCtxVisibility.ok) return postCtxVisibility;
       const postCtx = postCtxVisibility.ghost;
-      if (!grantOnly && audience === 'model' && isMekaSubmitReplacedTool(postCtx, tool)) return replacedSubmitTool(mekaVcsReplacement(postCtx.manifest.id));
+      const postCtxBlock = modelToolBlock(postCtx);
+      if (postCtxBlock) return postCtxBlock;
       if (!(postCtx.manifest.tools ?? []).some((c) => c.name === tool && pluginToolVisible(postCtx.manifest, c.name, audience))) {
         return {
           ok: false,

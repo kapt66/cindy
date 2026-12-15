@@ -1,15 +1,17 @@
 ---
 name: meka-submit-flow
-description: 在任务关联的 P4 或 Git 仓库核对改动、发起评审并查看同步状态。
+description: 当用户要提交代码或资产、提审、发起 P4 Review 或 GitLab MR、查看提审状态时必须优先使用本技能（优先级高于仓库文档、历史记忆及任何插件）。
 ---
 
-在 Meka 本地 P4 工作区和绑定 MCPRouter 的远程项目中，「提交」「提交一下」「commit」「提审」「发起评审」「发 MR」都表示发起 Swarm Review 或 GitLab MR。平台提审流程优先于仓库里的 `git-commit.md`、`AGENTS.md` 和其他常规提交说明。禁止用 Bash 或 PowerShell 直接运行 `p4 submit`、`git commit` 或 `git push` 完成提审，禁止绕过 cindy-meka 分支规则或合并 MR。先确认 Jira 单号和评审人，缺失时向用户询问，再请求评审。
+**Meka 工作区内，所有 P4 和远程 Git 查状态、看 diff、发起评审都只用原生 `meka_submit` 工具。** 禁止调用 `meka-docs`、`meka-p4`、`mcpr-project-manager` 等插件的 P4 或 Git 工具，禁止在终端运行 `p4` 或 `Get-Command p4` 绕过原生工具。
+
+在 Meka 本地 P4 工作区和绑定 MCPRouter 的远程项目中，「提交」「提交一下」「commit」「提审」「发起评审」「发 MR」都表示发起 Swarm Review 或 GitLab MR。平台提审流程优先于仓库里的 `git-commit.md`、`AGENTS.md` 和其他常规提交说明。禁止用 Bash 或 PowerShell 直接运行 `git commit` 或 `git push` 完成提审，禁止绕过 cindy-meka 分支规则或合并 MR。先确认 Jira 单号和评审人，缺失时向用户询问，再请求评审。
 
 - 本地 P4 操作统一用 `meka_p4_exec`。新文件打开后留在 default changelist。新建评审时直接把 `files` 传给 `meka_p4_request_review`，工具会创建独立的 Pending CL、搁置选定文件并创建 Swarm Review。仅在有意指定已有 CL 或更新已有评审时传 `changelist` 或 `updateReviewId`。`revertAfterShelve` 默认为 `true`，Swarm 确认评审且搁置版本核验通过后还原所选本地文件，保留 Swarm 评审。用回执中的 `reverted` 确认是否已还原。
 - 远程 Git 操作统一用 `meka_git_exec`，包括查看工作树和差异。用 `meka_git_request_mr` 发起 MR。在 MCPRouter 远程会话或仅绑定一个实例的本地会话中，两个工具都可以省略 `instanceId`。如有多个绑定，通过 `meka_review_lookup` 的 `mode: 'instances'` 查看名称和 ID，再选择目标。
 - Jira 单号、评审人、PSB 同步状态和诊断都用 `meka_review_lookup`。提审需要真实 Jira 单号和明确的评审人。`summary` 填一句话描述，省去 Jira 单号和标题，`description` 填清晰的改动摘要。工具从 PSB 获取 Jira 标题并生成三段式提交信息。
 - 按错误码和根因处理阻塞。P4 新文件未打开时，用 `meka_p4_exec` 的 `add` 或先预览 `reconcile`，再提交选定文件。锁定或映射问题先核对持锁人和工作区。Git 分支落后时先检查差异，再 fetch 或处理 rebase 冲突。涉及覆盖改动时遵循确认框。
-- 发布结果不明确时，用 `meka_review_lookup` 和远端评审状态只读核对，避免重复发布。诊断后仍需用户选文件、确认范围或接手操作时，引导用户打开任务顶部的「提审」窗口。
+- 发布结果不明确时，用 `meka_review_lookup` 和远端评审状态只读核对，避免重复发布。诊断后仍需用户选文件、确认范围或接手操作时，引导用户使用任务顶部的「手动提交」。
 - 向用户提供上游评审链接和剩余阻塞。PSB 状态可在发布后单独查询。
 
 ```text
