@@ -512,7 +512,9 @@ describe('MCPR review', () => {
   });
 
   it.each([true, false])('returns upstream receipts and wakes PSB for each publication when mixed=%s', async mixed => {
-    const { service, provider, deps, mcprProvider } = mcprFixture();
+    const { provider, deps, mcprProvider } = mcprFixture();
+    const service = createMekaReviewSubmitService({ ...deps, getRemoteProjectBackend: undefined, mcprProvider,
+      localReviewOwner: () => ({ email: 'author@example.invalid' }) });
     const baseScan = provider.scanProjectRepos.getMockImplementation()!;
     provider.scanProjectRepos.mockImplementation(async id => {
       const result = await baseScan(id);
@@ -533,9 +535,9 @@ describe('MCPR review', () => {
     provider.publishReview.mockImplementation(async ([row]) => [row.submodulePath ? moduleReceipt : receipt]);
     const description = ['Repair startup.', '', '- Preserve exact paths.'].join(String.fromCharCode(10));
     const remoteDescription = 'Repair startup. - Preserve exact paths. --- ' +
-      'Meka-Meta: jira=SAGA-101 | reviewers=kai@example.invalid ---';
+      'Meka-Meta: jira=SAGA-101 | reviewers=kai@example.invalid | author=author@example.invalid ---';
     const commitMessage = 'SAGA-101 Game。Fix\n\n' + description +
-      '\n\nMeka-Jira: SAGA-101\nMeka-Reviewers: kai@example.invalid';
+      '\n\nMeka-Jira: SAGA-101\nMeka-Reviewers: kai@example.invalid\nMeka-Author: author@example.invalid';
     const items = [...(mixed ? [item] : []), ...candidates.map(row => ({ ...row, description, selectedPaths: row.rootCheckout ? ['game.ts', 'tools'] : ['game.ts'] }))];
     const result = await service.submitBatch({ originSessionId, jiraKey, jiraTitle: 'Game', submitSummary: 'Fix', reviewers, autoMerge: true, items });
     expect(result.batchId).toMatch(mixed ? /^batch-1$/u : /^[a-f0-9-]{36}$/u);

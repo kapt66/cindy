@@ -41,8 +41,9 @@ export function formatMekaReviewText(input: ReviewTextInput) {
     p4(author: string) {
       return [title, body, metadata(p4MetadataLimit, author)].join('\n\n');
     },
-    git() {
-      const footer = metadata(mrDescriptionLimit);
+    git(author?: string) {
+      const authorEmail = mekaReviewSingleLine(author);
+      const footer = metadata(mrDescriptionLimit, authorEmail);
       const separator = ' --- ';
       const prefix = Buffer.from(mekaReviewSingleLine(body));
       const room = mrDescriptionLimit - Buffer.byteLength(footer + separator);
@@ -52,6 +53,7 @@ export function formatMekaReviewText(input: ReviewTextInput) {
       const trailers = [
         'Meka-Jira: ' + jiraKey,
         'Meka-Reviewers: ' + reviewers.join(','),
+        ...(authorEmail ? ['Meka-Author: ' + authorEmail] : []),
       ].map(line => line.trimEnd()).join('\n');
       return { title, description: preview ? preview + separator + footer : footer,
         commitMessage: [title, body, trailers].filter(Boolean).join('\n\n') };

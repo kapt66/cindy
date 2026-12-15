@@ -1659,7 +1659,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
                 });
                 try {
                   const publication: McprReviewPublishItem = { remoteProjectId, submodulePath: candidate.submodulePath, selectedPaths,
-                    ...textFor(itemSummary, item.description).git(),
+                    ...textFor(itemSummary, item.description).git(authorEmail ?? ''),
                     ...(native?.targetBranch && candidate.submodulePath ? { submoduleTargetBranch: native.targetBranch } : {}),
                     ...(updateTarget ? { branch: updateTarget.sourceBranch, existingBranch: updateTarget.sourceBranch,
                       expectedMergeRequestUrl: updateTarget.mergeRequestUrl, expectedAppendSha: updateTarget.commitSha,
