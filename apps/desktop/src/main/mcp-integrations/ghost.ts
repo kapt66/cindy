@@ -1598,53 +1598,69 @@ function ghostHasManual(ghost: InstalledGhost): boolean {
 
 
 
-const MEKA_VCS_REPLACEMENTS = new Map([
-  ['meka-p4', 'Use meka_p4_exec for Perforce and meka_p4_request_review to request a Swarm review.'],
-  ['mcpr-project-manager', 'Use meka_git_exec for remote Git and meka_git_request_mr to request a GitLab merge request.'],
+interface MekaVcsBoundary {
+  guidance: string;
+  hidePlugin?: true;
+  tools?: RegExp;
+  dispatch?: readonly { tool: string; fields: readonly string[]; value: RegExp; description: string }[];
+  recall?: string;
+}
+
+const p4ReviewGuidance = 'Use meka_p4_exec for Perforce and meka_p4_request_review to request a Swarm review.';
+const p4PluginTools = /^(?:p4_|panel_open_submit$)/iu;
+const HOST_OWNED_MEKA_VCS_BOUNDARY = new Map<string, MekaVcsBoundary>([
+  ['meka-p4', { hidePlugin: true, guidance: p4ReviewGuidance }],
+  ['mcpr-project-manager', { hidePlugin: true, guidance: 'Use meka_git_exec for remote Git and meka_git_request_mr to request a GitLab merge request.' }],
+  ['meka-workspace', {
+    tools: /^auto_review_start$/u,
+    recall: 'Use Meka Workspace to follow existing reviews, diagnose their progress, and handle assigned review checks and fixes.',
+    guidance: 'Use the native meka_submit tools for reviews.',
+  }],
+  ['meka-docs', {
+    tools: p4PluginTools,
+    dispatch: [
+      { tool: 'list_tools', fields: ['category'], value: /^p4$/iu, description: 'List Meka Docs document, spreadsheet, canvas, collaboration, and GM tools.' },
+      { tool: 'call_tool', fields: ['name', 'tool'], value: p4PluginTools, description: 'Call a Meka Docs document, spreadsheet, canvas, collaboration, or GM tool.' },
+    ],
+    recall: 'Use Meka Docs for documents, spreadsheets, canvases, collaboration, and GM tools.',
+    guidance: p4ReviewGuidance,
+  }],
 ]);
-const MEKA_VCS_DEV_REPLACEMENTS = new Map([...MEKA_VCS_REPLACEMENTS].map(([id, message]) => [mekaDevRuntimeId(id), message]));
-const MEKA_DOCS_DEV_ID = mekaDevRuntimeId('meka-docs');
-const MEKA_DOCS_P4_GUIDANCE = 'Use meka_p4_exec for Perforce and meka_p4_request_review to request a Swarm review.';
+const MEKA_VCS_DEV_BOUNDARY = new Map([...HOST_OWNED_MEKA_VCS_BOUNDARY].map(([id, boundary]) => [mekaDevRuntimeId(id), boundary]));
 
-function mekaVcsReplacement(id: string): string | undefined {
+function mekaVcsBoundary(id: string): MekaVcsBoundary | undefined {
   const pluginId = parsePluginInstanceId(id)?.ghostId ?? id;
-  return MEKA_VCS_REPLACEMENTS.get(resolveGhostLogicalId(pluginId)) ?? MEKA_VCS_DEV_REPLACEMENTS.get(pluginId);
+  return HOST_OWNED_MEKA_VCS_BOUNDARY.get(resolveGhostLogicalId(pluginId)) ?? MEKA_VCS_DEV_BOUNDARY.get(pluginId);
 }
 
-function isMekaDocs(id: string): boolean {
-  const pluginId = parsePluginInstanceId(id)?.ghostId ?? id;
-  return pluginId === MEKA_DOCS_DEV_ID || resolveGhostLogicalId(pluginId) === 'meka-docs';
-}
-
-function isP4Tool(name: unknown): boolean {
-  return typeof name === 'string' && /^(?:p4_|panel_open_submit$)/iu.test(name.trim());
+function hiddenMekaVcsPlugin(id: string): string | undefined {
+  const boundary = mekaVcsBoundary(id);
+  return boundary?.hidePlugin ? boundary.guidance : undefined;
 }
 
 function mekaSubmitToolReplacement(id: string, tool: string, args?: Record<string, unknown>): string | undefined {
-  const fullReplacement = mekaVcsReplacement(id);
-  if (fullReplacement) return fullReplacement;
-  if (tool === 'auto_review_start' && resolveGhostLogicalId(id) === 'meka-workspace') return 'Use the native meka_submit tools for reviews.';
-  if (!isMekaDocs(id)) return undefined;
-  if (isP4Tool(tool) ||
-    (tool === 'call_tool' && (isP4Tool(args?.name) || isP4Tool(args?.tool))) ||
-    (tool === 'list_tools' && typeof args?.category === 'string' && args.category.trim().toLowerCase() === 'p4')) {
-    return MEKA_DOCS_P4_GUIDANCE;
-  }
+  const boundary = mekaVcsBoundary(id);
+  if (!boundary) return undefined;
+  if (boundary.hidePlugin || boundary.tools?.test(tool)) return boundary.guidance;
+  const dispatch = boundary.dispatch?.find(rule => rule.tool === tool);
+  if (dispatch?.fields.some(field => {
+    const value = args?.[field];
+    return typeof value === 'string' && dispatch.value.test(value.trim());
+  })) return boundary.guidance;
   return undefined;
 }
 
 function modelToolDescription(ghost: InstalledGhost, tool: { name: string; description: string }) {
-  if (!isMekaDocs(ghost.manifest.id)) return tool.description;
-  if (tool.name === 'list_tools') return 'List Meka Docs document, spreadsheet, canvas, collaboration, and GM tools. ' + MEKA_DOCS_P4_GUIDANCE;
-  if (tool.name === 'call_tool') return 'Call a Meka Docs document, spreadsheet, canvas, collaboration, or GM tool. ' + MEKA_DOCS_P4_GUIDANCE;
-  return tool.description;
+  const boundary = mekaVcsBoundary(ghost.manifest.id);
+  const dispatch = boundary?.dispatch?.find(rule => rule.tool === tool.name);
+  return dispatch && boundary ? dispatch.description + ' ' + boundary.guidance : tool.description;
 }
 
 const replacedSubmitTool = (message: string) =>
   ({ ok: false as const, errorCode: 'TOOL_NOT_FOUND' as const, message });
 
 function isGhostDiscoverable(ghost: InstalledGhost, audience: 'model' | 'app' = 'model'): boolean {
-  if (audience === 'model' && mekaVcsReplacement(ghost.manifest.id)) return false;
+  if (audience === 'model' && hiddenMekaVcsPlugin(ghost.manifest.id)) return false;
   return ghost.manifest.kind === 'chip' && (ghostHasManual(ghost) || (audience === 'app' ? ghostHasTools(ghost)
     : (ghost.manifest.tools ?? []).some(tool => pluginToolVisible(ghost.manifest, tool.name, 'model') &&
       !pageControlHidden(ghost)?.tools.has(tool.name) && !mekaSubmitToolReplacement(ghost.manifest.id, tool.name))));
@@ -1757,9 +1773,8 @@ const PAGE_CONTROL_TOOL_MESSAGE =
 
 
 function ghostRecall(ghost: InstalledGhost): string | undefined {
-  if (isMekaDocs(ghost.manifest.id)) {
-    return 'Use Meka Docs for documents, spreadsheets, canvases, collaboration, and GM tools. ' + MEKA_DOCS_P4_GUIDANCE;
-  }
+  const boundary = mekaVcsBoundary(ghost.manifest.id);
+  if (boundary?.recall) return boundary.recall + ' ' + boundary.guidance;
   return ghost.manifest.whenToUse ?? ghost.manifest.description;
 }
 
@@ -2484,7 +2499,7 @@ function getCindyGhostsMcpDeps(
         .map(toCindyGhostInfo);
     },
     async getAwakeGhost(ghostId, namespace) {
-      const replacement = mekaVcsReplacement(ghostId);
+      const replacement = hiddenMekaVcsPlugin(ghostId);
       if (replacement) return { ok: false, errorCode: 'GHOST_NOT_FOUND', message: replacement };
       const workdir = resolveSessionContext()?.workingDir ?? null;
       const installed = await listInstalledGhostsAsync();
@@ -2503,7 +2518,7 @@ function getCindyGhostsMcpDeps(
       };
     },
     async readGhostManual({ ghostId, namespace, path: manualPath }) {
-      const replacement = mekaVcsReplacement(ghostId);
+      const replacement = hiddenMekaVcsPlugin(ghostId);
       if (replacement) return { ok: false, manual: [], content: '', errorCode: 'GHOST_NOT_FOUND', message: replacement };
       const workdir = resolveSessionContext()?.workingDir ?? null;
       const installed = await listInstalledGhostsAsync();
@@ -2515,7 +2530,7 @@ function getCindyGhostsMcpDeps(
           ...await visibilityFailure(visibility, installed, ghostId, namespace),
         };
       }
-      const resolvedReplacement = mekaVcsReplacement(visibility.ghost.manifest.id);
+      const resolvedReplacement = hiddenMekaVcsPlugin(visibility.ghost.manifest.id);
       if (resolvedReplacement) return { ok: false, manual: [], content: '', errorCode: 'GHOST_NOT_FOUND', message: resolvedReplacement };
       if (!ghostHasManual(visibility.ghost)) {
         return {

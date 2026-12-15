@@ -4653,6 +4653,38 @@ describe('plugin page audience and shared tool execution', () => {
     }
     expect(dispatchMock).toHaveBeenCalledTimes(copies.length);
   });
+  it.each(['meka-workspace', mekaDevRuntimeId('meka-workspace')])('keeps existing review tools visible for %s', async (id) => {
+    const definition = pageGhost();
+    const retired = 'auto_review_start';
+    const status = 'auto_review_status';
+    const ghost: InstalledGhost = {
+      ...definition,
+      dir: path.join(tmpUserData, id),
+      manifest: {
+        ...definition.manifest, id, name: 'Meka Workspace', whenToUse: 'Start legacy reviews here.',
+        tools: [retired, status].map(name => ({ name, description: name, exposure: 'startup' })),
+        mcpApps: { ui: { resources: [], tools: { [retired]: { visibility: ['app', 'model'] } } } },
+      },
+    };
+    listMock.mockReturnValue([ghost]);
+    const deps = getCindyGhostsMcpDeps({
+      agentKind: 'claude-code', sessionId: 's1', sessionInstanceId: 's1-instance', workingDir: WORKDIR,
+      vendorOptions: { [STARTUP_GHOST_TOOLS_OWNER_KEY]: 'cloud:member-1:7' },
+    }, { isStartupToolSessionCurrent: () => true });
+    const guidance = 'Use the native meka_submit tools for reviews.';
+    expect(getGhostRosterPrompt({ workingDir: WORKDIR })).toContain(guidance);
+    expect(getGhostRosterPrompt({ workingDir: WORKDIR })).not.toContain('Start legacy reviews here.');
+    await expect(deps.getAwakeGhost(id)).resolves.toMatchObject({
+      ok: true, ghost: { recall: expect.stringContaining(guidance), tools: [{ name: status }] },
+    });
+    expect(deps.startupTools?.map(entry => entry.tool)).toEqual([status]);
+    await expect(deps.callGhostTool({ ghostId: id, tool: retired, args: {} }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'TOOL_NOT_FOUND', message: guidance });
+    expect(setupAssessmentMock).toHaveBeenCalledTimes(1);
+    expect(dispatchMock).not.toHaveBeenCalled();
+    await expect(deps.callGhostTool({ ghostId: id, tool: status, args: {} })).resolves.toMatchObject({ ok: true });
+    await expect(callPage(ghost, retired, 'app')).resolves.toMatchObject({ ok: true });
+  });
   it.each([
     ['meka-docs', null],
     [mekaDevRuntimeId('meka-docs'), null],
