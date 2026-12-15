@@ -1,4 +1,5 @@
 import { promises as fs } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -190,6 +191,7 @@ async function startSession(
     subagentModel?: string;
     availableModels?: NonNullable<AgentDeps['capabilityAdditions']>['availableModels'];
     model?: string;
+    vendorOptions?: Record<string, unknown>;
   },
 ) {
   const configDir = await makeTempDir();
@@ -217,6 +219,7 @@ async function startSession(
   const agent = new ClaudeCodeAgent(deps);
   const handle = await agent.startSession({
     sessionId: 'session-mcp-policy',
+    vendorOptions: options?.vendorOptions,
     model: options?.model ?? 'claude-opus-4-6',
     workingDir,
     permissionMode: options?.permissionMode ?? 'default',
@@ -1618,6 +1621,64 @@ describe('remote sessions share the same permission semantics', () => {
     expect(result.behavior).toBe('allow');
     expect(permissionRequests(seen)).toHaveLength(1);
     await handle.close();
+  });
+
+  it.each([true, false])('applies the bound MCPRouter Git guard to local Claude hooks only when bound (%s)', async bound => {
+    const { handle, hooks } = await startSession(undefined, {
+      permissionMode: 'bypassPermissions',
+      vendorOptions: { source: 'meka', ...(bound ? { mekaMcprReviewBound: true } : {}) },
+    });
+    try {
+      const preToolUse = hooks?.PreToolUse?.flatMap(entry => entry.hooks) ?? [];
+      expect(preToolUse.length).toBeGreaterThan(0);
+      const decisions = async (command: string) => Promise.all(preToolUse.map(hook => hook({
+        hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command },
+      })));
+      const denied = expect.objectContaining({ hookSpecificOutput: expect.objectContaining({
+        permissionDecision: 'deny', permissionDecisionReason: expect.stringContaining('MEKA_GIT_REVIEW_REQUIRED'),
+      }) });
+      const commit = await decisions('git -C /repo commit -m update');
+      if (bound) expect(commit).toContainEqual(denied);
+      else expect(commit).not.toContainEqual(denied);
+      expect(await decisions('git -C /repo status')).not.toContainEqual(denied);
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('sends a runnable PreToolUse Git guard to MCPRouter even in Full Access mode', async () => {
+    process.env.CLAUDE_CONFIG_DIR = await makeTempDir();
+    const workingDir = await makeTempDir();
+    const deps = createDeps();
+    const openTunnel = vi.fn<NonNullable<AgentDeps['remoteCcQueryFactory']>>(async () => createFakeQuery() as never);
+    deps.remoteCcQueryFactory = openTunnel;
+    const handle = await new ClaudeCodeAgent(deps).startSession({
+      sessionId: 'session-mcpr-git-guard', model: 'claude-opus-4-6', workingDir, remoteHostId: 'mcpr:project',
+      permissionMode: 'bypassPermissions',
+    });
+    try {
+      const start = openTunnel.mock.calls[0][0].startParams;
+      expect(start.permissionMode).toBe('bypassPermissions');
+      const options = start.extraOptions as { settings?: { hooks?: { PreToolUse?: Array<{ hooks: Array<{ command: string }> }> } } };
+      const command = options.settings?.hooks?.PreToolUse?.[0].hooks[0].command;
+      const script = command?.match(/ -e "(.*)"$/u)?.[1];
+      if (!script) throw new Error('Missing remote Git PreToolUse command');
+      const invoke = (shellCommand: string) => {
+        const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+          input: JSON.stringify({ tool_name: 'Bash', tool_input: { command: shellCommand } }), encoding: 'utf8',
+        });
+        expect(result.status, result.stderr).toBe(0);
+        return result.stdout.trim();
+      };
+      for (const denied of ['git commit -m update', 'git -C "/repo with spaces" push origin branch']) {
+        expect(JSON.parse(invoke(denied))).toMatchObject({ hookSpecificOutput: {
+          permissionDecision: 'deny', permissionDecisionReason: expect.stringContaining('MEKA_GIT_REVIEW_REQUIRED'),
+        } });
+      }
+      for (const allowed of ['git -C /repo status', 'git diff']) expect(invoke(allowed)).toBe('');
+    } finally {
+      await handle.close();
+    }
   });
 
   it.each([

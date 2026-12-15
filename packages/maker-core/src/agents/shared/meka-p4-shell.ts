@@ -1,21 +1,66 @@
-export function mekaP4ShellGuidance(tool: string, input: unknown): string | undefined {
+export function mekaGitReviewRequired(remoteHostId: string | null | undefined, vendorOptions?: Record<string, unknown>) {
+  return /^mcpr:[A-Za-z0-9._-]+$/u.test(remoteHostId ?? '') ||
+    (!remoteHostId && vendorOptions?.source === 'meka' && vendorOptions.mekaMcprReviewBound === true);
+}
+
+export function mekaReviewShellGuidance(tool: string, input: unknown, p4Guard: boolean, gitGuard: boolean): string | undefined {
+  if (!p4Guard && !gitGuard) return;
   if (!/^(?:bash|powershell|pwsh)$/iu.test(tool) || !input || typeof input !== 'object') return;
   const command = (input as { command?: unknown }).command;
   if (typeof command !== 'string') return;
-  const executable = /^[ \t]*&?[ \t]*(?:[A-Za-z_]\w*=(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"'|;&])*[ \t]+)*(?:(?:command|exec|env)[ \t]+(?:[A-Za-z_]\w*=(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"'|;&])*[ \t]+)*)?(?:"(?:[^"\r\n]*[\\/])?p4(?:\.exe)?"|'(?:[^'\r\n]*[\\/])?p4(?:\.exe)?'|(?:[^\s;|&]*[\\/])?p4(?:\.exe)?)(?=\s|$)/iu;
-  const guidance = 'Use meka_p4_exec for Perforce operations or meka_p4_request_review to shelve and request review.';
-  if (executable.test(command)) return guidance;
+  const executable = /^[ \t]*&?[ \t]*(?:[A-Za-z_]\w*=(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"'|;&])*[ \t]+)*(?:(?:command|exec|env)[ \t]+(?:[A-Za-z_]\w*=(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"'|;&])*[ \t]+)*)?(?:"(?:[^"\r\n]*[\\/])?(p4|git)(?:\.exe)?"|'(?:[^'\r\n]*[\\/])?(p4|git)(?:\.exe)?'|(?:[^\s;|&]*[\\/])?(p4|git)(?:\.exe)?)(?=\s|$)/iu;
+  const bash = /^bash$/iu.test(tool);
+  const check = (segment: string) => {
+    const line = bash ? segment.replace(/\\\r?\n/gu, '') : segment.replace(/\x60\r?\n/gu, '');
+    const match = executable.exec(line);
+    const program = (match?.[1] ?? match?.[2] ?? match?.[3])?.toLowerCase();
+    if (p4Guard && program === 'p4') return 'Use meka_p4_exec for Perforce operations or meka_p4_request_review to shelve and request review.';
+    if (!gitGuard || program !== 'git' || !match) return;
+    const args = line.slice(match[0].length).match(/(?:[^\s"';|&]+|"[^"\r\n]*"|'[^'\r\n]*')+/gu) ?? [];
+    for (let index = 0; index < args.length; index++) {
+      const arg = args[index].replace(/['"]/gu, '');
+      if (/^(?:-C|-c|--git-dir|--work-tree|--namespace|--super-prefix|--config-env|--attr-source)$/u.test(arg)) {
+        index++;
+      } else if (/^(?:--help|-h|--version|-v|--list-cmds=)/u.test(arg)) {
+        return;
+      } else if (!arg.startsWith('-')) {
+        if (/^(?:commit|push)$/u.test(arg) && !/^['"]?--?h(?:elp)?['"]?$/u.test(args[index + 1] ?? '')) {
+          return '[MEKA_GIT_REVIEW_REQUIRED] Inspect changes with meka_git_exec and publish with meka_git_request_mr. Confirm the Jira key and reviewers with the user before requesting review.';
+        }
+        return;
+      }
+    }
+  };
+  let start = 0;
   let quote = '';
   for (let index = 0; index < command.length; index++) {
     const char = command[index];
-    if ((char === '\\' && /^bash$/iu.test(tool) && quote !== "'") || (char === String.fromCharCode(96) && !/^bash$/iu.test(tool))) {
-      index++;
+    if ((char === '\\' && bash && quote !== "'") || (char === String.fromCharCode(96) && !bash)) {
+      index += command[index + 1] === '\r' && command[index + 2] === '\n' ? 2 : 1;
     } else if (quote) {
       if (char === quote) quote = '';
     } else if (char === '"' || char === "'") {
       quote = char;
-    } else if (/[;\n|&]/u.test(char) && executable.test(command.slice(index + 1))) {
-      return guidance;
+    } else if (/[;\n|&]/u.test(char) && !(char === '&' && !bash && !command.slice(start, index).trim())) {
+      const guidance = check(command.slice(start, index));
+      if (guidance) return guidance;
+      start = index + 1;
     }
   }
+  return check(command.slice(start));
+}
+
+export function claudeRemoteMekaGitReviewHook() {
+  const source = [
+    "import { readFileSync } from 'node:fs';",
+    "const input = JSON.parse(readFileSync(0, 'utf8'));",
+    "const guide = (" + mekaReviewShellGuidance.toString() + ");",
+    "const reason = guide(input.tool_name, input.tool_input, false, true);",
+    "if (reason) console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } }));",
+  ].join('\n');
+  const payload = Buffer.from(source).toString('base64');
+  return {
+    matcher: 'Bash|PowerShell',
+    hooks: [{ type: 'command' as const, command: "node --input-type=module -e \"await import('data:text/javascript;base64," + payload + "')\"", timeout: 5 }],
+  };
 }

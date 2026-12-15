@@ -30,7 +30,7 @@ const environmentServices = vi.hoisted(() => ({
   p4: { get: vi.fn(async () => ({ p4RootPath: null })) },
   router: {
     listInstances: vi.fn(async () => []),
-    listProjectBindings: vi.fn(async () => []),
+    listProjectBindings: vi.fn(async (): Promise<string[]> => []),
   },
 }));
 
@@ -142,6 +142,21 @@ function runtime(overrides: Partial<MekaRuntimeConfig> = {}): MekaRuntimeConfig 
 }
 
 describe('applyMekaRuntimeConfig', () => {
+  it('sets the local Git review guard for bound projects and clears stale launch markers', async () => {
+    const opts = baseOpts();
+    const deps = { resolveRuntimeConfig: async () => runtime(), materializeSkillSnapshot: async () => null };
+    environmentServices.router.listProjectBindings.mockResolvedValueOnce(['game-instance']);
+    await applyMekaRuntimeConfig(opts, deps);
+    expect(environmentServices.router.listProjectBindings).toHaveBeenCalledWith('saga2');
+    expect(opts.vendorOptions?.mekaMcprReviewBound).toBe(true);
+    environmentServices.router.listProjectBindings.mockResolvedValueOnce(['game-instance']);
+    await applyMekaRuntimeConfig(opts, deps);
+    expect(opts.vendorOptions?.mekaMcprReviewBound).toBe(true);
+    environmentServices.router.listProjectBindings.mockResolvedValueOnce([]);
+    await applyMekaRuntimeConfig(opts, deps);
+    expect(opts.vendorOptions).not.toHaveProperty('mekaMcprReviewBound');
+  });
+
   it('is wired into register bootstrap before maker.createSession', async () => {
     const source = await loadRegisterSource();
     const bootstrap = source.indexOf('async function bootstrapSessionOnce');

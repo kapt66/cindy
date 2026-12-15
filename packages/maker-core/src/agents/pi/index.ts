@@ -1,4 +1,5 @@
 import { commonObservedThinking } from '@cindy/maker-shared/agent-task';
+import { mekaGitReviewRequired } from '../shared/meka-p4-shell.js';
 import { piToolMarkupProjection } from './tool-markup-projection.js';
 import { estimatePiContext, type PiPromptSource } from './context-estimate.js';
 import { NATIVE_SUBSCRIPTION_ACCOUNT } from '../../interfaces/auth-adapter.js';
@@ -4938,6 +4939,7 @@ export class PiAgent extends BaseAgent {
           ? this.deps.runtimeConfig.taskShellEnv?.({ sessionId: opts.sessionId })
           : {}),
         [PI_SESSION_ID_ENV]: opts.sessionId ?? '',
+        CINDY_PI_MEKA_GIT_REVIEW: mekaGitReviewRequired(opts.remoteHostId, mutableVendorOptions) ? '1' : '',
         ...(proxySessionToken !== undefined ? { [PI_SESSION_TOKEN_ENV]: proxySessionToken } : {}),
         [PI_SECRET_ENV_NAMES_ENV]: JSON.stringify(piSecretEnvNames),
         PI_CODING_AGENT_DIR: configHome,

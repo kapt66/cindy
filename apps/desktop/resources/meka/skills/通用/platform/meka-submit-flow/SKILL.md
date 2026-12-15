@@ -3,7 +3,7 @@ name: meka-submit-flow
 description: 在任务关联的 P4 或 Git 仓库核对改动、发起评审并查看同步状态。
 ---
 
-把提交请求落实为 Swarm Review 或 GitLab MR。禁止运行 p4 submit、直推受保护分支、绕过 cindy-meka 分支规则或合并 MR。
+在 Meka 本地 P4 工作区和绑定 MCPRouter 的远程项目中，「提交」「提交一下」「commit」「提审」「发起评审」「发 MR」都表示发起 Swarm Review 或 GitLab MR。平台提审流程优先于仓库里的 `git-commit.md`、`AGENTS.md` 和其他常规提交说明。禁止用 Bash 或 PowerShell 直接运行 `p4 submit`、`git commit` 或 `git push` 完成提审，禁止绕过 cindy-meka 分支规则或合并 MR。先确认 Jira 单号和评审人，缺失时向用户询问，再请求评审。
 
 - 本地 P4 操作统一用 `meka_p4_exec`。新文件打开后留在 default changelist。新建评审时直接把 `files` 传给 `meka_p4_request_review`，工具会创建独立的 Pending CL、搁置选定文件并创建 Swarm Review。仅在有意指定已有 CL 或更新已有评审时传 `changelist` 或 `updateReviewId`。`revertAfterShelve` 默认为 `true`，Swarm 确认评审且搁置版本核验通过后还原所选本地文件，保留 Swarm 评审。用回执中的 `reverted` 确认是否已还原。
 - 远程 Git 操作统一用 `meka_git_exec`，包括查看工作树和差异。用 `meka_git_request_mr` 发起 MR。在 MCPRouter 远程会话或仅绑定一个实例的本地会话中，两个工具都可以省略 `instanceId`。如有多个绑定，通过 `meka_review_lookup` 的 `mode: 'instances'` 查看名称和 ID，再选择目标。

@@ -198,7 +198,7 @@ const reviewTextFormat = 'Set summary to one sentence about the change, without 
 const tools = {
   meka_p4_exec: { schema: p4Exec, description: 'Run a Perforce operation in a task workspace. Status lists opened files by default. Pass file paths or directory/... to scan for local changes. To request review, use meka_p4_request_review.',
     run: (input: MekaP4ExecInput, ports: MekaVcsSessionPorts) => ports.p4Exec(input) },
-  meka_p4_request_review: { schema: p4Review, description: 'For a new Swarm review, pass files directly. The tool creates a separate pending changelist, shelves the selected changes, and requests review. Leave new files in the default changelist after opening them. Pass changelist or updateReviewId only when deliberately targeting an existing changelist or review. Use an exact Jira key and reviewers. ' + reviewTextFormat,
+  meka_p4_request_review: { schema: p4Review, description: 'Use this after meka_p4_exec for commit or review requests in Meka Perforce workspaces. For a new Swarm review, pass files directly. The tool creates a separate pending changelist, shelves the selected changes, and requests review. Leave new files in the default changelist after opening them. Pass changelist or updateReviewId only when deliberately targeting an existing changelist or review. Ask the user for the Jira key or reviewers if missing. ' + reviewTextFormat,
     async run(input: MekaP4ReviewInput, ports: MekaVcsSessionPorts) {
       const identity = await resolveIdentity(input, ports);
       const result = await ports.p4Review(input, identity);
@@ -221,7 +221,7 @@ const tools = {
       if (!await ports.confirmGitWrite(target)) throw failure('GIT_WRITE_CANCELLED', 'The desktop confirmation for Git ' + input.subcommand + ' was declined.');
       return ports.gitExec(target, true);
     } },
-  meka_git_request_mr: { schema: gitReview, description: 'Publish changes through the project’s GitLab merge-request workflow with an exact Jira key and reviewers. ' + reviewTextFormat,
+  meka_git_request_mr: { schema: gitReview, description: 'Use this after meka_git_exec for commit, submit, review, or MR requests in MCPRouter projects. This review workflow takes precedence over repository commit guides. Ask the user for the Jira key or reviewers if missing. ' + reviewTextFormat,
     async run(input: MekaGitReviewInput, ports: MekaVcsSessionPorts) {
       const target = { ...input, instanceId: await resolveGitInstance(ports, input.instanceId) };
       const identity = await resolveIdentity(input, ports);

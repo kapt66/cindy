@@ -1,4 +1,4 @@
-import { mekaP4ShellGuidance } from '../shared/meka-p4-shell.js';
+import { claudeRemoteMekaGitReviewHook, mekaGitReviewRequired, mekaReviewShellGuidance } from '../shared/meka-p4-shell.js';
 import { LIBRARY_READ_ROOT, withLibraryNativeReadContext } from '../shared/library-native-read.js';
 import { NATIVE_SUBSCRIPTION_ACCOUNT, type NativeSubscriptionAccount } from '../../interfaces/auth-adapter.js';
 import { claudeProfileSessionStore } from './profile-session-store.js';
@@ -1937,6 +1937,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         })],
       }],
     };
+    const gitReviewRequired = mekaGitReviewRequired(opts.remoteHostId, opts.vendorOptions);
     const nativeAutoPolicyHook: HookCallback = async (input) => {
       if (input.hook_event_name !== 'PreToolUse') return { continue: true };
       const pre = input as PreToolUseHookInput;
@@ -1945,7 +1946,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         continue: true,
         hookSpecificOutput: { hookEventName: 'PreToolUse' as const, permissionDecision, permissionDecisionReason: reason },
       });
-      const guidance = registeredMcpServerNames.has('meka_submit') ? mekaP4ShellGuidance(toolName, pre.tool_input) : undefined;
+      const guidance = mekaReviewShellGuidance(toolName, pre.tool_input, registeredMcpServerNames.has('meka_submit'), gitReviewRequired);
       if (guidance) return decide('deny', guidance);
       if (!mutablePlanMode && !planTurnActive && forceTurnConfirmation(toolName, pre.tool_input)) {
         return decide('ask', 'This channel turn requires confirmation for this action.');
@@ -2563,6 +2564,9 @@ export class ClaudeCodeAgent extends BaseAgent {
       }
       if (Object.keys(disabledSkillOverrides).length > 0) {
         settings.skillOverrides = { ...settings.skillOverrides, ...disabledSkillOverrides };
+      }
+      if (opts.remoteHostId && gitReviewRequired) {
+        settings.hooks = { ...settings.hooks, PreToolUse: [...settings.hooks?.PreToolUse ?? [], claudeRemoteMekaGitReviewHook()] };
       }
       if (hosted?.guest) {
         settings.disableAllHooks = true;

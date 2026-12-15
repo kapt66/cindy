@@ -30,6 +30,7 @@ import {
   CINDY_PI_MULTI_SELECT_PREFIX,
 } from '../cindy-bridge-source.js';
 import { formatPermissionDenial } from '../../shared/auto-review-decision.js';
+import { mekaReviewShellGuidance } from '../../shared/meka-p4-shell.js';
 
 it('strips Fast control paths from shell environments without mutating the runner environment', () => {
   const source = CINDY_BRIDGE_EXTENSION_SOURCE;
@@ -57,7 +58,7 @@ it('keeps text-only policy local and ordinary tools independent of host UI failu
   const source = CINDY_BRIDGE_EXTENSION_SOURCE;
   const helperStart = source.indexOf('let textOnlyTurnActive = false');
   const helperEnd = source.indexOf('function currentPermissionState', helperStart);
-  const handlerStart = source.indexOf("  pi.on('tool_call', async");
+  const handlerStart = source.indexOf('  const gitReviewRequired =');
   const handlerEnd = source.indexOf('\n  });', handlerStart) + '\n  });'.length;
   const handlers = new Map<string, (event: any, ctx: any) => any>();
   let permissionReads = 0;
@@ -69,6 +70,8 @@ it('keeps text-only policy local and ordinary tools independent of host UI failu
     process: { env: { CINDY_PI_TURN_TOOL_POLICY: 'runtime-token' } },
     randomBytes,
     guestToolGate: null,
+    mekaReviewShellGuidance,
+    mcpGateway: { isConnectedServer: () => false },
     currentPermissionState: () => { permissionReads++; return { reviewOnly: false, mode: 'bypassPermissions' }; },
     pi: { on: (event: string, callback: (event: any, ctx: any) => any) => { handlers.set(event, callback); } },
   });
@@ -106,6 +109,29 @@ it('keeps text-only policy local and ordinary tools independent of host UI failu
   expect(await tool({ toolName: 'read' }, ctx)).toMatchObject({ block: true });
   handlers.get('agent_settled')!({}, ctx);
   expect(await tool({ toolName: 'ask_user_question' }, ctx)).toBeUndefined();
+});
+
+it.each(['1', ''])('scopes the Pi Bash review guard to the host launch flag %j', async flag => {
+  const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+  const guardStart = source.indexOf('const mekaReviewShellGuidance =');
+  const guardEnd = source.indexOf('const PERMISSION_CONFIRMATION_TIMEOUT_GUIDANCE', guardStart);
+  const hookStart = source.indexOf('  const gitReviewRequired =');
+  const hookEnd = source.indexOf('    const permission = currentPermissionState();', hookStart);
+  const code = source.slice(guardStart, guardEnd) + source.slice(hookStart, hookEnd) + '});';
+  const hooks = new Map<string, (event: { toolName: string; input: { command: string } }) => Promise<unknown>>();
+  runInNewContext(ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, {
+    process: { env: { CINDY_PI_MEKA_GIT_REVIEW: flag } },
+    pi: { on: hooks.set.bind(hooks) },
+    guestToolGate: null,
+    toolsDisabledForTurn: () => false,
+    mcpGateway: { isConnectedServer: () => false },
+  });
+  const call = (command: string) => hooks.get('tool_call')!({ toolName: 'bash', input: { command } });
+  for (const command of ['git -C /repo commit -m update', 'git push']) {
+    if (flag === '1') await expect(call(command)).resolves.toMatchObject({ block: true, reason: expect.stringContaining('MEKA_GIT_REVIEW_REQUIRED') });
+    else await expect(call(command)).resolves.toBeUndefined();
+  }
+  for (const command of ['git status', 'git diff']) await expect(call(command)).resolves.toBeUndefined();
 });
 
 it('registers model routing only after the first selected RPC input', async () => {

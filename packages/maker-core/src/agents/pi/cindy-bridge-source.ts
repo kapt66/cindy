@@ -1,4 +1,4 @@
-import { mekaP4ShellGuidance } from '../shared/meka-p4-shell.js';
+import { mekaReviewShellGuidance } from '../shared/meka-p4-shell.js';
 import { PI_CACHE_RECOVERY_SOURCE } from './cache-recovery-source.js';
 import { completedPiResponsesMessage } from './responses-completion.js';
 import { PI_NATIVE_PROVIDER_ADAPTER_SOURCE } from './native-provider-adapter-source.js';
@@ -192,7 +192,7 @@ const TURN_CHANGE_CAPTURE_TITLE = 'cindy:turn-change-capture';
 const PERMISSION_ALLOW = 'allow';
 const PERMISSION_USER_DENY = 'user-deny';
 const PERMISSION_AUTO_REVIEW_DENY = 'auto-review-deny';
-const mekaP4ShellGuidance = ${mekaP4ShellGuidance.toString()};
+const mekaReviewShellGuidance = ${mekaReviewShellGuidance.toString()};
 const PERMISSION_CONFIRMATION_TIMEOUT_GUIDANCE = ${JSON.stringify(PERMISSION_CONFIRMATION_TIMEOUT_GUIDANCE)};
 function permissionDenialReason(decision: string | undefined): string {
   const source = decision?.split(':', 1)[0];
@@ -5743,6 +5743,7 @@ export default async function cindyBridge(piApi: any) {
     });
   }
   // ── 权限门 ────────────────────────────────────────────────────────────────
+  const gitReviewRequired = process.env.CINDY_PI_MEKA_GIT_REVIEW === '1';
   pi.on('tool_call', async (event: any, ctx: any) => {
     if (guestToolGate && guestToolGate.blocks(event.toolName)) {
       return { block: true, reason: 'This tool is not available in a task that uses a shared provider.' };
@@ -5750,8 +5751,8 @@ export default async function cindyBridge(piApi: any) {
     if (toolsDisabledForTurn()) {
       return { block: true, reason: 'Tools are disabled for this host-owned text-only turn.' };
     }
-    const p4Guidance = mcpGateway.isConnectedServer('meka_submit') ? mekaP4ShellGuidance(event.toolName, event.input) : undefined;
-    if (p4Guidance) return { block: true, reason: p4Guidance };
+    const reviewGuidance = mekaReviewShellGuidance(event.toolName, event.input, mcpGateway.isConnectedServer('meka_submit'), gitReviewRequired);
+    if (reviewGuidance) return { block: true, reason: reviewGuidance };
     const permission = currentPermissionState();
     if (permission.reviewOnly) {
       if (

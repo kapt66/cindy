@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { mekaP4ShellGuidance } from '../meka-p4-shell.js';
+import { mekaGitReviewRequired, mekaReviewShellGuidance } from '../meka-p4-shell.js';
+
+const mekaP4ShellGuidance = (tool: string, input: unknown) => mekaReviewShellGuidance(tool, input, true, false);
 
 describe('Meka Perforce shell guidance', () => {
   it.each([
@@ -20,4 +22,37 @@ describe('Meka Perforce shell guidance', () => {
     'keeps ordinary build and shell commands available for %s',
     command => { expect(mekaP4ShellGuidance('Bash', { command })).toBeUndefined(); },
   );
+});
+
+describe('Meka Git review shell guidance', () => {
+  it.each([
+    ['Bash', 'git commit -m update'],
+    ['Bash', 'git push origin topic'],
+    ['Bash', 'git -C "/repo with spaces" -c core.hooksPath=.git/hooks commit -m update'],
+    ['Bash', 'cd project && env GIT_OPTIONAL_LOCKS=0 /usr/bin/git --work-tree=./tree push'],
+    ['Bash', 'git -C /repo \\\n commit -m update'],
+    ['PowerShell', '& "C:\\Program Files\\Git\\bin\\git.exe" -C "C:\\work tree" push'],
+    ['PowerShell', 'git status; & git.exe -C C:\\work commit -m update'],
+  ])('redirects %s mutations only in MCPRouter review sessions', (tool, command) => {
+    const reason = mekaReviewShellGuidance(tool, { command }, false, mekaGitReviewRequired('mcpr:game-1'));
+    expect(reason).toContain('[MEKA_GIT_REVIEW_REQUIRED]');
+    expect(reason).toContain('meka_git_exec');
+    expect(reason).toContain('meka_git_request_mr');
+    expect(reason).toContain('Jira key and reviewers');
+    expect(mekaReviewShellGuidance(tool, { command }, false, mekaGitReviewRequired(undefined))).toBeUndefined();
+  });
+
+  it.each(['git status', 'git -C /repo diff', 'git log --grep=commit', 'git show HEAD:git-commit.md',
+    'echo "git push"; git status', 'git help commit', 'git --help commit', 'git commit --help', './build.sh'] )(
+    'permits read-only commands and ordinary shell actions in MCPRouter sessions (%s)',
+    command => { expect(mekaReviewShellGuidance('Bash', { command }, true, true)).toBeUndefined(); },
+  );
+
+  it('uses an authenticated project binding for local Meka tasks and leaves ordinary Git and SSH alone', () => {
+    const project = { source: 'meka', mekaMcpProviderIds: ['meka-submit'] };
+    expect(mekaGitReviewRequired(undefined, project)).toBe(false);
+    expect(mekaGitReviewRequired(undefined, { ...project, mekaMcprReviewBound: true })).toBe(true);
+    expect(mekaGitReviewRequired('ssh:other', { ...project, mekaMcprReviewBound: true })).toBe(false);
+    expect(mekaGitReviewRequired(undefined, { mekaMcprReviewBound: true })).toBe(false);
+  });
 });
