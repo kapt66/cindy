@@ -567,12 +567,40 @@ function createNativeVcsRuntime() {
         beforeDispatch();
         return root.canonicalDir;
       };
-      const authorizeGit = async (instanceId: string) => {
+      const gitBindings = async () => {
         const group = await workspaces('remote');
-        const bound = group?.originScope.kind === 'remote_mcpr_project' ? group.originScope.remoteProjectId === instanceId
-          : group?.linkedMcprProjects?.some(project => project.remoteProjectId === instanceId);
-        if (!bound) throwReviewError('MEKA_REVIEW_SELECTION_CHANGED', 'The MCPRouter instance is outside the active task.');
+        const bindings = new Map<string, string>();
         beforeDispatch();
+        if (group?.originScope.kind === 'remote_mcpr_project') {
+          const id = group.originScope.remoteProjectId;
+          bindings.set(id, id);
+        } else if (group?.originScope.kind === 'local_session') {
+          for (const project of group.linkedMcprProjects ?? []) {
+            bindings.set(project.remoteProjectId, project.title || project.workerLabel || project.remoteProjectId);
+          }
+          const { mekaProjectId } = await readOrigin();
+          if (mekaProjectId) {
+            for (const id of await getMekaRouterService().listProjectBindings(mekaProjectId)) {
+              if (!bindings.has(id)) bindings.set(id, id);
+            }
+            beforeDispatch();
+          }
+        }
+        return bindings;
+      };
+      const namedGitInstances = async (bindings: ReadonlyMap<string, string>) => {
+        if (!bindings.size) return [];
+        const instances = await getMekaRouterService().listInstances().catch(() => []);
+        beforeDispatch();
+        const names = new Map(instances.map(instance => [instance.id, instance.projectName]));
+        return Array.from(bindings, ([instanceId, label]) => ({
+          instanceId, name: redactSubmitCredentials(names.get(instanceId) || label),
+        }));
+      };
+      const authorizeGit = async (instanceId: string) => {
+        if (!(await gitBindings()).has(instanceId)) {
+          throwReviewError('MEKA_REVIEW_SELECTION_CHANGED', 'The MCPRouter instance is outside the active task.');
+        }
       };
       const router = createMcprReviewProvider({ async callPluginCapability(input) {
         beforeDispatch();
@@ -585,7 +613,8 @@ function createNativeVcsRuntime() {
       } });
       const publish = async (candidate: MekaReviewCandidateRepo | undefined, paths: string[] | undefined, input: {
         summary: string; description: string; revertAfterShelve?: boolean;
-      }, identity: MekaReviewIdentity, options: { changelist?: number; updateReviewId?: string; targetBranch?: string; swarmReviewers?: string[] }) => {
+      }, identity: MekaReviewIdentity, options: { changelist?: number; updateReviewId?: string; targetBranch?: string; swarmReviewers?: string[] },
+      extraRemoteProjectIds?: string[]) => {
         if (!candidate || candidate.vcsState !== 'ready' || candidate.scanErrorDetails) {
           if (candidate?.scanErrorDetails) throw new SubmitError(candidate.scanErrorDetails);
           throwReviewError('MEKA_REVIEW_SELECTION_CHANGED', candidate?.scanError || 'The selected repository could not be scanned for review.');
@@ -595,7 +624,7 @@ function createNativeVcsRuntime() {
         if (!selectedPaths.length) throwReviewError('MEKA_REVIEW_INVALID_INPUT', 'The selected repository contains no changed files for review.');
         beforeDispatch();
         const response = await review.submitBatch({ originSessionId: sessionId, jiraKey: identity.jiraKey, jiraTitle: identity.jiraTitle,
-          submitSummary: input.summary, reviewers: identity.reviewers.map(person => person.email), revertP4AfterShelve: input.revertAfterShelve,
+          submitSummary: input.summary, reviewers: identity.reviewers.map(person => person.email), revertP4AfterShelve: input.revertAfterShelve, extraRemoteProjectIds,
           items: [{ targetType: candidate.targetType, targetKey: candidate.targetKey, repoKey: candidate.repoKey,
             sourceKind: candidate.sourceKind, sessionId: candidate.sessionId, selectedPaths, description: input.description }] }, { ...options, signal });
         beforeDispatch();
@@ -643,6 +672,14 @@ function createNativeVcsRuntime() {
           return publish(candidate, input.files, input, identity, { changelist: input.changelist ? Number(input.changelist) : undefined,
             updateReviewId: input.updateReviewId, swarmReviewers });
         },
+        async resolveGitInstance() {
+          const bindings = await gitBindings();
+          if (bindings.size === 1) return { instanceId: bindings.keys().next().value! };
+          return { instances: await namedGitInstances(bindings) };
+        },
+        async listGitInstances() {
+          return namedGitInstances(await gitBindings());
+        },
         async gitExec(input, confirmedDestructive) {
           await authorizeGit(input.instanceId);
           const target = { instanceId: input.instanceId, submodulePath: input.submodulePath };
@@ -658,10 +695,13 @@ function createNativeVcsRuntime() {
         },
         async gitReview(input, identity) {
           await authorizeGit(input.instanceId);
-          const { candidates } = await review.listCandidates({ sessionId, jiraKey: identity.jiraKey, refreshRemoteVcs: true, filterRemoteProjectId: input.instanceId });
+          const extraRemoteProjectIds = [input.instanceId];
+          const { candidates } = await review.listCandidates({ sessionId, jiraKey: identity.jiraKey, refreshRemoteVcs: true,
+            filterRemoteProjectId: input.instanceId, extraRemoteProjectIds });
+          await authorizeGit(input.instanceId);
           const targetKey = 'mcpr:' + input.instanceId + (input.submodulePath ? '#' + input.submodulePath : '');
           return publish(candidates.find(row => row.targetType === 'mcpr_remote_git' && row.targetKey === targetKey), input.paths, input, identity,
-            { targetBranch: input.targetBranch });
+            { targetBranch: input.targetBranch }, extraRemoteProjectIds);
         },
         jira: input => review.searchJira({ ...input, sessionId }),
         reviewers: () => review.listNativeReviewers({ sessionId }),

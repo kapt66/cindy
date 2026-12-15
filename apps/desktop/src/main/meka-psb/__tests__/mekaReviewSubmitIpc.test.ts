@@ -20,7 +20,7 @@ const mocks = vi.hoisted(() => ({
   access: vi.fn(), getLogTail: vi.fn(), requestSnapshot: vi.fn(), setDiagnosticsCollector: vi.fn(), owner: { userId: 'owner', client: { drizzle: {} } },
   auth: vi.fn(), readOrigin: vi.fn(), capability: vi.fn(), publishP4: vi.fn(), workspaces: vi.fn(), scan: vi.fn(), remoteService: vi.fn(),
   invalidateP4Review: vi.fn(), swarmReviewState: vi.fn(),
-  backend: vi.fn(), routerCapability: vi.fn(), ghosts: vi.fn(), receipt: vi.fn(), available: vi.fn(), config: vi.fn(),
+  backend: vi.fn(), routerCapability: vi.fn(), routerBindings: vi.fn(), routerInstances: vi.fn(), ghosts: vi.fn(), receipt: vi.fn(), available: vi.fn(), config: vi.fn(),
   runtimeStates: vi.fn(), eventSource: vi.fn(),
   querySessions: vi.fn(), sessionSummary: vi.fn(), explicit: vi.fn(), utility: vi.fn(), ownerSnapshot: vi.fn(),
   requestApproval: vi.fn(), respondApproval: vi.fn(), unshelveP4: vi.fn(),
@@ -89,7 +89,8 @@ vi.mock('../../scheduler-host/webhook/pluginEvents.js', () => ({ pluginEventSour
 vi.mock('../../maker-host/session-provider-store.js', () => ({ hasSessionProvider: () => false, getSessionProvider: () => null }));
 vi.mock('../../localDb/ipc/mekaProjects.js', () => ({ getMekaProjectById: vi.fn() }));
 vi.mock('../../meka-settings/ipc.js', () => ({ getMekaP4SettingsService: () => ({ getRemoteProjectBackend: mocks.backend }),
-  getMekaRouterService: () => ({ callPluginCapability: mocks.routerCapability, getPluginCapabilityStatus: mocks.mcprStatus }) }));
+  getMekaRouterService: () => ({ callPluginCapability: mocks.routerCapability, getPluginCapabilityStatus: mocks.mcprStatus,
+    listProjectBindings: mocks.routerBindings, listInstances: mocks.routerInstances }) }));
 vi.mock('../../utility-model/oneShotCandidates.js', () => ({ requestUtilityText: mocks.utility, requestExplicitUtilityText: mocks.explicit }));
 vi.mock('@earendil-works/pi-ai/api/openai-completions', () => ({ streamSimple: () => ({ result: async () => ({
   role: 'assistant', stopReason: 'toolUse', usage: { totalTokens: 0 }, content: [{ type: 'toolCall', id: '1',
@@ -350,12 +351,37 @@ it('routes an MCPR session to its bound instance only', async () => {
   mocks.routerCapability.mockResolvedValue({ ok: true, route: 'git.exec.read', contractVersion: MCPR_CAPABILITY_CONTRACT_VERSION,
     output: { executed: true, ok: true, exitCode: 0, stdout: '## develop' } });
   const ports = await mocks.setNativePorts.mock.lastCall![0]!.open({ sessionId, remoteHostId, workingDir: '/repo' }, new AbortController().signal);
+  const target = await ports.resolveGitInstance();
+  expect(target).toEqual({ instanceId: 'bound-instance' });
+  if (!('instanceId' in target)) throw new Error('Expected one bound instance');
   const command = { action: 'read', subcommand: 'status', args: ['--short'] } as const;
-  await expect(ports.gitExec({ ...command, args: [...command.args], instanceId: 'bound-instance' })).resolves.toMatchObject({ stdout: '## develop' });
+  await expect(ports.gitExec({ ...command, args: [...command.args], ...target })).resolves.toMatchObject({ stdout: '## develop' });
   expect(mocks.routerCapability).toHaveBeenCalledWith(expect.objectContaining({ route: 'git.exec.read',
     input: expect.objectContaining({ instanceId: 'bound-instance' }) }));
   await expect(ports.gitExec({ ...command, args: [...command.args], instanceId: 'other-instance' })).rejects.toThrow('outside the active task');
   expect(mocks.routerCapability).toHaveBeenCalledOnce();
+});
+
+it('defaults to a unique project binding and reports only named instances bound to the local task', async () => {
+  const sessionId = 'local-git-session';
+  const originScope = { kind: 'local_session' };
+  const mekaProjectId = 'game';
+  mocks.readOrigin.mockResolvedValue({ originScope, mekaProjectId });
+  mocks.workspaces.mockResolvedValue({ originSessionId: sessionId, originScope, localCandidates: [], linkedRemoteWorkspaces: [] });
+  mocks.routerBindings.mockResolvedValue(['game-instance']);
+  mocks.routerInstances.mockResolvedValue([
+    { id: 'game-instance', projectName: 'Game' }, { id: 'tools-instance', projectName: 'Tools' },
+    { id: 'unbound-instance', projectName: 'Other' },
+  ]);
+  const ports = await mocks.setNativePorts.mock.lastCall![0]!.open({ sessionId, mekaProjectId, workingDir: '/repo' }, new AbortController().signal);
+  await expect(ports.resolveGitInstance()).resolves.toEqual({ instanceId: 'game-instance' });
+  expect(mocks.routerInstances).not.toHaveBeenCalled();
+  mocks.routerBindings.mockResolvedValue(['game-instance', 'tools-instance']);
+  const instances = [{ instanceId: 'game-instance', name: 'Game' }, { instanceId: 'tools-instance', name: 'Tools' }];
+  await expect(ports.resolveGitInstance()).resolves.toEqual({ instances });
+  await expect(ports.listGitInstances()).resolves.toEqual(instances);
+  await expect(ports.gitExec({ action: 'status', instanceId: 'unbound-instance' })).rejects.toThrow('outside the active task');
+  expect(mocks.routerCapability).not.toHaveBeenCalled();
 });
 
 it('projects an actionable failure for a PSB workspace without an MCPRouter publication target', async () => {

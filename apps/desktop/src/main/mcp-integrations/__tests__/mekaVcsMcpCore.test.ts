@@ -30,6 +30,8 @@ function fixture() {
     p4Exec: vi.fn<MekaVcsSessionPorts['p4Exec']>().mockResolvedValue({ ok: true, exitCode: 0 }),
     p4Review: vi.fn<MekaVcsSessionPorts['p4Review']>().mockResolvedValue({ ...published, reviewId: '42', reviewUrl: 'https://swarm.test/reviews/42',
       changelistId: '43', shelfRevision: 'a'.repeat(64) }),
+    resolveGitInstance: vi.fn<MekaVcsSessionPorts['resolveGitInstance']>().mockResolvedValue({ instanceId: 'bound-instance' }),
+    listGitInstances: vi.fn<MekaVcsSessionPorts['listGitInstances']>().mockResolvedValue([]),
     gitExec: vi.fn<MekaVcsSessionPorts['gitExec']>().mockResolvedValue({ executed: true, ok: false, exitCode: 1, stdout: 'x'.repeat(16_000), stderr: 'conflict' }),
     gitReview: vi.fn<MekaVcsSessionPorts['gitReview']>().mockResolvedValue({ ...published, mergeRequestIid: '12', mergeRequestUrl: 'https://gitlab.test/mr/12',
       branch: 'cindy-meka/fix/startup', commitSha: 'b'.repeat(40) }),
@@ -66,7 +68,8 @@ describe('Meka native VCS server', () => {
     const { tools } = await client.listTools();
     expect(tools.map(tool => tool.name)).toEqual(['meka_p4_exec', 'meka_p4_request_review', 'meka_git_exec', 'meka_git_request_mr', 'meka_review_lookup']);
     expect(tools[1].inputSchema.required).toEqual(['jiraKey', 'summary', 'description', 'reviewers']);
-    expect(tools[3].inputSchema.required).toEqual(['jiraKey', 'summary', 'description', 'reviewers', 'instanceId']);
+    expect(tools[2].inputSchema.required).toEqual(['action']);
+    expect(tools[3].inputSchema.required).toEqual(['jiraKey', 'summary', 'description', 'reviewers']);
     await expect(call(client, 'meka_p4_request_review', { ...draft, reviewers: [] })).resolves.toMatchObject({
       ok: false, error: { code: 'MEKA_VCS_INVALID_INPUT', summary: expect.stringContaining('reviewers') },
     });
@@ -86,7 +89,7 @@ describe('Meka native VCS server', () => {
       }
       expectPortablePatterns(inputSchema, name);
     }
-    expect(tools.find(tool => tool.name === 'meka_git_exec')?.inputSchema.required).toEqual(['instanceId', 'action']);
+    expect(tools.find(tool => tool.name === 'meka_git_exec')?.inputSchema.required).toEqual(['action']);
   }));
 
   it.each([
@@ -136,6 +139,33 @@ describe('Meka native VCS server', () => {
     const params = { ...input, instanceId: 'id', submodulePath: 'modules/game' };
     await call(client, 'meka_git_exec', params);
     expect(ports.gitExec).toHaveBeenCalledExactlyOnceWith(params);
+  }));
+
+  it('uses the resolved instance for commands, destructive confirmations and review publication', () => withClient(async ({ client, ports }) => {
+    const command = { action: 'write', subcommand: 'reset', args: ['--hard'] };
+    await call(client, 'meka_git_exec', command);
+    const target = { ...command, instanceId: 'bound-instance' };
+    expect(ports.confirmGitWrite).toHaveBeenCalledExactlyOnceWith(target);
+    expect(ports.gitExec).toHaveBeenCalledExactlyOnceWith(target, true);
+    await expect(call(client, 'meka_git_request_mr', draft)).resolves.toMatchObject({ ok: true, mrIid: '12' });
+    expect(ports.gitReview).toHaveBeenCalledExactlyOnceWith({ ...draft, instanceId: 'bound-instance' }, expect.any(Object));
+  }, { ...context, remoteHostId: 'mcpr:bound-instance' }));
+
+  it('lists named bindings and requires a selection before dispatch or Jira lookup', () => withClient(async ({ client, ports }) => {
+    const instances = [{ instanceId: 'one', name: 'Game' }, { instanceId: 'two', name: 'Tools' }];
+    ports.resolveGitInstance.mockResolvedValue({ instances });
+    ports.listGitInstances.mockResolvedValue(instances);
+    const ambiguity = { ok: false, error: { code: 'MCPR_INSTANCE_AMBIGUOUS' }, instances };
+    await expect(call(client, 'meka_git_exec', { action: 'preview' })).resolves.toMatchObject(ambiguity);
+    await expect(call(client, 'meka_git_request_mr', draft)).resolves.toMatchObject(ambiguity);
+    await expect(call(client, 'meka_review_lookup', { mode: 'instances' })).resolves.toEqual({ instances });
+    expect(ports.gitExec).not.toHaveBeenCalled();
+    expect(ports.gitReview).not.toHaveBeenCalled();
+    expect(ports.jira).not.toHaveBeenCalled();
+    ports.resolveGitInstance.mockResolvedValue({ instances: [] });
+    await expect(call(client, 'meka_git_exec', { action: 'preview' })).resolves.toMatchObject({
+      ok: false, error: { code: 'MCPR_INSTANCE_REQUIRED' }, instances: [],
+    });
   }));
 
   it.each(['codex', 'pi'] as const)('reads the live %s bridge context on each call', agentKind => {
