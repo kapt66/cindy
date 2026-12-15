@@ -3,7 +3,7 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { SubmitError, redactSubmitErrorText, toStructuredSubmitError } from '../../shared/meka-submit-error.js';
-import { MEKA_MCPR_REVIEW_DESCRIPTION_LIMIT, type MekaReviewSubmitBatchRunReceipt } from '../../shared/meka-review-submit.js';
+import type { MekaReviewSubmitBatchRunReceipt } from '../../shared/meka-review-submit.js';
 import { parseMcprRemoteHostId } from '../../shared/meka-router.js';
 
 export const MEKA_SUBMIT_PROVIDER_ID = 'meka-submit';
@@ -68,7 +68,7 @@ const gitExec = z.strictObject({
     ctx.addIssue({ code: 'custom', path: ['subcommand'], message: 'Required for action ' + input.action });
   }
 });
-const gitReview = z.strictObject({ ...fields, description: fields.description.max(MEKA_MCPR_REVIEW_DESCRIPTION_LIMIT), ...gitTarget,
+const gitReview = z.strictObject({ ...fields, ...gitTarget,
   paths: z.array(relativePath).min(1).max(128).optional(), targetBranch: branch.optional() });
 const lookup = z.strictObject({ mode: z.enum(['jira', 'reviewers', 'status', 'diagnose']),
   query: z.string().trim().min(1).max(512).optional(),

@@ -27,6 +27,7 @@ import { P4_SCAN_TIMEOUT_MS, type P4ScanOptions } from '../meka-p4-host/p4Atomic
 import { P4CliDiagnostic, type P4DiagnosticCode } from '../meka-p4-host/p4CliDiscovery.js';
 import { MCPR_GIT_LONG_TIMEOUT_MS } from '../meka-settings/routerClient.js';
 import { readMcprMergeRequestUrl, readMekaReviewSubmittedReview, resolveMcprPublishBranches, type McprReviewPublishItem } from './mcprReviewProvider.js';
+import { formatMekaReviewText } from './mekaReviewFormatCore.js';
 import { recordMekaReviewEvent, recordMekaReviewScopeTrace, redactMekaReviewDiagnosticText, type MekaReviewScopeTrace } from './mekaReviewEventRing.js';
 import type { MekaReviewOwnerApprovalGate } from './mekaReviewOwnerApproval.js';
 import { analyzeMekaReviewScope, type MekaReviewScopeAnalyzerDeps } from './mekaReviewScopeAnalyzer.js';
@@ -446,26 +447,6 @@ function sharedReceiptText(value: string | undefined, localDirectories: readonly
 }
 
 const jiraKeyPattern = /^[A-Z][A-Z0-9_]*-[1-9]\d*$/u;
-const psbReviewMetadataLimit = 8_192;
-
-function encodeReviewMetadata(value: string): string {
-  const normalized = value.toWellFormed().replace(/[\p{Cc}\s]+/gu, ' ').trim();
-  return normalized.replace(/---|[%|=,]/gu, token => token === '---' ? '%2D%2D%2D' : encodeURIComponent(token));
-}
-
-function p4ReviewMetadata(jiraKey: string, reviewers: string[], author: string, jiraTitle: string, summary: string): string {
-  const metadata = 'Meka-Meta: jira=' + encodeReviewMetadata(jiraKey) + ' | reviewers=' +
-    reviewers.map(encodeReviewMetadata).join(',') + ' | author=' + encodeReviewMetadata(author) +
-    ' | jira_title=' + encodeReviewMetadata(jiraTitle) + ' | summary=' + encodeReviewMetadata(summary) + ' ---';
-  if (Buffer.byteLength(metadata) > psbReviewMetadataLimit) {
-    throw new SubmitError(toStructuredSubmitError(undefined, {
-      code: 'MEKA_REVIEW_METADATA_TOO_LARGE', layer: 'scope_policy', stage: 'preflight',
-      summary: 'The Meka-Meta line exceeds the PSB limit of 8192 UTF-8 bytes.',
-      suggestedActions: ['Shorten the summary, select fewer reviewers, or check the Jira title length.'],
-    }));
-  }
-  return metadata;
-}
 const maxDiffBytes = 128 * 1024;
 const approvalText = (text: string, limit: number) => text.replace(/[\p{Cc}\p{Cf}]+/gu, ' ').slice(0, limit).trim();
 const aborted = (): MekaReviewScopeAnalyzeResult => ({ ok: false, cancelled: true, errorCode: 'ABORTED', repos: [] });
@@ -1597,6 +1578,8 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
           const authorEmail = deps.localReviewOwner?.().email ?? undefined;
           const titleFor = (submitSummary: string | undefined, description: string | undefined) =>
             formatMekaReviewTitle({ jiraKey, jiraTitle, submitSummary, description });
+          const textFor = (submitSummary: string | undefined, description: string | undefined) =>
+            formatMekaReviewText({ jiraKey, jiraTitle, submitSummary, description, reviewers: emails });
           const submitTitle = titleFor(params.submitSummary, params.items[0]?.description);
           const localReviews = new Map<string, LocalP4Publication>();
           const failedChangelists = new Map<string, number>();
@@ -1633,10 +1616,8 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
                 recordLocalPublicationFailure(identity, localP4PublicationFailure(undefined));
                 return;
               }
-              const title = titleFor(itemSummary, item.description);
               try {
-                const metadata = p4ReviewMetadata(jiraKey, emails, authorEmail ?? '', jiraTitle ?? '', itemSummary ?? '');
-                const description = [title, item.description?.trim() ?? '', metadata].join('\n\n').toWellFormed();
+                const description = textFor(itemSummary, item.description).p4(authorEmail ?? '');
                 const publication = await deps.publishLocalP4Review(candidate, { originSessionId: params.originSessionId, sessionId: candidate.sessionId,
                   directory: candidate.canonicalDir, batchId, projectKey, jiraKey, paths: selectedPaths, depotRoot: candidate.depotRoot ?? undefined,
                   description, reviewDescription: description,
@@ -1668,15 +1649,6 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
               const depth = (row: typeof rows[number]) => row.candidate.submodulePath?.split('/').length ?? 0;
               for (const { candidate, selectedPaths, itemSummary, item, identity, updateTarget } of rows.sort((a, b) => depth(b) - depth(a))) {
                 publishCtx.beforeDispatch();
-                const publication: McprReviewPublishItem = { remoteProjectId, submodulePath: candidate.submodulePath, selectedPaths,
-                  submitTitle: titleFor(itemSummary, item.description), description: item.description,
-                  jiraKey, jiraTitle, summary: itemSummary, reviewers: emails,
-                  ...(native?.targetBranch && candidate.submodulePath ? { submoduleTargetBranch: native.targetBranch } : {}),
-                  ...(updateTarget ? { branch: updateTarget.sourceBranch, existingBranch: updateTarget.sourceBranch,
-                    expectedMergeRequestUrl: updateTarget.mergeRequestUrl, expectedAppendSha: updateTarget.commitSha,
-                    ...(candidate.submodulePath && updateTarget.targetBranch ? { submoduleTargetBranch: updateTarget.targetBranch } : {}),
-                  } : {}),
-                };
                 const { branch, detachedHead, targetBranch, mcprPolicy } = candidate;
                 if (native?.targetBranch && !candidate.submodulePath && native.targetBranch !== targetBranch) {
                   publishErrors.set(identity, toStructuredSubmitError(undefined, { code: 'MCPR_TARGET_BRANCH_POLICY', layer: 'scope_policy', stage: 'preflight',
@@ -1690,6 +1662,14 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
                   return sha ? [[file, sha] as const] : [];
                 });
                 try {
+                  const publication: McprReviewPublishItem = { remoteProjectId, submodulePath: candidate.submodulePath, selectedPaths,
+                    ...textFor(itemSummary, item.description).git(),
+                    ...(native?.targetBranch && candidate.submodulePath ? { submoduleTargetBranch: native.targetBranch } : {}),
+                    ...(updateTarget ? { branch: updateTarget.sourceBranch, existingBranch: updateTarget.sourceBranch,
+                      expectedMergeRequestUrl: updateTarget.mergeRequestUrl, expectedAppendSha: updateTarget.commitSha,
+                      ...(candidate.submodulePath && updateTarget.targetBranch ? { submoduleTargetBranch: updateTarget.targetBranch } : {}),
+                    } : {}),
+                  };
                   const published = await callMcpr(publishCtx, provider => provider.publishReview([
                     checkout ? { ...publication, checkout, ...resolveMcprPublishBranches(publication, checkout) } : publication,
                   ]), links.length ? Object.fromEntries(links) : undefined);

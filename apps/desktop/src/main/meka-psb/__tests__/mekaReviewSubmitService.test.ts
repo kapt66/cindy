@@ -532,6 +532,10 @@ describe('MCPR review', () => {
       mergeRequestUrl: 'https://gitlab.example.test/team/tools/-/merge_requests/18' };
     provider.publishReview.mockImplementation(async ([row]) => [row.submodulePath ? moduleReceipt : receipt]);
     const description = ['Repair startup.', '', '- Preserve exact paths.'].join(String.fromCharCode(10));
+    const remoteDescription = 'Repair startup. - Preserve exact paths. --- ' +
+      'Meka-Meta: jira=SAGA-101 | reviewers=kai@example.invalid | jira_title=Game | summary=Fix ---';
+    const commitMessage = 'SAGA-101 Game。Fix\n\n' + description +
+      '\n\nMeka-Jira: SAGA-101\nMeka-Jira-Title: Game\nMeka-Summary: Fix\nMeka-Reviewers: kai@example.invalid';
     const items = [...(mixed ? [item] : []), ...candidates.map(row => ({ ...row, description, selectedPaths: row.rootCheckout ? ['game.ts', 'tools'] : ['game.ts'] }))];
     const result = await service.submitBatch({ originSessionId, jiraKey, jiraTitle: 'Game', submitSummary: 'Fix', reviewers, autoMerge: true, items });
     expect(result.batchId).toMatch(mixed ? /^batch-1$/u : /^[a-f0-9-]{36}$/u);
@@ -545,15 +549,16 @@ describe('MCPR review', () => {
         { repoKind: 'git_submodule', targetType: 'mcpr_remote_git', mergeRequestIid: '18', mergeRequestUrl: moduleReceipt.mergeRequestUrl },
       ] });
     expect(provider.publishReview).toHaveBeenNthCalledWith(2, [
-      expect.objectContaining({ remoteProjectId: 'mcpr-id', selectedPaths: ['game.ts', 'tools'], submitTitle: 'SAGA-101 Game。Fix',
-        jiraKey, jiraTitle: 'Game', summary: 'Fix', description, reviewers }),
+      expect.objectContaining({ remoteProjectId: 'mcpr-id', selectedPaths: ['game.ts', 'tools'], title: 'SAGA-101 Game。Fix',
+        description: remoteDescription, commitMessage }),
     ]);
     expect(provider.publishReview).toHaveBeenNthCalledWith(1, [
       expect.objectContaining({ submodulePath: 'tools', submoduleTargetBranch: 'tools-stable', type: 'feature',
-        selectedPaths: ['game.ts'], submitTitle: 'SAGA-101 Game。Fix', jiraKey, jiraTitle: 'Game', summary: 'Fix', description, reviewers }),
+        selectedPaths: ['game.ts'], title: 'SAGA-101 Game。Fix', description: remoteDescription, commitMessage }),
     ]);
     expect(mcprProvider).toHaveBeenLastCalledWith(expect.anything(), { tools: moduleReceipt.commitSha });
     const rootPublication = provider.publishReview.mock.lastCall![0][0];
+    for (const key of ['jiraKey', 'jiraTitle', 'summary', 'reviewers', 'authorEmail']) expect(rootPublication).not.toHaveProperty(key);
     expect(rootPublication).toHaveProperty('type', 'feature');
     expect(rootPublication).not.toHaveProperty('branch');
     expect(candidates[0]).not.toHaveProperty('mcprPolicy');

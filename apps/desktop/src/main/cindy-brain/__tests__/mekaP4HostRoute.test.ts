@@ -1764,7 +1764,7 @@ it('repushes only the PSB-authorized paths on the original MCPR branch and retur
   } });
   expect(requests.at(-1)).toMatchObject({ route: 'git.submit', input: {
     instanceId: 'instance-1', paths: ['a.txt'], requireExactScope: true, branch: originalBranch, expectedMergeRequestUrl: originalMr,
-    title: 'ABC-1 Update game', message: 'Fix review feedback', description: '- Adjust game\n- Improve tests',
+    title: 'ABC-1 Update game', commitMessage: 'Fix review feedback', description: '- Adjust game\n- Improve tests',
   } });
 });
 

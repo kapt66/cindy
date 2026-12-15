@@ -1064,7 +1064,7 @@ export async function dispatchMekaP4HostRequest(deps: MekaP4HostRouteDeps, insta
         }
         const receipts = await provider.publishReview([{ remoteProjectId, submodulePath,
           submoduleTargetBranch: submodulePath ? scope.targetBranch : undefined, selectedPaths,
-          submitTitle: run.submitTitle?.trim() || run.jiraKey, message: input.message, description: input.description ?? run.description ?? undefined,
+          title: run.submitTitle?.trim() || run.jiraKey, commitMessage: input.message, description: input.description ?? run.description ?? undefined,
           existingBranch: scope.sourceBranch, expectedMergeRequestUrl: scope.mergeRequestUrl,
           ...(localFix ? { expectedAppendSha: scope.previousSha, requireExpectedAppendSha: true } : {}) }]).catch(error => {
             if (repairRejection) throw repairRejection;

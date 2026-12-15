@@ -4,7 +4,7 @@ import {
   MCPR_CAPABILITY_CONTRACT_VERSION,
   type McprCallResponse,
 } from '../../shared/mcpr-plugin-capability.js';
-import { isP4SubmittedReview, maxSelectedFilesForTarget, MEKA_MCPR_REVIEW_DESCRIPTION_LIMIT, type MekaReviewChangedFile, type MekaReviewFileDiffResponse, type MekaReviewFileSubmittedP4Review,
+import { isP4SubmittedReview, maxSelectedFilesForTarget, type MekaReviewChangedFile, type MekaReviewFileDiffResponse, type MekaReviewFileSubmittedP4Review,
   type MekaReviewFileSubmittedReview } from '../../shared/meka-review-submit.js';
 import { mapWithConcurrency } from '../git-review/cappedDiff.js';
 import type { MekaRouterService } from '../meka-settings/routerService.js';
@@ -27,10 +27,6 @@ type Row = Record<string, unknown>;
 type Candidate = RemoteProjectReviewCandidate<'mcpr_remote_git'>;
 
 export interface McprReviewPublishItem extends RemoteProjectReviewPublishItem {
-  jiraKey?: string;
-  jiraTitle?: string;
-  summary?: string;
-  reviewers?: readonly string[];
   existingBranch?: string;
   expectedMergeRequestUrl?: string;
   expectedAppendSha?: string;
@@ -103,11 +99,6 @@ function truncateText(value: string, max: number): string {
 
 function singleLine(value: string, max: number): string {
   return truncateText(value.replace(/[\p{Cc}\s]+/gu, ' ').trim(), max).trimEnd();
-}
-
-function multiline(value: string, max: number): string {
-  const text = value.replace(/\r\n?/gu, '\n').replace(/[^\P{Cc}\n]/gu, '').trim();
-  return truncateText(text, max).trimEnd();
 }
 
 function gitlabRepoKey(path: string): string | undefined {
@@ -327,24 +318,17 @@ function preparePublish(item: McprReviewPublishItem) {
   const limit = maxSelectedFilesForTarget('mcpr_remote_git');
   if (paths.length === 0 || paths.length > limit) throw new Error('每个远程仓库须选择 1 至 ' + limit + ' 个文件');
   for (const path of paths) assertPath(path);
-  const title = singleLine(item.submitTitle, 255);
-  if (!title) throw new Error('提审标题不能为空');
-  const description = multiline(item.description ?? '', item.jiraKey ? Infinity : MEKA_MCPR_REVIEW_DESCRIPTION_LIMIT);
-  if (description.length > MEKA_MCPR_REVIEW_DESCRIPTION_LIMIT) {
+  const { title, description, commitMessage = title } = item;
+  if (!title.trim() || title.length > 255 || /[\p{Cc}\u2028\u2029]/u.test(title)) {
     throw new SubmitError(toStructuredSubmitError(undefined, {
-      code: 'MCPR_REVIEW_DESCRIPTION_TOO_LONG', layer: 'scope_policy', stage: 'preflight',
-      summary: 'MCPRouter accepts at most ' + MEKA_MCPR_REVIEW_DESCRIPTION_LIMIT + ' characters of review description.',
-      suggestedActions: ['Shorten the change details and retry.'],
+      code: 'MCPR_REVIEW_TITLE_INVALID', layer: 'scope_policy', stage: 'preflight',
+      summary: 'The GitLab MR title must be a single line of 1 to 255 characters.',
+      suggestedActions: ['Shorten the one-line summary and retry.'],
     }));
   }
-  const message = item.message === undefined ? title : multiline(item.message, 4096);
-  if (!message) throw new Error('提交说明不能为空');
+  if (!commitMessage.trim()) throw new Error('提交说明不能为空');
   return {
-    instanceId, paths, requireExactScope: true, title, message,
-    ...(item.jiraKey ? { jiraKey: item.jiraKey } : {}),
-    ...(item.jiraTitle ? { jiraTitle: item.jiraTitle } : {}),
-    ...(item.summary ? { summary: item.summary } : {}),
-    ...(item.reviewers?.length ? { reviewers: item.reviewers } : {}),
+    instanceId, paths, requireExactScope: true, title, commitMessage,
     ...(description ? { description } : {}),
     ...(submodulePath ? { submodulePath } : {}),
     ...(submoduleTargetBranch ? { submoduleTargetBranch } : {}),

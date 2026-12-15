@@ -1,7 +1,6 @@
 import type {
   MekaReviewCandidateRepo,
   MekaReviewFileDiffResponse,
-  MekaReviewSubmitBatchItem,
 } from '../../shared/meka-review-submit.js';
 
 export type RemoteProjectReviewTarget = 'mcpr_remote_git' | 'psb_remote_git';
@@ -33,9 +32,9 @@ export interface RemoteProjectReviewPublishItem {
   submodulePath?: string;
   submoduleTargetBranch?: string;
   selectedPaths: readonly string[];
-  submitTitle: string;
-  description?: MekaReviewSubmitBatchItem['description'];
-  message?: string;
+  title: string;
+  description?: string;
+  commitMessage?: string;
   type?: string;
   branch?: string;
   checkout?: Pick<RemoteProjectReviewCandidate, 'branch' | 'detachedHead' | 'targetBranch'> & {

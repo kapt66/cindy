@@ -12,7 +12,6 @@ export function isMekaReviewRemoteHostId(remoteHostId: string | null | undefined
 }
 
 export type MekaReviewRepoKind = 'p4' | 'git_root' | 'git_submodule';
-export const MEKA_MCPR_REVIEW_DESCRIPTION_LIMIT = 1_000;
 export const MEKA_REVIEW_VCS_STATES = ['ready', 'stale', 'never_checked', 'scanning', 'local_pending',
   'error', 'offline', 'uninitialized', 'unknown'] as const;
 export type MekaReviewVcsState = typeof MEKA_REVIEW_VCS_STATES[number];
@@ -783,6 +782,10 @@ export function resolveMekaReviewRepoKind(
   return rootCheckout ? 'git_root' : 'git_submodule';
 }
 
+export function mekaReviewSingleLine(value?: string | null): string {
+  return (value ?? '').toWellFormed().replace(/[\s\p{Cc}]+/gu, ' ').trim();
+}
+
 export function formatMekaReviewTitle(input: {
   jiraKey?: string | null;
   jiraTitle?: string | null;
@@ -790,14 +793,10 @@ export function formatMekaReviewTitle(input: {
   description?: string | null;
   fallbackEmpty?: string;
 }): string {
-  const singleLine = (value?: string | null) => (value ?? '')
-    .toWellFormed()
-    .replace(/[\s\p{Cc}]+/gu, ' ')
-    .trim();
-  const jiraKey = singleLine(input.jiraKey);
-  const jiraTitle = singleLine(input.jiraTitle);
-  const submitSummary = singleLine(input.submitSummary);
-  let description = singleLine(input.description);
+  const jiraKey = mekaReviewSingleLine(input.jiraKey);
+  const jiraTitle = mekaReviewSingleLine(input.jiraTitle);
+  const submitSummary = mekaReviewSingleLine(input.submitSummary);
+  let description = mekaReviewSingleLine(input.description);
   if (jiraKey) {
     const escapedKey = jiraKey.replace(/[.*+?^$(){}|[\]\\]/g, '\\$&');
     const prefix = new RegExp('^(?:\\[' + escapedKey + '\\]|' + escapedKey + '(?![\\w-]))[ :：–—-]*', 'iu');
@@ -806,5 +805,5 @@ export function formatMekaReviewTitle(input: {
   const detail = jiraTitle && submitSummary
     ? jiraTitle + (jiraTitle.endsWith('。') ? '' : '。') + submitSummary
     : jiraTitle || submitSummary || description;
-  return [jiraKey, detail].filter(Boolean).join(' ') || singleLine(input.fallbackEmpty);
+  return [jiraKey, detail].filter(Boolean).join(' ') || mekaReviewSingleLine(input.fallbackEmpty);
 }

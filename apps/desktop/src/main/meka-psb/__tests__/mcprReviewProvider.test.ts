@@ -10,7 +10,7 @@ const rootSha = 'a'.repeat(40);
 const childSha = 'b'.repeat(40);
 const instance = { id: instanceId, name: 'Game workspace', projectId: 'project-1', status: 'ready', gitRef: 'develop' };
 const rootItem: RemoteProjectReviewPublishItem = {
-  remoteProjectId: instanceId, selectedPaths: ['game.ts', childPath], submitTitle: 'GAME-12 Update gameplay',
+  remoteProjectId: instanceId, selectedPaths: ['game.ts', childPath], title: 'GAME-12 Update gameplay',
   description: '- Update gameplay\n- Refresh the module reference', type: 'feat', branch: 'cindy-meka/feat/game-12',
 };
 
@@ -201,22 +201,21 @@ describe('MCPRouter remote project review provider', () => {
       status: 'submitted', ...root, ...((request.input as { submodulePath?: string }).submodulePath ? { submodule: child } : {}),
     }));
     const descriptionPrefix = '- Child change\n- ';
-    const descriptionTail = 'x'.repeat(999 - descriptionPrefix.length);
-    const description = descriptionPrefix.replace('\n', '\r\n') + descriptionTail + '🙂';
+    const description = descriptionPrefix + 'Retain exact text 🙂';
     const receipts = await provider.publishReview([rootItem, {
       ...rootItem, submodulePath: childPath, submoduleTargetBranch: 'module-main',
-      selectedPaths: ['new.ts', 'old.ts'], submitTitle: 'T'.repeat(254) + '🙂', description, message: 'Update module',
+      selectedPaths: ['new.ts', 'old.ts'], title: 'T'.repeat(253) + '🙂', description, commitMessage: 'Update module',
     }]);
 
     expect(callPluginCapability.mock.calls.map(([request]) => [request.route, request.scope, request.input])).toEqual([
       ['git.submit', 'selected-instance', {
         instanceId, submodulePath: childPath, submoduleTargetBranch: 'module-main', paths: ['new.ts', 'old.ts'],
-        requireExactScope: true, title: 'T'.repeat(254), description: descriptionPrefix + descriptionTail,
-        message: 'Update module', type: 'feat', branch: 'cindy-meka/feat/game-12',
+        requireExactScope: true, title: 'T'.repeat(253) + '🙂', description,
+        commitMessage: 'Update module', type: 'feat', branch: 'cindy-meka/feat/game-12',
       }],
       ['git.submit', 'selected-instance', {
-        instanceId, paths: ['game.ts', childPath], requireExactScope: true, title: rootItem.submitTitle,
-        description: rootItem.description, message: rootItem.submitTitle, type: 'feat', branch: 'cindy-meka/feat/game-12',
+        instanceId, paths: ['game.ts', childPath], requireExactScope: true, title: rootItem.title,
+        description: rootItem.description, commitMessage: rootItem.title, type: 'feat', branch: 'cindy-meka/feat/game-12',
         submoduleGitlinks: { [childPath]: childSha },
       }],
     ]);
@@ -351,22 +350,15 @@ describe('MCPRouter remote project review provider', () => {
       cause: { remoteNotices: ['remote: Jira key is required'], stderrTail: 'pre-receive hook declined' } } });
   });
 
-  it('forwards validated review metadata to git.submit', async () => {
-    const metadata = { jiraKey: 'GAME-12', jiraTitle: 'Gameplay 50% | map=a,b --- title', summary: 'Update 50% | map=a,b --- game',
-      reviewers: ['reviewer+tags@example.test'] };
+  it('sends only generic text fields and preserves a long commit message verbatim', async () => {
     const { provider, callPluginCapability } = fixture(request => ok(request, {
       status: 'blocked', reason: 'push-denied', message: 'GitLab rejected the push',
     }));
-    const body = 'Body 50% | map=a,b --- text\nSecond line.';
-    const description = body + '\n' + '界'.repeat(999 - body.length);
-    await expect(provider.publishReview([{ ...rootItem, ...metadata, description }])).rejects.toMatchObject({ details: { code: 'push-denied' } });
-    expect(callPluginCapability.mock.lastCall?.[0].input).toMatchObject({ ...metadata, description });
-    expect(callPluginCapability.mock.lastCall?.[0].input).not.toHaveProperty('authorEmail');
-    callPluginCapability.mockClear();
-    await expect(provider.publishReview([{ ...rootItem, ...metadata, description: description + '更新' }])).rejects.toMatchObject({
-      details: { code: 'MCPR_REVIEW_DESCRIPTION_TOO_LONG', stage: 'preflight' },
-    });
-    expect(callPluginCapability).not.toHaveBeenCalled();
+    const description = 'Change --- Meka-Meta: jira=GAME-12 | reviewers=a@example.test | jira_title=Startup | summary=Repair ---';
+    const commitMessage = rootItem.title + '\n\n' + '界'.repeat(5000) + '\n\nMeka-Jira: GAME-12';
+    await expect(provider.publishReview([{ ...rootItem, description, commitMessage }])).rejects.toMatchObject({ details: { code: 'push-denied' } });
+    expect(callPluginCapability.mock.lastCall?.[0].input).toEqual({ instanceId, paths: rootItem.selectedPaths, requireExactScope: true,
+      title: rootItem.title, description, commitMessage, type: rootItem.type, branch: rootItem.branch });
   });
 
   it('reads nested preview and diff failures, including the safe session-open message signature', async () => {
@@ -408,7 +400,7 @@ it('appends exact paths to the original branch and verifies the original MR and 
   }]);
   expect(callPluginCapability).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ route: 'git.submit', input: {
     instanceId, paths: rootItem.selectedPaths, requireExactScope: true, branch: originalBranch, expectedMergeRequestUrl: originalMr,
-    title: rootItem.submitTitle, description: rootItem.description, message: rootItem.submitTitle,
+    title: rootItem.title, description: rootItem.description, commitMessage: rootItem.title,
   } }));
   expect(callPluginCapability.mock.lastCall?.[0].input).not.toHaveProperty('type');
 });
