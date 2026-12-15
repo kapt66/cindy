@@ -18,7 +18,7 @@ const modelCopyKeys = ['diagAutomationModelSourcePlugin', 'diagAutomationModelSo
 const reviewCopyKeys = [
   'receiptAttached', 'p4RevertOption', 'p4RevertRemoteOption', 'p4RevertApprovalOn',
   'p4RevertApprovalOff', 'p4RevertWarning', 'p4RevertDone', 'receiptP4Queued',
-  'receiptP4Attached', 'receiptPublishedPsbFailed', 'receiptResultCount', 'receiptBatchId',
+  'receiptP4Attached', 'receiptPublishedPsbFailed', 'receiptResultCount', 'stagePublished',
   'receiptRepos', 'approvalSendTitle', 'approvalSendDescription', 'approvalWaiting',
   'approvalRequired', 'approvalDenied', 'approvalTimeout', 'approvalUnavailable',
   'reconcileFiles', 'reconcilingFiles', 'reconcileTimeout', 'shelved',
@@ -28,8 +28,7 @@ const reviewCopyKeys = [
   'diagHostLogs', 'diagPlugin', 'diagCopyMarkdown', 'diagCopyJson',
   'diagCopiedMarkdown', 'diagCopiedJson',
   'reviewTargetRevision', 'remoteProjectScope',
-  'receiptRetryRegistration', 'receiptRetryingRegistration', 'receiptReturnToEdit', 'fileSelectionLimit',
-  'pendingP4RegistrationCount', 'pendingP4RegistrationGroup', 'pendingP4RegistrationSelection', 'registeredShelfBlocked',
+  'receiptReturnToEdit', 'fileSelectionLimit', 'p4RevertAfterConfirmation', 'registeredShelfBlocked',
   'noRepos', 'noReposAddGuidance', 'sharedCollaborationClosed', 'sharedOwnerOffline', 'sharedReviewUnsupported',
   ...modelCopyKeys,
 ];

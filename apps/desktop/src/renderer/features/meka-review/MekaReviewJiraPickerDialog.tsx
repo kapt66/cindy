@@ -81,7 +81,7 @@ export function MekaReviewJiraPickerDialog({
               {t('mekaReviewSubmit.jiraPickerTitle', '选择 Jira 单')}
             </Dialog.Title>
             <Dialog.Description className="text-13 text-[var(--text-secondary)]">
-              {t('mekaReviewSubmit.jiraPickerSubtitle', '关联 PSB 项目的 Jira 单')}
+            {t('mekaReviewSubmit.jiraPickerSubtitle', '选择本次改动关联的 Jira 单')}
             </Dialog.Description>
             <SearchInput
               inputRef={input}

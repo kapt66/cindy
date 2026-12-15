@@ -228,7 +228,7 @@ it.each([false, true])('revalidates exclusive submissions and binds the approved
   expect(prompt).toMatchObject({ action: 'submit-batch', sessionId: originSessionId, requesterName: 'Verified guest' });
   expect(prompt?.summary).toContain('SAGA-101 Authoritative issue');
   expect(prompt?.summary).toContain('game（1 个文件）');
-  expect(prompt?.summary).toContain('自动合并：开启');
+  expect(prompt?.summary).not.toContain('自动合并');
   expect(prompt?.summary).toContain('程序评审人：1 位');
   expect(prompt?.summary).not.toContain('Forged');
   expect(prompt?.summary?.includes('提审后将还原房主本地 P4 文件')).toBe(revertP4AfterShelve);

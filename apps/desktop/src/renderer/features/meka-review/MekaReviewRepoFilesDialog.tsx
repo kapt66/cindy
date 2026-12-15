@@ -58,7 +58,7 @@ function groupFiles(files: readonly MekaReviewChangedFile[], isP4: boolean, shel
       continue;
     }
     const key = isP4SubmittedReview(review)
-      ? (review.psbRegistered === false ? 'pending:' : 'submitted:') + (review.reviewId ? 'p4:swarm:' + review.reviewId : 'p4:cl:' + review.changelistId)
+      ? (review.reviewId ? 'p4:swarm:' + review.reviewId : 'p4:cl:' + review.changelistId)
       : 'git:' + review.branch;
     const group = submitted.get(key);
     if (group) group.files.push(file);
@@ -73,9 +73,6 @@ function groupFiles(files: readonly MekaReviewChangedFile[], isP4: boolean, shel
 
 function submittedGroupLabel(t: TFunction, review: MekaReviewFileSubmittedReview): string {
   if (isP4SubmittedReview(review)) {
-    if (review.psbRegistered === false) {
-      return t('mekaReviewSubmit.pendingP4RegistrationGroup', '待补登 PSB · CL #{{id}}', { id: review.changelistId });
-    }
     return review.reviewId
       ? t('mekaReviewSubmit.submittedSwarmGroup', '已提审 · Swarm #{{id}}', { id: review.reviewId })
       : t('mekaReviewSubmit.submittedClGroup', '已提审 · CL #{{id}}', { id: review.changelistId });

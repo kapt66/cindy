@@ -2,7 +2,8 @@ import type { TFunction } from 'i18next';
 import { describe, expect, it } from 'vitest';
 
 import { createIpcError } from '../../../../shared/ipc-errors';
-import { formatMekaReviewDetail, formatMekaReviewError, MekaReviewAnalysisError } from '../errorFormatting';
+import { formatMekaReviewDetail, formatMekaReviewError, formatMekaReviewTechnicalError, MekaReviewAnalysisError } from '../errorFormatting';
+import { SubmitError } from '../../../../shared/meka-submit-error';
 
 const t = ((key: string, fallback?: string) => key.startsWith('ipcError.') ? key : fallback ?? key) as TFunction;
 
@@ -13,6 +14,23 @@ describe('Meka review error formatting', () => {
     expect(formatMekaReviewError(t, 'submit', { status: 'error', error })).toBe(message);
     const wrapped = new Error('Error invoking remote method: Error: ' + error.message);
     expect(formatMekaReviewError(t, 'submit', { status: 'error', error: wrapped })).toBe(message);
+  });
+
+  it('shows a readable P4 summary and retains the diagnostic without agent-only instructions', () => {
+    const error = new SubmitError({ code: 'P4_TRIGGER_REJECTED', layer: 'p4_cli', stage: 'publish',
+      summary: 'The depot trigger rejected the shelf.', cause: { stderrTail: 'RULE-42: //depot/file.ts requires approval' },
+      recoverable: true, recoveryStrategy: 'user_action', suggestedActions: ['Run meka_p4_exec status', 'Ask the maintainer to approve the change.'],
+    });
+    expect(formatMekaReviewError(t, 'submit', { status: 'error', error })).toBe('P4 规则拒绝了这次操作。');
+    const details = formatMekaReviewTechnicalError(error);
+    expect(details).toContain('RULE-42: //depot/file.ts requires approval');
+    expect(details).toContain('Ask the maintainer to approve the change.');
+    expect(details).not.toContain('meka_p4_exec');
+  });
+
+  it('shows the remote device outage instead of the generic error', () => {
+    const error = createIpcError('DEVICE_LINK_DEVICE_OFFLINE', 'Peer offline.');
+    expect(formatMekaReviewError(t, 'submit', { status: 'error', error })).toMatch(/离线|DEVICE_LINK_DEVICE_OFFLINE/u);
   });
 
   it('localizes deadlines and permissions and keeps actionable exception messages', () => {

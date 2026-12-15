@@ -8,12 +8,12 @@ import { Button } from '@/components/ui/button';
 import { toast } from '@/lib/toast';
 
 import type { MekaReviewLocalRevertReceipt, MekaReviewSubmitBatchResponse, MekaReviewSubmitBatchRunReceipt } from '../../../shared/meka-review-submit';
-import { formatMekaReviewDetail, formatStructuredSubmitError } from './errorFormatting';
+import { formatMekaReviewDetail, formatStructuredSubmitError, humanSubmitSummary } from './errorFormatting';
 
 type ReceiptRepoFallback = Pick<MekaReviewSubmitBatchRunReceipt,
   'repoKey' | 'targetKey' | 'displayName' | 'repoKind' | 'targetType' | 'fileCount' | 'submitSummary'>;
 
-type ReceiptFallback = Pick<MekaReviewSubmitBatchResponse, 'jiraKey' | 'jiraTitle' | 'reviewers' | 'autoMerge'> & {
+type ReceiptFallback = Pick<MekaReviewSubmitBatchResponse, 'jiraKey' | 'jiraTitle' | 'reviewers'> & {
   repos: ReceiptRepoFallback[];
 };
 
@@ -26,6 +26,15 @@ const CARD = 'min-w-0 space-y-2 rounded-lg border border-[var(--border-default)]
 const METADATA = 'flex flex-wrap gap-x-4 gap-y-1 break-words text-12 text-[var(--text-secondary)]';
 const LINKS = 'flex flex-wrap gap-2';
 const ERROR_DETAIL = 'break-words text-12 text-[var(--text-danger)]';
+
+export function ReviewTechnicalDetails({ text }: { text: string }) {
+  const { t } = useTranslation();
+  if (!text) return null;
+  return <details className="min-w-0 text-12 text-[var(--text-secondary)]">
+    <summary className="cursor-pointer">{t('mekaReviewSubmit.diagTechnicalDetails', '查看技术详情')}</summary>
+    <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-words font-mono">{text}</pre>
+  </details>;
+}
 
 function normalizeTitle(title: string): string {
   return title.normalize('NFKC').replace(/[\s·•・|:—–-]+/gu, ' ').trim();
@@ -60,8 +69,9 @@ export function ReceiptLink({ url, label }: { url: string | null; label: string 
 
 function stageLabel(t: TFunction, stage: string): string {
   switch (stage) {
+    case 'published': return t('mekaReviewSubmit.stagePublished', '已发布');
     case 'submitted':
-    case 'collecting': return t('mekaReviewSubmit.stageQueued', '已入队');
+    case 'collecting': return t('mekaReviewSubmit.stageQueued', '正在收集改动');
     case 'organizing_cl': return t('mekaReviewSubmit.stagePreparing', '准备变更清单');
     case 'pending_local_check': return t('mekaReviewSubmit.stageLocalChecking', '本地初检') + ' · ' + t('cindyMakeDoctor.checkStatus.pending', '待检查');
     case 'local_checking': return t('mekaReviewSubmit.stageLocalChecking', '本地初检');
@@ -105,6 +115,22 @@ function localRevertLabel(t: TFunction, result: MekaReviewLocalRevertReceipt): s
   }
 }
 
+function LocalRevert({ result }: { result: MekaReviewLocalRevertReceipt }) {
+  const { t } = useTranslation();
+  const reason = formatMekaReviewDetail(result.error ?? '');
+  const detail = formatStructuredSubmitError(result.errorDetails);
+  const tone = result.status === 'failed' ? ERROR_DETAIL : 'text-12 text-[var(--warning-fg)]';
+  if (result.status === 'reverted') return <p className="text-12 text-[var(--text-secondary)]">{localRevertLabel(t, result)}</p>;
+  return <div className="space-y-1">
+    <p className={tone}>{localRevertLabel(t, result)}</p>
+    {reason && <p className={tone}>{humanSubmitSummary(t, result.errorDetails, reason)}</p>}
+    {!!result.skippedFiles?.length && <ul className="space-y-0.5 break-all font-mono text-12 text-[var(--text-secondary)]">
+      {result.skippedFiles.map(file => <li key={file}>{file}</li>)}
+    </ul>}
+    <ReviewTechnicalDetails text={[detail, reason && !detail.includes(reason) && detail ? reason : ''].filter(Boolean).join('\n')} />
+  </div>;
+}
+
 function RunReceipt({ run, fallback, batchTitle, batchPsbFailed, batchErrorDetail }: {
   run: MekaReviewSubmitBatchRunReceipt;
   fallback?: ReceiptRepoFallback;
@@ -124,15 +150,15 @@ function RunReceipt({ run, fallback, batchTitle, batchPsbFailed, batchErrorDetai
   const publishFailed = run.publishStatus === 'failed';
   const psbFailed = run.psbStatus === 'failed' || (batchPsbFailed && !publishFailed);
   const runError = publishFailed ? run.publishError : psbFailed ? run.psbError : undefined;
-  const errorDetail = formatStructuredSubmitError(publishFailed ? run.publishErrorDetails : run.psbErrorDetails)
-    || formatMekaReviewDetail(runError ?? '');
+  const structuredError = publishFailed ? run.publishErrorDetails : run.psbErrorDetails;
+  const errorDetail = formatStructuredSubmitError(structuredError) || formatMekaReviewDetail(runError ?? '');
   const runUrl = publishFailed || psbFailed ? null : safeExternalHttpUrl(run.psbRunUrl) ?? safeExternalHttpUrl(run.trackingUrl);
   const reviewUrl = safeExternalHttpUrl(isP4 ? run.reviewUrl : run.mergeRequestUrl);
   const preparingP4 = ['submitted', 'collecting', 'organizing_cl'].includes(run.pipelineStage);
   const p4Hint = isP4 && !publishFailed && !psbFailed && !run.changelistId && !run.reviewId
     ? run.attached
       ? t('mekaReviewSubmit.receiptP4Attached', '已关联到已有提审单，可在 PSB 或 Meka 工作区看板查看 CL 与评审进度。')
-      : preparingP4 && t('mekaReviewSubmit.receiptP4Queued', '已排队。Cindy 正在创建 CL 与 Swarm Review，可在 PSB 或 Meka 工作区看板查看进度。')
+      : preparingP4 && t('mekaReviewSubmit.receiptP4Queued', '正在准备 Swarm 评审。可在工作区看板查看进度。')
     : undefined;
 
   return <li className={CARD}>
@@ -145,12 +171,15 @@ function RunReceipt({ run, fallback, batchTitle, batchPsbFailed, batchErrorDetai
       {publishFailed ? (
         <Badge tone="outline" className="text-[var(--text-danger)]">{t('mekaReviewSubmit.receiptPublishFailed', '发布失败')}</Badge>
       ) : psbFailed ? (
-        <Badge tone="outline" className="text-[var(--warning-fg)]">{t('mekaReviewSubmit.receiptPsbRunFailed', 'PSB 建单未完成')}</Badge>
+        <Badge tone="outline" className="text-[var(--warning-fg)]">{t('mekaReviewSubmit.receiptPsbRunFailed', 'PSB 同步未确认')}</Badge>
       ) : !run.updated && <Badge tone="outline">{stageLabel(t, run.pipelineStage)}</Badge>}
       {run.updated && <Badge tone="outline" className="ml-auto">{t('mekaReviewSubmit.receiptUpdated', '已更新评审')}</Badge>}
       {run.attached && !run.updated && <Badge tone="plan">{t('mekaReviewSubmit.receiptAttached', '已关联原单')}</Badge>}
     </div>
-    {errorDetail && (publishFailed || errorDetail !== batchErrorDetail) && <p className={ERROR_DETAIL + ' whitespace-pre-wrap'}>{errorDetail}</p>}
+    {errorDetail && (publishFailed || errorDetail !== batchErrorDetail) && <>
+      <p className={ERROR_DETAIL}>{humanSubmitSummary(t, structuredError, formatMekaReviewDetail(runError ?? ''))}</p>
+      {structuredError && <ReviewTechnicalDetails text={errorDetail} />}
+    </>}
     {title && title !== batchTitle && <p className="break-words text-13 text-[var(--text-primary)]">{title}</p>}
     {summary && summary !== title && summary !== batchTitle && <p className="whitespace-pre-wrap break-words text-13 text-[var(--text-secondary)]">{summary}</p>}
     {repoAddress !== repoName && <p className="break-all text-12 text-[var(--text-secondary)]">{repoAddress}</p>}
@@ -159,7 +188,7 @@ function RunReceipt({ run, fallback, batchTitle, batchPsbFailed, batchErrorDetai
         {run.changelistId && <span className="font-mono">CL #{run.changelistId}</span>}
         {run.reviewId && <span className="font-mono">Swarm #{run.reviewId}</span>}
       </div>}
-      {run.localRevert ? <p className="text-12 text-[var(--text-secondary)]">{localRevertLabel(t, run.localRevert)}</p>
+      {run.localRevert ? <LocalRevert result={run.localRevert} />
         : p4Hint && <p className="text-12 text-[var(--text-secondary)]">{p4Hint}</p>}
     </> : (branches || run.mergeRequestIid || run.commitSha) && <div className={METADATA}>
       {branches && <span className="min-w-0 break-all font-mono">{branches}</span>}
@@ -180,9 +209,9 @@ export function MekaReviewSubmitReceiptView({ receipt: { response, fallback }, o
   onReturn?: () => void;
 }) {
   const { t } = useTranslation();
-  const closeButton = useRef<HTMLButtonElement>(null);
+  const primaryButton = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
-    if (document.activeElement === document.body) closeButton.current?.focus();
+    if (document.activeElement === document.body) primaryButton.current?.focus();
   }, []);
   const jira = [response.jiraKey || fallback.jiraKey, response.jiraTitle || fallback.jiraTitle].filter(Boolean).join(' · ');
   const showJira = Boolean(jira) && normalizeTitle(jira) !== normalizeTitle(response.submitTitle);
@@ -192,24 +221,24 @@ export function MekaReviewSubmitReceiptView({ receipt: { response, fallback }, o
   const failedPsbRuns = response.runs.filter((run) => run.psbStatus === 'failed');
   const psbFailed = batchPsbFailed || failedPsbRuns.length > 0;
   const psbError = response.psbError || failedPsbRuns.find((run) => run.psbError)?.psbError;
-  const batchErrorDetail = psbFailed ? formatStructuredSubmitError(response.psbErrorDetails ??
-    failedPsbRuns.find(run => run.psbErrorDetails)?.psbErrorDetails) || formatMekaReviewDetail(psbError ?? '') : '';
+  const psbErrorDetails = response.psbErrorDetails ?? failedPsbRuns.find(run => run.psbErrorDetails)?.psbErrorDetails;
+  const batchErrorDetail = psbFailed ? formatStructuredSubmitError(psbErrorDetails) || formatMekaReviewDetail(psbError ?? '') : '';
   const failedPublishes = response.runs.filter((run) => run.publishStatus === 'failed').length;
   const hasPublished = response.runs.some((run) => run.publishStatus !== 'failed' &&
     (run.publishStatus === 'created' || run.changelistId || run.reviewId || run.mergeRequestIid || run.reviewUrl || run.mergeRequestUrl));
   const hasFailure = psbFailed || failedPublishes > 0;
   const title = psbFailed
     ? hasPublished
-      ? t('mekaReviewSubmit.receiptPublishedPsbFailed', '已创建评审单，但 PSB 登记失败')
-      : t('mekaReviewSubmit.receiptPsbFailed', 'PSB 建单失败')
+      ? t('mekaReviewSubmit.receiptPublishedPsbFailed', '评审已发布，PSB 同步未确认')
+      : t('mekaReviewSubmit.receiptPsbFailed', '无法确认 PSB 同步状态')
     : failedPublishes > 0
       ? failedPublishes === response.runs.length
         ? t('mekaReviewSubmit.receiptPublishFailed', '发布失败')
         : t('mekaReviewSubmit.receiptPartialPublish', '部分仓库发布失败')
       : t('mekaReviewSubmit.receiptTitle', '提审已提交');
-  const batchId = response.batchId.trim();
-  const batchUrl = batchPsbFailed || !batchId ? null : safeExternalHttpUrl(response.psbBatchUrl);
+  const batchUrl = batchPsbFailed ? null : safeExternalHttpUrl(response.psbBatchUrl);
   const repoCount = response.runs.length || fallback.repos.length;
+  const canReturn = hasFailure && Boolean(onReturn);
   return <>
     <div className="min-h-0 space-y-4 overflow-y-auto px-4 py-4 sm:px-5">
       <section className={CARD}>
@@ -218,18 +247,15 @@ export function MekaReviewSubmitReceiptView({ receipt: { response, fallback }, o
             : <CheckCircle2 size={16} aria-hidden="true" />}
           {title}
         </h3>
-        {batchErrorDetail && <p className={ERROR_DETAIL + ' whitespace-pre-wrap'}>{batchErrorDetail}</p>}
+        {batchErrorDetail && (psbErrorDetails ? <ReviewTechnicalDetails text={batchErrorDetail} />
+          : <p className={ERROR_DETAIL + ' whitespace-pre-wrap'}>{batchErrorDetail}</p>)}
         <p className="break-words text-14 text-[var(--text-primary)]">{response.submitTitle}</p>
         {showJira && <p className="break-words text-13 text-[var(--text-secondary)]">{jira}</p>}
-        {(batchId || !!reviewers?.length) && <dl className={METADATA}>
-          {batchId && <div className="flex min-w-0 flex-wrap gap-x-2">
-            <dt>{t('mekaReviewSubmit.receiptBatchId', '批次编号')}</dt>
-            <dd className="min-w-0 break-all font-mono">{batchId}</dd>
-          </div>}
-          {!!reviewers?.length && <div className="flex min-w-0 flex-wrap gap-x-2">
+        {!!reviewers?.length && <dl className={METADATA}>
+          <div className="flex min-w-0 flex-wrap gap-x-2">
             <dt>{t('mekaReviewSubmit.fieldReviewers', '评审人')}</dt>
             <dd className="min-w-0 break-all">{reviewers.join(', ')}</dd>
-          </div>}
+          </div>
         </dl>}
         <ReceiptLink url={batchUrl} label={t('mekaReviewSubmit.receiptOpenBatch', '查看批次进度')} />
       </section>
@@ -250,10 +276,10 @@ export function MekaReviewSubmitReceiptView({ receipt: { response, fallback }, o
           : t('mekaReviewSubmit.receiptRepoCount', '已提交 {{count}} 个仓库', { count: repoCount })}
       </p>
       <div className="ml-auto flex flex-wrap items-center gap-2">
-        <Button ref={closeButton} variant="cta" compact onClick={onClose}>
+        <Button ref={canReturn ? undefined : primaryButton} variant={canReturn ? 'secondary' : 'cta'} compact onClick={onClose}>
           {t('mekaReviewSubmit.receiptClose', '关闭')}
         </Button>
-        {hasFailure && onReturn && <Button variant="secondary" compact onClick={onReturn}>
+        {canReturn && <Button ref={primaryButton} variant="cta" compact onClick={onReturn}>
           {t('mekaReviewSubmit.receiptReturnToEdit', '返回修改')}
         </Button>}
       </div>

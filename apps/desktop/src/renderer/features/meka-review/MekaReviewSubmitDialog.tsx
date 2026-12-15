@@ -40,16 +40,18 @@ import type {
   MekaReviewUnshelveResult,
   MekaReviewUpdateTarget,
 } from '../../../shared/meka-review-submit';
-import { isMekaReviewRemoteHostId, maxSelectedFilesForTarget, MEKA_REVIEW_ANALYSIS_HINT_MAX_LENGTH } from '../../../shared/meka-review-submit';
+import { isMekaReviewRemoteHostId, maxSelectedFilesForTarget, MEKA_REVIEW_ANALYSIS_HINT_MAX_LENGTH,
+  MEKA_REVIEW_DESCRIPTION_MAX_LENGTH, MEKA_REVIEW_SUMMARY_MAX_LENGTH } from '../../../shared/meka-review-submit';
 import { parseMcprRemoteHostId } from '../../../shared/meka-router';
 import { parsePsbRemoteHostId } from '../../../shared/psb-remote-workspace';
 import { MekaReviewAddRepoDialog } from './MekaReviewAddRepoDialog';
 import { MekaReviewJiraPickerDialog } from './MekaReviewJiraPickerDialog';
 import { MekaReviewRepoFilesDialog } from './MekaReviewRepoFilesDialog';
 import { MekaReviewReviewerPickerDialog, reviewerEmail } from './MekaReviewReviewerPickerDialog';
-import { MekaReviewSubmitReceiptView, type MekaReviewSubmitReceipt } from './MekaReviewSubmitReceiptView';
+import { MekaReviewSubmitReceiptView, ReviewTechnicalDetails, type MekaReviewSubmitReceipt } from './MekaReviewSubmitReceiptView';
 import { isTaskFailure, REPO_SCAN_DELAYS_MS, useMekaReviewAsyncTasks, useMekaReviewTaskStates, type TaskSlot } from './asyncTasks';
-import { formatMekaReviewApprovalFailure, formatMekaReviewError, formatMekaReviewScanDetail,
+import { formatMekaReviewApprovalFailure, formatMekaReviewError, formatMekaReviewScanDetail, formatMekaReviewTechnicalError,
+  formatStructuredSubmitError, humanSubmitSummary,
   MekaReviewAnalysisError, MekaReviewRemoteRootMissingError } from './errorFormatting';
 import { readP4RevertPreference, writeP4RevertPreference } from './p4RevertPreference';
 import { readReviewSubmitSessionDraft, saveReviewSubmitSessionDraft, type ReviewSubmitSessionDraft } from './reviewSubmitSessionDraft';
@@ -95,8 +97,8 @@ const LOCAL_SCOPE: RepoScope[] = ['local'];
 const REMOTE_SCOPE: RepoScope[] = ['remote'];
 const APPROVAL_SLOTS = ['approveListAddableRepos', 'approveAddRepo', 'approveSubmit', 'approveUnshelve'] as const;
 const EMPTY_SELECTION = new Map<string, string | null>();
-const REPO_SUMMARY_MAX_LENGTH = 120;
-const REPO_DETAIL_MAX_LENGTH = 4_000;
+const REPO_SUMMARY_MAX_LENGTH = MEKA_REVIEW_SUMMARY_MAX_LENGTH;
+const REPO_DETAIL_MAX_LENGTH = MEKA_REVIEW_DESCRIPTION_MAX_LENGTH;
 
 function formatSkippedSubmitted(t: TFunction, count: number): string {
   return count > 0 ? t('mekaReviewSubmit.aiResultSkippedSubmitted', '已自动跳过 {{count}} 个已提审文件。', { count }) : '';
@@ -410,6 +412,9 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
   } : (draftScope ? readReviewSubmitSessionDraft(draftScope) : undefined) ?? { analysisHint: '' });
   const { jira, analysisHint, reviewers: reviewerSelection } = sessionDraft;
   const lockedJiraKey = updateTarget?.jiraKey;
+  const reportLockedJiraError = useEffectEvent((error: unknown) => {
+    toast.warning(formatMekaReviewError(t, 'jiraSearch', { status: 'error', error }));
+  });
   useEffect(() => {
     if (!bridge || !lockedJiraKey) return;
     const requestId = crypto.randomUUID();
@@ -419,7 +424,11 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
       pending = false;
       const issue = items.find(({ key }) => key === lockedJiraKey);
       if (issue) setSessionDraft(previous => ({ ...previous, jira: issue }));
-    }, () => { pending = false; });
+    }, error => {
+      if (!pending) return;
+      pending = false;
+      reportLockedJiraError(error);
+    });
     return () => {
       if (!pending) return;
       pending = false;
@@ -434,7 +443,6 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
   const [{ repoDrafts, manualTextRepos }, setRepoDraftState] = useState<RepoDraftState>(() => ({
     repoDrafts: new Map(), manualTextRepos: new Set(),
   }));
-  const [expandedDetails, setExpandedDetails] = useState(() => new Set<string>());
   const [reviewerOptions, setReviewerOptions] = useState<MekaReviewReviewerOption[]>();
   const isLocalSession = !deviceId;
   const [revertP4AfterShelve, setRevertP4AfterShelve] = useState(() => isLocalSession && readP4RevertPreference());
@@ -461,6 +469,8 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
   const reviewerHintId = useId();
   const reposHeadingId = useId();
   const repoFieldId = useId();
+  const submitHintId = useId();
+  const revertHintId = useId();
   const p4RevertLabel = isLocalSession
     ? t('mekaReviewSubmit.p4RevertOption', 'P4 提审后还原本地文件（仅保留搁置文件）')
     : t('mekaReviewSubmit.p4RevertRemoteOption', 'P4 提审后还原远程设备上的文件（仅保留搁置文件）');
@@ -644,7 +654,6 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
       repoDrafts: new Map([...previous.repoDrafts].filter(([key]) => !keys.has(key))),
       manualTextRepos: new Set([...previous.manualTextRepos].filter((key) => !keys.has(key))),
     }));
-    setExpandedDetails((previous) => new Set([...previous].filter((key) => !keys.has(key))));
     setReviewChoices((previous) => new Map([...previous].filter(([key]) => !keys.has(key))));
     for (const key of keys) tasks.cancel(`repoScan:${key}`);
     tasks.cancel('aiAnalyze');
@@ -703,7 +712,6 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
       tasks.cancel('aiAnalyze');
       setFileSelection((previous) => ({ ...previous, manualFilesRepos: new Set() }));
       setRepoDraftState({ repoDrafts: new Map(), manualTextRepos: new Set() });
-      setExpandedDetails(new Set());
     }
     setSessionDraft((previous) => ({
       ...previous,
@@ -730,7 +738,10 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
     const slot = repoScanSlot(repo);
     const scanTask = task[slot];
     const failure = scanTask?.status === 'loading' ? scanTask.previousFailure : scanTask;
-    const error = isTaskFailure(failure) ? formatMekaReviewError(t, slot, failure) : repo.scanError?.trim();
+    const error = isTaskFailure(failure) ? formatMekaReviewError(t, slot, failure) :
+      humanSubmitSummary(t, repo.scanErrorDetails, repo.scanError?.trim() ?? '');
+    const technicalError = failure?.status === 'error' ? formatMekaReviewTechnicalError(failure.error)
+      : formatStructuredSubmitError(repo.scanErrorDetails);
     const failed = Boolean(error) || repo.vcsState === 'error' || repo.vcsState === 'offline' || repo.vcsState === 'uninitialized';
     const waitingForScan = repo.vcsState === 'scanning' && !isTaskFailure(scanTask);
     const pending = scanTask?.status === 'loading' || waitingForScan || task[`repoReconcile:${key}`]?.status === 'loading';
@@ -745,7 +756,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
     const pendingCount = repo.changedFiles.length - submittedCount;
     const submittedOnly = !failed && !pending && pendingCount === 0 && submittedCount > 0 && paths.length === 0;
     const reviewTarget = reviewFor(repo);
-    return { repo, key, index, paths, error, failed, confirmedEmpty, pending, waitingForScan, conflicts, changelists, shelvedClIds,
+    return { repo, key, index, paths, error, technicalError, failed, confirmedEmpty, pending, waitingForScan, conflicts, changelists, shelvedClIds,
       submittedCount, pendingCount, submittedOnly, reviewTarget, shelfCl,
       localP4: repo.targetType === 'local_p4' };
   });
@@ -879,8 +890,15 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
   const selectedRepoCount = included.length;
   const selectedFileCount = included.reduce((total, { paths }) => total + paths.length, 0);
   const unverifiedReviewRows = included.filter(({ repo, key }) => repo.openReviewsUnavailable && reviewChoices.get(key) !== null);
+  const missingSummary = included.some(({ key }) => !repoDrafts.get(key)?.summary?.trim());
+  const missingDescription = included.some(({ key }) => !repoDrafts.get(key)?.detail?.trim());
+  const submitHint = !jira ? t('mekaReviewSubmit.aiNeedJira', '请先选择关联的 Jira 单')
+    : !reviewers.length ? t('mekaReviewSubmit.submitNeedReviewers', '请选择评审人。')
+      : !selectedFileCount ? t('mekaReviewSubmit.submitNeedFiles', '请选择提审文件。')
+        : missingSummary || missingDescription ? t('mekaReviewSubmit.submitNeedText', '请填写所选仓库的提交概览和详细说明。')
+          : undefined;
   const canSubmit = Boolean(permissionsReady && bridge && sessionId && jira && reviewers.length > 0 && selectedRepoCount > 0 && !scopedIssue &&
-    selectedFileCount > 0 && !hasAnyLoading && !rows.some(({ waitingForScan }) => waitingForScan) &&
+    selectedFileCount > 0 && !missingSummary && !missingDescription && !hasAnyLoading && !rows.some(({ waitingForScan }) => waitingForScan) &&
     unverifiedReviewRows.length === 0);
   const submit = (ownerApprovalRequested = false) => {
     if (!canSubmit || !bridge || !sessionId || !jira || tasks.hasAnyLoading()) return;
@@ -962,6 +980,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
       manualFilesRepos: new Set([...previous.manualFilesRepos].filter(key => !submittedKeys.has(key))),
     }));
     setReceipt(undefined);
+    void refreshRepos();
   };
 
   const openAddRepoPicker = (trigger: HTMLButtonElement) => {
@@ -1073,10 +1092,9 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
   const refreshLabel = t('mekaReviewSubmit.refreshRepoFiles', '刷新该仓库修改文件');
   const removeLabel = t('mekaReviewSubmit.removeRepo', '移除仓库');
   const summaryLabel = t('mekaReviewSubmit.repoSummaryLabel', '提交概览');
-  const summaryPlaceholder = t('mekaReviewSubmit.repoSummaryPlaceholder', '等待 AI 自动生成，或输入一句话总结');
+  const summaryPlaceholder = t('mekaReviewSubmit.repoSummaryPlaceholder', '用一句话概括改动，无需重复填写 Jira 单号');
   const detailLabel = t('mekaReviewSubmit.repoDetailLabel', '详细说明');
-  const detailFilled = t('mekaReviewSubmit.repoDetailFilled', '已填');
-  const detailPlaceholder = t('mekaReviewSubmit.repoDetailPlaceholder', '等待 AI 自动生成，或补充改动详情');
+  const detailPlaceholder = t('mekaReviewSubmit.repoDetailPlaceholder', '说明改了什么，以及如何验证');
 
   const renderOpenReviewLookupWarning = (blocked: typeof rows) => (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg bg-[var(--warning-bg-soft)] px-3 py-2">
@@ -1143,6 +1161,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
           {failed && <p className="break-words text-12 text-[var(--text-danger)]" role="alert">
             {t('mekaReviewSubmit.scanFailed', '扫描失败')}{error && !isDuplicateScanWarning(error) && <> · {formatMekaReviewScanDetail(t, error)}</>}
           </p>}
+          {failed && <ReviewTechnicalDetails text={row.technicalError} />}
           {repo.scanWarnings?.filter((warning) => warning !== error && !isDuplicateScanWarning(warning)).map((warning, warningIndex) => (
             <p key={warningIndex} className="break-words text-12 text-[var(--warning-fg)]">{formatMekaReviewScanDetail(t, warning)}</p>
           ))}
@@ -1219,23 +1238,13 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
                 changelists: movingChangelists.map((id) => 'CL #' + id).join(', '),
               })}
             </span>}
-            <Button tone="quiet" size="sm" compact className="ml-auto" aria-expanded={expandedDetails.has(key)} aria-controls={`${repoFieldId}-detail-${index}`}
-              disabled={analyzing || submitting} onClick={() => setExpandedDetails((previous) => {
-                const next = new Set(previous);
-                if (next.has(key)) next.delete(key);
-                else next.add(key);
-                return next;
-              })}>
-              {detailLabel}{repoDrafts.get(key)?.detail?.trim() && <> · {detailFilled}</>}
-            </Button>
           </div>
-          <div id={`${repoFieldId}-detail-${index}`} className="mt-2 border-t border-[color-mix(in_srgb,var(--border-default)_50%,transparent)] pt-2" hidden={!expandedDetails.has(key)}>
-            {expandedDetails.has(key) && (
-              <textarea aria-label={detailLabel} rows={3} maxLength={REPO_DETAIL_MAX_LENGTH}
+          <div className="mt-2 border-t border-[color-mix(in_srgb,var(--border-default)_50%,transparent)] pt-2">
+              <label htmlFor={`${repoFieldId}-detail-${index}`} className="text-12 text-[var(--text-secondary)]">{detailLabel}</label>
+              <textarea id={`${repoFieldId}-detail-${index}`} rows={3} maxLength={REPO_DETAIL_MAX_LENGTH} required
                 className="block w-full resize-none border-0 bg-transparent text-13 text-[var(--text-primary)] placeholder:text-[var(--text-placeholder)] focus:outline-none disabled:text-[var(--text-disabled)]"
                 value={repoDrafts.get(key)?.detail ?? ''} onChange={(event) => updateRepoDraft(key, { detail: event.currentTarget.value })}
                 placeholder={detailPlaceholder} disabled={analyzing || submitting} />
-            )}
           </div>
         </div>
       )}
@@ -1431,23 +1440,37 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
                 ))}
               </div>}
             </section>
-            {rows.some(({ localP4 }) => localP4) && (
-              <label className="flex cursor-pointer items-start gap-2 text-13 text-[var(--text-primary)]">
-                <Checkbox className="mt-0.5" checked={revertP4AfterShelve} disabled={submitting} onChange={(event) => {
+          </div>
+          {includesLocalP4 && (
+              <label className="flex shrink-0 cursor-pointer items-start gap-2 px-4 py-2 text-13 text-[var(--text-primary)] sm:px-5">
+                <Checkbox className="mt-0.5" aria-label={p4RevertLabel} aria-describedby={revertHintId}
+                  checked={revertP4AfterShelve} disabled={submitting} onChange={(event) => {
                   const enabled = event.currentTarget.checked;
                   setRevertP4AfterShelve(enabled);
                   if (isLocalSession) writeP4RevertPreference(enabled);
                 }} />
-                <span className="font-medium">{p4RevertLabel}</span>
+                <span className="min-w-0">
+                  <span className="block font-medium">{p4RevertLabel}</span>
+                  <span id={revertHintId} className="block text-12 text-[var(--text-secondary)]">
+                    {t('mekaReviewSubmit.p4RevertAfterConfirmation', '仅在 Swarm 确认搁置成功后还原。')}
+                  </span>
+                </span>
               </label>
-            )}
-          </div>
+          )}
           {!updateTarget && jira && unverifiedReviewRows.length > 0 && <div className="shrink-0 px-4 pb-2 sm:px-5">
             {renderOpenReviewLookupWarning(unverifiedReviewRows)}
           </div>}
+          {isTaskFailure(task[submitSlot]) && task[submitSlot].status === 'error' &&
+            <div className="px-4 pb-2 sm:px-5"><ReviewTechnicalDetails text={formatMekaReviewTechnicalError(task[submitSlot].error)} /></div>}
           <footer className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--border-default)] px-4 py-3 sm:px-5">
-            <div role="status" title={footerStatus || undefined} className="min-w-0 min-h-4 flex-[1_1_8rem] truncate text-12 leading-4 tabular-nums text-[var(--text-secondary)]">
-              {footerStatus}
+            <div role="status" className="min-w-0 min-h-4 flex-[1_1_8rem] text-12 leading-4 tabular-nums text-[var(--text-secondary)]">
+              {submitting ? <>
+                <span>{approvalWaiting ? footerStatus : t('mekaReviewSubmit.submitPublishing', '正在发布评审')}</span>
+                <AnalysisElapsedTime startedAt={task[submitSlot].status === 'loading' ? task[submitSlot].startedAt : undefined} />
+              </> : <>
+                {footerStatus && <span className="block">{footerStatus}</span>}
+                {submitHint && <span id={submitHintId} className="block">{submitHint}</span>}
+              </>}
             </div>
             <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-2">
               <Dialog.Close asChild>
@@ -1483,7 +1506,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
                 </span>
               </Tip>
               <Button variant={canSubmit || submitting ? 'cta' : 'secondary'} tone={canSubmit || submitting ? 'default' : 'quiet'}
-                compact disabled={!canSubmit} aria-busy={submitting} onClick={(event) => {
+                compact disabled={!canSubmit} aria-describedby={!submitting && submitHint ? submitHintId : undefined} aria-busy={submitting} onClick={(event) => {
                   approvalTrigger.current = event.currentTarget;
                   submit();
                 }}>

@@ -1566,7 +1566,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
           const summary = [jiraKey + ' ' + approvalText(proposed.jiraTitle ?? '', 180),
             ...(restoresLocalFiles ? ['提审后将还原房主本地 P4 文件'] : []),
             names.length + ' 个仓库，共 ' + fileCount + ' 个文件', names.join('、'),
-            '自动合并：' + (params.autoMerge ? '开启' : '关闭'), '程序评审人：' + emails.length + ' 位'].join('｜');
+            '程序评审人：' + emails.length + ' 位'].join('｜');
           await requestOwnerApproval('submit-batch', params.originSessionId, summary, ctx);
         }
         const execute = async (ctx: ReturnType<typeof context>) => {

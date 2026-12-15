@@ -5,6 +5,8 @@ import { extractIpcError, mapIpcErrorToI18nKey } from '@/utils/ipcError';
 import { isMekaReviewOwnerApprovalErrorCode } from '../../../shared/meka-review-submit';
 import type { TaskFailure, TaskSlot } from './asyncTasks';
 
+const agentToolName = /\bmeka_(?:p4|git|review)_\w+\b/u;
+
 export class MekaReviewAnalysisError extends Error {
   constructor(readonly reason: string | undefined, readonly detail: string | undefined, readonly details?: StructuredSubmitError) {
     super('Review analysis failed');
@@ -25,9 +27,36 @@ export function formatStructuredSubmitError(details: StructuredSubmitError | und
     cause?.httpStatus === undefined ? undefined : 'HTTP ' + cause.httpStatus,
     cause?.exitCode === undefined ? undefined : 'exit ' + cause.exitCode, cause?.signal,
     cause?.stderrTail, cause?.stdoutTail, ...(cause?.remoteNotices ?? []), ...(cause?.conflictingPaths ?? []), cause?.lockedBy,
-    ...details.suggestedActions,
+    ...details.suggestedActions.filter(action => !agentToolName.test(action)),
   ].filter((entry): entry is string => Boolean(entry) && !details.summary.includes(entry!));
-  return ['[' + details.code + '] ' + details.summary, ...new Set(output)].join('\n');
+  return ['[' + details.code + ']', ...new Set([details.summary, ...output].flatMap(line => line.split('\n'))
+    .filter(line => !agentToolName.test(line) || !/^\s*(?:Run|Use|Call|Retry with)\b/iu.test(line)))].join('\n');
+}
+
+export function humanSubmitSummary(t: TFunction, details: StructuredSubmitError | undefined, fallback: string): string {
+  if (!details) return fallback;
+  const summary = details.summary.split('\n')[0];
+  if (/\p{Script=Han}/u.test(summary) && !agentToolName.test(summary)) return summary;
+  switch (details.code) {
+    case 'P4_AUTH_REQUIRED': return t('mekaReviewSubmit.errorP4SignIn', 'P4 登录已失效，请重新登录。');
+    case 'P4_NOT_IN_CLIENT_VIEW': return t('mekaReviewSubmit.errorP4Mapping', '所选文件不在当前 P4 工作区的映射中。');
+    case 'P4_FILE_LOCKED': return t('mekaReviewSubmit.errorP4Locked', '所选文件已被锁定。');
+    case 'P4_TRIGGER_REJECTED': return t('mekaReviewSubmit.errorP4Trigger', 'P4 规则拒绝了这次操作。');
+    case 'P4_TIMEOUT': return t('mekaReviewSubmit.errorP4Timeout', 'P4 操作超时，请先核对评审状态。');
+  }
+  switch (details.layer) {
+    case 'p4_cli': return t('mekaReviewSubmit.errorP4Operation', 'P4 操作未完成。');
+    case 'swarm': return t('mekaReviewSubmit.errorSwarmOperation', 'Swarm 操作未完成。');
+    case 'mcpr_gateway':
+    case 'mcpr_runtime':
+    case 'gitlab': return t('mekaReviewSubmit.errorRemoteGitOperation', '远程 Git 操作未完成。');
+    case 'psb': return t('mekaReviewSubmit.errorReviewSync', '无法从 PSB 确认提审状态。');
+    default: return fallback;
+  }
+}
+
+export function formatMekaReviewTechnicalError(error: unknown): string {
+  return formatStructuredSubmitError(readStructuredSubmitError(error));
 }
 
 function formatScanStage(t: TFunction, detail: string): string | undefined {
@@ -99,7 +128,9 @@ export function formatMekaReviewError(t: TFunction, task: TaskSlot | 'repos', fa
     case 'MEKA_REVIEW_OWNER_UNAVAILABLE': return t('mekaReviewSubmit.approvalUnavailable', '房主当前不可用，请稍后重试');
   }
   const structured = readStructuredSubmitError(error);
-  if (structured) return formatStructuredSubmitError(structured);
+  if (structured && !structured.code.startsWith('DEVICE_LINK_')) {
+    return humanSubmitSummary(t, structured, t('mekaReviewSubmit.errorReviewAction', '提审操作未完成。'));
+  }
   if (error instanceof MekaReviewAnalysisError) {
     if (error.reason === 'TIMEOUT') return timeoutText(t, slot);
     const message = error.detail && formatMekaReviewDetail(error.detail);
@@ -118,9 +149,14 @@ export function formatMekaReviewError(t: TFunction, task: TaskSlot | 'repos', fa
   if (ipcError?.code === 'DEVICE_LINK_TIMEOUT' || ipcError?.code === 'MEKA_REVIEW_TIMEOUT') {
     return timeoutText(t, slot);
   }
-  if (ipcError?.code.startsWith('DEVICE_LINK_') || ipcError?.code === 'PERMISSION_DENIED') {
+  const code = ipcError?.code ?? structured?.code;
+  if (code === 'PERMISSION_DENIED') return t('ipcError.PERMISSION_DENIED');
+  if (code?.startsWith('DEVICE_LINK_')) {
+    if (code === 'DEVICE_LINK_DEVICE_OFFLINE') return t('mekaReviewSubmit.sharedOwnerOffline', '目标设备当前离线，请连接后重试。');
     const key = mapIpcErrorToI18nKey(normalized);
-    return t(key, t('ipcError.INTERNAL'));
+    const localized = t(key, '');
+    if (localized && localized !== key && key !== 'ipcError.unknown') return localized;
+    return t('mekaReviewSubmit.errorReviewDevice', '无法通过远程连接完成这次操作。请检查连接后重试。');
   }
   return stageDetail ?? (formatMekaReviewDetail(message) || (slot === 'unshelve' || slot === 'approveUnshelve'
     ? t('mekaReviewSubmit.unshelveFailed', '无法恢复搁置改动，请刷新仓库后重试。') : t('ipcError.INTERNAL')));
