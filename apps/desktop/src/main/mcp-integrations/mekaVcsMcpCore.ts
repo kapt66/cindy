@@ -25,7 +25,7 @@ const p4Exec = z.strictObject({
   workspacePath: workspacePath.optional().describe('A bound Perforce workspace or a directory within it. Specify files relative to the bound workspace root.'),
   subcommand: z.enum(['info', 'status', 'opened', 'diff', 'add', 'edit', 'delete', 'reconcile', 'reopen', 'revert', 'sync',
     'changes', 'describe', 'shelve', 'unshelve', 'client']),
-  files: z.array(relativePath).max(4096).optional(),
+  files: z.array(z.string().min(1).max(4096)).max(4096).optional(),
   changelist: numberId.optional(),
   targetChangelist: numberId.optional(),
   preview: z.boolean().optional(),
@@ -33,6 +33,10 @@ const p4Exec = z.strictObject({
   if (input.subcommand !== 'status' && input.files?.length === 0) {
     ctx.addIssue({ code: 'custom', path: ['files'], message: 'Specify at least one file or omit files' });
   }
+  input.files?.forEach((file, index) => {
+    if (input.subcommand === 'status' && ['...', '.', './...'].includes(file)) return;
+    if (!relativePath.safeParse(file).success) ctx.addIssue({ code: 'custom', path: ['files', index], message: 'Invalid workspace-relative file' });
+  });
 });
 const p4Review = z.strictObject({ ...fields, workspacePath: workspacePath.optional(), files: z.array(relativePath).min(1).max(4096).optional(),
   changelist: z.string().min(1).max(16)
@@ -196,7 +200,7 @@ function checkReceipt(result: MekaReviewSubmitBatchRunReceipt) {
 const reviewTextFormat = 'Set summary to one sentence about the change, without the Jira key or title, and description to the change details. The review starts with the Jira key, Jira title and summary, followed by the change details and platform metadata.';
 
 const tools = {
-  meka_p4_exec: { schema: p4Exec, description: 'Run a Perforce operation in a task workspace. Status lists opened files by default. Pass file paths or directory/... to scan for local changes. To request review, use meka_p4_request_review.',
+  meka_p4_exec: { schema: p4Exec, description: 'Run a Perforce operation in a task workspace. Status lists opened files for an omitted or workspace-wide scope. Pass file paths or directory/... to scan for unopened changes. Diff shows opened changes, optionally filtered by file. To request review, use meka_p4_request_review.',
     run: (input: MekaP4ExecInput, ports: MekaVcsSessionPorts) => ports.p4Exec(input) },
   meka_p4_request_review: { schema: p4Review, description: 'Use this after meka_p4_exec for commit or review requests in Meka Perforce workspaces. For a new Swarm review, pass files directly. The tool creates a separate pending changelist, shelves the selected changes, and requests review. Leave new files in the default changelist after opening them. Pass changelist or updateReviewId only when deliberately targeting an existing changelist or review. Ask the user for the Jira key or reviewers if missing. ' + reviewTextFormat,
     async run(input: MekaP4ReviewInput, ports: MekaVcsSessionPorts) {

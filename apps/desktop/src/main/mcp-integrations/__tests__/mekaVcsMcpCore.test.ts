@@ -219,11 +219,14 @@ describe('Meka native VCS server', () => {
   }));
 
   it('accepts implicit and explicit status scopes while rejecting empty write scopes', () => withClient(async ({ client, ports }) => {
-    const scopes = [{}, { files: [] }, { files: ['Assets/...'] }];
+    const scopes = [{}, { files: [] }, { files: ['...'] }, { files: ['.'] }, { files: ['./...'] }, { files: ['Assets/...'] }];
     for (const scope of scopes) await call(client, 'meka_p4_exec', { subcommand: 'status', ...scope });
     expect(ports.p4Exec.mock.calls.map(([input]) => input)).toEqual(scopes.map(scope => ({ subcommand: 'status', ...scope })));
     await expect(call(client, 'meka_p4_exec', { subcommand: 'reconcile', files: [] })).resolves.toMatchObject({
       error: { code: 'MEKA_VCS_INVALID_INPUT', summary: expect.stringContaining('files') },
+    });
+    await expect(call(client, 'meka_p4_exec', { subcommand: 'revert', files: ['.'] })).resolves.toMatchObject({
+      error: { code: 'MEKA_VCS_INVALID_INPUT', summary: expect.stringContaining('files.0') },
     });
     expect(ports.p4Exec).toHaveBeenCalledTimes(scopes.length);
   }));

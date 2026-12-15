@@ -168,7 +168,8 @@ export function positive(value: unknown): number {
   return Number(value);
 }
 export function uniquePaths(paths: string[], allowSubtrees = false) {
-  const names = paths.map(file => allowSubtrees && file.endsWith('/...') ? relativeFile(file.slice(0, -4)) + '/...' : relativeFile(file));
+  const names = paths.map(file => allowSubtrees && ['...', '.', './...'].includes(file) ? '...'
+    : allowSubtrees && file.endsWith('/...') ? relativeFile(file.slice(0, -4)) + '/...' : relativeFile(file));
   if (!names.length || new Set(names.map(pathKey)).size !== names.length) throw new Error('Expected distinct workspace files');
   return names;
 }
@@ -269,9 +270,8 @@ function cli(profile: P4CliProfile, writableRoots: WritableRoots, env: NodeJS.Pr
       if (format !== 'tagged' || !error) throw fail(stderr + '\n' + stdout, undefined, parseError);
       rows = [];
     }
-    const scopedRead = args[0] === 'status' || (['opened', 'diff'].includes(args[0]) && Boolean(input.captureOutput));
-    const emptyReadMessage = args[0] === 'diff' ? /(?:^\s*(?:error:\s*)?| - )file\(s\) not opened for edit\.?$/iu
-      : /(?:^\s*(?:error:\s*)?| - )(?:no file\(s\) to reconcile|no such file\(s\)|(?:file\(s\) )?not opened on this client|file\(s\) not opened anywhere|no matching files)\.?$/iu;
+    const scopedRead = args[0] === 'status' || (args[0] === 'opened' && Boolean(input.captureOutput));
+    const emptyReadMessage = /(?:^\s*(?:error:\s*)?| - )(?:no file\(s\) to reconcile|no such file\(s\)|(?:file\(s\) )?not opened on this client|file\(s\) not opened anywhere|no matching files)\.?$/iu;
     const empty = (row: P4Record) => {
       if (beginWrite || (!scopedRead && !['fstat', 'opened', 'files', 'changes', 'reconcile'].includes(args[0]))) return false;
       const message = row.fmt0?.replace(/\|[^\]]*\]/gu, '') ?? row.data ?? '';
@@ -1381,11 +1381,12 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
     execScoped(input: WorkspaceRequest & MekaP4ExecInput) {
       const { subcommand, files, changelist, targetChangelist, preview } = input;
       const status = subcommand === 'status';
-      const openedStatus = status && !files?.length;
       const writes = ['add', 'edit', 'delete', 'reconcile', 'reopen', 'revert', 'sync', 'shelve', 'unshelve'].includes(subcommand) && !preview;
       return operation(input, async (workspace, run) => {
         const who = await identity(run);
-        const scopes = await Promise.all((files === undefined || openedStatus ? [] : uniquePaths(files, status)).map(async file => {
+        const names = files === undefined || (status && !files.length) ? [] : uniquePaths(files, status);
+        const openedStatus = status && (!names.length || names.includes('...'));
+        const scopes = await Promise.all((openedStatus ? [] : names).map(async file => {
           const subtree = status && file.endsWith('/...');
           const disk = subtree ? path.join(await workspace.directoryPathFor(file.slice(0, -4)), '...') : await workspace.pathFor(file);
           const mapping = await run(['where', spec(disk)]);
@@ -1405,10 +1406,23 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
         if (targetChangelist && subcommand !== 'unshelve') throw new Error('targetChangelist is only accepted for p4 unshelve');
         if (changelist && writes && subcommand !== 'unshelve') await verifyReuseCl(run, Number(changelist), who, false);
         if (targetChangelist) await verifyReuseCl(run, Number(targetChangelist), who, false);
+        if (subcommand === 'diff') {
+          const changes = await opened(workspace, run, names.length ? names : undefined);
+          const { review: digests } = await workspaceReviewDigests(workspace, changes.filter(file => !file.isBinary));
+          const { diffText, diffStats, skippedDiffs } = await diffAgainstHave(workspace, run, changes, digests, true);
+          return { ok: true, exitCode: 0, stdout: redactSubmitCredentials(diffText), stderr: '', diffStats,
+            records: changes.map(({ path, depotFile, action, changelist, filetype }) => ({
+              path: redactSubmitCredentials(path), depotFile: redactSubmitCredentials(depotFile), action, change: String(changelist), type: filetype,
+            })),
+            messages: changes.length ? [] : ['No opened files in the requested scope.'],
+            skippedDiffs: [...changes.filter(file => file.isBinary).map(file => ({ path: file.path, binary: true as const })),
+              ...(skippedDiffs ?? [])].map(file => ({ ...file, path: redactSubmitCredentials(file.path) })),
+          };
+        }
         const cl = changelist ? ['-c', changelist] : [];
         const flags = preview ? ['-n'] : [];
-        const commands: Record<MekaP4ExecInput['subcommand'], string[]> = {
-          info: [], status: scope, opened: [...cl, ...scope], diff: scope,
+        const commands: Record<Exclude<MekaP4ExecInput['subcommand'], 'diff'>, string[]> = {
+          info: [], status: scope, opened: [...cl, ...scope],
           add: [...cl, ...scope], edit: [...cl, ...scope], delete: [...cl, ...scope], reconcile: [...flags, ...cl, ...scope],
           reopen: [...cl, ...scope], revert: [...flags, ...cl, ...scope], sync: [...flags, ...scope],
           changes: ['-m', '50', ...scope], describe: ['-s', changelist ?? ''], shelve: [...cl, ...scope],
@@ -1426,12 +1440,12 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
           } : undefined);
           return { ok: true, exitCode: output?.exitCode ?? 0,
             stdout: redactSubmitCredentials(output?.stdout ?? JSON.stringify(records)), stderr: redactSubmitCredentials(output?.stderr ?? ''),
-            ...(status || subcommand === 'diff' ? {
+            ...(status ? {
               records: records.map(row => Object.fromEntries(Object.entries(row).map(([field, value]) => [field, redactSubmitCredentials(value)]))),
               messages: output?.messages.map(redactSubmitCredentials) ?? [],
             } : {}),
             ...(status ? { scope: openedStatus ? 'opened' : 'files',
-              ...(openedStatus ? { hint: "Pass files: ['path/to/dir/...'] or specific file paths to check for unopened local changes." } : {}),
+              ...(openedStatus ? { hint: "Pass files: ['Assets/Scripts/...'] or specific file paths to find unopened additions and local edits." } : {}),
             } : {}) };
         } finally {
           if (writes) mutatingWorkspaces.delete(key);

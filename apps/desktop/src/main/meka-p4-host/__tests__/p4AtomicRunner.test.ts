@@ -49,7 +49,7 @@ function p4Child(stdout?: string | Buffer, pid = 99_999, stderr = '', exitCode =
     child.stderr.end(stderr);
     child.emit('close', exitCode, null);
   });
-  return child as unknown as ReturnType<typeof spawn>;
+  return child as unknown as ReturnType<typeof spawn> & { stdout: PassThrough; stderr: PassThrough };
 }
 function p4Command(argv: readonly string[] = []) {
   const list = argv.indexOf('-x');
@@ -672,16 +672,13 @@ describe('P4 CLI discovery and settings', () => {
   });
 
   it.each([
-    { subcommand: 'status' as const, exitCode: 0, emptyMessage: 'no file(s) to reconcile.' },
-    { subcommand: 'status' as const, exitCode: 1, emptyMessage: 'no file(s) to reconcile.' },
-    { subcommand: 'diff' as const, exitCode: 0, emptyMessage: 'file(s) not opened for edit.' },
-    { subcommand: 'diff' as const, exitCode: 1, emptyMessage: 'file(s) not opened for edit.' },
-  ])('preserves tagged $subcommand results and empty warnings at exit $exitCode', async ({ subcommand, exitCode, emptyMessage }) => {
+    0, 1,
+  ])('preserves tagged status results and empty warnings at exit %s', async exitCode => {
     const executable = path.join(root, 'test-p4');
     await writeFile(executable, 'fixture executable');
     const file = path.join(directory, 'a.txt');
     const record = { depotFile: '//depot/a.txt', clientFile: file, action: 'add', change: 'default' };
-    const message = file + ' - ' + emptyMessage;
+    const message = file + ' - no file(s) to reconcile.';
     const warning = { data: message + '\n', generic: 17, severity: 2 };
     let diagnostic = warning;
     let stderr = '';
@@ -693,9 +690,9 @@ describe('P4 CLI discovery and settings', () => {
       return p4Child([record, diagnostic].map(row => JSON.stringify(row)).join('\n'), 99_999, stderr, exitCode);
     });
     try {
-      const input = { directory, subcommand, files: ['a.txt'] };
+      const input = { directory, subcommand: 'status' as const, files: ['a.txt'] };
       await expect(runner.execScoped(input)).resolves.toMatchObject({
-        ok: true, exitCode, ...(subcommand === 'status' ? { scope: 'files' } : {}), records: [record], messages: [message],
+        ok: true, exitCode, scope: 'files', records: [record], messages: [message],
       });
       diagnostic = { ...warning, data: file + ' - not in client view.\n' };
       await expect(runner.execScoped(input)).rejects.toMatchObject({ code: 'P4_NOT_IN_CLIENT_VIEW' });
@@ -1278,15 +1275,66 @@ describe('controlled P4 operations', () => {
     expect(reply.diffStats).toEqual({ fileCount: 2, addedLines: 2, deletedLines: 1 });
     expect(f.calls.some(c => c.at(-1) === '//depot/asset.uasset#1')).toBe(false);
   });
-  it.each([undefined, []])('reads opened files without scanning the workspace for %j', async files => {
+  it.each([undefined, [], ['...'], ['.'], ['./...']])('reads opened files without scanning the workspace for %j', async files => {
     const f = await fixture();
     const record = { action: 'edit', depotFile: '//depot/a.txt' };
     const execP4 = vi.fn<ExecP4>((args, options) => args[0] === 'opened' ? Promise.resolve([record]) : f.exec(args, options));
     const runner = createP4AtomicRunner({ execP4, authorizedRoot: directory });
     await expect(runner.execScoped({ directory, subcommand: 'status', files })).resolves.toMatchObject({
-      ok: true, exitCode: 0, scope: 'opened', records: [record], messages: [], hint: expect.stringContaining('path/to/dir/...'),
+      ok: true, exitCode: 0, scope: 'opened', records: [record], messages: [], hint: expect.stringContaining('Assets/Scripts/...'),
     });
     expect(execP4.mock.calls.map(([args]) => args)).toEqual([['info'], ['opened', path.join(spec(directory), '...')]]);
+  });
+
+  it.each([undefined, ['a.txt']])('uses the built-in patch generator with a Windows null diff executable for %j', async files => {
+    const executable = path.join(root, 'test-p4');
+    await writeFile(executable, 'fixture executable');
+    const file = path.join(directory, 'a.txt');
+    await writeFile(file, 'new\n');
+    const nullDevice = String.raw`\\.\nul`;
+    const commands: string[] = [];
+    const runner = createP4AtomicRunner({ cli: { executable, sha256: hash('fixture executable'),
+      env: { P4DIFF: nullDevice, P4DIFFUNICODE: nullDevice }, writableRoots: [directory] } });
+    const launch = vi.mocked(spawn).mockImplementation((program, argv, options) => {
+      if (program !== executable) return p4Child('Unexpected executable', 99_999, '', 1);
+      const [command] = p4Command(argv as string[]);
+      commands.push(command);
+      if (command === 'info') return p4Child(JSON.stringify({ clientName: 'dev', userName: 'user', serverAddress: 'p4.example:1666' }));
+      if (command === 'where') return p4Child(JSON.stringify({ path: file }));
+      if (command === 'fstat') return p4Child(JSON.stringify({ depotFile: '//depot/a.txt', clientFile: file,
+        action: 'edit', change: 'default', type: 'text', haveRev: '1' }));
+      if (command === 'print') {
+        const child = p4Child();
+        child.stdin!.once('finish', async () => {
+          await writeFile(path.join(String(options!.cwd), 'content'), 'old\n');
+          child.stdout.end();
+          child.stderr.end();
+          child.emit('close', 0, null);
+        });
+        return child;
+      }
+      return p4Child('', 99_999, 'Execution Failed: ' + nullDevice, 1);
+    });
+    try {
+      await expect(runner.execScoped({ directory, subcommand: 'diff', files })).resolves.toMatchObject({
+        ok: true, exitCode: 0, stderr: '', stdout: expect.stringContaining('-old\n+new'),
+        records: [expect.objectContaining({ path: 'a.txt', action: 'edit' })],
+      });
+      expect(commands).toEqual(files ? ['info', 'where', 'fstat', 'print'] : ['info', 'fstat', 'print']);
+    } finally { launch.mockReset(); }
+  });
+
+  it('shows adds and reports binary and oversized files without a patch', async () => {
+    const f = await fixture(['a.txt', 'asset.bin', 'big.txt']);
+    f.states.get('//depot/a.txt')!.action = 'add';
+    f.states.get('//depot/asset.bin')!.type = 'binary';
+    f.base.set('//depot/big.txt', 'x'.repeat(1024 * 1024 + 1));
+    await expect(f.runner.execScoped({ directory, subcommand: 'diff' })).resolves.toMatchObject({
+      ok: true, stdout: expect.stringContaining('--- /dev/null'), skippedDiffs: [
+        { path: 'asset.bin', binary: true }, { path: 'big.txt', truncated: true },
+      ],
+    });
+    expect(f.calls.map(([command]) => command)).toEqual(['info', 'fstat', 'print']);
   });
 
   it.each(['a.txt', 'nested/...'])('runs P4 status for the explicit scope %s', async filespec => {
