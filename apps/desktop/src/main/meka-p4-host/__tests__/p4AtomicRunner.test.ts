@@ -1307,6 +1307,28 @@ describe('controlled P4 operations', () => {
     expect(execP4.mock.calls.map(([args]) => args)).toEqual([['info'], ['opened', path.join(spec(directory), '...')]]);
   });
 
+  it('returns the bound root and repo-relative opened paths using a batched depot mapping', async () => {
+    const f = await fixture();
+    await mkdir(path.join(directory, 'unity'));
+    const local = { action: 'edit', depotFile: '//depot/a.txt', clientFile: path.join(directory, 'a.txt'), change: '0' };
+    const nested = { action: 'delete', depotFile: '//depot/unity/old.txt', clientFile: '//dev/unity/old.txt', change: '42' };
+    const unmapped = { action: 'edit', depotFile: '//depot/outside.txt', change: '42' };
+    const execP4 = vi.fn<ExecP4>(async (args, options) => {
+      if (args[0] === 'opened') return [local, nested, unmapped];
+      if (args[0] === 'where') return [{ depotFile: nested.depotFile, path: path.join(directory, 'unity', 'old.txt') },
+        { depotFile: unmapped.depotFile, path: path.join(root, 'outside.txt') }];
+      return f.exec(args, options);
+    });
+    const runner = createP4AtomicRunner({ execP4, authorizedRoot: directory });
+    await expect(runner.execScoped({ directory, subcommand: 'opened' })).resolves.toMatchObject({ workspaceRoot: directory, files: [
+      { path: 'a.txt', depotFile: local.depotFile, action: 'edit', change: 'default' },
+      { path: 'unity/old.txt', depotFile: nested.depotFile, action: 'delete', change: '42' },
+    ] });
+    expect(execP4.mock.calls.map(([args]) => args)).toEqual([
+      ['info'], ['opened', path.join(spec(directory), '...')], ['where', nested.depotFile, unmapped.depotFile],
+    ]);
+  });
+
   it.each(['reopen', 'add', 'edit', 'delete', 'reconcile'] as const)('uses the default changelist for scoped %s', async subcommand => {
     const f = await fixture(['a.txt', 'b.txt']);
     const file = path.join(directory, 'a.txt');

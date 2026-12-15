@@ -7,7 +7,7 @@ import { app, BrowserWindow, dialog, ipcMain, type IpcMainInvokeEvent, type WebC
 import { randomUUID } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFile } from 'node:child_process';
-import { writeFile } from 'node:fs/promises';
+import { lstat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { parseSharedTaskPeer, resolveRemoteInvokeTimeoutMs } from '@cindy/device-link';
 import { eq } from 'drizzle-orm';
@@ -48,6 +48,8 @@ import { P4CliDiagnostic } from '../meka-p4-host/p4CliDiscovery.js';
 import { createP4AtomicRunner, trustedExecutable } from '../meka-p4-host/p4AtomicRunner.js';
 import { abortAllActiveP4Processes } from '../meka-p4-host/p4ProcessControl.js';
 import { bindWorkspace, containsPath, pathKey, workspaceDirectory } from '../meka-p4-host/p4WorkspaceFiles.js';
+import { relativeFile } from '../meka-p4-host/p4Guards.js';
+import { mapWithConcurrency } from '../git-review/cappedDiff.js';
 import { regenerateTitleMaterial } from '../localDb/latestMessageText.js';
 import { getMekaProjectById } from '../localDb/ipc/mekaProjects.js';
 import { normalizePluginTaskAgentDeviceId, readPluginTaskConfig } from '../cindy-brain/pluginTaskPrefsStore.js';
@@ -526,6 +528,32 @@ export function createReviewService(sharedCurrent?: () => boolean, assertCanSubm
 
 type ReviewService = ReturnType<typeof createReviewService>;
 
+async function workspaceEntry(disk: string) {
+  return lstat(disk).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
+}
+
+async function resolveWorkspaceFiles(root: string, subDir: string, files: string[] | undefined) {
+  if (!subDir || !files?.length) return files;
+  const workspace = await bindWorkspace(root, root);
+  return mapWithConcurrency(files, 8, async file => {
+    if (['...', '.', './...'].includes(file)) return file;
+    const subtree = file.endsWith('/...');
+    const target = relativeFile(subtree ? file.slice(0, -4) : file);
+    if (containsPath(subDir, target)) return file;
+    const nested = subDir + '/' + target;
+    const pathFor = subtree ? workspace.directoryPathFor : workspace.pathFor;
+    if (await workspaceEntry(await pathFor(target))) return file;
+    if (await workspaceEntry(await pathFor(nested))) return nested + (subtree ? '/...' : '');
+    const parent = path.posix.dirname(target);
+    if (!subtree && parent !== '.' && !await workspaceEntry(await workspace.directoryPathFor(parent)) &&
+      await workspaceEntry(await workspace.directoryPathFor(subDir + '/' + parent))) return nested;
+    return file;
+  });
+}
+
 function createNativeVcsRuntime() {
   let service: ReviewService | undefined;
   const reset = () => { service?.dispose(); service = undefined; };
@@ -569,9 +597,11 @@ function createNativeVcsRuntime() {
         if (selected) {
           const canonical = await workspaceDirectory(selected, root.canonicalDir).catch(() => null);
           if (!canonical) throwReviewError('MEKA_REVIEW_SELECTION_CHANGED', 'The selected directory could not be verified inside the bound Perforce workspace.');
+          beforeDispatch();
+          return { root: root.canonicalDir, subDir: path.relative(root.canonicalDir, canonical).replaceAll('\\', '/') };
         }
         beforeDispatch();
-        return root.canonicalDir;
+        return { root: root.canonicalDir, subDir: '' };
       };
       const gitBindings = async () => {
         const group = await workspaces('remote');
@@ -640,23 +670,25 @@ function createNativeVcsRuntime() {
       const psbReviewUrl = (jiraKey: string) => new URL('/cindy-meka/auto-review?' + new URLSearchParams({ q: jiraKey }), resolvePsbEndpoint().origin).href;
       return {
         async p4Exec(input) {
-          const directory = await localWorkspace(input.workspacePath);
+          const { root: directory, subDir } = await localWorkspace(input.workspacePath);
+          const files = await resolveWorkspaceFiles(directory, subDir, input.files);
           const cli = await host.cli();
           beforeDispatch();
           return createP4AtomicRunner({ cli, signal, isCurrent: current, authorizedRoot: directory,
-            revalidate: async () => { await localWorkspace(directory); } }).execScoped({ ...input, directory });
+            revalidate: async () => { await localWorkspace(directory); } }).execScoped({ ...input, ...(files && { files }), directory });
         },
         async p4Review(input, identity) {
-          const directory = await localWorkspace(input.workspacePath);
+          const { root: directory, subDir } = await localWorkspace(input.workspacePath);
+          const files = await resolveWorkspaceFiles(directory, subDir, input.files);
           const cli = await host.cli();
           beforeDispatch();
           const runner = createP4AtomicRunner({ cli, signal, isCurrent: current, authorizedRoot: directory,
             revalidate: async () => { await localWorkspace(directory); } });
           const { candidates } = await review.listCandidates({ sessionId, jiraKey: identity.jiraKey, scope: 'local', refreshRemoteVcs: false }, signal);
           const candidate = candidates.find(row => row.targetType === 'local_p4' && row.canonicalDir && pathKey(row.canonicalDir) === pathKey(directory));
-          if (input.files && candidate?.vcsState === 'ready' && !candidate.scanErrorDetails) {
+          if (files && candidate?.vcsState === 'ready' && !candidate.scanErrorDetails) {
             const changed = new Map(candidate.changedFiles.map(file => [file.path, file]));
-            const unchecked = input.files.filter(file => !changed.has(file) || (changed.get(file)?.unopened && changed.get(file)?.action === 'add'));
+            const unchecked = files.filter(file => !changed.has(file) || (changed.get(file)?.unopened && changed.get(file)?.action === 'add'));
             const adds = unchecked.length ? await runner.readUnopenedAdds({ directory, paths: unchecked }) : [];
             if (adds.length) {
               throw new SubmitError(toStructuredSubmitError(undefined, {
@@ -668,7 +700,7 @@ function createNativeVcsRuntime() {
               }));
             }
           }
-          return publish(candidate, input.files, input, identity, { changelist: input.changelist ? Number(input.changelist) : undefined,
+          return publish(candidate, files, input, identity, { changelist: input.changelist ? Number(input.changelist) : undefined,
             updateReviewId: input.updateReviewId });
         },
         psbReviewUrl,

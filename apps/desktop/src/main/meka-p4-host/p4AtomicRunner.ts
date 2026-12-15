@@ -327,6 +327,29 @@ function localName(root: string, full: string) {
   if (!containsPath(root, full) || !path.isAbsolute(full)) throw new Error('P4 file outside authorized workspace');
   return relativeFile(path.relative(root, full));
 }
+
+async function scopedOpenedFiles(workspace: WorkspaceFiles, run: Run, records: P4Record[]) {
+  const localPath = (row: P4Record) => [row.path, row.localFile, row.clientFile].find(disk =>
+    disk && path.isAbsolute(disk) && containsPath(workspace.root, disk));
+  const rows = records.filter(row => row.depotFile && row.action && row.change);
+  const depots = [...new Set(rows.filter(row => !localPath(row)).map(row => row.depotFile))];
+  depots.forEach(assertDepotSpec);
+  const locations = Map.groupBy(depots.length ? await run(['where'], { argLines: depots }) : [], row => row.depotFile);
+  const verifier = workspace.createScanPathVerifier();
+  const files = await mapWithConcurrency(rows, 8, async row => {
+    const mapped = locations.get(row.depotFile);
+    const disk = localPath(row) ?? (mapped?.length === 1 && !Object.hasOwn(mapped[0], 'unmap') ? mapped[0].path : undefined);
+    if (!disk) return;
+    try {
+      const name = localName(workspace.root, disk);
+      await verifier.pathFor(name);
+      return { path: redactSubmitCredentials(name), depotFile: redactSubmitCredentials(row.depotFile),
+        action: redactSubmitCredentials(row.action), change: redactSubmitCredentials(row.change === '0' ? 'default' : row.change) };
+    } catch {}
+  });
+  await verifier.assertUnchanged();
+  return files.filter(file => file !== undefined);
+}
 type WorkspaceChange = OpenedFile & ReviewFile & { action: P4FileAction; haveRev?: string; unopened?: true; conflict?: boolean; lockedBy?: string | null };
 function scanWarning(warnings: string[] | undefined, name: string | undefined, error: unknown) {
   if (!warnings) throw error;
@@ -1394,6 +1417,7 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
       const status = subcommand === 'status';
       const writes = ['add', 'edit', 'delete', 'reconcile', 'reopen', 'revert', 'sync', 'shelve', 'unshelve'].includes(subcommand) && !preview;
       return operation(input, async (workspace, run) => {
+        const workspaceRoot = redactSubmitCredentials(workspace.root);
         const who = await identity(run);
         const names = files === undefined || (status && !files.length) ? [] : uniquePaths(files, status);
         const openedStatus = status && (!names.length || names.includes('...'));
@@ -1421,7 +1445,7 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
           const changes = await opened(workspace, run, names.length ? names : undefined);
           const { review: digests } = await workspaceReviewDigests(workspace, changes.filter(file => !file.isBinary));
           const { diffText, diffStats, skippedDiffs } = await diffAgainstHave(workspace, run, changes, digests, true);
-          return { ok: true, exitCode: 0, stdout: redactSubmitCredentials(diffText), stderr: '', diffStats,
+          return { ok: true, exitCode: 0, stdout: redactSubmitCredentials(diffText), stderr: '', diffStats, workspaceRoot,
             records: changes.map(({ path, depotFile, action, changelist, filetype }) => ({
               path: redactSubmitCredentials(path), depotFile: redactSubmitCredentials(depotFile), action, change: String(changelist), type: filetype,
             })),
@@ -1449,8 +1473,9 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
             if (!sameIdentity(who, await identity(run))) throw new Error('P4 server, client or account changed');
             for (const file of files ?? []) await workspace.pathFor(file);
           } : undefined);
-          return { ok: true, exitCode: output?.exitCode ?? 0,
+          return { ok: true, exitCode: output?.exitCode ?? 0, workspaceRoot,
             stdout: redactSubmitCredentials(output?.stdout ?? JSON.stringify(records)), stderr: redactSubmitCredentials(output?.stderr ?? ''),
+            ...(subcommand === 'opened' ? { files: await scopedOpenedFiles(workspace, run, records) } : {}),
             ...(status ? {
               records: records.map(row => Object.fromEntries(Object.entries(row).map(([field, value]) => [field, redactSubmitCredentials(value)]))),
               messages: output?.messages.map(redactSubmitCredentials) ?? [],

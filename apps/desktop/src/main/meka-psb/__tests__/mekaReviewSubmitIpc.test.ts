@@ -1,5 +1,6 @@
 import { unwrapSubmitIpcResult } from '../../../shared/meka-submit-error.js';
 import { EventEmitter } from 'node:events';
+import { writeFileSync } from 'node:fs';
 import { mkdir, mkdtemp, realpath, rm, symlink } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -504,7 +505,11 @@ it('runs scoped P4 at the bound workspace root and rejects paths outside it', as
     const child = path.join(canonicalDir, 'unity');
     const sibling = path.join(base, 'project-other');
     const escape = path.join(canonicalDir, 'escape');
-    await mkdir(child, { recursive: true });
+    await mkdir(path.join(child, 'Assets'), { recursive: true });
+    await mkdir(path.join(child, 'Deleted'), { recursive: true });
+    writeFileSync(path.join(child, 'Assets', 'startup.ts'), 'child');
+    writeFileSync(path.join(child, 'shared.ts'), 'child');
+    writeFileSync(path.join(canonicalDir, 'shared.ts'), 'root');
     await mkdir(sibling);
     await symlink(sibling, escape, process.platform === 'win32' ? 'junction' : 'dir');
     const originScope = { kind: 'local_session' };
@@ -519,6 +524,13 @@ it('runs scoped P4 at the bound workspace root and rejects paths outside it', as
       await expect(ports.p4Exec({ subcommand: 'status', workspacePath })).rejects.toMatchObject({ code: 'MEKA_REVIEW_SELECTION_CHANGED' });
     }
     expect(mocks.p4Exec).toHaveBeenCalledOnce();
+    await ports.p4Exec({ subcommand: 'status', workspacePath: child, files: ['Assets/...', 'unity/Assets/startup.ts', 'shared.ts', './...'] });
+    expect(mocks.p4Exec.mock.lastCall?.[0]).toMatchObject({ directory: canonicalDir,
+      files: ['unity/Assets/...', 'unity/Assets/startup.ts', 'shared.ts', './...'] });
+    await ports.p4Exec({ subcommand: 'diff', workspacePath: child, files: ['Assets/startup.ts', 'Deleted/gone.ts'] });
+    expect(mocks.p4Exec.mock.lastCall?.[0]).toMatchObject({ files: ['unity/Assets/startup.ts', 'unity/Deleted/gone.ts'] });
+    await expect(ports.p4Exec({ subcommand: 'diff', workspacePath: child, files: ['escape/game.ts'] })).rejects.toThrow('Unsafe workspace path');
+    expect(mocks.p4Exec).toHaveBeenCalledTimes(3);
   } finally {
     await rm(temp, { recursive: true, force: true });
   }
@@ -593,9 +605,17 @@ it('publishes a local review and wakes PSB without an installed workspace plugin
     .toEqual({ targetType: 'local_p4', projectKey: 'SAGA', reviewId: '35' });
 });
 
-it.each(['publish', 'unopened', 'non-program'] as const)('uses program reviewers and validates selected files in Agent P4 review (%s)', async scenario => {
+it.for(['publish', 'unopened', 'non-program', 'subdirectory'] as const)('uses program reviewers and validates selected files in Agent P4 review (%s)', async (scenario, { onTestFinished }) => {
   const sessionId = 'native-review-session';
-  const directory = 'C:/workspace/game';
+  const temp = scenario === 'subdirectory' ? await mkdtemp(path.join(os.tmpdir(), 'meka-p4-review-scope-')) : undefined;
+  if (temp) onTestFinished(() => rm(temp, { recursive: true, force: true }));
+  const directory = temp ? await realpath(temp) : 'C:/workspace/game';
+  const workspacePath = temp ? path.join(directory, 'unity') : undefined;
+  if (workspacePath) {
+    await mkdir(workspacePath);
+    writeFileSync(path.join(workspacePath, 'game.ts'), 'workspace file');
+  }
+  const changedPath = workspacePath ? 'unity/game.ts' : 'game.ts';
   const originScope = { kind: 'local_session' };
   const candidate = { sessionId, canonicalDir: directory, targetKey: directory, sourceKind: 'main_session', sourceSessionIds: [sessionId],
     targetType: 'local_p4', repoKey: 'p4:game', displayName: 'Game', vcsState: 'local_pending', depotRoot: '//depot/game' };
@@ -605,7 +625,7 @@ it.each(['publish', 'unopened', 'non-program'] as const)('uses program reviewers
   mocks.readOrigin.mockResolvedValue({ originScope });
   mocks.workspaces.mockResolvedValue({ originSessionId: sessionId, originScope, localCandidates: [candidate], linkedRemoteWorkspaces: [] });
   mocks.scan.mockResolvedValue({ originSessionId: sessionId, results: [{ directory, hasChanges: true,
-    files: [{ path: 'game.ts', action: 'edit', isBinary: false }] }] });
+    files: [{ path: changedPath, action: 'edit', isBinary: false }] }] });
   mocks.readReviewUsers.mockResolvedValue([]);
   mocks.readUnopenedAdds.mockResolvedValue(['new.ts']);
   mocks.publishP4.mockResolvedValue({ status: 'created', externalP4Review: { changelist: 42, reviewId: '35' } });
@@ -618,7 +638,7 @@ it.each(['publish', 'unopened', 'non-program'] as const)('uses program reviewers
   expect(fetch.mock.lastCall?.[0].searchParams.get('discipline')).toBe('program');
   const selected = scenario === 'non-program' ? designer : reviewer;
   const request = ports.p4Review({ jiraKey: 'SAGA-101', summary: 'Game update', description: 'Details',
-    reviewers: [selected.email], files: [scenario === 'unopened' ? 'new.ts' : 'game.ts'], revertAfterShelve: true,
+    reviewers: [selected.email], workspacePath, files: [scenario === 'unopened' ? 'new.ts' : 'game.ts'], revertAfterShelve: true,
     allowReopenFromChangelists: ['6646816'] },
   { jiraKey: 'SAGA-101', jiraTitle: 'Game update', reviewers: [selected] });
   if (scenario === 'non-program') {
@@ -637,7 +657,7 @@ it.each(['publish', 'unopened', 'non-program'] as const)('uses program reviewers
     const metadata = 'Meka-Meta: jira=SAGA-101 | reviewers=zhouwenkang@xd.com ---';
     expect(mocks.publishP4).toHaveBeenCalledExactlyOnceWith(expect.anything(), expect.objectContaining({
       description: expect.stringContaining(metadata), reviewDescription: expect.stringContaining(metadata),
-      allowReopenFromChangelists: [6646816],
+      allowReopenFromChangelists: [6646816], paths: [changedPath],
     }), expect.anything(), undefined);
     expect(mocks.publishP4.mock.lastCall?.[1]).not.toHaveProperty('swarmReviewers');
   }
