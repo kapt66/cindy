@@ -16,6 +16,7 @@ import {
 } from '../../shared/pluginIdentity.js';
 import { parseAndValidateFrontmatter } from '../skillhub/frontmatterValidation.js';
 import { sharedGlobalSkillsPaths } from '../maker-host/shared-global-skills.js';
+import { isHostSuppressedPluginSkill } from './hostSuppressedPluginSkills.js';
 
 export function ghostSkillPluginRoot(approvalStateRoot: string): string {
   return path.join(approvalStateRoot, 'agent-skills');
@@ -264,10 +265,6 @@ function targetLooksGhostManaged(
   );
 }
 
-const HOST_SUPPRESSED_PLUGIN_SKILLS: Readonly<Record<string, ReadonlySet<string>>> = {
-  'mcpr-project-manager': new Set(['submit-flow', 'remote-project-submit-flow']),
-};
-
 export async function reconcileGhostSkillLinks(
   opts: ReconcileOptions,
 ): Promise<ReconcileGhostSkillLinksResult> {
@@ -327,10 +324,8 @@ export async function reconcileGhostSkillLinks(
     const sortedItems = [...(ghost.manifest.skill?.items ?? [])].sort((a, b) =>
       a.name.localeCompare(b.name),
     );
-    const logicalId = opts.resolveGhostLogicalId?.(ghost.manifest.id) ?? ghost.manifest.id;
-    const suppressed = Object.hasOwn(HOST_SUPPRESSED_PLUGIN_SKILLS, logicalId) ? HOST_SUPPRESSED_PLUGIN_SKILLS[logicalId] : undefined;
     for (const item of sortedItems) {
-      if (suppressed?.has(item.name) || suppressed?.has(item.dir.replace(/^skills\//u, ''))) continue;
+      if (isHostSuppressedPluginSkill(ghost.manifest.id, item, opts.resolveGhostLogicalId)) continue;
       const linkName = ghostSkillLinkName(
         installedGhostStoragePart(ghost), item.name,
       );

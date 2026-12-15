@@ -13,6 +13,7 @@ import { hasTrustedFirstPartySource, isTrustedPublicCindyResource } from '../cin
 import type { GhostFirstPartyFactsLoad, GhostFirstPartyFactsPurpose } from '../cindy-brain/ghostFirstPartyFacts.js';
 import { installedGhostStoragePart, pluginInstallStoragePart } from '../../shared/pluginIdentity.js';
 import type { ApprovedPluginSkillSnapshot } from '../cindy-brain/ghostInstallReceipt.js';
+import { isHostSuppressedPluginSkill } from '../cindy-brain/hostSuppressedPluginSkills.js';
 import type { InstalledGhost } from '../../shared/ghost.js';
 import { getAppDataDir, getUserDataDir } from '../userDataPath.js';
 
@@ -148,10 +149,13 @@ export function createManagedSkills(ports: ManagedSkillsPorts) {
     if (passive) {
       for (const snapshot of await ports.listApprovedPluginSkills?.() ?? []) {
         request?.onApprovedSnapshot?.(snapshot);
-        for (const item of snapshot.items) candidates.push({
-          directory: path.join(snapshot.root, item.dir), name: item.name, description: item.description,
-          namespace: 'cindy-plugin-' + pluginInstallStoragePart(snapshot.relId), cindyOfficial: false,
-        });
+        for (const item of snapshot.items) {
+          if (isHostSuppressedPluginSkill(snapshot.relId, item)) continue;
+          candidates.push({
+            directory: path.join(snapshot.root, item.dir), name: item.name, description: item.description,
+            namespace: 'cindy-plugin-' + pluginInstallStoragePart(snapshot.relId), cindyOfficial: false,
+          });
+        }
       }
     }
 
@@ -171,6 +175,7 @@ export function createManagedSkills(ports: ManagedSkillsPorts) {
           (loaded.facts.builtin && loaded.facts.trustedSource?.kind === 'builtin-official' &&
             hasTrustedFirstPartySource(loaded.facts)));
       for (const item of ghost.manifest.skill?.items ?? []) {
+        if (isHostSuppressedPluginSkill(ghost.manifest.id, item)) continue;
         candidates.push({
           directory: path.join(ghost.approvedSkillRoot!, item.dir),
           name: item.name,

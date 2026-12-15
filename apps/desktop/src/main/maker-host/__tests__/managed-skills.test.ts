@@ -74,7 +74,12 @@ import {
   markCindyOfficialSkills,
   runWithManagedSkillsRequestScope,
 } from '../managed-skills.js';
-import { codexManagedSkillLinkName } from '../codex-global-skills.js';
+import { codexManagedSkillLinkName, prepareCodexGlobalSkillsLinks } from '../codex-global-skills.js';
+import { createManagedSkills } from '../managedSkillsCore.js';
+import { mekaDevRuntimeId } from '../../cindy-brain/mekaDevRuntimeId.js';
+import { loadGhostFirstPartyFactsForGhost } from '../../cindy-brain/index.js';
+import { pluginInstallStoragePart } from '../../../shared/pluginIdentity.js';
+import type { InstalledGhost } from '../../../shared/ghost.js';
 import { configureAppDataDir, configureUserDataDir } from '../../userDataPath.js';
 
 async function writeSkill(root: string, slot: string, name: string) {
@@ -238,6 +243,55 @@ describe('Cindy managed skill catalog', () => {
     }
     expect(await fs.readFile(source, 'utf8')).toContain('Fixture');
   });
+
+  it.each(['mcpr-project-manager', '_ns/local/mcpr-project-manager', '_ns/_root/' + mekaDevRuntimeId('mcpr-project-manager')])(
+    'excludes retired submit skills from both catalogs and removes old Codex projections for %s',
+    async relId => {
+      const root = path.join(state.root, state.owner, 'ghost-install-state', 'skill-snapshots', 'remote-review');
+      const items = [
+        { name: 'submit-flow', dir: 'skills/submit-flow' },
+        { name: 'legacy-review', dir: 'skills/remote-project-submit-flow' },
+        { name: 'inspect-flow', dir: 'skills/inspect-flow' },
+      ];
+      await Promise.all(items.map(item => writeSkill(root, path.basename(item.dir), item.name)));
+      const installed: InstalledGhost = {
+        dir: path.join(state.root, 'cindy-brain', relId), enabled: true,
+        approval: { state: 'approved', revision: 'revision' }, approvedSkillRoot: root,
+        manifest: { id: path.basename(relId), name: 'Remote project', schemaVersion: 2,
+          kind: 'chip', entry: 'main.js', version: '1.0.0',
+          skill: { items: items.map(item => ({ ...item, description: 'Fixture' })) } },
+      };
+      const verifyApprovedSkillSnapshot = vi.fn(async () => true);
+      const managed = createManagedSkills({
+        listAvailableGhosts: async () => [installed],
+        getGhostManager: () => ({ verifyApprovedSkillSnapshot }),
+        listApprovedPluginSkills: async () => [{ relId, root, revision: 'revision', skillContentSha256: {}, items }],
+        loadGhostFirstPartyFactsForGhost,
+      });
+      const active = await managed.listCindyManagedSkills();
+      const passive = await runWithManagedSkillsRequestScope(() => managed.listCindyManagedSkills(), { passiveListing: true });
+      expect(active.map(skill => skill.name)).toEqual(['learn', 'inspect-flow']);
+      expect(passive.map(skill => skill.name)).toEqual(['learn', 'inspect-flow']);
+      expect(verifyApprovedSkillSnapshot).toHaveBeenCalledExactlyOnceWith(installed);
+
+      const home = path.join(state.root, 'codex-home');
+      const managedRoots = await managed.cindyManagedSkillRoots();
+      const obsolete = items.slice(0, 2).map(item => ({
+        path: path.join(root, item.dir, 'SKILL.md'),
+        claudeCommandName: 'cindy-plugin-' + pluginInstallStoragePart(relId) + ':' + item.name,
+      }));
+      await prepareCodexGlobalSkillsLinks(home, { managedRoots, managedSkills: obsolete });
+      await prepareCodexGlobalSkillsLinks(home, { managedRoots, managedSkills: active });
+      for (const skill of obsolete) {
+        await expect(fs.lstat(path.join(home, 'skills', codexManagedSkillLinkName(skill.claudeCommandName))))
+          .rejects.toMatchObject({ code: 'ENOENT' });
+        expect(await fs.readFile(skill.path, 'utf8')).toContain('Fixture');
+      }
+      for (const skill of active) {
+        expect(await fs.realpath(path.join(home, 'skills', codexManagedSkillLinkName(skill.claudeCommandName), 'SKILL.md'))).toBe(skill.path);
+      }
+    },
+  );
 
   it('deduplicates managed skill discovery within one request scope without caching across requests', async () => {
     const first = await runWithManagedSkillsRequestScope(async () => {

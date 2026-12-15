@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { GhostManifest, InstalledGhost } from '../../../shared/ghost';
 import { packGhostDir as packGhostDirRaw } from '../forge';
 import { GhostManager } from '../GhostManager';
+import { mekaDevRuntimeId } from '../mekaDevRuntimeId.js';
 import {
   checkSkillMdConsistency,
   ghostSkillLinkName,
@@ -148,7 +149,7 @@ describe('skillSlot · checkSkillMdConsistency', () => {
 });
 
 describe('skillSlot · reconcileGhostSkillLinks', () => {
-  it.each(['mcpr-project-manager', 'meka-dev-mcpr-project-01234567'])('unlinks old review skills from %s', async (id) => {
+  it.each(['mcpr-project-manager', mekaDevRuntimeId('mcpr-project-manager')])('unlinks old review skills from %s', async (id) => {
     await fs.promises.mkdir(sharedDir(), { recursive: true });
     const ids = ['submit-flow', 'remote-project-submit-flow', 'inspect-flow'];
     const ghosts = [ghost(id, ids.map(name => ({ name, dir: 'skills/' + name })))];
@@ -156,7 +157,7 @@ describe('skillSlot · reconcileGhostSkillLinks', () => {
       const target = await writeSkillDir(id, 'skills/' + name, name);
       await fs.promises.symlink(target, path.join(sharedDir(), ghostSkillLinkName(id, name)), process.platform === 'win32' ? 'junction' : 'dir');
     }
-    await reconcileGhostSkillLinks({ ghosts, brainRoot, approvalStateRoot, homeDir, resolveGhostLogicalId: () => 'mcpr-project-manager' });
+    await reconcileGhostSkillLinks({ ghosts, brainRoot, approvalStateRoot, homeDir });
     for (const name of ids.slice(0, 2)) {
       await expect(fs.promises.lstat(path.join(sharedDir(), ghostSkillLinkName(id, name)))).rejects.toMatchObject({ code: 'ENOENT' });
     }
