@@ -11,9 +11,6 @@ vi.mock('@/components/ui/confirm-dialog-provider', () => {
   const confirm = vi.fn().mockResolvedValue(true);
   return { useConfirmDialog: () => ({ confirm }) };
 });
-vi.mock('../useSettingDefinition', () => ({
-  useSettingDefinition: () => ({ controlProps: {} }),
-}));
 vi.mock('../MekaRouterConnectDialog', () => ({ MekaRouterConnectDialog: () => null }));
 vi.mock('@/components/ui/select', () => ({
   Select: ({ label, value, options, onValueChange, disabled }: {
@@ -37,11 +34,12 @@ afterEach(() => {
 function stubSettings(source: 'default' | 'config' | 'env') {
   const p4 = {
     remoteProjectBackend: source === 'default' ? 'mcpr' : 'psb', remoteProjectBackendSource: source, p4RootPath: null,
-    localServerPath: '/saga2-server', readOnlyBecauseFutureSchema: false, extraDirs: [], subfolders: [],
+    localServerPath: '/saga2-server', revertP4AfterShelve: true, readOnlyBecauseFutureSchema: false, extraDirs: [], subfolders: [],
   };
   const setRemoteProjectBackend = vi.fn(async (remoteProjectBackend: 'mcpr' | 'psb') => ({
     ...p4, remoteProjectBackend, remoteProjectBackendSource: 'config',
   }));
+  const setRevertP4AfterShelve = vi.fn(async (revertP4AfterShelve: boolean) => ({ ...p4, revertP4AfterShelve }));
   const router = {
     get: vi.fn().mockResolvedValue({ configured: true }),
     listTools: vi.fn().mockResolvedValue({ tools: [], routes: [] }),
@@ -49,8 +47,8 @@ function stubSettings(source: 'default' | 'config' | 'env') {
     listInstances: vi.fn().mockResolvedValue([]),
   };
   const getP4 = vi.fn().mockResolvedValue(p4);
-  vi.stubGlobal('electronAPI', { mekaSettings: { getP4, setRemoteProjectBackend, router } });
-  return { getP4, setRemoteProjectBackend, router };
+  vi.stubGlobal('electronAPI', { mekaSettings: { getP4, setRemoteProjectBackend, setRevertP4AfterShelve, router } });
+  return { getP4, setRemoteProjectBackend, setRevertP4AfterShelve, router };
 }
 
 it('mounts both searchable workspace paths and shares the initial settings read with the backend selector', async () => {
@@ -62,6 +60,24 @@ it('mounts both searchable workspace paths and shares the initial settings read 
   expect(server.id).toBe('settings-search-target-meka-assistant-local-server');
   expect(await within(server).findByText('/saga2-server')).toBeTruthy();
   expect(getP4).toHaveBeenCalledOnce();
+});
+
+it('shows the searchable review preference below the workspace paths and saves changes', async () => {
+  const { setRevertP4AfterShelve } = stubSettings('default');
+  render(<MekaAssistantSettingsSection />);
+  const p4 = screen.getByRole('region', { name: 'settings.meka.p4.title' });
+  const server = screen.getByRole('region', { name: 'settings.meka.localServer.title' });
+  const preference = screen.getByRole('region', { name: 'mekaReviewPreference.title' });
+  expect(p4.nextElementSibling).toBe(server);
+  expect(server.nextElementSibling).toBe(preference);
+  expect(preference.id).toBe('settings-search-target-meka-assistant-review-preference');
+  const toggle = within(preference).getByRole<HTMLButtonElement>('switch', { name: 'mekaReviewPreference.revert' });
+  expect(toggle.getAttribute('data-setting-id')).toBe('mekaReviewPreference.revert');
+  await waitFor(() => expect(toggle.disabled).toBe(false));
+  expect(toggle.getAttribute('aria-checked')).toBe('true');
+  fireEvent.click(toggle);
+  await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('false'));
+  expect(setRevertP4AfterShelve).toHaveBeenCalledExactlyOnceWith(false);
 });
 
 it('lists MCPRouter first as the default and can switch to PSB', async () => {

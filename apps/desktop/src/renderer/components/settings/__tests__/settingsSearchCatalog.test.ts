@@ -43,6 +43,16 @@ const searchContext = { platform: 'win32', region: 'cn', mode: 'cloud', membersh
 } as const;
 
 describe('settings discoverability regressions', () => {
+  it('finds the P4 review preference by review and revert terms', () => {
+    const documents = buildSettingsSearchDocuments(searchI18n.t, ['meka-assistant'], searchContext);
+    for (const query of ['提审', '还原', 'revert']) {
+      const result = searchSettings(documents, query).find(match => match.entry.id === 'mekaReviewPreference.revert');
+      expect(result?.entry.tab).toBe('meka-assistant');
+      expect(resolveSettingsSearchTarget('meka-assistant', result?.entry.id ?? null))
+        .toBe('settings-search-target-meka-assistant-review-preference');
+    }
+  });
+
   it('finds the Google auxiliary compatibility explanation before opening settings', () => {
     const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, searchContext);
     for (const lng of ['zh-CN', 'en']) {

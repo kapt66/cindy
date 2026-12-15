@@ -17,6 +17,7 @@ import { Switch } from '@/components/ui/switch';
 import { Tip } from '@/components/ui/tooltip';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { Select } from '@/components/ui/select';
+import { useMekaP4Settings } from '@/hooks/useMekaP4Settings';
 import { useRemoteProjectBackend } from '@/hooks/useRemoteProjectBackend';
 import {
   buildMekaRouterClientGroups,
@@ -94,6 +95,9 @@ export function MekaAssistantSettingsSection() {
   const { t } = useTranslation();
   const { backend, source, loaded: backendLoaded, readOnlyBecauseFutureSchema, setBackend } = useRemoteProjectBackend();
   const [savingBackend, setSavingBackend] = useState(false);
+  const { settings: p4Settings, setRevertP4AfterShelve } = useMekaP4Settings();
+  const [savingReviewPreference, setSavingReviewPreference] = useState(false);
+  const reviewPreference = useSettingDefinition(mekaAssistantSettings.reviewPreference);
   const showRouter = backend === 'mcpr';
   const routerVisible = useRef(showRouter);
   routerVisible.current = showRouter;
@@ -175,6 +179,17 @@ export function MekaAssistantSettingsSection() {
       toast.error(t('settings.meka.remoteBackend.saveFailed'));
     } finally {
       setSavingBackend(false);
+    }
+  };
+
+  const setReviewPreference = async (enabled: boolean) => {
+    setSavingReviewPreference(true);
+    try {
+      await setRevertP4AfterShelve(enabled);
+    } catch {
+      toast.error(t('mekaReviewPreference.saveFailed'));
+    } finally {
+      setSavingReviewPreference(false);
     }
   };
 
@@ -312,6 +327,24 @@ export function MekaAssistantSettingsSection() {
         )}
       </div>
       <MekaWorkspacePathsSection />
+      <section {...reviewPreference.anchorProps} aria-label={t('mekaReviewPreference.title')} className={CARD_CLASS}>
+        <h3 className="text-16 font-medium text-[var(--settings-section-title)]">
+          {t('mekaReviewPreference.title')}
+        </h3>
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <div className="text-14 font-medium text-[var(--text-primary)]">{reviewPreference.title}</div>
+            <p className="mt-1 text-13 text-[var(--settings-section-desc)]">{reviewPreference.description}</p>
+          </div>
+          <Switch
+            {...reviewPreference.controlProps}
+            aria-label={reviewPreference.title}
+            checked={p4Settings?.revertP4AfterShelve !== false}
+            disabled={!p4Settings || savingReviewPreference || p4Settings.readOnlyBecauseFutureSchema}
+            onCheckedChange={enabled => void setReviewPreference(enabled)}
+          />
+        </div>
+      </section>
 
       {showRouter && <>
       <div id="settings-search-target-meka-assistant-router" className={CARD_CLASS}>

@@ -37,7 +37,6 @@ import { cancelMakeDoctor, startMakeDoctor } from '@/lib/cindyMakeDoctor';
 import { useCindyMakeSettings } from '@/lib/cindyMakeSettings';
 import { toast } from '@/lib/toast';
 import { extractIpcError } from '@/utils/ipcError';
-import { useMekaP4Settings } from '@/hooks/useMekaP4Settings';
 import type { MakeDoctorReport, MakeSourceStatus } from '../../../shared/cindyMakeDoctor';
 import type { CindyMakeSyncState } from '../../../shared/cindyMakeSync';
 
@@ -46,18 +45,6 @@ type CindyMakeSettingsTab = (typeof CINDY_MAKE_SETTINGS_TABS)[number];
 
 export function CindyMakeSection() {
   const { t } = useTranslation();
-  const { settings: p4Settings, setRevertP4AfterShelve } = useMekaP4Settings();
-  const [savingReviewPreference, setSavingReviewPreference] = useState(false);
-  const setReviewPreference = async (enabled: boolean) => {
-    setSavingReviewPreference(true);
-    try {
-      await setRevertP4AfterShelve(enabled);
-    } catch {
-      toast.error(t('mekaReviewPreference.saveFailed'));
-    } finally {
-      setSavingReviewPreference(false);
-    }
-  };
   const [activeTab, setActiveTab] = useState<CindyMakeSettingsTab>('versions');
   const tabId = useId();
   const { forceManagedTools, setForceManagedTools } = useCindyMakeSettings();
@@ -329,16 +316,6 @@ export function CindyMakeSection() {
           }))}
         />
 
-        {p4Settings && <section aria-label={t('mekaReviewPreference.title')}>
-          <h2 className="mb-2 text-13 font-medium text-[var(--text-primary)]">{t('mekaReviewPreference.title')}</h2>
-          <SettingsCard>
-            <SettingsRow title={t('mekaReviewPreference.revert')} hint={t('mekaReviewPreference.description')}
-              trailing={<Switch aria-label={t('mekaReviewPreference.revert')}
-                checked={p4Settings.revertP4AfterShelve !== false}
-                disabled={savingReviewPreference || p4Settings.readOnlyBecauseFutureSchema}
-                onCheckedChange={enabled => void setReviewPreference(enabled)} />} />
-          </SettingsCard>
-        </section>}
         <div
           role="tabpanel"
           id={tabId + '-environment-panel'}

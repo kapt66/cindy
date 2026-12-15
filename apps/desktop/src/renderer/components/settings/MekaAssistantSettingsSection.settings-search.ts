@@ -32,6 +32,17 @@ export const mekaAssistantSettings = defineSettings({
     descriptionKey: 'settings.meka.localServer.description',
     aliases: ['saga2', 'server', '本地服务器', '服务器路径'],
   },
+  reviewPreference: {
+    id: 'mekaReviewPreference.revert',
+    fallbackTargetId: 'settings-panel-meka-assistant',
+    tab: 'meka-assistant',
+    targetId: 'settings-search-target-meka-assistant-review-preference',
+    titleKey: 'mekaReviewPreference.revert',
+    sectionKey: 'settings.tabs.mekaAssistant',
+    descriptionKey: 'mekaReviewPreference.description',
+    keywordKeys: ['mekaReviewPreference.title'],
+    aliases: ['提审', '还原', 'revert'],
+  },
   router: {
     id: 'settings.meka.router.title',
     fallbackTargetId: 'settings-panel-meka-assistant',
