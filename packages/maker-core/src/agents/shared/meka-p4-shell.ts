@@ -5,19 +5,19 @@ export function mekaGitReviewRequired(remoteHostId: string | null | undefined, v
 
 export function mekaReviewShellGuidance(tool: string, input: unknown, p4Guard: boolean, gitGuard: boolean, depth = 0): string | undefined {
   if ((!p4Guard && !gitGuard) || depth > 8) return;
-  if (!/^(?:bash|sh|cmd|powershell|pwsh)$/iu.test(tool) || !input || typeof input !== 'object') return;
+  if (!/^(?:bash|sh|zsh|cmd|powershell|pwsh)$/iu.test(tool) || !input || typeof input !== 'object') return;
   const command = (input as { command?: unknown }).command;
   if (typeof command !== 'string') return;
-  const executable = /^[ \t]*&?[ \t]*(?:[A-Za-z_]\w*=(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"'|;&])*[ \t]+)*(?:(?:command|exec|env)[ \t]+(?:[A-Za-z_]\w*=(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"'|;&])*[ \t]+)*)?(?:"(?:[^"\r\n]*[\\/])?(p4|git|bash|sh|cmd|powershell|pwsh)(?:\.exe)?"|'(?:[^'\r\n]*[\\/])?(p4|git|bash|sh|cmd|powershell|pwsh)(?:\.exe)?'|(?:[^\s;|&]*[\\/])?(p4|git|bash|sh|cmd|powershell|pwsh)(?:\.exe)?)(?=\s|$)/iu;
-  const bash = /^(?:bash|sh)$/iu.test(tool);
+  const executable = /^[ \t]*&?[ \t]*(?:[A-Za-z_]\w*=(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"'|;&])*[ \t]+)*(?:(?:command|exec|env)[ \t]+(?:[A-Za-z_]\w*=(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"'|;&])*[ \t]+)*)?(?:"(?:[^"\r\n]*[\\/])?(p4|git|bash|sh|zsh|cmd|powershell|pwsh)(?:\.exe)?"|'(?:[^'\r\n]*[\\/])?(p4|git|bash|sh|zsh|cmd|powershell|pwsh)(?:\.exe)?'|(?:[^\s;|&]*[\\/])?(p4|git|bash|sh|zsh|cmd|powershell|pwsh)(?:\.exe)?)(?=\s|$)/iu;
+  const posix = /^(?:bash|sh|zsh)$/iu.test(tool);
   const check = (segment: string) => {
-    const line = bash ? segment.replace(/\\\r?\n/gu, '') : segment.replace(/\x60\r?\n/gu, '');
+    const line = posix ? segment.replace(/\\\r?\n/gu, '') : segment.replace(/\x60\r?\n/gu, '');
     const match = executable.exec(line);
     const program = (match?.[1] ?? match?.[2] ?? match?.[3])?.toLowerCase();
     if (p4Guard && program === 'p4') return 'Use meka_p4_exec for Perforce operations or meka_p4_request_review to shelve and request review.';
     if (!program || !match) return;
     const tail = line.slice(match[0].length).trimStart();
-    if (/^(?:bash|sh|cmd|powershell|pwsh)$/u.test(program)) {
+    if (/^(?:bash|sh|zsh|cmd|powershell|pwsh)$/u.test(program)) {
       const wrapped = (program === 'cmd' ? /^(?:\/[dsq][ \t]+)*\/[ck][ \t]+([\s\S]*)$/iu
         : /^(?:(?:-nologo|-noprofile|-noninteractive|-[a-z]*l)[ \t]+)*(?:-c|-lc|-cl|-command)[ \t]+([\s\S]*)$/iu).exec(tail)?.[1];
       if (!wrapped) return;
@@ -45,13 +45,13 @@ export function mekaReviewShellGuidance(tool: string, input: unknown, p4Guard: b
   let quote = '';
   for (let index = 0; index < command.length; index++) {
     const char = command[index];
-    if ((char === '\\' && bash && quote !== "'") || (char === String.fromCharCode(96) && !bash)) {
+    if ((char === '\\' && posix && quote !== "'") || (char === String.fromCharCode(96) && !posix)) {
       index += command[index + 1] === '\r' && command[index + 2] === '\n' ? 2 : 1;
     } else if (quote) {
       if (char === quote) quote = '';
     } else if (char === '"' || char === "'") {
       quote = char;
-    } else if (/[;\n|&]/u.test(char) && !(char === '&' && !bash && !command.slice(start, index).trim())) {
+    } else if (/[;\n|&]/u.test(char) && !(char === '&' && !posix && !command.slice(start, index).trim())) {
       const guidance = check(command.slice(start, index));
       if (guidance) return guidance;
       start = index + 1;

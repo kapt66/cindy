@@ -15,6 +15,9 @@ describe('Meka Perforce shell guidance', () => {
     ['Bash', 'env P4CONFIG=prefix"with space" ./bin/p4 diff'],
     ['Bash', 'bash -lc "cd Game && p4 shelve -c 42"'],
     ['Bash', "sh -c 'p4 status'"],
+    ['Bash', "zsh -c 'p4 opened'"],
+    ['Bash', "zsh -lc 'cd Game && p4 shelve -c 42'"],
+    ['zsh', 'p4 status'],
     ['PowerShell', 'cmd.exe /d /c "p4 submit -c 42"'],
     ['PowerShell', 'powershell.exe -NoProfile -Command "p4 shelve -c 42"'],
   ])('redirects a direct %s command', (tool, command) => {
@@ -38,6 +41,9 @@ describe('Meka Git review shell guidance', () => {
     ['PowerShell', '& "C:\\Program Files\\Git\\bin\\git.exe" -C "C:\\work tree" push'],
     ['PowerShell', 'git status; & git.exe -C C:\\work commit -m update'],
     ['Bash', "bash -c 'sh -c \"git push\"'"],
+    ['Bash', "zsh -c 'git -C /repo commit -m update'"],
+    ['Bash', "zsh -lc 'git push origin topic'"],
+    ['zsh', 'git -C /repo \\\n commit -m update'],
     ['PowerShell', 'cmd /c git push origin topic'],
     ['PowerShell', "pwsh -Command 'git commit -m update'"],
   ])('redirects %s mutations only in MCPRouter review sessions', (tool, command) => {
@@ -51,7 +57,8 @@ describe('Meka Git review shell guidance', () => {
 
   it.each(['git status', 'git -C /repo diff', 'git log --grep=commit', 'git show HEAD:git-commit.md',
     'echo "git push"; git status', 'git help commit', 'git --help commit', 'git commit --help', './build.sh',
-    'bash -c "git status"', 'cmd /c "git diff"', "powershell -Command 'git log'"] )(
+    'bash -c "git status"', 'cmd /c "git diff"', "powershell -Command 'git log'",
+    'zsh -c "git status"', "zsh -lc 'git -C /repo diff'", "zsh -c 'echo \"p4 opened\"; git log'"] )(
     'permits read-only commands and ordinary shell actions in MCPRouter sessions (%s)',
     command => { expect(mekaReviewShellGuidance('Bash', { command }, true, true)).toBeUndefined(); },
   );
