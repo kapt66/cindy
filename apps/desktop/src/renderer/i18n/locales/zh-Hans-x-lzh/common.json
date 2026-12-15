@@ -28874,6 +28874,18 @@
     "description": "Swarm 验搁置毕，复原已检出之档，存其变更单，如 P4V。代审与手呈同用此例。",
     "saveFailed": "呈审之选未能存。"
   },
+  "mekaSubmitCard": {
+    "files": "{{count}} 档",
+    "reviewers": "审者：{{names}}",
+    "separator": "、",
+    "openSwarm": "启 Swarm",
+    "openMr": "启 MR",
+    "openJira": "阅 Jira",
+    "openPsb": "于 PSB 阅",
+    "reverted": "本地之档已复",
+    "kept": "本地之改已存",
+    "partial": "部分已略"
+  },
   "mekaReviewSubmit": {
     "stagePublished": "Published",
     "submitNeedReviewers": "Choose reviewers.",

@@ -121,6 +121,7 @@ import {
   createStreamingWorkGroupProjection,
 } from './streamingMessageProjection';
 import { useTurnChangeSets } from './useTurnChangeSets';
+import { collectMekaSubmitReceipts, type MekaSubmitChatReceipt } from './mekaSubmitReceiptProjection';
 import {
   canCompensateMessageHeight,
   findRenderItemElement,
@@ -3107,6 +3108,7 @@ export function MessageStream({
   const turnChangeSets = useTurnChangeSets(sessionId, remoteHostId);
 
   const visibleMessages = useMemo(() => selectVisibleMessages(displayMessages), [displayMessages]);
+  const mekaSubmitReceipts = useMemo(() => collectMekaSubmitReceipts(visibleMessages), [visibleMessages]);
   const askUserFollowUpIndex = useMemo(
     () => buildAskUserFollowUpIndex(displayMessages, pendingQueueClientIds),
     [displayMessages, pendingQueueClientIds],
@@ -6494,6 +6496,7 @@ export function MessageStream({
                           assistantsWithFollowingUserBoundary,
                         )}
                         assistantIsTurnFinal={turnFinalAssistantClientIds.has(msg.clientId)}
+                        mekaSubmitReceipts={mekaSubmitReceipts.get(msg.clientId)}
                         userTurnUsageDetails={userTurnUsageDetailsByAssistantId.get(msg.clientId)}
                         isFirstUserMessage={msg.clientId === firstUserMessageClientId}
                         isLastUserMessage={msg.clientId === lastUserMessageClientId}
@@ -6699,6 +6702,7 @@ const MessageItem = memo(function MessageItem({
   sessionRunning,
   assistantForkBlocked,
   assistantIsTurnFinal,
+  mekaSubmitReceipts,
   userTurnUsageDetails,
   isFirstUserMessage,
   isLastUserMessage,
@@ -6736,6 +6740,7 @@ const MessageItem = memo(function MessageItem({
   sessionRunning?: boolean;
   assistantForkBlocked?: boolean;
   assistantIsTurnFinal?: boolean;
+  mekaSubmitReceipts?: readonly MekaSubmitChatReceipt[];
   userTurnUsageDetails?: TurnUsageDetails;
   isFirstUserMessage?: boolean;
   isLastUserMessage?: boolean;
@@ -6875,6 +6880,7 @@ const MessageItem = memo(function MessageItem({
             currentSessionId={sessionId}
             currentSessionTitle={sessionTitle}
             content={message.content}
+            mekaSubmitReceipts={mekaSubmitReceipts}
             isStreaming={message.isStreaming}
             createdAt={message.createdAt}
             messageClientId={message.clientId}

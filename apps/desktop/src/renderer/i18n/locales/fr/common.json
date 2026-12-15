@@ -27042,6 +27042,18 @@
     "description": "Après confirmation par Swarm, les fichiers extraits sont restaurés et la liste de changements mise en réserve est conservée, comme dans P4V. Ce réglage vaut pour les revues manuelles et celles de l’Agent.",
     "saveFailed": "Impossible d’enregistrer la préférence de revue."
   },
+  "mekaSubmitCard": {
+    "files": "{{count}} fichiers",
+    "reviewers": "Responsables de la revue : {{names}}",
+    "separator": ", ",
+    "openSwarm": "Ouvrir Swarm",
+    "openMr": "Ouvrir la MR",
+    "openJira": "Voir Jira",
+    "openPsb": "Voir dans PSB",
+    "reverted": "Fichiers locaux restaurés",
+    "kept": "Modifications locales conservées",
+    "partial": "Certains fichiers ont été ignorés"
+  },
   "mekaReviewSubmit": {
     "stagePublished": "Published",
     "submitNeedReviewers": "Choose reviewers.",

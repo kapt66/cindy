@@ -27027,6 +27027,18 @@
     "description": "Nach der Bestätigung durch Swarm werden ausgecheckte Dateien zurückgesetzt. Die abgelegte Änderungsliste bleibt wie in P4V erhalten. Dies gilt für Agent- und manuelle Reviews.",
     "saveFailed": "Review-Einstellung konnte nicht gespeichert werden."
   },
+  "mekaSubmitCard": {
+    "files": "{{count}} Dateien",
+    "reviewers": "Reviewer: {{names}}",
+    "separator": ", ",
+    "openSwarm": "Swarm öffnen",
+    "openMr": "MR öffnen",
+    "openJira": "Jira ansehen",
+    "openPsb": "In PSB ansehen",
+    "reverted": "Lokale Dateien zurückgesetzt",
+    "kept": "Lokale Änderungen behalten",
+    "partial": "Einige Dateien übersprungen"
+  },
   "mekaReviewSubmit": {
     "stagePublished": "Published",
     "submitNeedReviewers": "Choose reviewers.",

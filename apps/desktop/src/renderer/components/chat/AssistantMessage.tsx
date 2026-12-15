@@ -37,6 +37,8 @@ import { insertSessionLinkIntoComposer } from '@/lib/composerActionsBus';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { handleAssistantCopy } from '@/lib/assistantSelectionCopy';
 import { MessageActionBar } from './MessageActionBar';
+import { MekaSubmitReceiptCard } from './MekaSubmitReceiptCard';
+import type { MekaSubmitChatReceipt } from './mekaSubmitReceiptProjection';
 import { PluginUiSlot, renderPluginUiBody, type PluginUiMessageCandidates } from '@/cindy-brain/PluginUiContributions';
 import { shareSelectionStore } from './shareSelectionStore';
 import { useForkAtMessage } from './useForkAtMessage';
@@ -112,6 +114,7 @@ interface AssistantMessageProps {
   currentSessionId?: string;
   currentSessionTitle?: string | null;
   content: string;
+  mekaSubmitReceipts?: readonly MekaSubmitChatReceipt[];
   isStreaming?: boolean;
   createdAt?: string;
   messageClientId?: string;
@@ -151,6 +154,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   currentSessionTitle,
   content,
   failedSamplingAttempt,
+  mekaSubmitReceipts,
   isStreaming,
   createdAt,
   messageClientId,
@@ -375,6 +379,7 @@ export const AssistantMessage = memo(function AssistantMessage({
         ) : null}
         {modelMismatch && <ModelMismatchNotice mismatch={modelMismatch} />}
       </ChatBubble>
+      {mekaSubmitReceipts?.map(receipt => <MekaSubmitReceiptCard key={receipt.toolUseId} receipt={receipt} />)}
       {botBubble && actionBar}
       {dmThread?.thread && !isStreaming ? (
         <BotDmThreadPreview thread={dmThread.thread} bot={dmThread.bot} unread={dmThread.unread} onOpen={dmThread.open} />

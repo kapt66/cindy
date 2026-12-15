@@ -27019,6 +27019,18 @@
     "description": "Swarm이 보관을 확인하면 체크아웃한 파일을 복원하고 P4V와 같이 보관된 변경 목록은 유지합니다. 에이전트와 수동 검토 요청에 모두 적용됩니다.",
     "saveFailed": "검토 환경설정을 저장할 수 없습니다."
   },
+  "mekaSubmitCard": {
+    "files": "파일 {{count}}개",
+    "reviewers": "검토자: {{names}}",
+    "separator": ", ",
+    "openSwarm": "Swarm 열기",
+    "openMr": "MR 열기",
+    "openJira": "Jira 보기",
+    "openPsb": "PSB에서 보기",
+    "reverted": "로컬 파일 복원됨",
+    "kept": "로컬 변경 사항 유지됨",
+    "partial": "일부 파일 건너뜀"
+  },
   "mekaReviewSubmit": {
     "stagePublished": "Published",
     "submitNeedReviewers": "Choose reviewers.",

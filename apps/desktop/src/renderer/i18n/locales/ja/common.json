@@ -27019,6 +27019,18 @@
     "description": "Swarm がシェルブを確認したら、チェックアウトしたファイルを元に戻し、変更リストを P4V と同じように保持します。エージェントと手動のレビュー申請に適用されます。",
     "saveFailed": "レビュー設定を保存できませんでした。"
   },
+  "mekaSubmitCard": {
+    "files": "{{count}} 件のファイル",
+    "reviewers": "レビュアー：{{names}}",
+    "separator": "、",
+    "openSwarm": "Swarm を開く",
+    "openMr": "MR を開く",
+    "openJira": "Jira を表示",
+    "openPsb": "PSB で表示",
+    "reverted": "ローカルファイルを復元済み",
+    "kept": "ローカルの変更を保持",
+    "partial": "一部のファイルをスキップ"
+  },
   "mekaReviewSubmit": {
     "stagePublished": "Published",
     "submitNeedReviewers": "Choose reviewers.",

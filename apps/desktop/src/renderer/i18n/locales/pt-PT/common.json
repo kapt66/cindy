@@ -27042,6 +27042,18 @@
     "description": "Após confirmação do Swarm, os ficheiros abertos são repostos e a lista de alterações guardada é mantida, como no P4V. Aplica-se às revisões manuais e do agente.",
     "saveFailed": "Não foi possível guardar a preferência de revisão."
   },
+  "mekaSubmitCard": {
+    "files": "{{count}} ficheiros",
+    "reviewers": "Revisores: {{names}}",
+    "separator": ", ",
+    "openSwarm": "Abrir Swarm",
+    "openMr": "Abrir MR",
+    "openJira": "Ver Jira",
+    "openPsb": "Ver no PSB",
+    "reverted": "Ficheiros locais repostos",
+    "kept": "Alterações locais mantidas",
+    "partial": "Alguns ficheiros foram ignorados"
+  },
   "mekaReviewSubmit": {
     "stagePublished": "Published",
     "submitNeedReviewers": "Choose reviewers.",

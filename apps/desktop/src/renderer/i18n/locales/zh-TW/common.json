@@ -27019,6 +27019,18 @@
     "description": "Swarm 確認擱置後，自動還原已取出的本機檔案並保留擱置變更清單，與 P4V 的 Shelve & Revert 一致。Agent 提審與手動提交視窗共用此預設。",
     "saveFailed": "無法儲存提審偏好。"
   },
+  "mekaSubmitCard": {
+    "files": "{{count}} 個檔案",
+    "reviewers": "評審人：{{names}}",
+    "separator": "、",
+    "openSwarm": "開啟 Swarm",
+    "openMr": "開啟 MR",
+    "openJira": "查看 Jira",
+    "openPsb": "在 PSB 查看",
+    "reverted": "已自動還原本機檔案",
+    "kept": "已保留本機變更",
+    "partial": "部分略過"
+  },
   "mekaReviewSubmit": {
     "stagePublished": "Published",
     "submitNeedReviewers": "Choose reviewers.",

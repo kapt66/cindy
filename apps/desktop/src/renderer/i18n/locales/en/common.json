@@ -27027,6 +27027,18 @@
     "description": "After Swarm confirms the shelf, restore checked-out files and keep the shelved changelist, as in P4V Shelve & Revert. This default applies to agent and manual reviews.",
     "saveFailed": "Could not save the review preference."
   },
+  "mekaSubmitCard": {
+    "files": "{{count}} files",
+    "reviewers": "Reviewers: {{names}}",
+    "separator": ", ",
+    "openSwarm": "Open Swarm",
+    "openMr": "Open MR",
+    "openJira": "View Jira",
+    "openPsb": "View in PSB",
+    "reverted": "Local files restored",
+    "kept": "Local changes kept",
+    "partial": "Some files skipped"
+  },
   "mekaReviewSubmit": {
     "stagePublished": "Published",
     "submitNeedReviewers": "Choose reviewers.",

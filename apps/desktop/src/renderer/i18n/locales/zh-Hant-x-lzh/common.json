@@ -28874,6 +28874,18 @@
     "description": "Swarm 驗擱置畢，復原已取出之檔，存其變更單，如 P4V。代審與手呈同用此例。",
     "saveFailed": "呈審之選未能存。"
   },
+  "mekaSubmitCard": {
+    "files": "{{count}} 檔",
+    "reviewers": "審者：{{names}}",
+    "separator": "、",
+    "openSwarm": "啟 Swarm",
+    "openMr": "啟 MR",
+    "openJira": "閱 Jira",
+    "openPsb": "於 PSB 閱",
+    "reverted": "本機之檔已復",
+    "kept": "本機之改已存",
+    "partial": "部分已略"
+  },
   "mekaReviewSubmit": {
     "stagePublished": "Published",
     "submitNeedReviewers": "Choose reviewers.",

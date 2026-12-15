@@ -10,6 +10,14 @@ import { openPluginInSidebar } from '@/features/right-sidebar/pluginPlacement';
 import type { Session } from '@/lib/ccAgent.types';
 import { isMekaWorkspaceGhostId } from '../../shared/pluginIdentity';
 import { useInstalledGhosts } from './useInstalledGhosts';
+import type { InstalledGhost } from '../../shared/ghost';
+
+export function findLocalMekaReviewBoard(ghosts: readonly InstalledGhost[]) {
+  const boards = ghosts.filter(ghost => isMekaWorkspaceGhostId(ghost.manifest.id) &&
+    ghost.enabled && ghost.approval.state === 'approved' &&
+    ghost.manifest.panel?.position === 'left' && Boolean(ghost.manifest.panel.html));
+  return boards.find(ghost => ghost.manifest.id === 'meka-workspace') ?? boards[0];
+}
 
 export function MekaReviewHeaderButton({ session, onOpen }: {
   session: Pick<Session, 'id' | 'status' | 'deviceLinkDeviceId'>;
@@ -21,10 +29,7 @@ export function MekaReviewHeaderButton({ session, onOpen }: {
   const sharedHost = parseSharedTaskPeer(deviceId)?.role === 'host';
   const ghosts = useInstalledGhosts(Boolean(owner.dataOwnerId) && !deviceId);
   if (!owner.dataOwnerId || (deviceId && !sharedHost)) return null;
-  const boards = deviceId ? [] : ghosts.filter(ghost => isMekaWorkspaceGhostId(ghost.manifest.id) &&
-    ghost.enabled && ghost.approval.state === 'approved' &&
-    ghost.manifest.panel?.position === 'left' && Boolean(ghost.manifest.panel.html));
-  const board = boards.find(ghost => ghost.manifest.id === 'meka-workspace') ?? boards[0];
+  const board = deviceId ? undefined : findLocalMekaReviewBoard(ghosts);
   return <>
     {board && <Button type="button" variant="secondary" tone="quiet" size="sm" compact
       className="shrink-0 gap-1.5" style={WINDOW_NO_DRAG_STYLE} onClick={() => {

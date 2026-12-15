@@ -24,6 +24,34 @@ function row(id: string, content: unknown): ChatMessage {
   return { id, clientId:'client-'+id, role:'human_chat', content:JSON.stringify(content), createdAt:'2026-12-07T12:00:00Z' };
 }
 
+it('shows persisted Meka review receipts below the assistant reply with its work steps collapsed', async () => {
+  vi.stubGlobal('CSS', { escape: (value: string) => value });
+  vi.stubGlobal('ResizeObserver', class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  });
+  vi.stubGlobal('electronAPI', { onSelectionContextMenuAddToChat: () => () => {} });
+  const messages: ChatMessage[] = [
+    { clientId: 'user', role: 'user', content: 'Request review' },
+    { clientId: 'use', role: 'tool_use', toolUseId: 'p4', toolName: 'mcp__meka_submit__meka_p4_request_review', content: '' },
+    { clientId: 'result', role: 'tool_result', toolUseId: 'p4', content: JSON.stringify({
+      ok: true, kind: 'p4_review', jiraKey: 'GAME-12', summary: 'Fix startup', reviewId: '42',
+    }) },
+    { clientId: 'reply', role: 'assistant', content: 'The review is published.', turnCompleted: true },
+  ];
+  const mount = () => render(<MemoryRouter><ConfirmDialogProvider><TooltipProvider>
+    <MessageStream historyLoaded sessionId="task" workingDir="/game" messages={messages} />
+  </TooltipProvider></ConfirmDialogProvider></MemoryRouter>);
+  const view = mount();
+  const reply = await screen.findByText('The review is published.');
+  const card = screen.getByRole('region', { name: 'GAME-12 Fix startup' });
+  expect(reply.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  view.unmount();
+  mount();
+  expect(await screen.findByRole('region', { name: 'GAME-12 Fix startup' })).toBeTruthy();
+});
+
 it('shows human chat and the mode notice, and forwards by persisted message ID', async () => {
   const warning = vi.spyOn(toast, 'warning');
   const post = vi.fn(async (_sessionId: string, payload: {clientId:string}) => ({

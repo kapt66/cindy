@@ -27019,6 +27019,18 @@
     "description": "Swarm 确认搁置后自动还原本地已检出文件，保留搁置变更单，与 P4V 的 Shelve & Revert 一致。Agent 提审与手动提交窗口共用此默认设置。",
     "saveFailed": "无法保存提审偏好。"
   },
+  "mekaSubmitCard": {
+    "files": "{{count}} 个文件",
+    "reviewers": "评审人：{{names}}",
+    "separator": "、",
+    "openSwarm": "打开 Swarm",
+    "openMr": "打开 MR",
+    "openJira": "查看 Jira",
+    "openPsb": "在 PSB 查看",
+    "reverted": "已自动还原本地文件",
+    "kept": "已保留本地改动",
+    "partial": "部分跳过"
+  },
   "mekaReviewSubmit": {
     "stagePublished": "已发布",
     "submitNeedReviewers": "请选择评审人。",

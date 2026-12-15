@@ -1,0 +1,85 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, expect, it, vi } from 'vitest';
+import type { ChatMessage } from '@/lib/makerChatStore';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import type { InstalledGhost } from '../../../../shared/ghost';
+import { MekaSubmitReceiptCard } from '../MekaSubmitReceiptCard';
+import { collectMekaSubmitReceipts, type MekaSubmitChatReceipt } from '../mekaSubmitReceiptProjection';
+
+const board = vi.hoisted(() => ({ ghosts: [] as InstalledGhost[], open: vi.fn() }));
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('@/cindy-brain/useInstalledGhosts', () => ({ useInstalledGhosts: () => board.ghosts }));
+vi.mock('@/features/right-sidebar/pluginPlacement', () => ({ openPluginInSidebar: board.open }));
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  board.ghosts = [];
+  board.open.mockClear();
+  setDataOwnerGeneration(null);
+});
+
+const published: MekaSubmitChatReceipt = {
+  toolUseId: 'p4-1', kind: 'p4_review', externalId: '42', changelist: '43', jiraKey: 'GAME-12',
+  summary: 'Fix startup', reviewers: ['Kai'], filesCount: 3, reviewUrl: 'https://swarm.test/reviews/42',
+};
+
+it.each([
+  ['reverted', 'mekaSubmitCard.reverted', false],
+  ['kept', 'mekaSubmitCard.kept', false],
+  ['partial', 'mekaSubmitCard.partial', true],
+] as const)('renders the P4 local state %s', (revert, label, warn) => {
+  render(<MekaSubmitReceiptCard receipt={{ ...published, revert }} />);
+  expect(screen.getByText('#42 · CL 43')).toBeTruthy();
+  expect(screen.getByRole('region', { name: 'GAME-12 Fix startup' })).toBeTruthy();
+  expect(screen.getByText(label).className.includes('warning-fg')).toBe(warn);
+});
+
+it('opens only validated links and the approved local review board on user clicks', async () => {
+  const openExternal = vi.fn(async (_url: string) => ({ success: true }));
+  vi.stubGlobal('electronAPI', { openExternal });
+  setDataOwnerGeneration('review-account');
+  board.ghosts = [{
+    dir: '/plugins/workspace', enabled: true, approval: { state: 'approved', revision: '3' },
+    manifest: { id: 'meka-workspace', name: 'Board', entry: 'index.js', version: '1.0.0', kind: 'chip', schemaVersion: 2,
+      panel: { position: 'left', html: 'index.html' } },
+  }];
+  render(<MekaSubmitReceiptCard receipt={{ ...published, kind: 'gitlab_mr', repository: 'Game',
+    submodulePath: 'lib/ui', reviewUrl: 'https://git.test/game/-/merge_requests/42', jiraUrl: 'javascript:alert(1)',
+    psbUrl: 'https://name:password@psb.test/review' }} />);
+  expect(screen.getByText('Game · lib/ui')).toBeTruthy();
+  expect(screen.getByText('!42')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'mekaSubmitCard.openJira' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'mekaSubmitCard.openPsb' })).toBeNull();
+  expect(openExternal).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'mekaSubmitCard.openMr' }));
+  await waitFor(() => expect(openExternal).toHaveBeenCalledExactlyOnceWith('https://git.test/game/-/merge_requests/42'));
+  fireEvent.click(screen.getByRole('button', { name: 'mekaReviewSubmit.reviewBoard' }));
+  expect(board.open).toHaveBeenCalledExactlyOnceWith(board.ghosts[0], 'panel', 'left');
+});
+
+it('projects confirmed Claude, Codex and Pi receipts in the recorded order and drops invalid results', () => {
+  const draft = { ok: true, jiraKey: 'GAME-12', jiraTitle: 'Startup', reviewers: ['kai@example.test'] };
+  const tools = [
+    ['mcp__meka_submit__meka_p4_request_review', { ...draft, reviewId: '42', changelist: '43', reverted: true }, { summary: 'Old P4 summary', files: ['a.ts'] }],
+    ['mcp:meka_submit:meka_git_request_mr', { ...draft, kind: 'gitlab_mr', mrIid: '11', repository: 'Game' }, {}],
+    ['meka_git_request_mr', { ...draft, kind: 'gitlab_mr', mrIid: '12', repository: 'Game', submodulePath: 'lib/ui' }, {}],
+    ['mcp:other:meka_git_request_mr', { ...draft, kind: 'gitlab_mr', mrIid: '13' }, {}],
+    ['mcp__meka_submit__meka_git_request_mr', { ...draft, ok: false, mrIid: '14' }, {}],
+  ] as const;
+  const rows: ChatMessage[] = tools.flatMap(([toolName, result, toolInput], index) => [
+    { role: 'tool_use', clientId: 'use-' + index, toolUseId: 'call-' + index, toolName, toolInput, content: '' },
+    { role: 'tool_result', clientId: 'result-' + index, toolUseId: 'call-' + index,
+      content: JSON.stringify(index === 2 ? { content: [{ type: 'text', text: JSON.stringify(result) }] } : result) },
+  ]);
+  rows.push({ role: 'assistant', clientId: 'answer', content: 'Published' });
+  rows.push({ role: 'user', clientId: 'next', content: 'New task' }, { role: 'assistant', clientId: 'later', content: 'Next reply' });
+  const projection = collectMekaSubmitReceipts(rows);
+  expect(projection.get('answer')).toMatchObject([
+    { kind: 'p4_review', externalId: '42', revert: 'reverted', summary: 'Old P4 summary', filesCount: 1 },
+    { kind: 'gitlab_mr', externalId: '11', repository: 'Game' },
+    { kind: 'gitlab_mr', externalId: '12', submodulePath: 'lib/ui' },
+  ]);
+  expect(projection.has('later')).toBe(false);
+});
