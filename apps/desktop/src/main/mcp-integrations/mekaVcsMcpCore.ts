@@ -34,7 +34,8 @@ const p4Exec = z.strictObject({
   }
 });
 const p4Review = z.strictObject({ ...fields, workspacePath: workspacePath.optional(), files: z.array(relativePath).min(1).max(4096).optional(),
-  changelist: numberId.optional(), updateReviewId: numberId.optional(), revertAfterShelve: z.boolean().optional() });
+  changelist: numberId.optional(), updateReviewId: numberId.optional(),
+  revertAfterShelve: z.boolean().default(true).describe('Revert the selected local files after Swarm confirms the review and the shelf is verified. Defaults to true.') });
 const gitTarget = { instanceId, submodulePath: relativePath.max(512).optional() };
 const gitCommandFields = ['subcommand', 'args', 'timeoutMs'] as const;
 const gitExecFields = {
@@ -165,7 +166,8 @@ const tools = {
       const result = await ports.p4Review(input, identity);
       checkReceipt(result);
       return { ok: true, reviewId: result.reviewId, reviewUrl: result.reviewUrl, changelist: result.changelistId,
-        shelfRevision: result.shelfRevision, localRevert: result.localRevert, ...receiptIdentity(identity) };
+        shelfRevision: result.shelfRevision, reverted: result.localRevert?.status === 'reverted',
+        localRevert: result.localRevert, ...receiptIdentity(identity) };
     } },
   meka_git_exec: { schema: gitExec, description: 'Inspect or work on a bound remote Git repository. For read or write, provide subcommand and optionally args and timeoutMs. Compare accepts targetBranch. Diff accepts baseRef, headRef, mode, and paths. Fetch, preview, and status take only the repository target.',
     async run(input: MekaGitExecInput, ports: MekaVcsSessionPorts) {

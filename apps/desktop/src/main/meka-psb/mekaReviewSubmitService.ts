@@ -1716,17 +1716,26 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
             if (remote) void sendIngestHint({ targetType: 'mcpr_remote_git', projectKey, repoKey, mrIid: remote.mergeRequestIid,
               mrUrl: remote.mergeRequestUrl }, ctx.scope);
             let localRevert: MekaReviewLocalRevertReceipt | undefined;
-            if (shelf && local?.revertAfterShelve && revertP4AfterShelve) {
-              localRevert = await runApprovalPhase('submit-batch', ctx, remainingBudget(500, 35_000), async revertCtx => {
+            if (shelf && revertP4AfterShelve) {
+              const revert = local?.revertAfterShelve;
+              localRevert = revert ? await runApprovalPhase('submit-batch', ctx, remainingBudget(500, 35_000), async revertCtx => {
                 await deps.assertCanSubmit?.();
                 revertCtx.beforeDispatch();
-                return local.revertAfterShelve!(revertCtx);
-              }).catch(error => localRevertFailure(error).receipt);
+                return revert(revertCtx);
+              }).catch(error => localRevertFailure(error).receipt)
+                : localRevertFailure(new Error('The Swarm review was created but local P4 revert is unavailable.')).receipt;
               const paths = new Set(selectedPaths);
               const skippedFiles = localRevert.skippedFiles?.filter(file => paths.has(file));
-              const detail = visibleText(localP4ErrorDetail(localRevert.error));
-              localRevert = { ...localRevert, skippedFiles, error: detail, errorDetails: visibleError(localRevert.errorDetails) };
-              if (localRevert.status === 'partial' || localRevert.status === 'failed') {
+              const details = localRevert.errorDetails ?? (localRevert.status === 'reverted' ? undefined :
+                toStructuredSubmitError(localRevert.error, {
+                  code: 'P4_REVERT_INCOMPLETE', layer: 'p4_cli', stage: 'cleanup',
+                  summary: 'Swarm confirmed the review, but some selected files could not be verified for local revert.',
+                  cause: { conflictingPaths: skippedFiles }, recoveryStrategy: 'readonly_reconcile',
+                  suggestedActions: ['Check the pending changelist and compare the local files with the Swarm shelf before reverting.'],
+                }));
+              const detail = visibleText(localP4ErrorDetail(localRevert.error ?? details?.summary));
+              localRevert = { ...localRevert, skippedFiles, error: detail, errorDetails: visibleError(details) };
+              if (localRevert.status !== 'reverted') {
                 const timedOut = ['P4_TIMEOUT', 'MEKA_REVIEW_TIMEOUT'].includes(localRevert.errorDetails?.code ?? '');
                 const errorCode = timedOut ? 'MEKA_REVIEW_TIMEOUT' : 'MEKA_REVIEW_UNAVAILABLE';
                 const message = redactMekaReviewDiagnosticText(detail ?? '');

@@ -215,6 +215,20 @@ describe('Meka native VCS server', () => {
     });
   }));
 
+  it('defaults P4 review to revert and distinguishes a skipped revert from a completed revert', () => withClient(async ({ client, ports }) => {
+    const receipt = { runId: '', targetKey: 'target', repoKey: 'repo', attached: false, pipelineStage: 'published', publishStatus: 'created' as const,
+      reviewId: '42', shelfRevision: 'a'.repeat(64) };
+    ports.p4Review.mockResolvedValueOnce({ ...receipt, localRevert: { status: 'reverted', revertedCount: 1 } });
+    await expect(call(client, 'meka_p4_request_review', draft)).resolves.toMatchObject({ ok: true, reverted: true, reviewId: '42' });
+    expect(ports.p4Review).toHaveBeenLastCalledWith(expect.objectContaining({ revertAfterShelve: true }), expect.anything());
+    ports.p4Review.mockResolvedValueOnce({ ...receipt, localRevert: { status: 'skipped', revertedCount: 0, skippedFiles: ['source.cpp'] } });
+    await expect(call(client, 'meka_p4_request_review', draft)).resolves.toMatchObject({
+      ok: true, reverted: false, reviewId: '42', localRevert: { status: 'skipped', skippedFiles: ['source.cpp'] },
+    });
+    await expect(call(client, 'meka_p4_request_review', { ...draft, revertAfterShelve: false })).resolves.toMatchObject({ ok: true, reverted: false });
+    expect(ports.p4Review).toHaveBeenLastCalledWith(expect.objectContaining({ revertAfterShelve: false }), expect.anything());
+  }));
+
   it('blocks submission and direct pushes, confirms destructive Git writes, and preserves command output', () => withClient(async ({ client, ports }) => {
     await expect(call(client, 'meka_p4_exec', { subcommand: 'submit' })).resolves.toMatchObject({ error: { code: 'MEKA_VCS_INVALID_INPUT' } });
     await expect(call(client, 'meka_git_exec', { instanceId: 'id', action: 'write', subcommand: 'push' })).resolves.toMatchObject({ error: { code: 'GIT_COMMAND_FORBIDDEN' } });

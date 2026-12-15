@@ -665,6 +665,15 @@ describe('Meka review submission', () => {
     expect(deps.request.mock.calls.map(([route]) => route)).not.toContain('/api/auto-review/ingest-hint');
   });
 
+  it('returns a structured warning when the selected P4 file drifted after shelving', async () => {
+    const { service, deps } = fixture();
+    deps.revertAfterShelve.mockResolvedValueOnce({ status: 'skipped', revertedCount: 0, skippedFiles: ['game.ts'] });
+    const result = await service.submitBatch({ originSessionId, jiraKey, reviewers, revertP4AfterShelve: true, items: [item] });
+    expect(result.runs).toMatchObject([{ publishStatus: 'created', reviewId: '35', localRevert: {
+      status: 'skipped', errorDetails: { code: 'P4_REVERT_INCOMPLETE', stage: 'cleanup', cause: { conflictingPaths: ['game.ts'] } },
+    } }]);
+  });
+
   it.each(['partial', 'failed', 'throw', 'timeout'] as const)('preserves Swarm review receipts after restore %s', async outcome => {
     const { service, deps } = fixture();
     const hostPath = 'C:/private/worktree';

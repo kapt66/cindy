@@ -447,7 +447,8 @@ it.each([
       : { projectKey: 'SAGA', jiraKey: 'SAGA-101', batchId: 'batch-1', candidates: [candidate] } })));
   const ports = await mocks.setNativePorts.mock.lastCall![0]!.open({ sessionId, workingDir: directory }, new AbortController().signal);
   const request = ports.p4Review({ jiraKey: 'SAGA-101', summary: 'Game update', description: 'Details',
-    reviewers: [reviewer.email], files: [added ? 'new.ts' : 'game.ts'] }, { jiraKey: 'SAGA-101', jiraTitle: 'Game update', reviewers: [reviewer] });
+    reviewers: [reviewer.email], files: [added ? 'new.ts' : 'game.ts'], revertAfterShelve: true },
+  { jiraKey: 'SAGA-101', jiraTitle: 'Game update', reviewers: [reviewer] });
   if (ambiguous || added) {
     await expect(request).rejects.toMatchObject({ details: ambiguous
       ? { code: 'REVIEWER_AMBIGUOUS', suggestedActions: ['zhouwenkang', 'zhouwenkang.pin'] }
