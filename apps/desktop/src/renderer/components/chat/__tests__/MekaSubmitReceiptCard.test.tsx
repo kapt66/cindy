@@ -84,7 +84,9 @@ it('projects confirmed Claude, Codex and Pi receipts in the recorded order and d
   expect(projection.has('later')).toBe(false);
 });
 
-function toolReceipts(tool: Pick<ChatMessage, 'toolName' | 'mcpToolName' | 'toolInput'>, content: string) {
+type ReceiptToolUse = Pick<ChatMessage, 'toolName' | 'mcpToolName' | 'toolInput'> & { mcpServerName?: string };
+
+function toolReceipts(tool: ReceiptToolUse, content: string) {
   return collectMekaSubmitReceipts([
     { role: 'tool_use', clientId: 'use', toolUseId: 'call', content: '', ...tool },
     { role: 'tool_result', clientId: 'result', toolUseId: 'call', content },
@@ -196,4 +198,53 @@ it('renders an exact Codex exec lookup and ignores a single-item list from the s
   render(<MekaSubmitReceiptCard receipt={receipts[0]} />);
   expect(screen.getByText('!17')).toBeTruthy();
   expect(screen.getByText('mekaReviewSubmit.stageCompleted')).toBeTruthy();
+});
+
+it('projects split P4, GitLab and existing review cards from the Meka ACP proxy', () => {
+  const proxy = (name: string, args: unknown) => ({ name, arguments: args });
+  const calls: [ReceiptToolUse, unknown][] = [
+    [{ toolName: 'mcp__meka_submit__run_tool', toolInput: proxy('meka_p4_request_review', { files: ['a.ts'], summary: 'First split' }) }, p4Result],
+    [{ mcpToolName: 'mcp:meka_submit:run_tool', toolInput: JSON.stringify(proxy('meka_p4_request_review', { summary: 'Second split' })) },
+      { ...p4Result, reviewId: '44', reviewUrl: 'https://swarm.test/reviews/44' }],
+    [{ toolName: 'run_tool', mcpServerName: 'meka_submit', toolInput: proxy('meka_git_request_mr', JSON.stringify({ submodulePath: 'modules/game' })) }, mrResult],
+    [{ toolName: 'mcp__meka_submit__run_tool', toolInput: proxy('meka_review_lookup', { mode: 'status', runId: 'run-18' }) },
+      { receipt: { ...existingMr, mrIid: '18' }, syncStatus: 'synced' }],
+    [{ toolName: 'mcp__other__run_tool', toolInput: proxy('meka_p4_request_review', {}) }, { ...p4Result, reviewId: '99' }],
+    [{ toolName: 'run_tool', mcpServerName: 'other', toolInput: proxy('meka_p4_request_review', {}) }, { ...p4Result, reviewId: '98' }],
+    [{ toolName: 'run_tool', toolInput: proxy('meka_p4_request_review', {}) }, { ...p4Result, reviewId: '97' }],
+  ];
+  const rows = calls.flatMap<ChatMessage>(([tool, output], index) => [
+    { role: 'tool_use', clientId: 'use-' + index, toolUseId: 'call-' + index, content: '', ...tool },
+    { role: 'tool_result', clientId: 'result-' + index, toolUseId: 'call-' + index, content: JSON.stringify(output) },
+  ]);
+  const receipts = collectMekaSubmitReceipts([...rows, { role: 'assistant', clientId: 'answer', content: 'Ready' }]).get('answer');
+  expect(receipts).toMatchObject([
+    { externalId: '42', summary: 'First split', filesCount: 1 }, { externalId: '44', summary: 'Second split' },
+    { externalId: '17', submodulePath: 'modules/game' }, { externalId: '18', existing: true },
+  ]);
+});
+
+it.each([
+  ['{"cell_id":"23"}', [p4Result]],
+  ['Script running with cell ID 23\nWall time 1 seconds\nOutput:\n', [p4Result, { ...p4Result, reviewId: '44' }]],
+  ['cell_id: "23"', [p4Result]],
+  ['cell_id "23"', [p4Result]],
+] as const)('projects final Codex wait receipts after an exec yield of %s', (yielded, output) => {
+  const rows: ChatMessage[] = [
+    { role: 'tool_use', clientId: 'exec', toolUseId: 'exec', toolName: 'exec', content: '', toolInput: 'tools.meka_p4_request_review(input)' },
+    { role: 'tool_result', clientId: 'yielded', toolUseId: 'exec', content: yielded },
+  ];
+  const wait = (id: string, cellId: string, content: string) => rows.push(
+    { role: 'tool_use', clientId: id, toolUseId: id, mcpToolName: 'wait', content: '', toolInput: JSON.stringify({ cell_id: cellId }) },
+    { role: 'tool_result', clientId: id + '-result', toolUseId: id, content },
+  );
+  wait('wrong-cell', '999', execOutput([{ ...p4Result, reviewId: '99' }]));
+  wait('poll-1', '23', 'Script running with cell ID 23\nWall time 1 seconds\nOutput:\n');
+  wait('poll-2', '23', execOutput([...output, mrResult, { ...p4Result, reviewId: '88', reviewUrl: 'http://unsafe.test' }]));
+  rows.push({ role: 'assistant', clientId: 'answer', content: 'Published' }, { role: 'user', clientId: 'next', content: 'New turn' });
+  wait('next-turn', '23', execOutput([{ ...p4Result, reviewId: '100' }]));
+  rows.push({ role: 'assistant', clientId: 'next-answer', content: 'Next turn response' });
+  const projected = collectMekaSubmitReceipts(rows);
+  expect(projected.get('answer')?.map(receipt => receipt.externalId)).toEqual(output.map(result => result.reviewId));
+  expect(projected.has('next-answer')).toBe(false);
 });

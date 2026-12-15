@@ -2,11 +2,16 @@ import type { ChatMessage } from '@/lib/makerChatStore';
 import { existingMekaSubmitReceipt, mekaSubmitNumberId as numberId, safeMekaSubmitHttpsUrl } from '../../../shared/meka-submit-receipt';
 
 const submitTool = /^(?:mcp__meka_submit__|mcp:meka_submit:)?(meka_p4_request_review|meka_git_request_mr|meka_review_lookup)$/u;
-const directToolName = (use: ChatMessage) => submitTool.exec(use.mcpToolName ?? '') ?? submitTool.exec(use.toolName ?? '');
+const proxyTool = /^(mcp__meka_submit__|mcp:meka_submit:)?run_tool$/u;
 const maxResultLength = 512 * 1024;
 const record = (value: unknown) => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 const string = (value: unknown) => typeof value === 'string' && value.trim() ? value.trim().slice(0, 512) : undefined;
 const names = (value: unknown) => Array.isArray(value) ? value.slice(0, 32).flatMap(item => string(item) ?? []) : [];
+type ToolMessage = ChatMessage & { mcpServerName?: string };
+type ToolInput = Record<string, unknown> | undefined;
+type DirectCall = { name: string; input: ToolInput };
+type ExecCall = { toolUseId: string; source: string; input: ToolInput };
+type SubmitCall = { direct: DirectCall } | { exec: ExecCall } | { cellId: string };
 
 export interface MekaSubmitChatReceipt {
   toolUseId: string;
@@ -55,9 +60,48 @@ function submitExecSource(use: ChatMessage): string | undefined {
   } catch {}
 }
 
-function isExactLookup(use: ChatMessage) {
-  const input = typeof use.toolInput === 'string' ? parseResult(use.toolInput) : record(use.toolInput);
+function inputRecord(input: unknown): ToolInput {
+  if (typeof input !== 'string') return record(input);
+  if (input.length > maxResultLength) return;
+  try { return record(JSON.parse(input)); } catch {}
+}
+
+function submitCall(use: ToolMessage, toolUseId: string): SubmitCall | undefined {
+  const name = use.mcpToolName ?? use.toolName ?? '';
+  const proxy = proxyTool.exec(name);
+  if (proxy) {
+    if (!proxy[1] && use.mcpServerName !== 'meka_submit') return;
+    const input = inputRecord(use.toolInput);
+    const tool = typeof input?.name === 'string' ? submitTool.exec(input.name) : null;
+    if (tool) return { direct: { name: tool[1], input: inputRecord(input?.arguments) } };
+    return;
+  }
+  const match = submitTool.exec(name) ?? submitTool.exec(use.toolName ?? '');
+  if (match) return { direct: { name: match[1], input: inputRecord(use.toolInput) } };
+  const source = submitExecSource(use);
+  if (source) return { exec: { toolUseId, source, input: record(use.toolInput) } };
+  if (name === 'wait') {
+    const cellId = execCellId(inputRecord(use.toolInput)?.cell_id);
+    if (cellId) return { cellId };
+  }
+}
+
+function isExactLookup(input: ToolInput) {
   return input?.mode === 'status' && Boolean(numberId(input.externalId) || string(input.runId));
+}
+
+function execCellId(value: unknown): string | undefined {
+  const id = typeof value === 'number' ? String(value) : value;
+  return typeof id === 'string' && /^[A-Za-z0-9_-]{1,80}$/u.test(id) ? id : undefined;
+}
+
+function yieldedCellId(output: string): string | undefined {
+  if (output.length > maxResultLength) return;
+  const header = output.split(/^Output:\s*$/mu, 1)[0];
+  const body = parseResult(output);
+  const yielded = /(?:^|\r?\n)Script running with cell ID[ \t]+([\w-]+)(?=[ \t\r\n]|$)/iu.exec(header)?.[1] ??
+    /(?:^|\r?\n)[ \t]*cell_id(?:[ \t]*:[ \t]*|[ \t]+)["']([\w-]+)["']/u.exec(header)?.[1];
+  return execCellId(body?.cell_id ?? yielded);
 }
 
 function* execReceiptObjects(output: string) {
@@ -84,7 +128,7 @@ function* execReceiptObjects(output: string) {
   }
 }
 
-function receipt(use: ChatMessage, value: Record<string, unknown> | undefined, toolUseId: string,
+function receipt(input: ToolInput, value: Record<string, unknown> | undefined, toolUseId: string,
   kind: MekaSubmitChatReceipt['kind'], requireReviewUrl = false): MekaSubmitChatReceipt | undefined {
   if (value?.ok !== true || value.isError === true || (value.kind !== undefined && value.kind !== kind)) return;
   const p4 = kind === 'p4_review';
@@ -92,7 +136,6 @@ function receipt(use: ChatMessage, value: Record<string, unknown> | undefined, t
   const jiraKey = string(value.jiraKey);
   const reviewUrl = safeMekaSubmitHttpsUrl(p4 ? value.reviewUrl : value.mrUrl);
   if (!externalId || !jiraKey || !/^[A-Z][A-Z0-9_]{0,47}-[1-9]\d{0,14}$/u.test(jiraKey) || (requireReviewUrl && !reviewUrl)) return;
-  const input = record(use.toolInput);
   const inputFiles = p4 ? input?.files : input?.paths;
   const reviewers = names(value.reviewerNames);
   const status = record(value.localRevert)?.status;
@@ -115,24 +158,40 @@ function receipt(use: ChatMessage, value: Record<string, unknown> | undefined, t
   };
 }
 
-function lookupReceipt(use: ChatMessage, value: Record<string, unknown> | undefined, toolUseId: string, allowLegacy: boolean) {
+function lookupReceipt(input: ToolInput, value: Record<string, unknown> | undefined, toolUseId: string, allowLegacy: boolean) {
   if (!value || value.isError === true || value.ok === false || 'returnedCount' in value || 'totalCount' in value) return;
   const run = record(value.run) ?? (Array.isArray(value.items) && value.items.length === 1 ? record(value.items[0]) : undefined);
   const existing = record(value.receipt) ?? (value.existing === true ? value :
     allowLegacy && value.syncStatus === 'synced' && run ? existingMekaSubmitReceipt(run) : undefined);
   if (existing?.existing !== true || (existing.kind !== 'p4_review' && existing.kind !== 'gitlab_mr')) return;
-  return receipt(use, existing, toolUseId, existing.kind, true);
+  return receipt(input, existing, toolUseId, existing.kind, true);
 }
 
-export function collectMekaSubmitReceipts(messages: readonly ChatMessage[]) {
+function* execReceipts({ source, input, toolUseId }: ExecCall, output: string) {
+  const lookup = source.includes('meka_review_lookup');
+  const legacy = /\bmode["']?\s*:\s*["']status["']/u.test(source) && /\b(?:externalId|runId)["']?\s*:/u.test(source);
+  for (const value of execReceiptObjects(output)) {
+    if (lookup) yield lookupReceipt(input, value, toolUseId, legacy);
+    if (value?.existing === true) continue;
+    const kind = value?.kind;
+    if (kind === 'p4_review' && source.includes('meka_p4_request_review') ||
+        kind === 'gitlab_mr' && source.includes('meka_git_request_mr')) {
+      yield receipt(input, value, toolUseId, kind, true);
+    }
+  }
+}
+
+export function collectMekaSubmitReceipts(messages: readonly ToolMessage[]) {
   const byAssistant = new Map<string, MekaSubmitChatReceipt[]>();
-  const tools = new Map<string, ChatMessage>();
+  const tools = new Map<string, SubmitCall>();
+  const yielded = new Map<string, ExecCall>();
   let publications = new Map<string, MekaSubmitChatReceipt>();
   let assistant: string | undefined;
   const flush = () => {
     if (assistant && publications.size) byAssistant.set(assistant, [...publications.values()]);
     publications = new Map();
     tools.clear();
+    yielded.clear();
     assistant = undefined;
   };
   const add = (publication: MekaSubmitChatReceipt | undefined) => {
@@ -143,36 +202,34 @@ export function collectMekaSubmitReceipts(messages: readonly ChatMessage[]) {
   for (const message of messages) {
     if (message.role === 'user' && message.delivery !== 'steer' && !message.isSyntheticTrigger) flush();
     if (message.role === 'assistant' && !message.systemCardType && message.content.trim()) assistant = message.clientId;
-    if (message.role === 'tool_use' && (directToolName(message) || submitExecSource(message))) {
-      tools.set(message.toolUseId ?? message.clientId, message);
+    if (message.role === 'tool_use') {
+      const id = message.toolUseId ?? message.clientId;
+      const call = submitCall(message, id);
+      if (call) tools.set(id, call);
     }
     if (message.role === 'tool_result' && message.toolUseId) {
-      const use = tools.get(message.toolUseId);
-      if (!use) continue;
-      const match = directToolName(use);
-      if (match) {
+      const call = tools.get(message.toolUseId);
+      if (!call) continue;
+      if ('direct' in call) {
+        const { name, input } = call.direct;
         const value = parseResult(message.content);
-        if (match[1] === 'meka_review_lookup') {
-          if (isExactLookup(use)) add(lookupReceipt(use, value, message.toolUseId, true));
+        if (name === 'meka_review_lookup') {
+          if (isExactLookup(input)) add(lookupReceipt(input, value, message.toolUseId, true));
         } else {
-          const kind = match[1] === 'meka_p4_request_review' ? 'p4_review' : 'gitlab_mr';
-          add(receipt(use, value, message.toolUseId, kind));
+          const kind = name === 'meka_p4_request_review' ? 'p4_review' : 'gitlab_mr';
+          add(receipt(input, value, message.toolUseId, kind));
         }
         continue;
       }
-      const source = submitExecSource(use);
-      if (!source) continue;
-      const lookup = source.includes('meka_review_lookup');
-      const legacy = /\bmode["']?\s*:\s*["']status["']/u.test(source) && /\b(?:externalId|runId)["']?\s*:/u.test(source);
-      for (const value of execReceiptObjects(message.content)) {
-        if (lookup) add(lookupReceipt(use, value, message.toolUseId, legacy));
-        const kind = value?.kind;
-        if (value?.existing === true) continue;
-        if (kind === 'p4_review' && source.includes('meka_p4_request_review') ||
-            kind === 'gitlab_mr' && source.includes('meka_git_request_mr')) {
-          add(receipt(use, value, message.toolUseId, kind, true));
-        }
+      const exec = 'exec' in call ? call.exec : yielded.get(call.cellId);
+      if (!exec) continue;
+      if ('exec' in call) {
+        const cell = yieldedCellId(message.content);
+        if (cell) yielded.set(cell, exec);
+      } else if (/^Script (?:completed|terminated)\b/iu.test(message.content)) {
+        yielded.delete(call.cellId);
       }
+      for (const publication of execReceipts(exec, message.content)) add(publication);
     }
   }
   flush();
