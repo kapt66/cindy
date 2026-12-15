@@ -24,14 +24,14 @@ export function formatMekaReviewText(input: ReviewTextInput) {
   const title = formatMekaReviewTitle({ jiraKey, jiraTitle, submitSummary: summary, description: body });
 
   function metadata(limit: number, author?: string) {
+    const authorEmail = mekaReviewSingleLine(author);
     const line = 'Meka-Meta: jira=' + encodeMetadata(jiraKey) + ' | reviewers=' + reviewers.map(encodeMetadata).join(',') +
-      (author === undefined ? '' : ' | author=' + encodeMetadata(mekaReviewSingleLine(author))) +
-      ' | jira_title=' + encodeMetadata(jiraTitle) + ' | summary=' + encodeMetadata(summary) + ' ---';
+      (authorEmail ? ' | author=' + encodeMetadata(authorEmail) : '') + ' ---';
     if (Buffer.byteLength(line) > limit) {
       throw new SubmitError(toStructuredSubmitError(undefined, {
         code: 'MEKA_REVIEW_METADATA_TOO_LARGE', layer: 'scope_policy', stage: 'preflight',
         summary: 'The Meka-Meta line exceeds the limit of ' + limit + ' UTF-8 bytes.',
-        suggestedActions: ['Shorten the summary, select fewer reviewers, or check the Jira title length.'],
+        suggestedActions: ['Select fewer reviewers or verify the reviewer and author addresses.'],
       }));
     }
     return line;
@@ -51,8 +51,6 @@ export function formatMekaReviewText(input: ReviewTextInput) {
       const preview = prefix.subarray(0, end).toString('utf8').trimEnd();
       const trailers = [
         'Meka-Jira: ' + jiraKey,
-        'Meka-Jira-Title: ' + jiraTitle,
-        'Meka-Summary: ' + summary,
         'Meka-Reviewers: ' + reviewers.join(','),
       ].map(line => line.trimEnd()).join('\n');
       return { title, description: preview ? preview + separator + footer : footer,

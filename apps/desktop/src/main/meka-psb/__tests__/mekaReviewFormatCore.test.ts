@@ -6,9 +6,9 @@ const input = {
   description: '改动一\n改动二', reviewers: ['a@example.test', 'b@example.test'],
 };
 const metadata = 'Meka-Meta: jira=GAME-12 | reviewers=a@example.test,b@example.test';
-const metadataTail = ' | jira_title=调整 %7C 启动。 | summary=兼容 50%25%2C key%3Da %2D%2D%2D 修复 ---';
+const metadataTail = ' ---';
 const title = 'GAME-12 调整 | 启动。兼容 50%, key=a --- 修复';
-const trailers = 'Meka-Jira: GAME-12\nMeka-Jira-Title: 调整 | 启动。\nMeka-Summary: 兼容 50%, key=a --- 修复\nMeka-Reviewers: a@example.test,b@example.test';
+const trailers = 'Meka-Jira: GAME-12\nMeka-Reviewers: a@example.test,b@example.test';
 
 describe('Meka review formatting', () => {
   it('uses the same subject and multiline body for Perforce and the Git commit', () => {
@@ -29,13 +29,18 @@ describe('Meka review formatting', () => {
   });
 
   it('keeps a footer at exactly 1000 bytes and rejects a larger footer before publication', () => {
-    const emptyFooter = formatMekaReviewText({ ...input, description: '', submitSummary: '' }).git().description;
+    const emptyFooter = formatMekaReviewText({ ...input, description: '', reviewers: [] }).git().description;
     const size = 1_000 - Buffer.byteLength(emptyFooter);
-    const full = formatMekaReviewText({ ...input, submitSummary: 'x'.repeat(size) }).git().description;
+    const full = formatMekaReviewText({ ...input, reviewers: ['x'.repeat(size)] }).git().description;
     expect(Buffer.byteLength(full)).toBe(1_000);
-    expect(full).toBe(emptyFooter.replace('summary= ---', 'summary=' + 'x'.repeat(size) + ' ---'));
-    expect(() => formatMekaReviewText({ ...input, submitSummary: 'x'.repeat(size + 1) }).git()).toThrow(expect.objectContaining({
+    expect(full).toBe(emptyFooter.replace('reviewers= ---', 'reviewers=' + 'x'.repeat(size) + ' ---'));
+    expect(() => formatMekaReviewText({ ...input, reviewers: ['x'.repeat(size + 1)] }).git()).toThrow(expect.objectContaining({
       details: expect.objectContaining({ code: 'MEKA_REVIEW_METADATA_TOO_LARGE', stage: 'preflight' }),
     }));
+  });
+
+  it('escapes metadata delimiters in identities and omits an empty author', () => {
+    const text = formatMekaReviewText({ ...input, reviewers: ['a%|=,---@example.test'] });
+    expect(text.p4('  ')).toContain('Meka-Meta: jira=GAME-12 | reviewers=a%25%7C%3D%2C%2D%2D%2D@example.test ---');
   });
 });

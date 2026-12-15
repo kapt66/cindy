@@ -565,7 +565,7 @@ it('publishes a local review and wakes PSB without an installed workspace plugin
       changelistId: '42', reviewId: '35', reviewUrl: externalP4Review.reviewUrl,
       localRevert: { status: 'reverted', revertedCount: 1 } }] });
   const description = 'SAGA-101 Game update。Repair startup\n\n' + detail + '\n\n' +
-    'Meka-Meta: jira=SAGA-101 | reviewers=kai@example.invalid | author= | jira_title=Game update | summary=Repair startup ---';
+    'Meka-Meta: jira=SAGA-101 | reviewers=kai@example.invalid ---';
   expect(mocks.publishP4).toHaveBeenCalledExactlyOnceWith(expect.anything(), expect.objectContaining({
     directory: canonicalDir, description, reviewDescription: description,
     swarmReviewers: ['kai-p4'], paths: ['game.ts'],

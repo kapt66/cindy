@@ -533,9 +533,9 @@ describe('MCPR review', () => {
     provider.publishReview.mockImplementation(async ([row]) => [row.submodulePath ? moduleReceipt : receipt]);
     const description = ['Repair startup.', '', '- Preserve exact paths.'].join(String.fromCharCode(10));
     const remoteDescription = 'Repair startup. - Preserve exact paths. --- ' +
-      'Meka-Meta: jira=SAGA-101 | reviewers=kai@example.invalid | jira_title=Game | summary=Fix ---';
+      'Meka-Meta: jira=SAGA-101 | reviewers=kai@example.invalid ---';
     const commitMessage = 'SAGA-101 Game。Fix\n\n' + description +
-      '\n\nMeka-Jira: SAGA-101\nMeka-Jira-Title: Game\nMeka-Summary: Fix\nMeka-Reviewers: kai@example.invalid';
+      '\n\nMeka-Jira: SAGA-101\nMeka-Reviewers: kai@example.invalid';
     const items = [...(mixed ? [item] : []), ...candidates.map(row => ({ ...row, description, selectedPaths: row.rootCheckout ? ['game.ts', 'tools'] : ['game.ts'] }))];
     const result = await service.submitBatch({ originSessionId, jiraKey, jiraTitle: 'Game', submitSummary: 'Fix', reviewers, autoMerge: true, items });
     expect(result.batchId).toMatch(mixed ? /^batch-1$/u : /^[a-f0-9-]{36}$/u);
@@ -1335,14 +1335,13 @@ describe('Meka review submission', () => {
       expect.objectContaining({ targetType: 'local_p4', reviewId: '35' }));
   });
 
-  it('formats the Swarm subject and escapes each MCPRouter metadata delimiter', async () => {
+  it('preserves the Swarm subject and body without repeating them in the metadata', async () => {
     const { service, deps } = fixture();
     const detail = 'Fix 50% | map=a,b --- keep body.\nAdd coverage.';
     const result = await service.submitBatch({ originSessionId, jiraKey, jiraTitle: 'Game 50% | map=a,b --- title',
       submitSummary: 'Fix 50% | map=a,b --- startup', reviewers, items: [{ ...item, description: detail }] });
     const subject = 'SAGA-101 Game 50% | map=a,b --- title。Fix 50% | map=a,b --- startup';
-    const description = subject + '\n\n' + detail + '\n\nMeka-Meta: jira=SAGA-101 | reviewers=kai@example.invalid | author= | ' +
-      'jira_title=Game 50%25 %7C map%3Da%2Cb %2D%2D%2D title | summary=Fix 50%25 %7C map%3Da%2Cb %2D%2D%2D startup ---';
+    const description = subject + '\n\n' + detail + '\n\nMeka-Meta: jira=SAGA-101 | reviewers=kai@example.invalid ---';
     expect(result.runs).toMatchObject([{ submitTitle: subject, publishStatus: 'created' }]);
     expect(deps.publishLocalP4Review).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
       paths: ['game.ts'], description, reviewDescription: description,
@@ -1371,10 +1370,7 @@ describe('Meka review submission', () => {
     expect(Buffer.byteLength(reviewDescription)).toBeGreaterThan(8_192);
     expect(parts.join('\n\n')).toBe(jiraKey + ' ' + title + '。' + summary + '\n\n' + description);
     expect(metadataLine).toMatch(new RegExp('^Meka-Meta: jira=SAGA-101 \\| reviewers=' + RegExp.escape(longReviewers.join(','))));
-    const metadata = /^.+ \| author=author@example\.invalid \| jira_title=(.*) \| summary=(.*) ---$/u.exec(metadataLine);
-    expect(metadata).not.toBeNull();
-    expect(decodeURIComponent(metadata![1])).toBe(title);
-    expect(decodeURIComponent(metadata![2])).toBe(summary);
+    expect(metadataLine).toBe('Meka-Meta: jira=SAGA-101 | reviewers=' + longReviewers.join(',') + ' | author=author@example.invalid ---');
   });
 
   it('rejects identities that cannot fit in the Swarm metadata footer before publishing', async () => {
