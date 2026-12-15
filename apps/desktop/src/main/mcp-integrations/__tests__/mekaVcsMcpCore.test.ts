@@ -109,7 +109,8 @@ describe('Meka native VCS server', () => {
     expect(picker).toContain('call separately for each submission and include its number and scope in summary');
     expect(picker).toContain('Do not prefill the previous Jira or reviewers unless');
     expect(picker).toContain('Wait up to five minutes');
-    expect(descriptions.get('meka_p4_exec')).toContain('Omit files for diff to get all opened files and their diffs in one call');
+    expect(descriptions.get('meka_p4_exec')).toContain('Omit files for diff or opened');
+    expect(descriptions.get('meka_p4_exec')).toContain('Assets/Scripts/...');
     expect(descriptions.get('meka_p4_exec')).toContain('relative to workspacePath or the workspace root');
     for (const tool of ['meka_p4_request_review', 'meka_git_request_mr']) {
       expect(descriptions.get(tool)).toContain('5–20 seconds');

@@ -2,6 +2,7 @@ import { execFile, execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { chmod, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -1424,6 +1425,34 @@ describe('controlled P4 operations', () => {
       Object.defineProperty(os, 'devNull', previousNullDevice);
       launch.mockReset();
     }
+  });
+
+  it('ignores heavy build directories for scoped status without hiding explicit targets', async () => {
+    const executable = path.join(root, 'test-p4');
+    await writeFile(executable, 'fixture executable');
+    await mkdir(path.join(directory, 'saga2_unity', 'Library'), { recursive: true });
+    await writeFile(path.join(directory, 'saga2_unity', 'Library', 'foo.txt'), 'cache');
+    const seen: { command: string; p4ignore?: string; rules?: string }[] = [];
+    const runner = createP4AtomicRunner({ cli: { executable, sha256: hash('fixture executable'), env: {}, writableRoots: [directory] } });
+    const launch = vi.mocked(spawn).mockImplementation((_program, argv, options) => {
+      const args = p4Command(argv as string[]);
+      const p4ignore = (options?.env as NodeJS.ProcessEnv | undefined)?.P4IGNORE;
+      seen.push({ command: args[0], p4ignore, rules: p4ignore?.split(';')[0] && readFileSync(p4ignore.split(';')[0]!, 'utf8') });
+      if (args[0] === 'info') return p4Child(JSON.stringify({ clientName: 'dev', userName: 'user', serverAddress: 'p4.example:1666' }));
+      if (args[0] === 'where') return p4Child(JSON.stringify({ path: args.at(-1) }));
+      return p4Child('');
+    });
+    try {
+      await expect(runner.execScoped({ directory, subcommand: 'status', files: ['saga2_unity/...'] })).resolves.toMatchObject({ ok: true });
+      expect(seen.at(-1)?.command).toBe('status');
+      expect(seen.at(-1)?.rules).toContain('Library/**');
+      seen.length = 0;
+      await expect(runner.execScoped({ directory, subcommand: 'status', files: ['saga2_unity/Library/foo.txt'] })).resolves.toMatchObject({ ok: true });
+      expect(seen.at(-1)?.rules).not.toContain('Library/**');
+      seen.length = 0;
+      await expect(runner.execScoped({ directory, subcommand: 'add', files: ['saga2_unity/Library/foo.txt'] })).resolves.toMatchObject({ ok: true });
+      expect(seen.at(-1)?.p4ignore).toBeUndefined();
+    } finally { launch.mockReset(); }
   });
 
   it('shows adds and reports binary and oversized files without a patch', async () => {

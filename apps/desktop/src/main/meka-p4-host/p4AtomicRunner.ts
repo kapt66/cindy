@@ -232,7 +232,8 @@ function cli(profile: P4CliProfile, writableRoots: WritableRoots, env: NodeJS.Pr
       if (scratch) await scratch.assertRoot();
       assertCurrent(options);
       const reconcilePreview = args[0] === 'reconcile' && args.includes('-n');
-      const commandEnv = scanIgnoreFile && reconcilePreview && !beginWrite
+      const scanRead = (args[0] === 'status' || reconcilePreview) && !beginWrite;
+      const commandEnv = scanIgnoreFile && scanRead
         ? { ...env, P4IGNORE: scanIgnoreFile + ';' + (env.P4IGNORE || '.p4ignore;.p4ignore.txt') } : env;
       result = await runP4Process(exe, argv, { cwd: scratch?.root ?? directory, env: commandEnv,
         stdin: argLines?.length ? argLines.join('\n') + '\n' : stdin, signal,
@@ -1469,10 +1470,15 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
         try {
           let output: P4ExecutionOutput | undefined;
           const command = openedStatus ? ['opened', ...commands.opened] : [subcommand, ...commands[subcommand]];
-          const records = await run(command, { captureOutput: result => { output = result; } }, writes ? async () => {
+          const heavyDirectories = ['Library', 'Temp', 'Obj', 'Logs', 'UserSettings', 'Build', 'Builds', 'node_modules', '.git'];
+          const explicitDirectories = new Set(names.flatMap(file => file.split('/')).map(pathKey));
+          const ignored = subcommand === 'status' && !openedStatus
+            ? heavyDirectories.filter(directory => !explicitDirectories.has(pathKey(directory))) : [];
+          const execute = (scanIgnoreFile?: string) => run(command, { captureOutput: result => { output = result; }, scanIgnoreFile }, writes ? async () => {
             if (!sameIdentity(who, await identity(run))) throw new Error('P4 server, client or account changed');
             for (const file of files ?? []) await workspace.pathFor(file);
           } : undefined);
+          const records = ignored.length ? await withP4ScanIgnore(ignored, execute) : await execute();
           return { ok: true, exitCode: output?.exitCode ?? 0, workspaceRoot,
             stdout: redactSubmitCredentials(output?.stdout ?? JSON.stringify(records)), stderr: redactSubmitCredentials(output?.stderr ?? ''),
             ...(subcommand === 'opened' ? { files: await scopedOpenedFiles(workspace, run, records) } : {}),
