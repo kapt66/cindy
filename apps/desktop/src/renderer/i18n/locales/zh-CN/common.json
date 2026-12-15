@@ -27013,6 +27013,12 @@
     "deleteSuccess": "已删除 {{name}} 的远端发布",
     "deleteFailed": "无法删除技能发布"
   },
+  "mekaReviewPreference": {
+    "title": "提审偏好",
+    "revert": "P4 提审后默认还原本地改动",
+    "description": "Swarm 确认搁置后自动还原本地已检出文件，保留搁置变更单，与 P4V 的 Shelve & Revert 一致。Agent 提审与手动提交窗口共用此默认设置。",
+    "saveFailed": "无法保存提审偏好。"
+  },
   "mekaReviewSubmit": {
     "stagePublished": "已发布",
     "submitNeedReviewers": "请选择评审人。",

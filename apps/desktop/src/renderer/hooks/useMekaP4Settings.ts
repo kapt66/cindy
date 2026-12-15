@@ -79,6 +79,7 @@ function createStore(api?: SettingsApi) {
     refresh,
     setP4Root: (directoryPath: string) => write(api => api.setP4Root(directoryPath)),
     setLocalServerPath: (directoryPath: string | null) => write(api => api.setLocalServerPath(directoryPath)),
+    setRevertP4AfterShelve: (enabled: boolean) => write(api => api.setRevertP4AfterShelve(enabled)),
     setRemoteProjectBackend: (backend: RemoteProjectBackend) => write(api => api.setRemoteProjectBackend(backend)),
   };
 }

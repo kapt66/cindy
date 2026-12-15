@@ -28,6 +28,7 @@ function fixture() {
   const published = { runId: '', targetKey: 'target', repoKey: 'repo', attached: false, pipelineStage: 'published', publishStatus: 'created' as const };
   const ports = {
     openSubmitDialog: vi.fn<MekaVcsSessionPorts['openSubmitDialog']>().mockResolvedValue(true),
+    readP4RevertPreference: vi.fn<MekaVcsSessionPorts['readP4RevertPreference']>().mockResolvedValue(true),
     p4Exec: vi.fn<MekaVcsSessionPorts['p4Exec']>().mockResolvedValue({ ok: true, exitCode: 0 }),
     p4Review: vi.fn<MekaVcsSessionPorts['p4Review']>().mockResolvedValue({ ...published, reviewId: '42', reviewUrl: 'https://swarm.test/reviews/42',
       changelistId: '43', shelfRevision: 'a'.repeat(64) }),
@@ -300,6 +301,10 @@ describe('Meka native VCS server', () => {
     expect(ports.p4Review).toHaveBeenLastCalledWith(expect.objectContaining({ revertAfterShelve: false }), expect.anything());
     await call(client, 'meka_p4_request_review', { ...draft, keepLocalEdits: false });
     expect(ports.p4Review).toHaveBeenLastCalledWith(expect.objectContaining({ revertAfterShelve: true }), expect.anything());
+    expect(ports.readP4RevertPreference).toHaveBeenCalledTimes(2);
+    ports.readP4RevertPreference.mockResolvedValue(false);
+    await call(client, 'meka_p4_request_review', draft);
+    expect(ports.p4Review).toHaveBeenLastCalledWith(expect.objectContaining({ revertAfterShelve: false }), expect.anything());
   }));
 
   it('blocks submission and direct pushes, confirms destructive Git writes, and preserves command output', () => withClient(async ({ client, ports }) => {

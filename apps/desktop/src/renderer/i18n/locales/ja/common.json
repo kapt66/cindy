@@ -27013,6 +27013,12 @@
     "deleteSuccess": "{{name}} のリモート公開を削除しました",
     "deleteFailed": "スキルの公開を削除できませんでした"
   },
+  "mekaReviewPreference": {
+    "title": "レビュー設定",
+    "revert": "P4 レビューの申請後にローカルの変更を元に戻す",
+    "description": "Swarm がシェルブを確認したら、チェックアウトしたファイルを元に戻し、変更リストを P4V と同じように保持します。エージェントと手動のレビュー申請に適用されます。",
+    "saveFailed": "レビュー設定を保存できませんでした。"
+  },
   "mekaReviewSubmit": {
     "stagePublished": "Published",
     "submitNeedReviewers": "Choose reviewers.",

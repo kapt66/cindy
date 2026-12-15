@@ -27021,6 +27021,12 @@
     "deleteSuccess": "Deleted the remote publication for {{name}}",
     "deleteFailed": "Could not delete the Skill publication"
   },
+  "mekaReviewPreference": {
+    "title": "Review-Einstellungen",
+    "revert": "Lokale P4-Änderungen nach dem Review zurücksetzen",
+    "description": "Nach der Bestätigung durch Swarm werden ausgecheckte Dateien zurückgesetzt. Die abgelegte Änderungsliste bleibt wie in P4V erhalten. Dies gilt für Agent- und manuelle Reviews.",
+    "saveFailed": "Review-Einstellung konnte nicht gespeichert werden."
+  },
   "mekaReviewSubmit": {
     "stagePublished": "Published",
     "submitNeedReviewers": "Choose reviewers.",

@@ -14,7 +14,7 @@ vi.mock('@/lib/toast', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
 const initial: MekaP4Settings = {
   p4RootPath: '/p4', localServerPath: null, subfolders: [{ name: 'saga2_json' }], extraDirs: ['/p4/saga2_json'],
-  readOnlyBecauseFutureSchema: false, remoteProjectBackend: 'mcpr', remoteProjectBackendSource: 'default',
+  revertP4AfterShelve: true, readOnlyBecauseFutureSchema: false, remoteProjectBackend: 'mcpr', remoteProjectBackendSource: 'default',
 };
 
 function setup(settings = initial) {

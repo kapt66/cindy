@@ -27010,6 +27010,12 @@
     "deleteSuccess": "Deleted the remote publication for {{name}}",
     "deleteFailed": "Could not delete the Skill publication"
   },
+  "mekaReviewPreference": {
+    "title": "Preferensi tinjauan",
+    "revert": "Pulihkan perubahan lokal P4 setelah pengajuan tinjauan",
+    "description": "Setelah Swarm mengonfirmasi penyimpanan, pulihkan berkas yang dibuka dan simpan daftar perubahan seperti di P4V. Pengaturan ini berlaku untuk tinjauan manual dan agen.",
+    "saveFailed": "Preferensi tinjauan tidak dapat disimpan."
+  },
   "mekaReviewSubmit": {
     "stagePublished": "Published",
     "submitNeedReviewers": "Choose reviewers.",

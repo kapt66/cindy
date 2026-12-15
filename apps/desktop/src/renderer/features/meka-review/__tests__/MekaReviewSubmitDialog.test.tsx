@@ -29,7 +29,6 @@ import { MekaReviewSubmitDialogHost } from '../MekaReviewSubmitDialogHost';
 import { MekaReviewSubmitReceiptView } from '../MekaReviewSubmitReceiptView';
 import { TASK_TIMEOUT_MS } from '../asyncTasks';
 import { openMekaReviewDialog } from '../openMekaReviewDialog';
-import { P4_REVERT_PREFERENCE_KEY } from '../p4RevertPreference';
 import {
   readReviewSubmitSessionDraft, REVIEW_SUBMIT_SESSION_DRAFT_KEY, saveReviewSubmitSessionDraft,
   __testing as draftTesting,
@@ -74,6 +73,7 @@ vi.mock('react-i18next', () => ({
 }));
 
 const P4_REVERT_OPTION = 'P4 提审后还原本地文件（仅保留搁置文件）';
+const P4_REVERT_PREFERENCE_KEY = 'cindy.mekaReview.revertP4AfterShelve';
 const REMOTE_P4_REVERT_OPTION = 'P4 提审后还原远程设备上的文件（仅保留搁置文件）';
 
 const jira = { key: 'SAGA2-101', summary: '登录态偶发失效', status: '处理中', assignee: '林岚' };
@@ -864,15 +864,19 @@ describe('MekaReviewSubmitDialog', () => {
       : { submissionMode: 'update', updateRunId: target.runId, expectedRevision: target.revision });
   });
 
-  it('defaults to reverting local P4 files and persists opt-out across reopening', async () => {
+  it('reads the preference on each open and keeps dialog overrides temporary', async () => {
+    const getP4 = vi.fn().mockResolvedValue({ revertP4AfterShelve: false });
+    const setRevertP4AfterShelve = vi.fn();
+    vi.stubGlobal('electronAPI', { mekaReviewSubmit: bridge, mekaSettings: { getP4, setRevertP4AfterShelve } });
     const { user } = renderDialog();
     const option = () => screen.getByRole<HTMLInputElement>('checkbox', { name: P4_REVERT_OPTION });
     await screen.findByText('GameDepot');
     await selectLocalFile(user);
     await screen.findByRole('checkbox', { name: P4_REVERT_OPTION });
-    expect(option().checked).toBe(true);
+    expect(option().checked).toBe(false);
     await user.click(option());
-    expect(localStorage.getItem(P4_REVERT_PREFERENCE_KEY)).toBe('false');
+    expect(option().checked).toBe(true);
+    expect(localStorage.getItem(P4_REVERT_PREFERENCE_KEY)).toBeNull();
     await user.click(screen.getByRole('button', { name: '取消' }));
     await user.click(screen.getByRole('button', { name: '打开提审' }));
     await screen.findByText('GameDepot');
@@ -881,6 +885,8 @@ describe('MekaReviewSubmitDialog', () => {
     await selectLocalFile(user);
     await screen.findByRole('checkbox', { name: P4_REVERT_OPTION });
     expect(option().checked).toBe(false);
+    expect(getP4).toHaveBeenCalledTimes(2);
+    expect(setRevertP4AfterShelve).not.toHaveBeenCalled();
     await fillMissingReviewText(user);
     await user.click(screen.getByRole('button', { name: '发起提审' }));
     expect(bridge.submitBatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ revertP4AfterShelve: false }));

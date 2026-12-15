@@ -43,6 +43,16 @@ function createHarness(initial?: Record<string, unknown>) {
 }
 
 describe('Meka P4 settings compatibility', () => {
+  it('defaults to restoring files and persists an explicit preference without replacing other fields', async () => {
+    const { service, files, configPath } = createHarness({ schemaVersion: 1, routerUrl: 'https://router.example' });
+    await expect(service.get()).resolves.toMatchObject({ revertP4AfterShelve: true });
+    await expect(service.setRevertP4AfterShelve(false)).resolves.toMatchObject({ revertP4AfterShelve: false });
+    await expect(service.get()).resolves.toMatchObject({ revertP4AfterShelve: false });
+    expect(JSON.parse(files.get(configPath)!)).toMatchObject({ routerUrl: 'https://router.example', revertP4AfterShelve: false });
+    const future = createHarness({ schemaVersion: 99 });
+    await expect(future.service.get()).resolves.toMatchObject({ revertP4AfterShelve: true, readOnlyBecauseFutureSchema: true });
+    await expect(future.service.setRevertP4AfterShelve(false)).rejects.toThrow('read-only');
+  });
   it('reads the original Meka file shape and resolves matched directories', async () => {
     const { service } = createHarness({
       schemaVersion: 1,

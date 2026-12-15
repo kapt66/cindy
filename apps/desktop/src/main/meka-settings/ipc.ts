@@ -21,6 +21,7 @@ export const MEKA_SETTINGS_CHANNELS = {
   GET_P4: 'meka-settings:get-p4',
   SET_P4_ROOT: 'meka-settings:set-p4-root',
   SET_LOCAL_SERVER_PATH: 'meka-settings:set-local-server-path',
+  SET_REVERT_P4_AFTER_SHELVE: 'meka-settings:set-revert-p4-after-shelve',
   P4_CHANGED: 'meka-settings:p4-changed',
   SET_REMOTE_PROJECT_BACKEND: 'meka:settings:set-remote-project-backend',
   ROUTER_GET: 'meka-settings:router:get',
@@ -136,6 +137,11 @@ export function registerMekaSettingsIpc(
     assertTrustedAppRendererEvent(event);
     if (!isRemoteProjectBackend(backend)) throwIpcError('INVALID_PARAMS', 'Invalid remote project backend');
     return broadcastP4Settings(await service.setRemoteProjectBackend(backend));
+  });
+  ipcMain.handle(MEKA_SETTINGS_CHANNELS.SET_REVERT_P4_AFTER_SHELVE, async (event, enabled: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    if (typeof enabled !== 'boolean') throwIpcError('INVALID_PARAMS', 'enabled must be a boolean');
+    return broadcastP4Settings(await service.setRevertP4AfterShelve(enabled));
   });
 
   const router = getMekaRouterService();

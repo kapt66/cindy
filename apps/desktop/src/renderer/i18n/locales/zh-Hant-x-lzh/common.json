@@ -28868,6 +28868,12 @@
     "deleteSuccess": "已刪除 {{name}} 的遠端釋出",
     "deleteFailed": "無法刪除技能釋出"
   },
+  "mekaReviewPreference": {
+    "title": "呈審之選",
+    "revert": "P4 呈審畢復原本機所改",
+    "description": "Swarm 驗擱置畢，復原已取出之檔，存其變更單，如 P4V。代審與手呈同用此例。",
+    "saveFailed": "呈審之選未能存。"
+  },
   "mekaReviewSubmit": {
     "stagePublished": "Published",
     "submitNeedReviewers": "Choose reviewers.",

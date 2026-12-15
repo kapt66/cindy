@@ -91,6 +91,7 @@
 | A | Meka 提审的仓库扫描、诊断、范围分析与批量提交 | `^meka-review-submit:` | — |
 | A | Meka 账号设置中的远程项目后端偏好 | `^meka:settings:set-remote-project-backend$` | — |
 | W | 可信桌面窗口保存仅用于本机设置的服务器目录，并同步路径设置到本机窗口 | <code>^meka-settings:(set-local-server-path&#124;p4-changed)$</code> | — |
+| W | 可信桌面窗口保存本机 P4 提审偏好并同步本机窗口 | `^meka-settings:set-revert-p4-after-shelve$` | — |
 | A | PSB 个人远程项目的资源、版本控制、构建与任务 | <code>^psb-remote:project(?:s$&#124;-)</code> | — |
 | W | 窗口草稿与默认项归窗口，Host 默认值只经显式 apply 更新 | `^maker:sync-new-maker-draft$` | — |
 | W | 当前可信窗口的浏览器标签与桌面窗口目录 | `^maker:at-context:list$` | — |
@@ -1490,6 +1491,7 @@
 | `meka-settings:router:set-route` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `meka-settings/ipc.ts` |
 | `meka-settings:set-local-server-path` | invoke | W（可信桌面窗口保存仅用于本机设置的服务器目录，并同步路径设置到本机窗口） | 两次快照都未注册（按需注册或未走到） | 0 | `meka-settings/ipc.ts` |
 | `meka-settings:set-p4-root` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `meka-settings/ipc.ts` |
+| `meka-settings:set-revert-p4-after-shelve` | invoke | W（可信桌面窗口保存本机 P4 提审偏好并同步本机窗口） | 两次快照都未注册（按需注册或未走到） | 0 | `meka-settings/ipc.ts` |
 | `meka-skill-catalog:list` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `localDb/ipc/mekaSkillCatalog.ts` |
 | `meka-skills:delete-published` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `meka-skills/registerIpc.ts` |
 | `meka-skills:detail` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `meka-skills/registerIpc.ts` |

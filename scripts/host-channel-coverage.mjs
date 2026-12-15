@@ -40,6 +40,7 @@ export const OWNERSHIP_RULES = [
   { owner: 'A', reason: 'Meka 提审的仓库扫描、诊断、范围分析与批量提交', channel: /^meka-review-submit:/ },
   { owner: 'A', reason: 'Meka 账号设置中的远程项目后端偏好', channel: /^meka:settings:set-remote-project-backend$/ },
   { owner: 'W', reason: '可信桌面窗口保存仅用于本机设置的服务器目录，并同步路径设置到本机窗口', channel: /^meka-settings:(set-local-server-path|p4-changed)$/ },
+  { owner: 'W', reason: '可信桌面窗口保存本机 P4 提审偏好并同步本机窗口', channel: /^meka-settings:set-revert-p4-after-shelve$/ },
   { owner: 'A', reason: 'PSB 个人远程项目的资源、版本控制、构建与任务', channel: /^psb-remote:project(?:s$|-)/ },
   { owner: 'W', reason: '窗口草稿与默认项归窗口，Host 默认值只经显式 apply 更新', channel: /^maker:sync-new-maker-draft$/ },
   { owner: 'W', reason: '当前可信窗口的浏览器标签与桌面窗口目录', channel: /^maker:at-context:list$/ },

@@ -54,7 +54,6 @@ import { isTaskFailure, REPO_SCAN_DELAYS_MS, useMekaReviewAsyncTasks, useMekaRev
 import { formatMekaReviewApprovalFailure, formatMekaReviewError, formatMekaReviewScanDetail, formatMekaReviewTechnicalError,
   formatStructuredSubmitError, humanSubmitSummary,
   MekaReviewAnalysisError, MekaReviewRemoteRootMissingError } from './errorFormatting';
-import { readP4RevertPreference, writeP4RevertPreference } from './p4RevertPreference';
 import { readReviewSubmitSessionDraft, saveReviewSubmitSessionDraft, type ReviewSubmitSessionDraft } from './reviewSubmitSessionDraft';
 import { captureFileSelection, isFileBlocked, isShelvedChangelistBlocked, numberedChangelist, resolveFileSelection, retainFileSelection, selectedReopenChangelists, shelvedChangelists } from './selectionPolicy';
 import { repoKindLabel, REVIEWERS_MAX } from './types';
@@ -484,7 +483,20 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, prefill
   }));
   const [reviewerOptions, setReviewerOptions] = useState<MekaReviewReviewerOption[]>();
   const isLocalSession = !deviceId;
-  const [revertP4AfterShelve, setRevertP4AfterShelve] = useState(() => isLocalSession && readP4RevertPreference());
+  const settingsApi = window.electronAPI?.mekaSettings;
+  const [revertDefault, setRevertDefault] = useState<boolean | undefined>(() =>
+    isLocalSession && typeof settingsApi?.getP4 === 'function' ? undefined : isLocalSession);
+  const [revertOverride, setRevertOverride] = useState<boolean>();
+  const revertP4AfterShelve = revertOverride ?? revertDefault ?? true;
+  useEffect(() => {
+    if (!isLocalSession || typeof settingsApi?.getP4 !== 'function') return;
+    let current = true;
+    void settingsApi.getP4().then(
+      settings => { if (current) setRevertDefault(settings.revertP4AfterShelve !== false); },
+      () => { if (current) setRevertDefault(true); },
+    );
+    return () => { current = false; };
+  }, [isLocalSession, settingsApi]);
   const [discoveries, setDiscoveries] = useState<Partial<Record<RepoScope, MekaReviewCandidatesResponse>>>({});
   const [showEmptyRepos, setShowEmptyRepos] = useState(false);
   const [showSubmittedRepos, setShowSubmittedRepos] = useState(false);
@@ -1010,7 +1022,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, prefill
           : undefined;
   const canSubmit = Boolean(permissionsReady && bridge && sessionId && jira && reviewers.length > 0 && selectedRepoCount > 0 && !scopedIssue &&
     selectedFileCount > 0 && !missingSummary && !missingDescription && !hasAnyLoading && !rows.some(({ waitingForScan }) => waitingForScan) &&
-    unverifiedReviewRows.length === 0);
+    unverifiedReviewRows.length === 0 && (!includesLocalP4 || revertOverride !== undefined || revertDefault !== undefined));
   const submit = (ownerApprovalRequested = false) => {
     if (!canSubmit || !bridge || !sessionId || !jira || tasks.hasAnyLoading()) return;
     if (submitNeedsApproval && !ownerApprovalRequested) {
@@ -1557,8 +1569,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, prefill
                 <Checkbox className="mt-0.5" aria-label={p4RevertLabel} aria-describedby={revertHintId}
                   checked={revertP4AfterShelve} disabled={submitting} onChange={(event) => {
                   const enabled = event.currentTarget.checked;
-                  setRevertP4AfterShelve(enabled);
-                  if (isLocalSession) writeP4RevertPreference(enabled);
+                  setRevertOverride(enabled);
                 }} />
                 <span className="min-w-0">
                   <span className="block font-medium">{p4RevertLabel}</span>

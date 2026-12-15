@@ -7,7 +7,7 @@ import { useMekaP4Settings } from '../useMekaP4Settings';
 import { useRemoteProjectBackend } from '../useRemoteProjectBackend';
 
 const initial: MekaP4Settings = {
-  p4RootPath: null, localServerPath: null, subfolders: [], extraDirs: [],
+  p4RootPath: null, localServerPath: null, subfolders: [], extraDirs: [], revertP4AfterShelve: true,
   readOnlyBecauseFutureSchema: false, remoteProjectBackend: 'mcpr', remoteProjectBackendSource: 'default',
 };
 

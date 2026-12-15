@@ -27021,6 +27021,12 @@
     "deleteSuccess": "Deleted the remote publication for {{name}}",
     "deleteFailed": "Could not delete the Skill publication"
   },
+  "mekaReviewPreference": {
+    "title": "Review preferences",
+    "revert": "Restore local P4 changes after review",
+    "description": "After Swarm confirms the shelf, restore checked-out files and keep the shelved changelist, as in P4V Shelve & Revert. This default applies to agent and manual reviews.",
+    "saveFailed": "Could not save the review preference."
+  },
   "mekaReviewSubmit": {
     "stagePublished": "Published",
     "submitNeedReviewers": "Choose reviewers.",

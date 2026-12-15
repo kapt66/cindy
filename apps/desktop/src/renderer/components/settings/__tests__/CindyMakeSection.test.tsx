@@ -218,6 +218,17 @@ afterEach(() => {
 });
 
 describe('Settings > Cindy Make', () => {
+  it('shows and saves the shared review preference', async () => {
+    const settings = { revertP4AfterShelve: true, readOnlyBecauseFutureSchema: false };
+    const setRevertP4AfterShelve = vi.fn(async (enabled: boolean) => ({ ...settings, revertP4AfterShelve: enabled }));
+    vi.stubGlobal('electronAPI', { mekaSettings: { getP4: async () => settings, setRevertP4AfterShelve } });
+    renderVersions(<CindyMakeSection />);
+    const option = await screen.findByRole('switch', { name: 'mekaReviewPreference.revert' });
+    expect(option.getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(option);
+    await waitFor(() => expect(option.getAttribute('aria-checked')).toBe('false'));
+    expect(setRevertP4AfterShelve).toHaveBeenCalledExactlyOnceWith(false);
+  });
   it('opens version control first and preserves the keyboard tab order and scoped creation action', async () => {
     const h = harness();
     const getVersions = vi.fn(async () => ({

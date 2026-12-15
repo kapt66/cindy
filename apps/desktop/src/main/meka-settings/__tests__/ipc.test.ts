@@ -24,7 +24,7 @@ vi.mock('../routerService.js', () => ({ createMekaRouterService: () => ({}) }));
 const trusted = {} as IpcMainInvokeEvent;
 const untrusted = {} as IpcMainInvokeEvent;
 const view: MekaP4Settings = { p4RootPath: null, localServerPath: null, subfolders: [], extraDirs: [],
-  readOnlyBecauseFutureSchema: false, remoteProjectBackend: 'psb', remoteProjectBackendSource: 'default' };
+  revertP4AfterShelve: true, readOnlyBecauseFutureSchema: false, remoteProjectBackend: 'psb', remoteProjectBackendSource: 'default' };
 
 function setup() {
   const windows = [true, true, false].map(isTrusted => ({ isTrusted, webContents: { send: vi.fn() } }));
@@ -35,6 +35,7 @@ function setup() {
   });
   const service = {
     get: vi.fn(async () => view),
+    setRevertP4AfterShelve: vi.fn(async (revertP4AfterShelve: boolean) => ({ ...view, revertP4AfterShelve })),
     setP4RootPath: vi.fn(async (p4RootPath: string) => ({ ...view, p4RootPath })),
     setLocalServerPath: vi.fn(async (localServerPath: string | null) => ({ ...view, localServerPath })),
     setRemoteProjectBackend: vi.fn(async (remoteProjectBackend: 'psb' | 'mcpr') => ({ ...view, remoteProjectBackend })),
@@ -58,6 +59,7 @@ it('broadcasts the returned settings to every trusted window after each successf
     [MEKA_SETTINGS_CHANNELS.SET_LOCAL_SERVER_PATH, 'C:\\GameServer', { localServerPath: 'C:\\GameServer' }],
     [MEKA_SETTINGS_CHANNELS.SET_LOCAL_SERVER_PATH, null, { localServerPath: null }],
     [MEKA_SETTINGS_CHANNELS.SET_REMOTE_PROJECT_BACKEND, 'mcpr', { remoteProjectBackend: 'mcpr' }],
+    [MEKA_SETTINGS_CHANNELS.SET_REVERT_P4_AFTER_SHELVE, false, { revertP4AfterShelve: false }],
   ] as const;
   for (const [index, [channel, input, fields]] of actions.entries()) {
     const result = await invoke(channel, trusted, input);
@@ -73,7 +75,8 @@ it('broadcasts the returned settings to every trusted window after each successf
 it('requires trusted senders for reading settings and writing any of the three preferences', async () => {
   const { invoke, windows, service } = setup();
   const actions = [[MEKA_SETTINGS_CHANNELS.GET_P4], [MEKA_SETTINGS_CHANNELS.SET_P4_ROOT, 'C:\\P4'],
-    [MEKA_SETTINGS_CHANNELS.SET_LOCAL_SERVER_PATH, null], [MEKA_SETTINGS_CHANNELS.SET_REMOTE_PROJECT_BACKEND, 'mcpr']] as const;
+    [MEKA_SETTINGS_CHANNELS.SET_LOCAL_SERVER_PATH, null], [MEKA_SETTINGS_CHANNELS.SET_REMOTE_PROJECT_BACKEND, 'mcpr'],
+    [MEKA_SETTINGS_CHANNELS.SET_REVERT_P4_AFTER_SHELVE, false]] as const;
   for (const [channel, input] of actions) {
     await expect(invoke(channel, untrusted, input)).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
   }
@@ -87,6 +90,7 @@ it('rejects invalid payloads and publishes nothing after a failed write or a rea
     await expect(invoke(MEKA_SETTINGS_CHANNELS.SET_LOCAL_SERVER_PATH, trusted, input)).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
   }
   expect(service.setLocalServerPath).not.toHaveBeenCalled();
+  await expect(invoke(MEKA_SETTINGS_CHANNELS.SET_REVERT_P4_AFTER_SHELVE, trusted, 'false')).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
   service.setLocalServerPath.mockRejectedValueOnce(new Error('Write failed'));
   await expect(invoke(MEKA_SETTINGS_CHANNELS.SET_LOCAL_SERVER_PATH, trusted, null)).rejects.toThrow('Write failed');
   await expect(invoke(MEKA_SETTINGS_CHANNELS.GET_P4, trusted)).resolves.toEqual(view);

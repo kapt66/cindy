@@ -46,7 +46,7 @@ const p4Review = z.strictObject({ ...fields, workspacePath: workspacePath.option
     .transform(value => value.toLowerCase() === 'default' ? undefined : value).optional()
     .describe('Omit or use default to create a new pending changelist. Use a number to select an existing changelist.'),
   updateReviewId: numberId.optional(),
-  keepLocalEdits: z.boolean().optional().describe('Leave unset to revert local files after Swarm confirms the review. Set true ONLY when the user explicitly asks to keep local edits.') });
+  keepLocalEdits: z.boolean().optional().describe('Leave unset to use the user’s review preference, which defaults to restoring local files after Swarm confirms the review. Set true only when the user explicitly asks to keep local edits, or false when the user explicitly asks to restore them.') });
 const gitTarget = {
   instanceId: instanceId.optional().describe('Omit for the current MCPRouter session or its only bound instance. Use meka_review_lookup with mode instances to discover choices.'),
   submodulePath: relativePath.max(512).optional(),
@@ -132,6 +132,7 @@ type Reviewer = { id: string; name: string; email: string; assignee?: string | n
 export type MekaReviewIdentity = { jiraKey: string; jiraTitle: string; reviewers: Reviewer[] };
 export interface MekaVcsSessionPorts {
   openSubmitDialog(prefill: MekaReviewSubmitPrefill): Promise<boolean>;
+  readP4RevertPreference(): Promise<boolean>;
   p4Exec(input: MekaP4ExecInput): Promise<unknown>;
   p4Review(input: MekaP4ReviewInput, identity: MekaReviewIdentity): Promise<MekaReviewSubmitBatchRunReceipt>;
   resolveGitInstance(): Promise<{ instanceId: string } | { instances: MekaGitInstance[] }>;
@@ -227,7 +228,8 @@ const tools = {
   meka_p4_request_review: { schema: p4Review, description: 'Use this after meka_p4_exec for commit or review requests in Meka Perforce workspaces. For a new Swarm review, pass files directly. The tool creates a separate pending changelist, shelves the selected changes, and requests review. Leave new files in the default changelist after opening them. Pass changelist or updateReviewId only when deliberately targeting an existing changelist or review. Use meka_open_submit_dialog if the Jira key or reviewers are missing. ' + reviewTextFormat,
     async run({ keepLocalEdits, ...input }: MekaP4ReviewToolInput, ports: MekaVcsSessionPorts) {
       const identity = await resolveIdentity(input, ports);
-      const result = await ports.p4Review({ ...input, revertAfterShelve: !keepLocalEdits }, identity);
+      const revertAfterShelve = keepLocalEdits === undefined ? await ports.readP4RevertPreference() : !keepLocalEdits;
+      const result = await ports.p4Review({ ...input, revertAfterShelve }, identity);
       checkReceipt(result);
       return { ok: true, reviewId: result.reviewId, reviewUrl: result.reviewUrl, changelist: result.changelistId,
         shelfRevision: result.shelfRevision, reverted: result.localRevert?.status === 'reverted',

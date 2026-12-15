@@ -27013,6 +27013,12 @@
     "deleteSuccess": "已刪除 {{name}} 的遠端釋出",
     "deleteFailed": "無法刪除技能釋出"
   },
+  "mekaReviewPreference": {
+    "title": "提審偏好",
+    "revert": "P4 提審後預設還原本機變更",
+    "description": "Swarm 確認擱置後，自動還原已取出的本機檔案並保留擱置變更清單，與 P4V 的 Shelve & Revert 一致。Agent 提審與手動提交視窗共用此預設。",
+    "saveFailed": "無法儲存提審偏好。"
+  },
   "mekaReviewSubmit": {
     "stagePublished": "Published",
     "submitNeedReviewers": "Choose reviewers.",

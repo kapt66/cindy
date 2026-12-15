@@ -27036,6 +27036,12 @@
     "deleteSuccess": "Deleted the remote publication for {{name}}",
     "deleteFailed": "Could not delete the Skill publication"
   },
+  "mekaReviewPreference": {
+    "title": "Preferências de revisão",
+    "revert": "Restaurar alterações locais do P4 após a revisão",
+    "description": "Após a confirmação do Swarm, os arquivos abertos são restaurados e a lista de alterações arquivada é preservada, como no P4V. Vale para revisões manuais e do agente.",
+    "saveFailed": "Não foi possível salvar a preferência de revisão."
+  },
   "mekaReviewSubmit": {
     "stagePublished": "Published",
     "submitNeedReviewers": "Choose reviewers.",

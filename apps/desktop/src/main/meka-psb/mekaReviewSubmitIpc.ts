@@ -679,6 +679,11 @@ function createNativeVcsRuntime() {
           return publish(candidate, input.files, input, identity, { changelist: input.changelist ? Number(input.changelist) : undefined,
             updateReviewId: input.updateReviewId, swarmReviewers });
         },
+        async readP4RevertPreference() {
+          const settings = await getMekaP4SettingsService().get();
+          beforeDispatch();
+          return settings.revertP4AfterShelve;
+        },
         openSubmitDialog: prefill => openDesktopMekaReviewDialog(sessionId, current, async () => {
           const session = await readOrigin();
           if (!owner.dataOwnerId || getCurrentDbClientSnapshot()?.userId !== owner.dataOwnerId) {

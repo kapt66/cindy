@@ -4625,6 +4625,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('meka-settings:set-p4-root', directoryPath),
     setLocalServerPath: (directoryPath: string | null): Promise<import('../shared/meka-settings').MekaP4Settings> =>
       ipcRenderer.invoke('meka-settings:set-local-server-path', directoryPath),
+    setRevertP4AfterShelve: (enabled: boolean): Promise<import('../shared/meka-settings').MekaP4Settings> =>
+      ipcRenderer.invoke('meka-settings:set-revert-p4-after-shelve', enabled),
     onP4Changed: (listener: (settings: import('../shared/meka-settings').MekaP4Settings) => void): (() => void) => {
       const receive = (_event: Electron.IpcRendererEvent, settings: import('../shared/meka-settings').MekaP4Settings) => listener(settings);
       ipcRenderer.on('meka-settings:p4-changed', receive);

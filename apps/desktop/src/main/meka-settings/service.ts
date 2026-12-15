@@ -88,6 +88,7 @@ export function createMekaP4SettingsService(deps: MekaP4SettingsServiceDeps) {
     return {
       p4RootPath,
       localServerPath: normalizeRootPath(raw.localServerPath),
+      revertP4AfterShelve: raw.revertP4AfterShelve !== false,
       subfolders,
       extraDirs: p4RootPath ? subfolders.map(({ name }) => path.join(p4RootPath, name)) : [],
       readOnlyBecauseFutureSchema: typeof raw.schemaVersion === 'number' && raw.schemaVersion > 1,
@@ -181,7 +182,8 @@ export function createMekaP4SettingsService(deps: MekaP4SettingsServiceDeps) {
     return update({ remoteProjectBackend: backend });
   }
 
-  return { get, setP4RootPath, setLocalServerPath, getRemoteProjectBackend, setRemoteProjectBackend };
+  return { get, setP4RootPath, setLocalServerPath, getRemoteProjectBackend, setRemoteProjectBackend,
+    setRevertP4AfterShelve: (enabled: boolean) => update({ revertP4AfterShelve: enabled }) };
 }
 
 export type MekaP4SettingsService = ReturnType<typeof createMekaP4SettingsService>;
