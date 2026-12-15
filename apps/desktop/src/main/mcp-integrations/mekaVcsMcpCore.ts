@@ -89,12 +89,15 @@ const lookup = z.strictObject({ mode: z.enum(['jira', 'reviewers', 'status', 'di
   jiraKey: fields.jiraKey.optional(), runId: z.string().min(1).max(128).refine(value => /^[A-Za-z0-9_:-]+$/u.test(value), 'Invalid review run ID').optional(),
   repoKey: z.string().trim().min(1).max(512).optional(), externalId: numberId.optional(),
   includeHistory: z.boolean().optional().describe('Include completed and cancelled reviews in a status list. Defaults to false.'),
-  limit: z.int().min(1).max(50).optional().describe('Status results per page. Defaults to 20.'),
+  limit: z.int().min(1).max(50).optional().describe('Maximum results for Jira, reviewer, or status list queries. Status lists default to 20.'),
   offset: z.int().min(0).optional().describe('Status list offset. Defaults to 0.'),
 }).superRefine((input, ctx) => {
   if (input.mode === 'status' && !input.runId && !input.externalId) return;
   for (const field of ['includeHistory', 'limit', 'offset'] as const) {
-    if (input[field] !== undefined) ctx.addIssue({ code: 'custom', path: [field], message: 'Available only for status lists' });
+    if (input[field] === undefined) continue;
+    if (field === 'limit' && (input.mode === 'jira' || input.mode === 'reviewers')) continue;
+    ctx.addIssue({ code: 'custom', path: [field], message: field === 'limit'
+      ? 'Available only for Jira, reviewer, and status list queries' : 'Available only for status lists' });
   }
 });
 
@@ -237,11 +240,14 @@ const tools = {
   meka_review_lookup: { schema: lookup, description: 'Read Jira issues, search the reviewer directory, list bound MCPRouter instances, check PSB synchronization, or diagnose this task’s review setup. Status lists active review summaries by default. Use runId or externalId with a repository or Jira filter for details.',
     async run(input: MekaReviewLookupInput, ports: MekaVcsSessionPorts) {
       if (input.mode === 'instances') return { instances: await ports.listGitInstances() };
-      if (input.mode === 'jira') return ports.jira({ query: input.jiraKey ?? input.query, projectKey: input.projectKey ?? input.jiraKey?.split('-')[0] });
+      if (input.mode === 'jira') {
+        const jira = await ports.jira({ query: input.jiraKey ?? input.query, projectKey: input.projectKey ?? input.jiraKey?.split('-')[0] });
+        return input.limit === undefined ? jira : { ...jira, items: jira.items.slice(0, input.limit) };
+      }
       if (input.mode === 'status') return ports.status(input);
       if (input.mode === 'diagnose') return ports.diagnose(input);
       const { items } = await ports.reviewers();
-      return { items: items.filter(item => !input.query || reviewerKeys(item).some(key => key.includes(normalize(input.query!)))).slice(0, 100) };
+      return { items: items.filter(item => !input.query || reviewerKeys(item).some(key => key.includes(normalize(input.query!)))).slice(0, input.limit ?? 100) };
     } },
 };
 

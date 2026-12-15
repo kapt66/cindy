@@ -305,4 +305,15 @@ describe('Meka native VCS server', () => {
     await expect(call(client, 'meka_review_lookup', { mode: 'status', jiraKey: 'GAME-12' })).resolves.toEqual({ syncStatus: 'pending', items: [] });
     await expect(call(client, 'meka_review_lookup', { mode: 'diagnose' })).resolves.toEqual({ report: {}, markdown: '# Diagnostics' });
   }));
+
+  it('limits Jira and matching reviewers while reserving offsets for status lists', () => withClient(async ({ client, ports }) => {
+    const issues = [{ key: 'GAME-12', summary: 'First issue' }, { key: 'GAME-13', summary: 'Second issue' }];
+    ports.jira.mockResolvedValue({ items: issues });
+    ports.reviewers.mockResolvedValue({ items: [{ ...person, name: 'Other reviewer', assignee: 'other' }, person, person] });
+    await expect(call(client, 'meka_review_lookup', { mode: 'jira', query: 'issue', limit: 1 })).resolves.toEqual({ items: issues.slice(0, 1) });
+    await expect(call(client, 'meka_review_lookup', { mode: 'reviewers', query: 'kai-jira', limit: 1 })).resolves.toEqual({ items: [person] });
+    for (const input of [{ mode: 'jira', limit: 51 }, { mode: 'reviewers', offset: 2 }, { mode: 'diagnose', limit: 5 }]) {
+      await expect(call(client, 'meka_review_lookup', input)).resolves.toMatchObject({ error: { code: 'MEKA_VCS_INVALID_INPUT' } });
+    }
+  }));
 });
