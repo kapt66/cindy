@@ -15,6 +15,13 @@ function externalId(run: ReviewRun) {
   return typeof id === 'number' || typeof id === 'string' ? String(id) : undefined;
 }
 
+function matchesExternalId(run: ReviewRun, expected: string): boolean {
+  const external = mekaObject(run.externalReview);
+  return [run.externalId, run.swarmReviewId, run.reviewId, external?.mergeRequestIid, run.mergeRequestIid,
+    run.clNumber, mekaObject(run.externalP4Review)?.changelist, external?.changelist]
+    .some(id => (typeof id === 'string' || typeof id === 'number') && String(id) === expected);
+}
+
 function matchesRepoKey(actual: unknown, expected: string | undefined): boolean {
   if (!expected || actual === expected) return true;
   if (typeof actual !== 'string' || (actual.includes(':') && expected.includes(':'))) return false;
@@ -67,7 +74,7 @@ export async function lookupMekaReviewStatus(input: StatusInput, request: (route
     const query = new URLSearchParams(filter);
     query.set('limit', String(limit));
     query.set('offset', String(offset));
-    if (activeOnly || input.externalId) query.set('activeOnly', String(activeOnly));
+    if (activeOnly) query.set('activeOnly', 'true');
     const body = mekaObject(await request(runsPath + '?' + query));
     const total = mekaObject(body?.page)?.total;
     if (!Array.isArray(body?.items) || typeof total !== 'number' || !Number.isSafeInteger(total) || total < 0) {
@@ -83,7 +90,7 @@ export async function lookupMekaReviewStatus(input: StatusInput, request: (route
     const { items } = await readPage(10, 0, false);
     let id: string | undefined;
     for (const run of items) {
-      if (externalId(run) !== input.externalId || !matchesRepoKey(run.repoKey, input.repoKey) || typeof run.id !== 'string') continue;
+      if (!matchesExternalId(run, input.externalId) || !matchesRepoKey(run.repoKey, input.repoKey) || typeof run.id !== 'string') continue;
       if (id && id !== run.id) {
         throw statusError('MEKA_REVIEW_INVALID_INPUT', 'Multiple reviews match externalId. Specify repoKey or runId.', 'scope_policy');
       }

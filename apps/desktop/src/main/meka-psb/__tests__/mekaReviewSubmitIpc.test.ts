@@ -459,8 +459,9 @@ it('pages concise Jira review summaries and fetches complete terminal details by
   const externalLists = fetch.mock.calls.slice(callsBeforeExternalLookup).map(([url]) => url).filter(url => url.pathname.endsWith('/runs'));
   expect(externalLists).toHaveLength(1);
   expect(Object.fromEntries(externalLists[0].searchParams)).toMatchObject({
-    externalId: '156', q: '156', activeOnly: 'false', limit: '10', offset: '0',
+    externalId: '156', q: '156', limit: '10', offset: '0',
   });
+  expect(externalLists[0].searchParams.has('activeOnly')).toBe(false);
   const listRequests = fetch.mock.calls.slice(0, callsBeforeExternalLookup).map(([url]) => url).filter(url => url.pathname.endsWith('/runs'));
   expect(listRequests.every(url => url.searchParams.get('jiraKey') === 'SAGA-30')).toBe(true);
   expect(listRequests.some(url => url.searchParams.get('activeOnly') === 'true' && url.searchParams.get('limit') === '20')).toBe(true);
