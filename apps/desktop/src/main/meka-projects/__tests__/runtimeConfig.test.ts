@@ -105,6 +105,16 @@ describe('Meka project and role runtime configuration', () => {
     ]);
   });
 
+  it('excludes the retired P4 submit skill from saved roles and discovered project metadata', () => {
+    const selection = { sourcePath: 'unity/.agents/skills/tool-p4-submit/SKILL.md', itemType: 'skill' as const, enabled: true };
+    const renamedSource = { ...selection, sourcePath: 'skills/legacy/SKILL.md', name: 'tool-p4-submit' };
+    const other = { ...selection, sourcePath: 'skills/configure/SKILL.md' };
+    expect(resolveRoleProjectMetadataSelections(
+      role({ includeAllProjectMetadata: true, projectMetadataSelection: [selection, renamedSource] }),
+      [renamedSource, other],
+    )).toEqual([other]);
+  });
+
   it('drives the shared default role through both expansion flags instead of zero injection', () => {
     const manifest = mekaDefaultRoleManifest('saga2');
 

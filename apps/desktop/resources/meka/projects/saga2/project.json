@@ -268,8 +268,8 @@
       "contentFingerprint": "7b9f8d9afd94d60f0b88b2abe562a0672c849014db1e6699d342e082c08d2bcd",
       "subProjectPath": "saga2_design",
       "displayName": "战斗设计工作流中枢",
-      "description": "Saga2 battle 设计中枢：SkillEditor 技能 Timeline 与模块图配置、伤害数值算法、Timeline CSV 快捷配置、技能数据库同步与技能描述校验、导出与复盘沉淀。P4 必须经 Cindy Meka P4 插件，禁用 CLI/P4V；还原项目因缺 force sync/clean 停止。",
-      "notes": "与 saga2_unity/.agents/skills/saga2-project-battle-designer/SKILL.md（同名副本，enabled=false）同名近乎重复且已分叉：该副本仍写「默认只修改 skill_entry_model_editor.json」并允许「优先复用本机 P4/P4V 配置」，与本行正本的 Meka P4 插件强制路由、Asset 与 JSON 双写相反。本行为现役正本。"
+      "description": "Saga2 battle 设计中枢：SkillEditor 技能 Timeline 与模块图配置、伤害数值算法、Timeline CSV 快捷配置、技能数据库同步与技能描述校验、导出与复盘沉淀。P4 操作用 meka_p4_exec，提审按 meka-submit-flow 执行。",
+      "notes": "现役版本要求 Asset 与 JSON 双写。saga2_unity/.agents/skills/saga2-project-battle-designer/SKILL.md 同名副本已停用。"
     },
     {
       "sourcePath": "saga2_design/planning/04-职能组-functional-groups/IP组-ip/世界观-worldbuilding/AGENTS.md",
@@ -484,7 +484,7 @@
       "subProjectPath": "saga2_unity",
       "displayName": "技能模块编辑",
       "description": "Saga2 技能模块（SkillModuleData）老版 JSON 配置的权威说明：导入导出命令与参数规则、节点 ID 与端口、time/target/data/dataCondition 数组编码、技能参数 @N、配置工作流与服务端契约门、moduleType 与目标及条件类型字典。查阅本文档当需要：配置技能模块节点与连线、导入或导出并回读模块 JSON、判断既有服务端契约能否复用；Unity 操作统一经项目编辑器通道。",
-      "notes": "写入前须先走 Cindy Meka P4 插件：受管文件的 checkout/edit 只能调用 Meka P4，禁止 Shell、P4 CLI、P4V 或直接清除只读属性绕过；batch_create_module_nodes 等为历史操作名，不可调用。"
+      "notes": "写入前通过 meka_p4_exec 的 edit 打开受管文件，保留只读保护；batch_create_module_nodes 等为历史操作名，不可调用。"
     },
     {
       "sourcePath": "saga2_unity/.agents/skills/editor-skill-editor-timeline/SKILL.md",
@@ -749,20 +749,7 @@
       "subProjectPath": "saga2_unity",
       "displayName": "配置解析代码生成",
       "description": "为 Saga2 新增或更新 Luban JSON 配置表的 C# 解析代码：按表名核对 ../saga2_json 同名 JSON 与 saga2_design 配置表库的同名 bean，确认字段、主键与引用后在 Assets/Scripts/Hot/Config/Luban 选模板，产出 TableName.cs、TbTableName.cs 并接入 Tables.cs 的属性、构造加载与 ResolveRef。用户要求创建或按 bean 生成配置表代码时查阅。",
-      "notes": "不要修改 Assets/Scripts/Cold、JSON、设计表或 bean；P4 需提权在工作机 PowerShell 执行，不得在沙盒中调用 p4。"
-    },
-    {
-      "sourcePath": "saga2_unity/.agents/skills/tool-p4-submit/SKILL.md",
-      "itemType": "skill",
-      "disciplines": ["通用"],
-      "domains": ["工程基建"],
-      "enabled": true,
-      "name": "tool-p4-submit",
-      "contentFingerprint": "b4a52917d641adef52c1267307be3af2b647cc42ac170ef743a9cc9757997dce",
-      "subProjectPath": "saga2_unity",
-      "displayName": "P4提交流程",
-      "description": "Saga2 的 Perforce 提交流程：按平台分流（Windows PowerShell 与 macOS zsh）并强制初始化 UTF-8 与 P4CHARSET，提交说明固定为 SAGA 编号加版本、职能、改动摘要与概要且默认中文。查阅本文档当需要：执行 p4 submit、创建或更新编号 changelist 描述、校验 SAGA 编号与版本职能等必填字段、按差异写概要并排查提交报错。",
-      "notes": "缺任一项必填或含义不清时「先问用户；不要提交」。"
+      "notes": "不要修改 Assets/Scripts/Cold、JSON、设计表或 bean；P4 操作用 meka_p4_exec。"
     },
     {
       "sourcePath": "saga2_unity/.agents/skills/tool-proto-sync/SKILL.md",
@@ -775,7 +762,7 @@
       "subProjectPath": "saga2_unity",
       "displayName": "协议同步",
       "description": "把 ttdbl3_proto 的 .proto 同步到 Tool/protoc-31.1、编译生成 Hot/Proto 并补 Hot/Fun/Proto 收发封装：给 commit hash 时只同步该提交涉及的 proto 完整文件，未给则快照 origin/develop，默认 git fetch 不 pull，编译经 Unity 官方 CLI 调菜单「程序工具/编译proto协议」。用户说同步协议、合入协议或给出 commit hash 时查阅。",
-      "notes": "默认不执行 p4 submit（提交走 tool-p4-submit）；源仓库探测顺序记录在文件内，含个人机器路径。"
+      "notes": "需要提审时按 meka-submit-flow 执行；源仓库探测顺序记录在文件内，含个人机器路径。"
     },
     {
       "sourcePath": "saga2_unity/.agents/skills/tool-script-router/SKILL.md",
@@ -856,10 +843,6 @@
       },
       {
         "sourcePath": "saga2_unity/.agents/skills/script-config/SKILL.md",
-        "itemType": "skill"
-      },
-      {
-        "sourcePath": "saga2_unity/.agents/skills/tool-p4-submit/SKILL.md",
         "itemType": "skill"
       }
     ]

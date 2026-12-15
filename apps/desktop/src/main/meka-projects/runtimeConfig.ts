@@ -147,6 +147,9 @@ export function resolveRoleProjectMetadataSelections(
   projectMetadata: readonly MekaProjectFile['metadata'][number][],
 ): MekaProjectMetadataSelection[] {
   const selections = new Map<string, MekaProjectMetadataSelection>();
+  const retiredSubmitSources = new Set(projectMetadata
+    .filter(item => item.itemType === 'skill' && item.name?.toLowerCase() === 'tool-p4-submit')
+    .map(metadataKey));
   if (role.includeAllProjectMetadata === true) {
     for (const item of projectMetadata) {
       if (item.enabled === false) continue;
@@ -162,7 +165,10 @@ export function resolveRoleProjectMetadataSelections(
   for (const selection of role.projectMetadataSelection ?? []) {
     selections.set(metadataKey(selection), selection);
   }
-  return [...selections.values()];
+  return [...selections.values()].filter(selection => selection.itemType !== 'skill' || (
+    path.posix.basename(path.posix.dirname(selection.sourcePath)).toLowerCase() !== 'tool-p4-submit' &&
+    !retiredSubmitSources.has(metadataKey(selection))
+  ));
 }
 
 function parseSkillMetadata(
