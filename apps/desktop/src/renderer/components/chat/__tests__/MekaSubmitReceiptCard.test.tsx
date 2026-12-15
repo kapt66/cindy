@@ -83,3 +83,56 @@ it('projects confirmed Claude, Codex and Pi receipts in the recorded order and d
   ]);
   expect(projection.has('later')).toBe(false);
 });
+
+function toolReceipts(tool: Pick<ChatMessage, 'toolName' | 'mcpToolName' | 'toolInput'>, content: string) {
+  return collectMekaSubmitReceipts([
+    { role: 'tool_use', clientId: 'use', toolUseId: 'call', content: '', ...tool },
+    { role: 'tool_result', clientId: 'result', toolUseId: 'call', content },
+    { role: 'assistant', clientId: 'answer', content: 'Published' },
+  ]).get('answer') ?? [];
+}
+
+it('uses the MCP tool name ahead of the generic tool name', () => {
+  const result = JSON.stringify({ ok: true, kind: 'gitlab_mr', mrIid: 17, jiraKey: 'GAME-12' });
+  for (const toolName of ['mcp_tool_call', 'meka_p4_request_review']) {
+    const receipts = toolReceipts({ toolName, mcpToolName: 'meka_git_request_mr' }, result);
+    expect(receipts).toMatchObject([{ kind: 'gitlab_mr', externalId: '17' }]);
+  }
+});
+
+const execOutput = (values: unknown[]) => 'Script completed.\nOutput:\n' + values.map(value => JSON.stringify(value)).join('\n');
+const p4Result = { ok: true, kind: 'p4_review', reviewId: '42', changelist: '43', jiraKey: 'GAME-12', reviewUrl: published.reviewUrl };
+const mrResult = { ok: true, kind: 'gitlab_mr', mrIid: 17, jiraKey: 'GAME-12', repository: 'Game',
+  mrUrl: 'https://git.test/game/-/merge_requests/17' };
+
+it('renders the P4 card from a Codex exec result', () => {
+  const receipts = toolReceipts({ toolName: 'exec', toolInput: { code: 'await tools.meka_p4_request_review(input)' } }, execOutput([p4Result]));
+  expect(receipts).toHaveLength(1);
+  render(<MekaSubmitReceiptCard receipt={receipts[0]} />);
+  expect(screen.getByText('#42 · CL 43')).toBeTruthy();
+});
+
+it('renders both repository cards from one exec result and drops duplicates', () => {
+  const module = { ...mrResult, mrIid: 18, submodulePath: 'lib/ui', summary: 'Fix {UI} "startup"' };
+  const receipts = toolReceipts({ toolName: 'mcp_tool_call', mcpToolName: 'exec',
+    toolInput: { code: 'await tools.meka_git_request_mr(input)' } }, execOutput([mrResult, { structuredContent: module }, mrResult]));
+  expect(receipts.map(row => row.externalId)).toEqual(['17', '18']);
+  render(<>{receipts.map(receipt => <MekaSubmitReceiptCard key={receipt.externalId} receipt={receipt} />)}</>);
+  expect(screen.getByText('!17')).toBeTruthy();
+  expect(screen.getByText('!18')).toBeTruthy();
+  expect(screen.getByText('Game · lib/ui')).toBeTruthy();
+});
+
+it('rejects exec receipts with invalid links, identities or status and ignores unrelated exec tools', () => {
+  const tool = { toolName: 'exec', toolInput: 'tools.meka_git_request_mr(input)' };
+  expect(toolReceipts(tool, execOutput([
+    { ...mrResult, mrUrl: 'http://git.test/game/17' },
+    { ...mrResult, mrUrl: 'javascript:alert(1)' },
+    { ...mrResult, mrIid: 'bogus' },
+    { ...mrResult, jiraKey: 'bogus' },
+    { ...mrResult, kind: undefined },
+    { ...mrResult, ok: false },
+    { isError: true, structuredContent: mrResult },
+  ]))).toEqual([]);
+  expect(toolReceipts({ ...tool, toolInput: 'tools.meka_review_lookup(input)' }, execOutput([mrResult]))).toEqual([]);
+});

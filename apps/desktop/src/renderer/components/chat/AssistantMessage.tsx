@@ -379,7 +379,9 @@ export const AssistantMessage = memo(function AssistantMessage({
         ) : null}
         {modelMismatch && <ModelMismatchNotice mismatch={modelMismatch} />}
       </ChatBubble>
-      {mekaSubmitReceipts?.map(receipt => <MekaSubmitReceiptCard key={receipt.toolUseId} receipt={receipt} />)}
+      {mekaSubmitReceipts?.map(receipt => <MekaSubmitReceiptCard
+        key={receipt.toolUseId + ':' + receipt.kind + ':' + receipt.externalId} receipt={receipt}
+      />)}
       {botBubble && actionBar}
       {dmThread?.thread && !isStreaming ? (
         <BotDmThreadPreview thread={dmThread.thread} bot={dmThread.bot} unread={dmThread.unread} onOpen={dmThread.open} />
