@@ -652,7 +652,7 @@ function createNativeVcsRuntime() {
           beforeDispatch();
           const runner = createP4AtomicRunner({ cli, signal, isCurrent: current, authorizedRoot: directory,
             revalidate: async () => { await localWorkspace(directory); } });
-          const { candidates } = await review.listCandidates({ sessionId, jiraKey: identity.jiraKey, refreshRemoteVcs: true });
+          const { candidates } = await review.listCandidates({ sessionId, jiraKey: identity.jiraKey, scope: 'local', refreshRemoteVcs: false }, signal);
           const candidate = candidates.find(row => row.targetType === 'local_p4' && row.canonicalDir && pathKey(row.canonicalDir) === pathKey(directory));
           if (input.files && candidate?.vcsState === 'ready' && !candidate.scanErrorDetails) {
             const changed = new Map(candidate.changedFiles.map(file => [file.path, file]));

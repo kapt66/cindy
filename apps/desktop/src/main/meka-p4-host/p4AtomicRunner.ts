@@ -1,7 +1,7 @@
 import { redactSubmitCredentials, redactSubmitErrorText, submitErrorMessage, toStructuredSubmitError, type StructuredSubmitError } from '../../shared/meka-submit-error.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { access, lstat, mkdtemp, realpath, rm } from 'node:fs/promises';
-import { constants } from 'node:fs';
+import { constants, type BigIntStats } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { MekaReviewExternalP4Review, MekaReviewFileSubmittedP4Review, MekaReviewLocalRevertReceipt, MekaReviewUnshelveResult } from '../../shared/meka-review-submit.js';
@@ -178,22 +178,30 @@ export async function trustedExecutable(profile: P4CliProfile, writableRoot: str
   return exe;
 }
 
-async function verifyExecutable(profile: P4CliProfile, writableRoots: WritableRoots) {
+type VerifiedExecutable = { exe: string; sha256: string; stat: BigIntStats };
+
+function sameExecutable(before: BigIntStats, actual: BigIntStats) {
+  return actual.isFile() && actual.nlink === 1n && sameObject(before, actual) && before.size === actual.size &&
+    before.mtimeNs === actual.mtimeNs && before.ctimeNs === actual.ctimeNs;
+}
+
+async function verifyExecutable(profile: P4CliProfile, writableRoots: WritableRoots, cached?: VerifiedExecutable) {
   if (!path.isAbsolute(profile.executable)) throw new P4CliDiagnostic('Host P4 executable must be an absolute path');
   const exe = await realpath(profile.executable);
   if (insideWritableRoot(exe, writableRoots)) throw new P4CliDiagnostic('P4 executable inside writable workspace');
-  const workspace = await bindWorkspace(path.dirname(exe));
   const before = await lstat(exe, { bigint: true });
-  if (before.nlink !== 1n || await workspace.digest(path.basename(exe)) !== profile.sha256) throw new Error('P4 executable identity mismatch');
+  if (!before.isFile() || before.nlink !== 1n) throw new Error('P4 executable identity mismatch');
+  if (cached?.exe !== exe || cached.sha256 !== profile.sha256 || !sameExecutable(cached.stat, before)) {
+    const workspace = await bindWorkspace(path.dirname(exe));
+    if (await workspace.digest(path.basename(exe)) !== profile.sha256) throw new Error('P4 executable identity mismatch');
+  }
   await access(exe, constants.X_OK);
   const checkIdentity = async () => {
     const actual = await lstat(exe, { bigint: true });
-    if (!sameObject(before, actual) || before.mtimeNs !== actual.mtimeNs || before.ctimeNs !== actual.ctimeNs) {
-      throw new Error('P4 executable changed');
-    }
+    if (!sameExecutable(before, actual)) throw new Error('P4 executable changed');
   };
   await checkIdentity();
-  return { exe, checkIdentity };
+  return { exe, checkIdentity, sha256: profile.sha256, stat: before };
 }
 function rejectBeforeLaunch(error: unknown) {
   return new P4WriteRejected(reason(error), { cause: error });
@@ -201,13 +209,16 @@ function rejectBeforeLaunch(error: unknown) {
 
 function cli(profile: P4CliProfile, writableRoots: WritableRoots, env: NodeJS.ProcessEnv) {
   let format: 'auto' | 'tagged' = 'auto';
+  let verifiedExecutable: VerifiedExecutable | undefined;
   const run = async (args: string[], options: P4Context & { directory: string }, input: P4CommandInput, beginWrite?: () => Promise<void>): Promise<P4Record[]> => {
     const { directory, signal } = options;
     const { stdin, argLines, scanIgnoreFile, scratch } = input;
-    const { exe, checkIdentity } = await verifyExecutable(profile, writableRoots).catch(error => {
+    const verified = await verifyExecutable(profile, writableRoots, verifiedExecutable).catch(error => {
       const failure = commandDiagnostic(args[0], '', error, undefined, undefined, 'discover');
       throw beginWrite ? rejectBeforeLaunch(failure) : failure;
     });
+    verifiedExecutable = verified;
+    const { exe, checkIdentity } = verified;
     const argv = ['--no-script', '-L', 'en',
       ...(stdin === undefined ? (format === 'auto' ? ['-ztag', '-Mj'] : ['-ztag']) : []),
       ...(argLines?.length ? ['-b', String(argLines.length), '-x', '-'] : []), ...args];

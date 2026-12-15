@@ -1360,6 +1360,45 @@ describe('Meka review submission', () => {
     expect(deps.notifySubmitted).toHaveBeenCalledOnce();
   });
 
+  it('reuses each native P4 preflight once and still validates the local depot with PSB', async () => {
+    const { deps, mcprProvider } = mcprFixture();
+    const getRemoteProjectBackend = vi.fn(async () => 'mcpr' as const);
+    const service = createMekaReviewSubmitService({ ...deps, mcprProvider, getRemoteProjectBackend });
+    const request = deps.request.getMockImplementation()!;
+    deps.request.mockImplementation((route, ctx, body) => route.startsWith('/api/submissions/jira/issues?')
+      ? Promise.resolve({ projectKey: 'SAGA', items: [{ key: jiraKey, summary: 'Game update', status: 'Open' }] })
+      : request(route, ctx, body));
+    const scan = (paths: string[]) => ({ originSessionId, results: [{ directory: local.canonicalDir,
+      p4Client: 'game-client', p4DepotRoot: '//depot/game', hasChanges: paths.length > 0,
+      files: paths.map(path => ({ path, action: 'edit' as const, isBinary: false })) }] });
+    deps.scanCandidateChanges.mockResolvedValueOnce(scan(['game.ts', 'editor.ts']))
+      .mockResolvedValueOnce(scan(['editor.ts'])).mockResolvedValueOnce(scan([]));
+    const first = { signal: new AbortController().signal };
+    const second = { signal: new AbortController().signal };
+    const list = { sessionId: originSessionId, jiraKey, scope: 'local' as const, refreshRemoteVcs: false };
+    const submit = ({ targetKey, repoKey }: Pick<typeof item, 'targetKey' | 'repoKey'>, file: string) =>
+      ({ originSessionId, jiraKey, reviewers, revertP4AfterShelve: true, items: [{ ...item, targetKey, repoKey, selectedPaths: [file] }] });
+    const before = await service.listCandidates(list, first.signal);
+    await expect(service.submitBatch(submit(before.candidates[0], 'game.ts'), first))
+      .resolves.toMatchObject({ runs: [{ repoKey: 'p4:saga', publishStatus: 'created' }] });
+    expect(deps.scanCandidateChanges).toHaveBeenCalledOnce();
+    const after = await service.listCandidates(list, second.signal);
+    expect(after.candidates[0].changedFiles.map(file => file.path)).toEqual(['editor.ts']);
+    const selection = submit(after.candidates[0], 'editor.ts');
+    await expect(service.submitBatch(selection, second)).resolves.toMatchObject({ runs: [{ publishStatus: 'created' }] });
+    expect(deps.scanCandidateChanges).toHaveBeenCalledTimes(2);
+    await expect(service.submitBatch(selection, second)).rejects.toMatchObject({ code: 'MEKA_REVIEW_SELECTION_CHANGED' });
+    expect(deps.scanCandidateChanges).toHaveBeenCalledTimes(3);
+    expect(deps.revertAfterShelve).toHaveBeenCalledTimes(2);
+    expect(deps.collectCandidateWorkspaces.mock.calls.every(([, , scope]) => scope === 'local')).toBe(true);
+    expect(getRemoteProjectBackend).not.toHaveBeenCalled();
+    expect(mcprProvider).not.toHaveBeenCalled();
+    expect(deps.request).toHaveBeenCalledWith('/api/auto-review/candidates/resolve', expect.anything(), expect.objectContaining({
+      includeAccountRemoteProjects: false, refreshRemoteVcs: false,
+      localCandidates: [expect.objectContaining({ p4Client: 'game-client', p4DepotRoot: '//depot/game' })],
+    }));
+  });
+
   it('keeps the full encoded Swarm footer within its own UTF-8 byte limit', async () => {
     const { deps } = fixture();
     const longReviewers = Array.from({ length: 20 }, (_, index) => 'a'.repeat(210) + index + '@example.invalid');

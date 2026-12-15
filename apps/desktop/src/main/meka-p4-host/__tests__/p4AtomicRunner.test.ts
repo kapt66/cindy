@@ -1,7 +1,7 @@
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -24,7 +24,7 @@ vi.mock('node:child_process', async importOriginal => {
 });
 vi.mock('node:fs/promises', async importOriginal => {
   const fs = await importOriginal<typeof import('node:fs/promises')>();
-  return { ...fs, lstat: vi.fn(fs.lstat) };
+  return { ...fs, lstat: vi.fn(fs.lstat), open: vi.fn(fs.open) };
 });
 
 let root: string, directory: string;
@@ -573,6 +573,27 @@ async function addUnopenedFiles(f: Awaited<ReturnType<typeof fixture>>) {
 }
 
 describe('P4 CLI discovery and settings', () => {
+  it.each([false, true])('hashes once per operation unless the executable changes (%s)', async changed => {
+    const executable = path.join(root, 'test-p4');
+    const source = 'fixture executable';
+    await writeFile(executable, source);
+    await chmod(executable, 0o700);
+    const runner = createP4AtomicRunner({ cli: { executable, sha256: hash(source), env: {}, writableRoots: [directory] },
+      revalidate: async () => {
+        if (changed && spawnMock.mock.calls.length === 1) await writeFile(executable, 'replacement executable');
+      } });
+    const spawnMock = vi.mocked(spawn).mockClear().mockImplementation((_file, argv) => p4Command(argv as string[])[0] === 'info'
+      ? p4Child(JSON.stringify({ clientName: 'dev', userName: 'user', clientRoot: directory, serverAddress: 'perforce:1666' })) : p4Child(''));
+    const opens = vi.mocked(open).mockClear();
+    try {
+      const operation = runner.execScoped({ directory, subcommand: 'opened' });
+      if (changed) await expect(operation).rejects.toThrow(/executable identity mismatch/iu);
+      else await expect(operation).resolves.toMatchObject({ ok: true });
+      expect(spawnMock).toHaveBeenCalledTimes(changed ? 1 : 2);
+      expect(opens.mock.calls.filter(([name]) => name === executable)).toHaveLength(changed ? 2 : 1);
+    } finally { spawnMock.mockReset(); }
+  });
+
   it('streams Chinese and spaced files in one UTF-8 batch with a native workspace cwd', async () => {
     const workspace = path.join(directory, '会话目录');
     const names = ['Saved Data/Warnings/直线2.2秒2x12米预警 1.asset', 'Saved Data/Effects/宝箱特效A.asset',

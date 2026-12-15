@@ -631,6 +631,9 @@ it.each(['publish', 'unopened', 'non-program'] as const)('uses program reviewers
     expect(mocks.publishP4).not.toHaveBeenCalled();
   } else {
     await expect(request).resolves.toMatchObject({ publishStatus: 'created', reviewId: '35' });
+    expect(mocks.scan).toHaveBeenCalledOnce();
+    expect(mocks.workspaces.mock.calls.every(([, , , includeRemote]) => includeRemote === false)).toBe(true);
+    expect(fetch.mock.calls.filter(([url]) => url.pathname.endsWith('/candidates/resolve'))).toHaveLength(1);
     const metadata = 'Meka-Meta: jira=SAGA-101 | reviewers=zhouwenkang@xd.com ---';
     expect(mocks.publishP4).toHaveBeenCalledExactlyOnceWith(expect.anything(), expect.objectContaining({
       description: expect.stringContaining(metadata), reviewDescription: expect.stringContaining(metadata),
