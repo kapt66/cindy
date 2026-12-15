@@ -4,7 +4,7 @@ import path from 'node:path';
 import type { MekaReviewFileSubmittedP4Review } from '../../shared/meka-review-submit.js';
 import { relativeFile, type FileDigests } from './p4Guards.js';
 import { insideWritableRoot, withPrivateReviewDirectory, type P4Identity, type WritableRoots } from './p4ReviewJournal.js';
-import { bindWorkspace, pathKey, readBounded } from './p4WorkspaceFiles.js';
+import { bindWorkspace, pathKey, P4_REVIEW_DIGEST_FORMAT, readBounded, type P4ReviewDigestFormat } from './p4WorkspaceFiles.js';
 
 const maxEntries = 32;
 const maxAgeMs = 30 * 24 * 60 * 60 * 1000;
@@ -25,7 +25,7 @@ export interface P4SubmittedReviewEntry {
   shelfRevision?: string;
   jiraKey?: string;
   submittedAt: number;
-  digestFormat: 'lf';
+  digestFormat: P4ReviewDigestFormat;
   psbRegistered?: boolean;
   files: FileDigests;
 }
@@ -59,7 +59,8 @@ function reviewLink(value: unknown, reviewId: string | undefined) {
 function readEntry(value: unknown): P4SubmittedReviewEntry | null {
   if (!value || typeof value !== 'object') return null;
   const entry = value as Partial<P4SubmittedReviewEntry>;
-  if (!positiveInteger(entry.changelist) || !positiveInteger(entry.submittedAt) || entry.digestFormat !== 'lf' ||
+  if (!positiveInteger(entry.changelist) || !positiveInteger(entry.submittedAt) ||
+      (entry.digestFormat !== 'lf' && entry.digestFormat !== P4_REVIEW_DIGEST_FORMAT) ||
       !entry.files || typeof entry.files !== 'object' || Array.isArray(entry.files)) return null;
   const files: FileDigests = Object.create(null);
   try {
@@ -75,7 +76,7 @@ function readEntry(value: unknown): P4SubmittedReviewEntry | null {
   const shelfRevision = typeof entry.shelfRevision === 'string' && sha256.test(entry.shelfRevision) ? entry.shelfRevision : undefined;
   const jiraKey = typeof entry.jiraKey === 'string' && entry.jiraKey.length <= 128 && /^[A-Z][A-Z0-9_]*-[1-9]\d*$/u.test(entry.jiraKey)
     ? entry.jiraKey : undefined;
-  return { changelist: entry.changelist, submittedAt: entry.submittedAt, digestFormat: 'lf', files,
+  return { changelist: entry.changelist, submittedAt: entry.submittedAt, digestFormat: entry.digestFormat, files,
     ...(typeof entry.psbRegistered === 'boolean' ? { psbRegistered: entry.psbRegistered } : {}),
     ...(reviewId ? { reviewId } : {}), ...(reviewUrl ? { reviewUrl } : {}), ...(shelfRevision ? { shelfRevision } : {}), ...(jiraKey ? { jiraKey } : {}) };
 }

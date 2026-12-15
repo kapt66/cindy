@@ -13,21 +13,41 @@ export function isP4CanonicalTextType(filetype: string): boolean {
   return /^(?:text|unicode|utf8)(?:\+|$)/u.test(filetype);
 }
 
-export function createP4Digest(normalizeLineEndings: boolean) {
+export const P4_REVIEW_DIGEST_FORMAT = 'lf-utf8';
+export type P4ReviewDigestFormat = 'lf' | typeof P4_REVIEW_DIGEST_FORMAT;
+export type P4DigestFormat = 'raw' | P4ReviewDigestFormat;
+const utf8Bom = Buffer.from([0xef, 0xbb, 0xbf]);
+
+export function createP4Digest(format: P4DigestFormat) {
   const hash = createHash('sha256');
   let trailingCR = false;
+  let prefix = format === P4_REVIEW_DIGEST_FORMAT ? Buffer.alloc(0) : undefined;
+  const updateText = (bytes: Buffer) => {
+    if (!bytes.length) return;
+    const chunk = (trailingCR ? '\r' : '') + bytes.toString('latin1');
+    trailingCR = chunk.endsWith('\r');
+    const complete = trailingCR ? chunk.slice(0, -1) : chunk;
+    hash.update(complete.replaceAll('\r\n', '\n'), 'latin1');
+  };
   return {
     update(bytes: Buffer) {
-      if (!normalizeLineEndings) {
+      if (format === 'raw') {
         hash.update(bytes);
         return;
       }
-      const chunk = (trailingCR ? '\r' : '') + bytes.toString('latin1');
-      trailingCR = chunk.endsWith('\r');
-      const complete = trailingCR ? chunk.slice(0, -1) : chunk;
-      hash.update(complete.replaceAll('\r\n', '\n'), 'latin1');
+      if (prefix) {
+        if (prefix.length) bytes = Buffer.concat([prefix, bytes]);
+        if (bytes.length < utf8Bom.length) {
+          prefix = Buffer.from(bytes);
+          return;
+        }
+        prefix = undefined;
+        if (bytes.subarray(0, utf8Bom.length).equals(utf8Bom)) bytes = bytes.subarray(utf8Bom.length);
+      }
+      updateText(bytes);
     },
     digest() {
+      if (prefix) updateText(prefix);
       if (trailingCR) hash.update('\r');
       return hash.digest('hex');
     },
@@ -178,10 +198,10 @@ export async function bindWorkspace(directory: string, authorizedRoot?: string) 
     });
   }
 
-  async function reviewDigests(file: string, filetype: string) {
+  async function reviewDigests(file: string, filetype: string, format: P4ReviewDigestFormat = P4_REVIEW_DIGEST_FORMAT) {
     const hashes = await withFile(file, async (handle, info) => {
       const raw = createHash('sha256');
-      const normalized = isP4CanonicalTextType(filetype) ? createP4Digest(true) : undefined;
+      const normalized = isP4CanonicalTextType(filetype) ? createP4Digest(format) : undefined;
       await readBounded(handle, info, bytes => {
         raw.update(bytes);
         normalized?.update(bytes);
@@ -250,11 +270,12 @@ export async function workspaceDigests(workspace: WorkspaceFiles, paths: string[
   return result;
 }
 
-export async function workspaceReviewDigests(workspace: WorkspaceFiles, files: { path: string; filetype: string }[]) {
+export async function workspaceReviewDigests(workspace: WorkspaceFiles, files: { path: string; filetype: string }[],
+  format?: P4ReviewDigestFormat) {
   const raw: FileDigests = Object.create(null);
   const review: FileDigests = Object.create(null);
   for (const file of files) {
-    const digests = await workspace.reviewDigests(file.path, file.filetype);
+    const digests = await workspace.reviewDigests(file.path, file.filetype, format);
     raw[file.path] = digests.raw;
     review[file.path] = digests.review;
   }

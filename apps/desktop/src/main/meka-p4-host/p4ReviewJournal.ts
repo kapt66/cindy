@@ -6,7 +6,7 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { once } from 'node:events';
 import { readProcessStartTimes } from '../processIdentity.js';
-import { containsPath, pathKey, readBounded, sameObject } from './p4WorkspaceFiles.js';
+import { containsPath, pathKey, readBounded, sameObject, type P4ReviewDigestFormat } from './p4WorkspaceFiles.js';
 import { killProcessTree } from './p4ProcessControl.js';
 import type { FileDigests } from './p4Guards.js';
 import type { OpenedFile } from './p4AtomicRunner.js';
@@ -16,7 +16,7 @@ export interface ReviewFile {
   path: string; depotFile: string; action: string; filetype: string; movedFile?: string;
 }
 export interface ReviewShelf {
-  version: string; serverVersion?: string; runRevision?: number; files: ReviewFile[]; digests: FileDigests; digestFormat?: 'lf';
+  version: string; serverVersion?: string; runRevision?: number; files: ReviewFile[]; digests: FileDigests; digestFormat?: P4ReviewDigestFormat;
 }
 export interface PostShelveRevertFile {
   path: string; beforeDigest: string | null; have: number; baselineDigest: string | null;

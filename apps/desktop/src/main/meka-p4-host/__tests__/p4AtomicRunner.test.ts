@@ -1563,6 +1563,21 @@ describe('controlled P4 operations', () => {
     expect(f.calls.filter(([command]) => command === 'shelve')).toHaveLength(1);
   });
 
+  it('publishes and reverts a Unicode file whose shelf export adds a UTF-8 BOM and CRLF', async () => {
+    const f = await fixture();
+    const file = f.states.get('//depot/a.txt')!;
+    file.type = 'unicode';
+    await setRevertActions(f, { 'a.txt': 'edit' });
+    const local = '中文内容\n下一行\n';
+    await writeFile(file.clientFile, local);
+    f.base.set(file.depotFile + '@=31', '\ufeff' + local.replaceAll('\n', '\r\n'));
+    const input = await prepareRevert(f);
+    expect(await f.runner.readReviewGeneration({ directory })).toMatchObject({
+      shelf: { digests: { 'a.txt': hash(local) } },
+    });
+    await expect(f.runner.revertAfterShelve(input)).resolves.toEqual({ status: 'reverted', revertedCount: 1 });
+  });
+
   it('uses the same review digest for a CRLF workspace and LF shelf and submitted revision', async () => {
     const f = await fixture(['a.txt', 'b.txt']);
     const local = 'review\r\n';
@@ -1599,6 +1614,7 @@ describe('controlled P4 operations', () => {
     { type: 'text', local: Buffer.from('data\rnext\n'), printed: Buffer.from('datanext\r\n') },
     { type: 'text', local: Buffer.from([0x80, 0x0a]), printed: Buffer.from([0x81, 0x0d, 0x0a]) },
     { type: 'binary+l', local: Buffer.from('data\n'), printed: Buffer.from('data\r\n') },
+    { type: 'binary', local: Buffer.from('\ufeffdata\n'), printed: Buffer.from('data\n') },
     { type: 'utf16', local: Buffer.from('\ufeffdata\n', 'utf16le'), printed: Buffer.from('\ufeffdata\r\n', 'utf16le') },
   ])('rejects non-equivalent $type shelf bytes', async ({ type, local, printed }) => {
     const f = await fixture();

@@ -116,18 +116,18 @@ export async function cleanup(input: CleanupRequest, op: ReviewOperation): Promi
     for (const file of shelf.files) {
       activeFile = file.path;
       try {
-        const { raw: digest, review } = await workspace.reviewDigests(file.path, file.filetype);
+        const { raw: digest, review } = await workspace.reviewDigests(file.path, file.filetype, shelf.digestFormat);
         const before = recorded.get(file.path);
         const expected = shelf.digests[file.path];
         const reverted = postRevert.get(file.path);
-        const changed = (shelf.digestFormat === 'lf' ? review : digest) !== expected;
+        const changed = (shelf.digestFormat ? review : digest) !== expected;
         const backup = !reverted && digest !== null && changed ? await saveBackup(file.path, digest) : undefined;
         const [revision] = await run(['files'], { argLines: [file.depotFile + '@=' + submitted.changelist] });
         if (revision?.depotFile !== file.depotFile || revision.change !== String(submitted.changelist) ||
             revision.action !== file.action || revision.type !== file.filetype) throw new Error('Submitted file identity or action differs from review');
         const deleted = revision.action.endsWith('delete');
-        const filetype = shelf.digestFormat === 'lf' ? file.filetype : undefined;
-        if ((deleted ? null : await depotDigest(run, file.depotFile + '@=' + submitted.changelist, filetype)) !== expected) {
+        const filetype = shelf.digestFormat ? file.filetype : undefined;
+        if ((deleted ? null : await depotDigest(run, file.depotFile + '@=' + submitted.changelist, filetype, shelf.digestFormat)) !== expected) {
           throw new Error('Submitted bytes differ from review snapshot');
         }
         const state = await readState(file), target = deleted ? 0 : positive(revision.rev), have = Number(state.haveRev ?? 0);
