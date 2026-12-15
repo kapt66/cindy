@@ -714,8 +714,10 @@ function createNativeVcsRuntime() {
         reviewers: () => review.listNativeReviewers({ sessionId }),
         status: input => lookupMekaReviewStatus(input, route => request(route, ctx)),
         async diagnose(input) {
-          const report = await collectMekaReviewDiagnostics({ sessionId, runId: input.runId, jiraKey: input.jiraKey }, current, { signal });
-          return { report, markdown: renderMekaReviewDiagnosticsMarkdown(report) };
+          const { markdown: _, ...report } = await collectMekaReviewDiagnostics(
+            { sessionId, runId: input.runId, jiraKey: input.jiraKey }, current, { signal, compact: true },
+          );
+          return { report };
         },
         async confirmGitWrite(input) {
           await authorizeGit(input.instanceId);
@@ -782,6 +784,7 @@ export async function collectMekaReviewDiagnostics(input: MekaReviewDiagnosticsR
   const access = () => request.sessionId && owner ? readSessionCollabAccessMode(ownerScopedUserDataPath(), request.sessionId) : undefined;
   const current = () => {
     const mode = options.shared ? access() : undefined;
+  compact?: boolean;
     const active = getActiveAppSession();
     return authorized() && !isAppSessionBoundaryPending() && getCurrentDbClientSnapshot() === owner &&
       active.generation === account.generation && active.dataOwnerId === account.dataOwnerId &&
@@ -959,7 +962,7 @@ export async function collectMekaReviewDiagnostics(input: MekaReviewDiagnosticsR
           await detail(run.id).catch(() => null) ?? run)) };
       },
     });
-    const report = await engine.collect(request, { scope: options.shared ? 'shared_guest' : 'local', signal: options.signal,
+    const report = await engine.collect(request, { scope: options.shared ? 'shared_guest' : 'local', signal: options.signal, compact: options.compact,
       allowGuestHostLogs: options.allowGuestHostLogs });
     assertCurrent();
     if (!options.shared && p4ClientDetails && report.sections.p4Cli.status === 'ok' && report.sections.p4Cli.data) {

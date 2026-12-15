@@ -339,6 +339,10 @@ describe('Meka review diagnostics', () => {
     expect(formatMekaReviewDiagnosticsForAgent(report)).not.toContain('Full system instructions');
     const unscoped = await collectMekaReviewDiagnostics({}, { aiScopeAnalysis }, { scope: 'shared_guest' });
     expect(unscoped.sections.aiScopeAnalysis).toBeUndefined();
+    const compact = await collectMekaReviewDiagnostics({ sessionId: 'current' }, { aiScopeAnalysis }, { compact: true });
+    expect(compact.sections).not.toHaveProperty('aiScopeAnalysis');
+    expect(compact.markdown).toBe('');
+    expect(JSON.stringify(compact)).not.toContain('Full user instructions');
     expect(aiScopeAnalysis).toHaveBeenCalledOnce();
   });
 

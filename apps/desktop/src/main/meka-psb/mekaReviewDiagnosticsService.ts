@@ -43,7 +43,7 @@ export interface MekaReviewDiagnosticsDeps {
   homeDir?: string;
 }
 
-export interface MekaReviewDiagnosticsOptions { scope?: Scope; signal?: AbortSignal; allowGuestHostLogs?: boolean }
+export interface MekaReviewDiagnosticsOptions { scope?: Scope; signal?: AbortSignal; allowGuestHostLogs?: boolean; compact?: boolean }
 
 export const MEKA_REVIEW_DIAGNOSTICS_TIMEOUT_MS = 15_000;
 const sectionTimeouts = {
@@ -567,7 +567,7 @@ function collectSection<T>(name: keyof Sections, collector: Collector | undefine
 }
 
 export async function collectMekaReviewDiagnostics(request: MekaReviewDiagnosticsRequest, deps: MekaReviewDiagnosticsDeps,
-  { scope = 'local', signal, allowGuestHostLogs = false }: MekaReviewDiagnosticsOptions = {}): Promise<MekaReviewDiagnosticsReport> {
+  { scope = 'local', signal, allowGuestHostLogs = false, compact = false }: MekaReviewDiagnosticsOptions = {}): Promise<MekaReviewDiagnosticsReport> {
   const startedAtMs = Date.now();
   const overallTimeout = AbortSignal.timeout(MEKA_REVIEW_DIAGNOSTICS_TIMEOUT_MS);
   const overallSignal = signal ? AbortSignal.any([overallTimeout, signal]) : overallTimeout;
@@ -603,7 +603,7 @@ export async function collectMekaReviewDiagnostics(request: MekaReviewDiagnostic
       value => projectPlugin(value, guest, homeDir)),
     psbSnapshot,
     guest && deps.guestLocal ? collect('guestLocal', deps.guestLocal, value => fields(value, ['appVersion', 'platform', 'connected', 'deviceLinkConnected', 'errorCode'], homeDir)) : Promise.resolve(skipped),
-    collect('aiScopeAnalysis', deps.aiScopeAnalysis && (!guest || request.sessionId) ? deps.aiScopeAnalysis : undefined, projectAnalysis),
+    collect('aiScopeAnalysis', !compact && deps.aiScopeAnalysis && (!guest || request.sessionId) ? deps.aiScopeAnalysis : undefined, projectAnalysis),
     collect('managedAutomation', deps.managedAutomation, value => projectAutomation(value as MekaManagedAutomationHealth, guest, homeDir)),
     collect('mcprAndGit', deps.mcprAndGit, value => {
       const { mcpr, gitlab } = value as MekaReviewConnectivityHealth;
@@ -617,14 +617,14 @@ export async function collectMekaReviewDiagnostics(request: MekaReviewDiagnostic
     ? result.value : { status: 'error', durationMs: 0, data: null, error: '诊断采集失败' };
   const sections: Sections = { environment: settled(environment), sessionAndRepos: settled(sessionAndRepos), p4Cli: settled(p4Cli),
     recentEvents: settled(recentEvents), hostLogs: settled(hostLogs), pluginRuntime: settled(pluginRuntime), psbRuns: settled(psbRuns),
-    ...(deps.aiScopeAnalysis && (!guest || request.sessionId) ? { aiScopeAnalysis: settled(aiScopeAnalysis) } : {}),
+    ...(!compact && deps.aiScopeAnalysis && (!guest || request.sessionId) ? { aiScopeAnalysis: settled(aiScopeAnalysis) } : {}),
     ...(deps.managedAutomation ? { managedAutomation: settled(managedAutomation) } : {}),
     ...(deps.mcprAndGit ? { mcprAndGit: settled(mcprAndGit) } : {}),
     ...(guest && deps.guestLocal ? { guestLocal: settled(guestLocal) } : {}) };
   const report: MekaReviewDiagnosticsReport = { schemaVersion: 1, generatedAt: new Date().toISOString(), scope,
     totalDurationMs: Math.max(0, Date.now() - startedAtMs), timedOut: overallTimeout.aborted || Object.values(sections).some(section => section?.status === 'timeout'),
     bottlenecks: inferBottlenecks({ sections, scope }, startedAtMs), sections, markdown: '' };
-  return { ...report, markdown: renderMekaReviewDiagnosticsMarkdown(report) };
+  return compact ? report : { ...report, markdown: renderMekaReviewDiagnosticsMarkdown(report) };
 }
 
 export function createMekaReviewDiagnosticsService(deps: MekaReviewDiagnosticsDeps) {
