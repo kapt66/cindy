@@ -895,18 +895,17 @@ export function SessionContentHeader({
         </DropdownMenu>
       )}
 
-      {!isEditing && !readOnly && !sessionDeviceId && (
-        <RemoteWorkspaceAdminButton
-          sessionId={session.id}
-          session={session}
-          className="ml-1"
-        />
-      )}
+      <span className="ml-1 inline-flex shrink-0 items-center gap-0.5 empty:hidden">
+        {!isEditing && !readOnly && !sessionDeviceId && (
+          <RemoteWorkspaceAdminButton sessionId={session.id} session={session} />
+        )}
+        {!isEditing && !readOnly && (!sessionDeviceId || session.deviceLinkDeviceId) && (
+          <MekaReviewHeaderButton session={session} onOpen={openMekaReviewDialog} />
+        )}
+      </span>
 
       <GitContextBadge session={session} />
       <span className="ml-0.5 inline-flex shrink-0 items-center empty:hidden">
-        {!isEditing && !readOnly && (!sessionDeviceId || session.deviceLinkDeviceId) && <MekaReviewHeaderButton session={session}
-          onOpen={openMekaReviewDialog} />}
         <PluginUiSlot
           position="session.header"
           sessionId={session.id}

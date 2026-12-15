@@ -28996,6 +28996,7 @@
     "autoMergeHint": "勾選後，變更風險低且通過本機與遠端審查，即自動合併。未勾選，則交由人工審查。",
     "title": "送審",
     "reviewBoard": "呈審榜",
+    "manualSubmit": "手呈",
     "brandLabel": "Meka 工作區",
     "remoteProjectScope": "遠端專案（不及本機諸庫）",
     "fieldJira": "Jira 單",

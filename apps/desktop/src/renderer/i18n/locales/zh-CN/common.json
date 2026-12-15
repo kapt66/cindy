@@ -27141,6 +27141,7 @@
     "autoMergeHint": "勾选后，本地与远程审查通过且为低风险时自动合并；未勾选则进入人工审查",
     "title": "提审",
     "reviewBoard": "提审看板",
+    "manualSubmit": "手动提交",
     "brandLabel": "Meka 工作区",
     "remoteProjectScope": "远程项目（不含本机仓库）",
     "fieldJira": "Jira 单",

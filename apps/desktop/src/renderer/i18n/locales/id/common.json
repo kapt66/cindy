@@ -27138,6 +27138,7 @@
     "autoMergeHint": "Jika diaktifkan, perubahan berisiko rendah otomatis digabungkan setelah lolos peninjauan lokal dan jarak jauh. Jika dinonaktifkan, perubahan masuk ke peninjauan manual.",
     "title": "Ajukan peninjauan",
     "reviewBoard": "Papan tinjauan",
+    "manualSubmit": "Ajukan secara manual",
     "brandLabel": "Ruang Kerja Meka",
     "remoteProjectScope": "Proyek jarak jauh (tanpa repositori lokal)",
     "fieldJira": "Isu Jira",

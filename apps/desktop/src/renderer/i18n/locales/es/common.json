@@ -27164,6 +27164,7 @@
     "autoMergeHint": "Si activas esta opción, los cambios de bajo riesgo se fusionan automáticamente cuando superan las revisiones local y remota. Si la desactivas, pasan a revisión manual.",
     "title": "Solicitar revisión",
     "reviewBoard": "Tablero de revisiones",
+    "manualSubmit": "Enviar manualmente",
     "brandLabel": "Espacio de trabajo de Meka",
     "remoteProjectScope": "Proyecto remoto (sin repositorios locales)",
     "fieldJira": "Incidencia de Jira",

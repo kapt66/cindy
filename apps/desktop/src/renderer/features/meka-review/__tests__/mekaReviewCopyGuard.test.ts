@@ -60,9 +60,24 @@ it.each(SUPPORTED_LOCALES)('keeps the updated review labels and their placeholde
   }
 });
 
-it.each(SUPPORTED_LOCALES)('translates the review board shortcut in %s', locale => {
+it.each(SUPPORTED_LOCALES)('translates both review shortcuts in %s', locale => {
   const copy = commons[`../../../i18n/locales/${locale}/common.json`];
   expect(copy?.mekaReviewSubmit.reviewBoard).toMatch(/\S/u);
+  expect(copy?.mekaReviewSubmit.manualSubmit).toMatch(/\S/u);
+  expect(copy?.mekaReviewSubmit.manualSubmit).not.toBe(copy?.mekaReviewSubmit.title);
+  if (locale !== 'en') {
+    const english = commons['../../../i18n/locales/en/common.json'];
+    expect(copy?.mekaReviewSubmit.manualSubmit).not.toBe(english.mekaReviewSubmit.manualSubmit);
+  }
+});
+
+it.each([
+  ['zh-CN', '提审看板', '手动提交'],
+  ['zh-TW', '提審看板', '手動提交'],
+  ['en', 'Review Board', 'Manual Submit'],
+])('keeps the review shortcuts distinct in %s', (locale, reviewBoard, manualSubmit) => {
+  expect(commons[`../../../i18n/locales/${locale}/common.json`].mekaReviewSubmit)
+    .toMatchObject({ reviewBoard, manualSubmit });
 });
 
 function checkCopy(label: string, text: string, locale: 'zh-CN' | 'en') {

@@ -36,7 +36,7 @@ export function MekaReviewHeaderButton({ session, onOpen }: {
       style={WINDOW_NO_DRAG_STYLE} onClick={() => {
         if (isDataOwnerGenerationCurrent(owner)) onOpen({ sessionId: session.id, ...(sharedHost && { deviceId }) });
       }}>
-      <Workflow size={13} aria-hidden />{t('mekaReviewSubmit.title')}
+      <Workflow size={13} aria-hidden />{t('mekaReviewSubmit.manualSubmit')}
     </Button>}
   </>;
 }

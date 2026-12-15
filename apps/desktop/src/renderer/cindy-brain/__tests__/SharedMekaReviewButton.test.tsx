@@ -4,13 +4,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 
 import { __testing, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import zhCN from '@/i18n/locales/zh-CN/common.json';
 import { MekaReviewHeaderButton } from '../SharedMekaReviewButton';
 
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({
+    t: (key: string) => key === 'mekaReviewSubmit.manualSubmit' ? zhCN.mekaReviewSubmit.manualSubmit : key,
+  }),
+}));
 
 const deviceId = sharedTaskHostPeer('shared-task', 'host-device');
 const session = { id: 'session-1', status: 'active' as const };
-const buttonName = { name: 'mekaReviewSubmit.title' };
+const buttonName = { name: '手动提交' };
 const availability = vi.fn();
 
 beforeEach(() => {

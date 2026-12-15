@@ -9,6 +9,7 @@ import { PluginUiProvider, PluginUiSlot } from '@/cindy-brain/PluginUiContributi
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { MekaReviewSubmitDialogHost } from '@/features/meka-review/MekaReviewSubmitDialogHost';
+import zhCN from '@/i18n/locales/zh-CN/common.json';
 import {
   __resetGlobalTabsForTest, addGlobalPluginTab, findGlobalTabByInstance, getActiveGlobalTabId, getGlobalTabs,
 } from '@/features/right-sidebar/globalTabs';
@@ -20,7 +21,6 @@ import { SessionContentHeader } from '../SessionContentHeader';
 
 const installed = vi.hoisted(() => ({ ghosts: [] as InstalledGhost[] }));
 const collab = vi.hoisted(() => ({ access: { accessMode: 'off', available: false } }));
-const translate = vi.hoisted(() => (key: string) => key);
 const openMekaReviewDialog = vi.hoisted(() => vi.fn());
 vi.mock('@/cindy-brain/useInstalledGhosts', () => ({ useInstalledGhosts: () => installed.ghosts,
   readInstalledGhostsSnapshot: () => installed.ghosts }));
@@ -58,7 +58,7 @@ vi.mock('../hooks/useSessionLifecycleActions', () => ({ useSessionLifecycleActio
 vi.mock('../hooks/useMarkSessionsRead', () => ({ useMarkSessionsRead: () => vi.fn() }));
 vi.mock('../useMekaSessionScope', () => ({ useMekaSessionScope: () => null, buildMekaRoleEditorRoute: () => '/role' }));
 vi.mock('../SessionDeviceIndicator', () => ({ SessionDeviceIndicator: () => null }));
-vi.mock('../GitContextBadge', () => ({ GitContextBadge: () => null }));
+vi.mock('../GitContextBadge', () => ({ GitContextBadge: () => <span>Git context</span> }));
 vi.mock('@/features/session-collab/SessionCollabHostProvider', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/features/session-collab/SessionCollabHostProvider')>(),
   useSessionCollabAccess: () => collab.access,
@@ -115,9 +115,15 @@ const scene = (session: Session, readOnly = false) => <MemoryRouter><ConfirmDial
 </ConfirmDialogProvider></MemoryRouter>;
 
 const localMeka = () => ({ ...ordinarySession(), id: 'meka', mekaProjectId: 'fixture-project', mekaRoleId: 'fixture-role' });
-const reviewButtonName = { name: 'mekaReviewSubmit.title' };
-const boardButtonName = { name: 'mekaReviewSubmit.reviewBoard' };
-const adminButtonName = { name: 'remoteWorkspace.admin.mekaManagementTitle' };
+const headerLabels: Record<string, string> = {
+  'mekaReviewSubmit.manualSubmit': zhCN.mekaReviewSubmit.manualSubmit,
+  'mekaReviewSubmit.reviewBoard': zhCN.mekaReviewSubmit.reviewBoard,
+  'remoteWorkspace.admin.mekaManagementTitle': zhCN.remoteWorkspace.admin.mekaManagementTitle,
+};
+const translate = (key: string) => headerLabels[key] ?? key;
+const reviewButtonName = { name: '手动提交' };
+const boardButtonName = { name: '提审看板' };
+const adminButtonName = { name: '工作区管理' };
 
 function boardPlugin(id: string): InstalledGhost {
   const ghost = plugin(id, 'Meka Workspace');
@@ -231,6 +237,23 @@ it.each([
 });
 
 
+it('keeps the three native entries together before Git and plugin controls', () => {
+  installed.ghosts = [boardPlugin('meka-workspace'), plugin('fixture-mr', 'MR'), plugin('fixture-pr', 'PR')];
+  vi.stubGlobal('electronAPI', { maker: { onPluginUiState: () => () => {} } });
+  render(scene(localMeka()));
+
+  const admin = screen.getByRole('button', adminButtonName);
+  const board = screen.getByRole('button', boardButtonName);
+  const manual = screen.getByRole('button', reviewButtonName);
+  const git = screen.getByText('Git context');
+  expect(admin.nextElementSibling).toBe(board);
+  expect(board.nextElementSibling).toBe(manual);
+  expect(manual.compareDocumentPosition(git)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  for (const name of ['MR', 'PR']) {
+    expect(git.compareDocumentPosition(screen.getByRole('button', { name }))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  }
+});
+
 it('keeps other controls while choosing the three native entries by session state', () => {
   installed.ghosts = [boardPlugin('meka-workspace'), plugin('meka-p4', 'Manual review'), plugin('fixture-tool', 'Other tool')];
   const availability = vi.fn();
@@ -280,7 +303,7 @@ it('keeps one native button when development and released workspace plugins are 
   const session = localMeka();
   const view = render(scene(session));
 
-  const reviewButtons = () => screen.getAllByRole('button', { name: /Workspace review|mekaReviewSubmit.title/ });
+  const reviewButtons = () => screen.getAllByRole('button', { name: /Workspace review|手动提交/ });
   await screen.findByRole('button', reviewButtonName);
   expect(reviewButtons()).toHaveLength(1);
   installed.ghosts = [...installed.ghosts, plugin('meka-workspace', 'Workspace review')];

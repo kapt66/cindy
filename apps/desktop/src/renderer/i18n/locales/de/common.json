@@ -27149,6 +27149,7 @@
     "autoMergeHint": "Ist die Option aktiviert, werden risikoarme Änderungen nach erfolgreicher lokaler und entfernter Prüfung automatisch zusammengeführt. Ist sie deaktiviert, werden Änderungen manuell geprüft.",
     "title": "Review anfordern",
     "reviewBoard": "Übersicht der Reviews",
+    "manualSubmit": "Manuell einreichen",
     "brandLabel": "Meka-Arbeitsbereich",
     "remoteProjectScope": "Remote-Projekt (ohne lokale Repositorys)",
     "fieldJira": "Jira-Vorgang",

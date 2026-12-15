@@ -16,10 +16,14 @@ describe('「远程工作区」入口位置', () => {
     );
     const menuClose = sessionHeaderSource.indexOf('</DropdownMenu>');
     const entry = sessionHeaderSource.indexOf('<RemoteWorkspaceAdminButton');
+    const review = sessionHeaderSource.indexOf('<MekaReviewHeaderButton');
+    const gitBadge = sessionHeaderSource.indexOf('<GitContextBadge');
+    const pluginSlot = sessionHeaderSource.indexOf('<PluginUiSlot');
     expect(menuClose).toBeGreaterThan(-1);
     expect(entry).toBeGreaterThan(menuClose);
-    const gitBadge = sessionHeaderSource.indexOf('<GitContextBadge');
-    expect(gitBadge).toBeGreaterThan(entry);
+    expect(review).toBeGreaterThan(entry);
+    expect(gitBadge).toBeGreaterThan(review);
+    expect(pluginSlot).toBeGreaterThan(gitBadge);
     expect(sessionHeaderSource).toContain('sessionId={session.id}');
     expect(sessionHeaderSource).toContain('remoteHostId={session.remoteHostId}');
   });

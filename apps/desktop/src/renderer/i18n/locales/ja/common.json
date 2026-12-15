@@ -27141,6 +27141,7 @@
     "autoMergeHint": "有効にすると、ローカルとリモートのレビューを通過した低リスクの変更が自動的にマージされます。無効にすると、手動レビューに進みます。",
     "title": "レビュー依頼",
     "reviewBoard": "レビュー管理ボード",
+    "manualSubmit": "手動で提出",
     "brandLabel": "Meka ワークスペース",
     "remoteProjectScope": "リモートプロジェクト（ローカルリポジトリは対象外）",
     "fieldJira": "Jira Issue",

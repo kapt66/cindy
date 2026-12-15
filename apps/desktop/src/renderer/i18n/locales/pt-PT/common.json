@@ -27164,6 +27164,7 @@
     "autoMergeHint": "Se ativares esta opção, as alterações de baixo risco são integradas automaticamente após a aprovação nas revisões local e remota. Se a desativares, as alterações passam para revisão manual.",
     "title": "Pedir revisão",
     "reviewBoard": "Quadro de revisões",
+    "manualSubmit": "Submeter manualmente",
     "brandLabel": "Área de trabalho Meka",
     "remoteProjectScope": "Projeto remoto (exclui repositórios locais)",
     "fieldJira": "Item do Jira",
