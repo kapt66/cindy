@@ -230,6 +230,7 @@ it.each([
       .resolves.toMatchObject({ items: [{ email: 'kai@example.invalid' }] });
     expect(fetch.mock.calls.map(([url]) => url.pathname)).toEqual(['/api/submissions/jira/issues', '/api/people']);
     expect(fetch.mock.calls[0][0].search).toBe('');
+    expect(fetch.mock.calls[1][0].searchParams.get('discipline')).toBe('program');
     if (shared) {
       await expect(invoke('list-reviewers', { deviceId, sessionId: ' ' })).rejects.toMatchObject({ code: 'MEKA_REVIEW_UNAVAILABLE' });
       expect(mocks.remoteInvoke).toHaveBeenCalledTimes(3);
@@ -576,13 +577,14 @@ it('publishes a local review and wakes PSB without an installed workspace plugin
     .toEqual({ targetType: 'local_p4', projectKey: 'SAGA', reviewId: '35' });
 });
 
-it.each([false, true])('uses PSB reviewers and validates unopened files in Agent P4 review (unopened=%s)', async added => {
+it.each(['publish', 'unopened', 'non-program'] as const)('uses program reviewers and validates selected files in Agent P4 review (%s)', async scenario => {
   const sessionId = 'native-review-session';
   const directory = 'C:/workspace/game';
   const originScope = { kind: 'local_session' };
   const candidate = { sessionId, canonicalDir: directory, targetKey: directory, sourceKind: 'main_session', sourceSessionIds: [sessionId],
     targetType: 'local_p4', repoKey: 'p4:game', displayName: 'Game', vcsState: 'local_pending', depotRoot: '//depot/game' };
   const reviewer = { id: 'person', name: 'Wenkang', email: 'zhouwenkang@xd.com', disciplines: ['program'] };
+  const designer = { id: 'designer', name: 'Designer', email: 'designer@example.invalid', disciplines: ['design'] };
   mocks.auth.mockReturnValue({ isAuthenticated: true, dataOwnerId: 'owner', user: { id: 'member', membershipKind: 'org', orgSlug: 'test-org' } });
   mocks.readOrigin.mockResolvedValue({ originScope });
   mocks.workspaces.mockResolvedValue({ originSessionId: sessionId, originScope, localCandidates: [candidate], linkedRemoteWorkspaces: [] });
@@ -591,14 +593,21 @@ it.each([false, true])('uses PSB reviewers and validates unopened files in Agent
   mocks.readReviewUsers.mockResolvedValue([]);
   mocks.readUnopenedAdds.mockResolvedValue(['new.ts']);
   mocks.publishP4.mockResolvedValue({ status: 'created', externalP4Review: { changelist: 42, reviewId: '35' } });
-  vi.stubGlobal('fetch', vi.fn(async (url: URL) => Response.json({ data: url.pathname.endsWith('/people') ? { items: [reviewer] }
+  const fetch = vi.fn(async (url: URL) => Response.json({ data: url.pathname.endsWith('/people') ? { items: [reviewer, designer] }
     : url.pathname.endsWith('/jira/issues') ? { projectKey: 'SAGA', items: [{ key: 'SAGA-101', summary: 'Game update', status: 'Open' }] }
-      : { projectKey: 'SAGA', jiraKey: 'SAGA-101', batchId: 'batch-1', candidates: [candidate] } })));
+      : { projectKey: 'SAGA', jiraKey: 'SAGA-101', batchId: 'batch-1', candidates: [candidate] } }));
+  vi.stubGlobal('fetch', fetch);
   const ports = await mocks.setNativePorts.mock.lastCall![0]!.open({ sessionId, workingDir: directory }, new AbortController().signal);
+  await expect(ports.reviewers()).resolves.toMatchObject({ items: [reviewer] });
+  expect(fetch.mock.lastCall?.[0].searchParams.get('discipline')).toBe('program');
+  const selected = scenario === 'non-program' ? designer : reviewer;
   const request = ports.p4Review({ jiraKey: 'SAGA-101', summary: 'Game update', description: 'Details',
-    reviewers: [reviewer.email], files: [added ? 'new.ts' : 'game.ts'], revertAfterShelve: true },
-  { jiraKey: 'SAGA-101', jiraTitle: 'Game update', reviewers: [reviewer] });
-  if (added) {
+    reviewers: [selected.email], files: [scenario === 'unopened' ? 'new.ts' : 'game.ts'], revertAfterShelve: true },
+  { jiraKey: 'SAGA-101', jiraTitle: 'Game update', reviewers: [selected] });
+  if (scenario === 'non-program') {
+    await expect(request).rejects.toThrow('请选择程序评审人。');
+    expect(mocks.publishP4).not.toHaveBeenCalled();
+  } else if (scenario === 'unopened') {
     await expect(request).rejects.toMatchObject({ details: {
       code: 'P4_FILES_NOT_OPENED_FOR_ADD', cause: { conflictingPaths: ['new.ts'] }, suggestedActions: [expect.stringContaining('add or reconcile')],
     } });

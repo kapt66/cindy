@@ -27056,7 +27056,7 @@
   },
   "mekaReviewSubmit": {
     "stagePublished": "Published",
-    "submitNeedReviewers": "Choose reviewers.",
+    "submitNeedReviewers": "Sélectionnez des relecteurs de l’équipe de programmation.",
     "submitNeedFiles": "Choose files for review.",
     "submitNeedText": "Add a summary and description for each selected repository.",
     "submitPublishing": "Publishing the review",
@@ -27173,7 +27173,7 @@
     "addRepoAdded": "Ajouté",
     "removeRepo": "Retirer le dépôt",
     "guideMissingJira": "Sélectionnez un ticket Jira",
-    "guideMissingReviewer": "Sélectionnez au moins un relecteur",
+    "guideMissingReviewer": "Sélectionnez au moins un relecteur de l’équipe de programmation",
     "guideSelectFilesOrAi": "Sélectionnez les fichiers à relire ou utilisez « Analyser avec l’IA »",
     "collabMemberTag": "En collaboration",
     "scanFailed": "Échec de l’analyse",

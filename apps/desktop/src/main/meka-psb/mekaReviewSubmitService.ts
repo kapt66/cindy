@@ -1250,10 +1250,10 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
       return result;
     }),
     listReviewers: params => withRequest('list-reviewers', params?.requestId, async ctx => ({
-      items: await reviewPeople(ctx, params?.sessionId, true),
+      items: await reviewPeople(ctx, params?.sessionId, params?.purpose === 'local_check_assignee'),
     })),
     listNativeReviewers: params => withRequest('list-reviewers', undefined, async ctx => ({
-      items: await reviewPeople(ctx, params.sessionId, true),
+      items: await reviewPeople(ctx, params.sessionId, false),
     })),
     async listAddableRepos(params) {
       if (params.deviceId != null || (options?.shared && !sharedContext)) return { supported: false, items: [] };
@@ -1455,7 +1455,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
         }
         const emails = [...new Set(params.reviewers?.map(email => email.trim().toLowerCase()))];
         if (!emails.length || emails.some(email => !z.email().max(254).safeParse(email).success)) {
-          throw createIpcError('MEKA_REVIEW_INVALID_INPUT', '请选择至少 1 位评审人');
+          throw createIpcError('MEKA_REVIEW_INVALID_INPUT', '请选择至少 1 位程序评审人');
         }
         const updating = params.items.some(item => item.submissionMode === 'update');
         const prepare = async (ctx: ReturnType<typeof context>) => {
@@ -1463,8 +1463,8 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
             await deps.assertCanSubmit?.();
             ctx.beforeDispatch();
           }
-          const allowed = new Map((await reviewPeople(ctx, params.originSessionId, true)).map(person => [person.email.trim().toLowerCase(), person]));
-          if (emails.some(email => !allowed.has(email))) throw createIpcError('MEKA_REVIEW_INVALID_INPUT', '请选择评审人。');
+          const allowed = new Map((await reviewPeople(ctx, params.originSessionId, false)).map(person => [person.email.trim().toLowerCase(), person]));
+          if (emails.some(email => !allowed.has(email))) throw createIpcError('MEKA_REVIEW_INVALID_INPUT', '请选择程序评审人。');
           let jira;
           if (exclusive || native) {
             const query = new URLSearchParams({ q: jiraKey, projectKey: jiraKey.slice(0, jiraKey.lastIndexOf('-')) });

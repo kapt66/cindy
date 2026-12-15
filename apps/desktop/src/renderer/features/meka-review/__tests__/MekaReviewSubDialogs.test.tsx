@@ -68,7 +68,7 @@ afterEach(() => {
 
 describe('Meka review pickers', () => {
   const alice = { id: 'alice', email: 'alice@example.test', name: 'Alice', disciplines: ['program'] };
-  const bob = { id: 'art-42', email: 'bob@example.test', name: 'Bob', gitlabUsername: 'bob-art', disciplines: ['graphics'] };
+  const bob = { id: 'dev-42', email: 'bob@example.test', name: 'Bob', gitlabUsername: 'bob-dev', disciplines: ['program', 'graphics'] };
 
   async function openPicker(options: Partial<MekaReviewInfoOptions>, generation = 4) {
     const { bridge } = setup();
@@ -79,12 +79,15 @@ describe('Meka review pickers', () => {
     bridge.searchJira.mockResolvedValue({ projectKey: 'SAGA', source: 'live', items: [
       { ...jira, status: 'Open' }, { key: 'SAGA-31', summary: '修复注册', status: 'Open' },
     ] });
-    bridge.listReviewers.mockResolvedValue({ items: [alice, bob] });
+    const designer = { id: 'designer', email: 'design@example.test', name: 'Designer', disciplines: ['design'] };
+    bridge.listReviewers.mockImplementation(async params => ({
+      items: params?.purpose === 'local_check_assignee' ? [alice, bob, designer] : [alice, bob],
+    }));
     vi.stubGlobal('electronAPI', { mekaReviewSubmit: { ...bridge, onPersonPickerRequested: onRequested, respondPersonPicker: respond } });
     const navigation = { getPage: () => '/settings', goTo: vi.fn(), subscribe: () => vi.fn() };
     render(<MekaReviewSubmitDialogHost navigation={navigation} />);
     await act(async () => onRequested.mock.calls[0][0]({
-      requestId: 'pick', sessionId: 'origin', discipline: 'all',
+      requestId: 'pick', sessionId: 'origin', discipline: 'program',
       reviewInfo: { needJira: true, needReviewers: true, summary: '补充登录校验', ...options },
     }, { dataOwnerId: 'account', ownerGeneration: generation }));
     expect(bridge.listCandidates).not.toHaveBeenCalled();
@@ -103,12 +106,13 @@ describe('Meka review pickers', () => {
     expect(respond).toHaveBeenCalledExactlyOnceWith({ requestId: 'pick', people: [], jira });
   });
 
-  it.each(['@bob', 'bob-art'])('preselects a graphics reviewer using %s without loading Jira', async selectedReviewer => {
+  it.each(['@bob', 'bob-dev'])('preselects a program reviewer using %s without loading Jira', async selectedReviewer => {
     const { bridge, respond } = await openPicker({ needJira: false, selectedReviewers: [selectedReviewer] });
     expect(screen.getByRole('dialog', { name: '选择评审人' })).toBeTruthy();
     expect(screen.getByRole('checkbox', { name: 'Bob', checked: true })).toBeTruthy();
+    expect(screen.queryByRole('checkbox', { name: 'Designer' })).toBeNull();
     expect(bridge.searchJira).not.toHaveBeenCalled();
-    expect(bridge.listReviewers).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'origin', purpose: 'local_check_assignee' }));
+    expect(bridge.listReviewers).toHaveBeenCalledExactlyOnceWith({ sessionId: 'origin', requestId: expect.any(String) });
     fireEvent.click(screen.getByRole('button', { name: '确定' }));
     expect(respond).toHaveBeenCalledExactlyOnceWith({ requestId: 'pick', people: [{ name: bob.name, email: bob.email }] });
   });

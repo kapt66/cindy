@@ -27041,7 +27041,7 @@
   },
   "mekaReviewSubmit": {
     "stagePublished": "Published",
-    "submitNeedReviewers": "Choose reviewers.",
+    "submitNeedReviewers": "Choose reviewers from the programming team.",
     "submitNeedFiles": "Choose files for review.",
     "submitNeedText": "Add a summary and description for each selected repository.",
     "submitPublishing": "Publishing the review",
@@ -27158,7 +27158,7 @@
     "addRepoAdded": "Added",
     "removeRepo": "Remove repo",
     "guideMissingJira": "Select a Jira issue",
-    "guideMissingReviewer": "Select at least one reviewer",
+    "guideMissingReviewer": "Select at least 1 programmer reviewer",
     "guideSelectFilesOrAi": "Select files to review, or use AI Auto-Analyze",
     "collabMemberTag": "Collaborating",
     "scanFailed": "Scan failed",

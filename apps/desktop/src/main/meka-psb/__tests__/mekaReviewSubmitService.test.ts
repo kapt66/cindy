@@ -65,7 +65,7 @@ function fixture(shared = false, originScope: OriginScope = localScope, linkedRe
   const request = vi.fn<MekaReviewSubmitServiceDeps['request']>(async (route, context, body) => {
     context.beforeDispatch();
     if (route.startsWith('/api/submissions/jira/issues')) return { projectKey: 'SAGA', source: 'cache', items: [] };
-    if (route === '/api/people') return { items: [
+    if (route === '/api/people?discipline=program' || route === '/api/people') return { items: [
       { id: 40, name: 'Kai', email: 'kai@example.invalid', disciplines: ['program', 'other'] },
       { id: 41, name: 'Bo', email: 'bo@example.invalid', disciplines: ['design'] },
       { id: 42, name: 'Lu', email: 'lu@example.invalid' },
@@ -839,7 +839,7 @@ describe('Meka review submission', () => {
     expect(deps.request).not.toHaveBeenCalled();
     await expect(service.submitBatch({ originSessionId, jiraKey, reviewers, extraRemoteProjectIds,
       items: [{ ...personal, selectedPaths: ['game.ts'] }] })).rejects.toMatchObject({ code: 'MEKA_REVIEW_SELECTION_CHANGED' });
-    expect(deps.request.mock.calls.map(([route]) => route)).toEqual(['/api/people']);
+    expect(deps.request.mock.calls.map(([route]) => route)).toEqual(['/api/people?discipline=program']);
     const nonLocal = fixture(false, projectScope);
     await expect(nonLocal.service.listAddableRepos({ sessionId: originSessionId })).resolves.toEqual({ supported: false, items: [] });
     expect(nonLocal.deps.request).not.toHaveBeenCalled();
@@ -1109,12 +1109,13 @@ describe('Meka review submission', () => {
     const { service, deps } = fixture();
     await expect(service.searchJira({ query: 'game boot', projectKey: 'saga' })).resolves.toEqual({ projectKey: 'SAGA', source: 'cache', items: [] });
     expect(deps.request).toHaveBeenCalledWith('/api/submissions/jira/issues?q=game+boot&projectKey=SAGA', expect.anything());
-    await expect(service.listReviewers()).resolves.toMatchObject({ items: [
+    const programmers = { items: [
       { id: '40', name: 'Kai', email: 'kai@example.invalid', disciplines: ['program', 'other'] },
-      { ...designAssignee, disciplines: ['design'] },
-      { email: 'lu@example.invalid', disciplines: [] },
-    ] });
-    expect(deps.request).toHaveBeenCalledWith('/api/people', expect.anything());
+    ] };
+    await expect(service.listReviewers()).resolves.toEqual(programmers);
+    expect(deps.request).toHaveBeenLastCalledWith('/api/people?discipline=program', expect.anything());
+    await expect(service.listNativeReviewers({ sessionId: originSessionId })).resolves.toEqual(programmers);
+    expect(deps.request).toHaveBeenLastCalledWith('/api/people?discipline=program', expect.anything());
     await expect(service.listReviewers({ sessionId: originSessionId, purpose: 'local_check_assignee' })).resolves.toMatchObject({ items: [
       { email: 'kai@example.invalid', disciplines: ['program', 'other'] },
       { ...designAssignee, disciplines: ['design'] },
@@ -1341,7 +1342,7 @@ describe('Meka review submission', () => {
 
   it('preserves the Swarm subject and body without repeating them in the metadata', async () => {
     const { service, deps } = fixture();
-    const reviewer = { id: 43, name: '周文康', email: 'zhouwenkang@xd.com', disciplines: ['design'] };
+    const reviewer = { id: 43, name: '周文康', email: 'zhouwenkang@xd.com', disciplines: ['program'] };
     const answer = deps.request.getMockImplementation()!;
     deps.request.mockImplementation((route, ctx, body) => route.startsWith('/api/people')
       ? Promise.resolve({ items: [reviewer] })
@@ -1408,19 +1409,19 @@ describe('Meka review submission', () => {
     expect(deps.notifySubmitted).not.toHaveBeenCalled();
   });
 
-  it('requires reviewers from the PSB directory before resolving a submission', async () => {
+  it('requires program reviewers before resolving a submission', async () => {
     const { service, deps } = fixture();
     const batch = { originSessionId, jiraKey, items: [item] };
     for (const selection of [undefined, [], ['invalid']]) {
       await expect(service.submitBatch({ ...batch, reviewers: selection })).rejects.toMatchObject({
-        code: 'MEKA_REVIEW_INVALID_INPUT', message: expect.stringContaining('请选择至少 1 位评审人'),
+        code: 'MEKA_REVIEW_INVALID_INPUT', message: expect.stringContaining('请选择至少 1 位程序评审人'),
       });
     }
     expect(deps.request).not.toHaveBeenCalled();
-    await expect(service.submitBatch({ ...batch, reviewers: [...reviewers, 'unknown@example.invalid'] })).rejects.toMatchObject({
-      code: 'MEKA_REVIEW_INVALID_INPUT', message: expect.stringContaining('请选择评审人。'),
+    await expect(service.submitBatch({ ...batch, reviewers: [...reviewers, designAssignee.email] })).rejects.toMatchObject({
+      code: 'MEKA_REVIEW_INVALID_INPUT', message: expect.stringContaining('请选择程序评审人。'),
     });
-    expect(deps.request).toHaveBeenCalledExactlyOnceWith('/api/people', expect.anything());
+    expect(deps.request).toHaveBeenCalledExactlyOnceWith('/api/people?discipline=program', expect.anything());
   });
 
   it('cancels an in-flight search by request ID and fences a batch after account changes', async () => {
@@ -1457,7 +1458,7 @@ describe('Meka review submission', () => {
     await rejected;
     resolveCandidates({ projectKey: 'SAGA', batchId: 'batch-1', jiraKey, candidates: [localCandidate] });
     await waiting;
-    expect(deps.request.mock.calls.map(([route]) => route)).toEqual(['/api/people', '/api/auto-review/candidates/resolve']);
+    expect(deps.request.mock.calls.map(([route]) => route)).toEqual(['/api/people?discipline=program', '/api/auto-review/candidates/resolve']);
     expect(deps.notifySubmitted).not.toHaveBeenCalled();
   });
 

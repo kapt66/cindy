@@ -28888,7 +28888,7 @@
   },
   "mekaReviewSubmit": {
     "stagePublished": "Published",
-    "submitNeedReviewers": "Choose reviewers.",
+    "submitNeedReviewers": "请选择程序评审者。",
     "submitNeedFiles": "Choose files for review.",
     "submitNeedText": "Add a summary and description for each selected repository.",
     "submitPublishing": "Publishing the review",
@@ -29005,7 +29005,7 @@
     "addRepoAdded": "已添",
     "removeRepo": "移除仓库",
     "guideMissingJira": "请择所系 Jira 单",
-    "guideMissingReviewer": "请择评审者至少一人",
+    "guideMissingReviewer": "请择程序评审者至少一人",
     "guideSelectFilesOrAi": "请择待审文件，或点「AI 自动分析」",
     "collabMemberTag": "共作中",
     "scanFailed": "扫描未成",
