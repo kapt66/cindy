@@ -411,7 +411,7 @@ it('pages concise Jira review summaries and fetches complete terminal details by
   mocks.auth.mockReturnValue({ isAuthenticated: true, dataOwnerId: 'owner', user: { id: 'member', membershipKind: 'org', orgSlug: 'test-org' } });
   mocks.readOrigin.mockResolvedValue({ originScope });
   const runs = Array.from({ length: 63 }, (_, index) => ({
-    id: 'run-' + index, jiraKey: 'SAGA-30', repoKey: 'mcpr:game', targetType: 'mcpr_remote_git',
+    id: 'run-' + index, jiraKey: 'SAGA-30', repoKey: 'gitlab:team/game', targetType: 'mcpr_remote_git',
     externalReview: { mergeRequestIid: 100 + index, mergeRequestUrl: 'https://gitlab.test/game/-/merge_requests/' + (100 + index) },
     submitTitle: 'SAGA-30 Repair startup', pipelineStage: index < 24 ? 'pending_local_check' : index % 2 ? 'completed' : 'cancelled',
     requestedReviewers: ['kai@example.test'], ownerEmail: 'owner@example.test', createdAt: index, updatedAt: index + 1,
@@ -425,6 +425,9 @@ it('pages concise Jira review summaries and fetches complete terminal details by
     }
     const offset = Number(url.searchParams.get('offset'));
     const limit = Number(url.searchParams.get('limit'));
+    if (url.searchParams.has('externalId')) {
+      return Response.json({ data: { items: [runs[56]], page: { total: 3_300 } } });
+    }
     const filtered = url.searchParams.get('activeOnly') === 'true' ? runs.filter(run => run.pipelineStage === 'pending_local_check') : runs;
     return Response.json({ data: { items: filtered.slice(offset, offset + limit), page: { total: filtered.length } } });
   });
@@ -449,11 +452,17 @@ it('pages concise Jira review summaries and fetches complete terminal details by
   await expect(ports.status({ mode: 'status', runId: 'run-55' })).resolves.toEqual({
     syncStatus: 'synced', run: runs[55], history: [{ event: 'finished' }],
   });
-  await expect(ports.status({ mode: 'status', repoKey: 'mcpr:game', externalId: '156' })).resolves.toEqual({
+  const callsBeforeExternalLookup = fetch.mock.calls.length;
+  await expect(ports.status({ mode: 'status', repoKey: 'team/game', externalId: '156' })).resolves.toEqual({
     syncStatus: 'synced', items: [runs[56]], history: [{ event: 'finished' }],
   });
-  const listRequests = fetch.mock.calls.map(([url]) => url).filter(url => url.pathname.endsWith('/runs'));
-  expect(listRequests.every(url => url.searchParams.has('repoKey') || url.searchParams.get('jiraKey') === 'SAGA-30')).toBe(true);
+  const externalLists = fetch.mock.calls.slice(callsBeforeExternalLookup).map(([url]) => url).filter(url => url.pathname.endsWith('/runs'));
+  expect(externalLists).toHaveLength(1);
+  expect(Object.fromEntries(externalLists[0].searchParams)).toMatchObject({
+    externalId: '156', q: '156', activeOnly: 'false', limit: '10', offset: '0',
+  });
+  const listRequests = fetch.mock.calls.slice(0, callsBeforeExternalLookup).map(([url]) => url).filter(url => url.pathname.endsWith('/runs'));
+  expect(listRequests.every(url => url.searchParams.get('jiraKey') === 'SAGA-30')).toBe(true);
   expect(listRequests.some(url => url.searchParams.get('activeOnly') === 'true' && url.searchParams.get('limit') === '20')).toBe(true);
 });
 
