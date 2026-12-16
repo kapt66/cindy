@@ -19,7 +19,7 @@ vi.mock('react-i18next', async importOriginal => ({
       typeof fallback === 'string' ? fallback : fallback?.total === undefined ? key : key + ' · ' + fallback.total,
   }),
 }));
-vi.mock('@/lib/toast', () => ({ toast: { warning: vi.fn() } }));
+vi.mock('@/lib/toast', () => ({ toast: { warning: vi.fn(), error: vi.fn() } }));
 
 const request: MekaReviewActionConfirmRequest = {
   requestId: 'review-confirm-request', reviewAction: 'force_merge', reviewTitle: '引擎变更',
@@ -45,68 +45,62 @@ afterEach(() => {
   __testing.reset();
 });
 
-it.each([
-  ['local_p4', '同时关闭对应的 Swarm Review', 'Swarm #42'],
-  ['psb_remote_git', '同时关闭对应的 GitLab MR', '!42'],
-  ['mcpr_remote_git', '同时关闭对应的 GitLab MR', '!42'],
-  [undefined, '同时关闭对应的外部评审', undefined],
-] as const)('shows the default upstream closure choice for %s and returns it to the plugin', async (targetType, label, reviewRef) => {
-  const { onFinish } = setup({ reviewAction: 'cancel', upstreamCloseOption: { defaultChecked: true, targetType, reviewRef } });
-  const checkbox = screen.getByRole<HTMLInputElement>('checkbox', { name: name => name.startsWith(label) });
-  expect(checkbox.checked).toBe(true);
-  if (reviewRef) expect(checkbox.labels?.[0].textContent).toContain(reviewRef);
-  expect(document.getElementById(checkbox.getAttribute('aria-describedby')!)?.textContent).toContain('本地改动、挂起的 CL 和源分支都会保留');
-  await userEvent.click(screen.getByRole('button', { name: request.confirmLabel }));
-  expect(onFinish).toHaveBeenCalledExactlyOnceWith({ cancelled: false, closeUpstreamReview: true });
-});
-
-it('submits the explicit unchecked choice through the native confirmation bridge', async () => {
-  const submit = vi.fn<NonNullable<MekaReviewDesktopSubmitBridge['submitReviewAction']>>().mockResolvedValue({
-    ok: true, run: { id: 'run-1', revision: 2, pipelineStage: 'cancelled' },
-  });
+it.each([true, false, undefined])('explains upstream-first cancellation with a legacy option of %s', async defaultChecked => {
   const { onFinish } = setup({ reviewAction: 'cancel', submitTarget: { runId: 'run-1', expectedRevision: 1 },
-    upstreamCloseOption: { defaultChecked: true, targetType: 'local_p4' } }, undefined, undefined, submit);
-  const user = userEvent.setup();
-  await user.click(screen.getByRole('checkbox', { name: '同时关闭对应的 Swarm Review' }));
-  await user.click(screen.getByRole('button', { name: request.confirmLabel }));
-  expect(submit).toHaveBeenCalledExactlyOnceWith({ requestId: request.requestId, cancelled: false, closeUpstreamReview: false });
-  const submitting = await screen.findByRole('button', { name: 'mekaReviewSubmit.actionSubmitting' });
-  expect(submitting).toHaveProperty('disabled', true);
-  expect(screen.getByRole('button', { name: 'mekaReviewSubmit.actionClose' })).toHaveProperty('disabled', true);
-  await user.keyboard('{Escape}');
-  await user.click(submitting);
-  expect(submit).toHaveBeenCalledOnce();
+    ...(defaultChecked !== undefined && { upstreamCloseOption: { defaultChecked, targetType: 'local_p4' } }) });
+  expect(screen.queryByRole('checkbox')).toBeNull();
+  expect(screen.getByText('mekaReviewSubmit.actionCloseUpstreamHint')).toBeTruthy();
+  expect(screen.getByRole('button', { name: request.confirmLabel })).toHaveProperty('disabled', false);
   expect(onFinish).not.toHaveBeenCalled();
 });
 
-it('honors an unchecked default when the option is offered', async () => {
-  const { onFinish } = setup({ reviewAction: 'cancel', upstreamCloseOption: { defaultChecked: false } });
-  expect(screen.getByRole<HTMLInputElement>('checkbox', { name: '同时关闭对应的外部评审' }).checked).toBe(false);
-  await userEvent.click(screen.getByRole('button', { name: request.confirmLabel }));
-  expect(onFinish).toHaveBeenCalledExactlyOnceWith({ cancelled: false, closeUpstreamReview: false });
+it('keeps the hosted dialog open until PSB acknowledges the action', async () => {
+  const pending = Promise.withResolvers<Awaited<ReturnType<NonNullable<MekaReviewDesktopSubmitBridge['submitReviewAction']>>>>();
+  const submit = vi.fn<NonNullable<MekaReviewDesktopSubmitBridge['submitReviewAction']>>(() => pending.promise);
+  const onRequested = vi.fn<NonNullable<MekaReviewDesktopSubmitBridge['onReviewActionConfirmRequested']>>(() => vi.fn());
+  const onDismissed = vi.fn<NonNullable<MekaReviewDesktopSubmitBridge['onReviewActionConfirmDismissed']>>(() => vi.fn());
+  const respond = vi.fn();
+  vi.stubGlobal('electronAPI', { mekaReviewSubmit: { onOpenRequested: vi.fn(), onReviewActionConfirmRequested: onRequested,
+    onReviewActionConfirmDismissed: onDismissed, respondReviewActionConfirm: respond, submitReviewAction: submit } });
+  render(<MekaReviewSubmitDialogHost />);
+  act(() => onRequested.mock.calls[0][0]({ ...request, reviewAction: 'cancel', submitTarget: { runId: 'run-1', expectedRevision: 1 } }));
+  const user = userEvent.setup();
+  await user.click(screen.getByRole('button', { name: request.confirmLabel }));
+  expect(submit).toHaveBeenCalledExactlyOnceWith({ requestId: request.requestId, cancelled: false, closeUpstreamReview: true });
+  expect(screen.getByRole('button', { name: 'mekaReviewSubmit.actionSubmitting' })).toHaveProperty('disabled', true);
+  await user.keyboard('{Escape}');
+  expect(screen.getByRole('dialog')).toBeTruthy();
+  act(() => {
+    pending.resolve({ ok: true, run: { id: 'run-1', revision: 2, pipelineStage: 'completed' }, outcome: 'reconciled_completed' });
+    onDismissed.mock.calls[0][0]({ requestId: request.requestId });
+  });
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(respond).not.toHaveBeenCalled();
 });
 
 it.each([
-  ['分支 feature/fix_login 还有待合并的改动。', '分支 feature/fix_login 还有待合并的改动。'],
-  [undefined, 'mekaReviewSubmit.actionForbidden'],
-  ['TypeError: socket closed', 'TypeError: socket closed'],
-])('uses a safe service error and falls back to the localized reason (%s)', async (message, expected) => {
+  ['Swarm archive permission denied', 'Swarm archive permission denied (UPSTREAM_CLOSE_FAILED)'],
+  [undefined, 'mekaReviewSubmit.actionCloseUpstreamFailed (UPSTREAM_CLOSE_FAILED)'],
+])('keeps the dialog open and reports the PSB rejection in a toast (%s)', async (message, expected) => {
   const submit = vi.fn<NonNullable<MekaReviewDesktopSubmitBridge['submitReviewAction']>>()
-    .mockResolvedValue({ ok: false, reason: 'forbidden', message });
-  setup({ reviewAction: 'cancel', submitTarget: { runId: 'run-1', expectedRevision: 1 } }, undefined, undefined, submit);
+    .mockResolvedValue({ ok: false, reason: 'upstream_close_failed', code: 'UPSTREAM_CLOSE_FAILED', message });
+  const { onFinish } = setup({ reviewAction: 'cancel', submitTarget: { runId: 'run-1', expectedRevision: 1 } }, undefined, undefined, submit);
   await userEvent.click(screen.getByRole('button', { name: request.confirmLabel }));
-  expect((await screen.findByRole('alert')).textContent).toBe(expected);
+  expect(toast.error).toHaveBeenLastCalledWith(expected);
+  expect(screen.getByRole('dialog')).toBeTruthy();
   expect(screen.getByRole('button', { name: request.confirmLabel })).toHaveProperty('disabled', false);
+  expect(onFinish).not.toHaveBeenCalled();
 });
 
-it.each([
-  { reviewAction: 'cancel' as const },
-  { reviewAction: 'force_merge' as const, upstreamCloseOption: { defaultChecked: true } },
-])('keeps confirmation unchanged without an applicable close option', async overrides => {
-  const { onFinish } = setup(overrides);
+it('keeps confirmation unchanged for other review actions and requires a cancel target', async () => {
+  const { onFinish } = setup();
   expect(screen.queryByRole('checkbox')).toBeNull();
   await userEvent.click(screen.getByRole('button', { name: request.confirmLabel }));
   expect(onFinish).toHaveBeenCalledExactlyOnceWith({ cancelled: false });
+  cleanup();
+  const cancel = setup({ reviewAction: 'cancel' });
+  expect(screen.getByRole('button', { name: request.confirmLabel })).toHaveProperty('disabled', true);
+  expect(cancel.onFinish).not.toHaveBeenCalled();
 });
 
 it('shows the selected review and related impact, and requires both a reason and the separate merge checkbox', async () => {

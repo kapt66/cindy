@@ -67,9 +67,8 @@ function resultFor(input: MekaReviewActionConfirmOptions, reply: Response, previ
   if (reply.cancelled || (input.reason?.required && !reason) ||
       (reason && reason.length > (input.reason?.maxLength ?? MEKA_REVIEW_CONFIRM_REASON_DEFAULT_LENGTH)) ||
       (input.assigneePicker?.required && !assignee)) return cancelled;
-  const closeUpstreamReview = input.reviewAction === 'cancel' && input.upstreamCloseOption ? reply.closeUpstreamReview : undefined;
   const base = { cancelled: false as const, ...(reason && { reason }), ...(input.assigneePicker && { assignee: assignee ?? null }),
-    ...(closeUpstreamReview !== undefined && { closeUpstreamReview }) };
+    ...(input.reviewAction === 'cancel' && { closeUpstreamReview: true as const }) };
   if (input.mergePreviewTarget) {
     const { scope, expectedRevisions, perRunMergeOptions } = reply;
     if (!preview || !scope || !expectedRevisions || (!input.submitTarget && !perRunMergeOptions) ||
@@ -100,7 +99,7 @@ export class MekaReviewActionConfirmBridge {
   constructor(private readonly timeoutMs = 180_000) {}
 
   request(target: MekaReviewActionConfirmWindow, input: MekaReviewActionConfirmOptions, signal: AbortSignal): Promise<MekaReviewActionConfirmResult> {
-    if (signal.aborted || this.pending.has(target.id)) return Promise.resolve(cancelled);
+    if (signal.aborted || this.pending.has(target.id) || (input.reviewAction === 'cancel' && !input.submitTarget)) return Promise.resolve(cancelled);
     const deadlineAt = Math.min(Date.now() + this.timeoutMs, input.deadlineAt ?? Infinity);
     if (deadlineAt <= Date.now()) return Promise.resolve(timedOut);
     const requestId = randomUUID();
@@ -194,7 +193,9 @@ export class MekaReviewActionConfirmBridge {
     try {
       const accepted = await send({ ...entry.input.submitTarget, psbOrigin: entry.input.mergePreviewTarget?.psbOrigin },
         entry.input.reviewAction, result, entry.lifecycle.signal, entry.deadlineAt);
-      if (accepted.ok) entry.finish({ ...result, executed: true, run: accepted.run }, true);
+      if (entry.lifecycle.signal.aborted) return { ok: false, reason: 'timeout', cancelled: true };
+      if (accepted.ok) entry.finish({ ...result, executed: true, run: accepted.run,
+        ...(accepted.outcome && { outcome: accepted.outcome }) }, true);
       return accepted;
     } finally { entry.submitting = false; }
   }

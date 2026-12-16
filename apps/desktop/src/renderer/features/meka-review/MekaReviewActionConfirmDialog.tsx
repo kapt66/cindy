@@ -8,6 +8,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Textarea } from '@/components/ui/input';
+import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import { extractIpcError } from '@/utils/ipcError';
 
@@ -168,9 +169,7 @@ export function MekaReviewActionConfirmDialog({ request, bridge, onFinish, onRel
   const [diffCache] = useState(() => new Map<string, Promise<MekaReviewFileDiffResponse>>());
   const { assigneePicker: picker, reason, mergePreviewTarget, mergeOptionsEditor: editor, tone = 'primary' } = request;
   const detachConfirm = mergePreviewTarget ? undefined : request.detachConfirm;
-  const upstreamClose = request.reviewAction === 'cancel' ? request.upstreamCloseOption : undefined;
-  const [closeUpstreamReview, setCloseUpstreamReview] = useState(() => upstreamClose?.defaultChecked ?? false);
-  const upstreamCloseHintId = useId();
+  const cancellingReview = request.reviewAction === 'cancel';
   const [assignee, setAssignee] = useState<MekaPickedPerson | null>(() => picker?.currentEmail
     ? { email: picker.currentEmail, name: picker.currentName || picker.currentEmail } : null);
   const [note, setNote] = useState('');
@@ -206,37 +205,47 @@ export function MekaReviewActionConfirmDialog({ request, bridge, onFinish, onRel
   const trimmed = note.trim();
   const previewReady = preview && scope && currentTarget && !loading && !failure && (!detachSingle || detach) &&
     canConfirmMekaMergePreview(preview, currentTarget, scope);
-  const canConfirm = !submitting && submissionErrorReason !== 'conflict' && !picking && !filesRun && (!picker?.required || assignee !== null) && (!reason?.required || !!trimmed)
+  const canConfirm = (!cancellingReview || direct) && !submitting && submissionErrorReason !== 'conflict' && !picking && !filesRun && (!picker?.required || assignee !== null) && (!reason?.required || !!trimmed)
     && (!detachConfirm?.required || detach) && (!mergePreviewTarget || !!previewReady);
+  const submissionMessage = (failure: NonNullable<typeof submissionError>) => formatMekaReviewDetail(failure.message ?? '') ||
+    t(failure.reason === 'conflict' ? mergePreviewTarget ? 'mekaReviewSubmit.actionConflict' : 'mekaReviewSubmit.actionConflictReopen'
+      : failure.reason === 'timeout' ? 'mekaReviewSubmit.actionTimedOut'
+        : failure.reason === 'forbidden' ? 'mekaReviewSubmit.actionForbidden'
+          : failure.reason === 'invalid' ? 'mekaReviewSubmit.actionInvalid'
+            : failure.reason === 'too_large' ? 'mekaReviewSubmit.actionTooLarge'
+              : failure.reason === 'upstream_close_failed' ? 'mekaReviewSubmit.actionCloseUpstreamFailed' : 'mekaReviewSubmit.actionSubmitFailed');
   const submit = (result: Extract<MekaReviewActionConfirmResult, { cancelled: false }>) => {
     if (!direct) return onFinish(result);
     if (inFlight.current) return;
     const { cancelled: _cancelled, ...fields } = result;
     const body = { ...fields, action: request.reviewAction, expectedRevision: currentTarget?.expectedRevision ?? request.submitTarget?.expectedRevision };
-    if (new TextEncoder().encode(JSON.stringify(body)).byteLength > MEKA_REVIEW_ACTION_BODY_MAX_BYTES) {
-      setSubmissionError({ reason: 'too_large' });
-      return;
-    }
-    if (!bridge.submitReviewAction) {
-      setSubmissionError({ reason: 'unavailable' });
-      return;
-    }
-    inFlight.current = true;
-    setSubmitting(true);
-    setSubmissionError(undefined);
-    const rejectSubmission = (failure: NonNullable<typeof submissionError>) => {
+    const rejectSubmission = (failure: Extract<MekaReviewActionSubmissionReply, { ok: false }>) => {
       setSubmissionError(failure);
       inFlight.current = false;
       setSubmitting(false);
+      if (cancellingReview && !failure.cancelled) {
+        const message = submissionMessage(failure);
+        toast.error(failure.code && !message.includes(failure.code) ? message + ' (' + failure.code + ')' : message);
+      }
     };
+    if (new TextEncoder().encode(JSON.stringify(body)).byteLength > MEKA_REVIEW_ACTION_BODY_MAX_BYTES) {
+      return rejectSubmission({ ok: false, reason: 'too_large' });
+    }
+    if (!bridge.submitReviewAction) return rejectSubmission({ ok: false, reason: 'unavailable' });
+    inFlight.current = true;
+    setSubmitting(true);
+    setSubmissionError(undefined);
     void bridge.submitReviewAction({ requestId: request.requestId, ...result }).then(reply => {
       if (!reply.ok) rejectSubmission(reply);
-    }, () => rejectSubmission({ reason: 'unavailable' }));
+    }, (error: unknown) => {
+      const ipc = extractIpcError(error);
+      rejectSubmission({ ok: false, reason: 'unavailable', message: ipc?.message, code: ipc?.code });
+    });
   };
   const confirm = () => {
     if (!canConfirm) return;
     const result = { cancelled: false as const, ...(trimmed && { reason: trimmed }), ...(picker && { assignee }),
-      ...(upstreamClose && { closeUpstreamReview }) };
+      ...(cancellingReview && { closeUpstreamReview: true as const }) };
     if (mergePreviewTarget && scope && previewReady) {
       const expectedRevisions = Object.fromEntries(selected.map(run => [run.runId, run.revision]));
       const perRunMergeOptions = Object.fromEntries(selected.flatMap(run => {
@@ -302,25 +311,8 @@ export function MekaReviewActionConfirmDialog({ request, bridge, onFinish, onRel
             <Dialog.Description className={cn('whitespace-pre-wrap break-words text-13 text-[var(--text-secondary)]',
               request.reviewAction === 'approve_high_risk' && request.description.startsWith('git ') &&
               'rounded-md bg-[var(--surface)] px-3 py-2 font-mono text-[var(--text-primary)]')}>
-              {request.description}
+              {cancellingReview ? t('mekaReviewSubmit.actionCloseUpstreamHint') : request.description}
             </Dialog.Description>
-            {upstreamClose && <div className="space-y-1">
-              <label className="flex items-start gap-2 text-13 font-medium">
-                <Checkbox className="mt-0.5 shrink-0" checked={closeUpstreamReview} aria-describedby={upstreamCloseHintId}
-                  onChange={event => setCloseUpstreamReview(event.currentTarget.checked)} />
-                <span className="min-w-0 break-words">
-                  {upstreamClose.targetType === 'local_p4'
-                    ? t('mekaReviewSubmit.actionCloseUpstreamSwarm', '同时关闭对应的 Swarm Review')
-                    : upstreamClose.targetType
-                      ? t('mekaReviewSubmit.actionCloseUpstreamGitLab', '同时关闭对应的 GitLab MR')
-                      : t('mekaReviewSubmit.actionCloseUpstreamReview', '同时关闭对应的外部评审')}
-                  {upstreamClose.reviewRef && <span className="font-normal text-[var(--text-secondary)]"> · {upstreamClose.reviewRef}</span>}
-                </span>
-              </label>
-              <p id={upstreamCloseHintId} className="ms-6 text-12 text-[var(--text-secondary)]">
-                {t('mekaReviewSubmit.actionCloseUpstreamHint', 'Swarm 将归档评审，GitLab 将关闭 MR。本地改动、挂起的 CL 和源分支都会保留。')}
-              </p>
-            </div>}
             {picker && <div className="space-y-1.5">
               <div id={reasonId + '-assignee'} className="flex items-center gap-2 text-13 font-medium">
                 {assigneeLabel}<span className={picker.label ? 'sr-only' : 'text-12 font-normal text-[var(--text-secondary)]'}>{picker.required ? requiredLabel : optionalLabel}</span>
@@ -388,13 +380,8 @@ export function MekaReviewActionConfirmDialog({ request, bridge, onFinish, onRel
             }}>{t('mekaReviewSubmit.diagRelogin')}</Button>}
             <Button variant="secondary" size="sm" compact onClick={refreshPreview}>{t('mekaReviewSubmit.retry', '重试')}</Button>
           </div>}
-          {submissionError && <p role="alert" className="shrink-0 px-5 py-2 text-13 text-[var(--text-danger)]">
-            {formatMekaReviewDetail(submissionError.message ?? '') ||
-              (submissionErrorReason === 'conflict' ? t(mergePreviewTarget ? 'mekaReviewSubmit.actionConflict' : 'mekaReviewSubmit.actionConflictReopen') :
-                submissionErrorReason === 'timeout' ? t('mekaReviewSubmit.actionTimedOut') :
-                  submissionErrorReason === 'forbidden' ? t('mekaReviewSubmit.actionForbidden') :
-                    submissionErrorReason === 'invalid' ? t('mekaReviewSubmit.actionInvalid') :
-                      submissionErrorReason === 'too_large' ? t('mekaReviewSubmit.actionTooLarge') : t('mekaReviewSubmit.actionSubmitFailed'))}
+          {submissionError && !cancellingReview && <p role="alert" className="shrink-0 px-5 py-2 text-13 text-[var(--text-danger)]">
+            {submissionMessage(submissionError)}
           </p>}
           <footer className={PICKER_FOOTER}>
             <Dialog.Close asChild>

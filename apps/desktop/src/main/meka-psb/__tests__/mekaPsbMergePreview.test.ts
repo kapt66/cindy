@@ -202,15 +202,40 @@ it('submits the confirmed operation with the workspace audience and retries only
 });
 
 it.each([
-  ['cancel', true, { closeUpstreamReview: true }],
-  ['cancel', false, { closeUpstreamReview: false }],
-  ['cancel', undefined, {}],
-  ['force_merge', true, {}],
-] as const)('only sends the upstream close choice for cancel (%s, %s)', async (action, closeUpstreamReview, fields) => {
+  ['cancel', true],
+  ['cancel', undefined],
+  ['force_merge', true],
+] as const)('requires upstream closure for cancel (%s, %s)', async (action, closeUpstreamReview) => {
   const { deps, fetch, controller } = fixture();
   const run = { id: input.runId, revision: 3, pipelineStage: 'cancelled' };
   fetch.mockResolvedValueOnce(Response.json({ data: { run, accepted: true } }));
   await expect(submitMekaReviewAction(deps, { runId: input.runId, expectedRevision: 2 }, action,
     { cancelled: false, closeUpstreamReview }, controller.signal, Date.now() + 10_000)).resolves.toEqual({ ok: true, run });
-  expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toEqual({ action, expectedRevision: 2, ...fields });
+  expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toEqual({ action, expectedRevision: 2,
+    ...(action === 'cancel' && { closeUpstreamReview: true }) });
+});
+
+it('returns an externally merged review as completed after an attempted cancellation', async () => {
+  const { deps, fetch, controller } = fixture();
+  const run = { id: input.runId, revision: 3, pipelineStage: 'completed', completionSource: 'external_merged' };
+  fetch.mockResolvedValueOnce(Response.json({ data: { run, outcome: 'reconciled_completed' } }));
+  await expect(submitMekaReviewAction(deps, { runId: input.runId, expectedRevision: 2 }, 'cancel',
+    { cancelled: false }, controller.signal, Date.now() + 10_000)).resolves.toEqual({
+    ok: true, run, outcome: 'reconciled_completed',
+  });
+});
+
+it('rejects upstream close failures from both PSB error and legacy action receipts', async () => {
+  const { deps, fetch, controller } = fixture();
+  const code = 'UPSTREAM_CLOSE_FAILED';
+  const message = 'Swarm archive permission denied';
+  const run = { id: input.runId, revision: 3, pipelineStage: 'cancelled',
+    upstreamCloseResult: { status: 'failed', errorMessage: message, details: { code } } };
+  fetch.mockResolvedValueOnce(Response.json({ error: { code, message } }, { status: 409 }))
+    .mockResolvedValueOnce(Response.json({ data: { run } }))
+    .mockResolvedValueOnce(Response.json({ data: { run: { ...run, pipelineStage: 'pending_local_check', upstreamCloseResult: undefined } } }));
+  const cancel = () => submitMekaReviewAction(deps, { runId: input.runId, expectedRevision: 2 }, 'cancel',
+    { cancelled: false }, controller.signal, Date.now() + 10_000);
+  for (const _ of [1, 2]) await expect(cancel()).resolves.toMatchObject({ ok: false, reason: 'upstream_close_failed', code, message });
+  await expect(cancel()).resolves.toEqual({ ok: false, reason: 'unavailable' });
 });

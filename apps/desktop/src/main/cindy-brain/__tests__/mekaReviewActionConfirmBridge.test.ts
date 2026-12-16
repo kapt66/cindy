@@ -54,32 +54,28 @@ const cancelInput: MekaReviewActionConfirmOptions = {
   confirmLabel: 'Cancel review', upstreamCloseOption: { defaultChecked: true, targetType: 'psb_remote_git', reviewRef: '!42' },
 };
 
-it.each([true, false, undefined])('accepts the explicit choice %s from a cancel dialog and preserves omission', async closeUpstreamReview => {
-  const { bridge, result, requestId, target } = fixture(cancelInput);
-  expect(target.open).toHaveBeenCalledExactlyOnceWith({ ...cancelInput, requestId });
-  expect(bridge.respond(41, { requestId, cancelled: false, closeUpstreamReview: 'true' })).toBe(false);
-  expect(bridge.respond(41, { requestId, cancelled: false, closeUpstreamReview })).toBe(true);
-  await expect(result).resolves.toStrictEqual({ cancelled: false, ...(closeUpstreamReview !== undefined && { closeUpstreamReview }) });
-});
-
-it.each([
-  { ...cancelInput, upstreamCloseOption: undefined },
-  { ...cancelInput, reviewAction: 'retry_merge' as const },
-])('ignores a value outside the offered cancel option', async options => {
-  const { bridge, result, requestId } = fixture(options);
+it('ignores a close value on a non-cancel action', async () => {
+  const { bridge, result, requestId } = fixture({ ...cancelInput, reviewAction: 'retry_merge' });
   expect(bridge.respond(41, { requestId, cancelled: false, closeUpstreamReview: true })).toBe(true);
   await expect(result).resolves.toStrictEqual({ cancelled: false });
 });
 
-it('forwards an unchecked choice to the authorized submit target and finishes with the accepted run', async () => {
+it.each([true, false, undefined])('always closes upstream for a cancel reply carrying %s and waits for the accepted run', async closeUpstreamReview => {
   const submitTarget = { runId: 'one', expectedRevision: 2 };
-  const { bridge, requestId, result } = fixture({ ...cancelInput, submitTarget });
-  const run = { id: 'one', revision: 3, pipelineStage: 'cancelled' };
-  const send = vi.fn<Parameters<typeof bridge.submit>[2]>().mockResolvedValue({ ok: true, run });
-  await expect(bridge.submit(41, { requestId, cancelled: false, closeUpstreamReview: false }, send)).resolves.toEqual({ ok: true, run });
+  const { bridge, requestId, result, target } = fixture({ ...cancelInput, upstreamCloseOption: undefined, submitTarget });
+  const run = { id: 'one', revision: 3, pipelineStage: 'completed' };
+  const ack = { ok: true as const, run, outcome: 'reconciled_completed' as const };
+  const error = { ok: false as const, reason: 'upstream_close_failed' as const, message: 'Swarm archive rejected' };
+  const send = vi.fn<Parameters<typeof bridge.submit>[2]>().mockResolvedValueOnce(error).mockResolvedValueOnce(ack);
+  const reply = { requestId, cancelled: false, closeUpstreamReview };
+  expect(bridge.respond(41, reply)).toBe(false);
+  await expect(bridge.submit(41, reply, send)).resolves.toEqual(error);
+  expect(target.dismiss).not.toHaveBeenCalled();
   expect(send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(submitTarget), 'cancel',
-    { cancelled: false, closeUpstreamReview: false }, expect.any(AbortSignal), expect.any(Number));
-  await expect(result).resolves.toStrictEqual({ cancelled: false, closeUpstreamReview: false, executed: true, run });
+    { cancelled: false, closeUpstreamReview: true }, expect.any(AbortSignal), expect.any(Number));
+  await expect(bridge.submit(41, reply, send)).resolves.toEqual(ack);
+  expect(target.dismiss).toHaveBeenCalledExactlyOnceWith({ requestId });
+  await expect(result).resolves.toStrictEqual({ cancelled: false, closeUpstreamReview: true, executed: true, run, outcome: ack.outcome });
 });
 
 it.each([

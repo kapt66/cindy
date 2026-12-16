@@ -68,6 +68,7 @@ describe('Meka review action confirmation', () => {
   const options = { reviewTitle: 'Engine update', title: 'Merge review', description: 'Review the impact.',
     confirmLabel: 'Merge now', jiraKey: 'APP-42' };
   const request = { kind: 'meka-p4', action: 'confirm_review_action', reviewAction: 'force_merge', ...options };
+  const submitTarget = { runId: 'run-1', expectedRevision: 2 };
 
   it.each(['cancel', 'escalate_to_program_intervention', 'force_merge', 'approve_high_risk', 'reject_high_risk', 'retry_merge'])(
     'advertises and forwards the approved workspace action %s', async reviewAction => {
@@ -77,8 +78,9 @@ describe('Meka review action confirmation', () => {
       await expect(bridge.request({ kind: 'meka-p4', action: 'capabilities' })).resolves.toEqual({
         ok: true, result: { actions: ['confirm_review_action'] },
       });
-      await expect(bridge.request({ ...request, reviewAction })).resolves.toEqual({ ok: true, result });
-      expect(confirmReviewAction).toHaveBeenCalledExactlyOnceWith({ ...options, reviewAction, sessionId: 'focused' }, expect.any(AbortSignal));
+      const target = reviewAction === 'cancel' ? { submitTarget } : {};
+      await expect(bridge.request({ ...request, reviewAction, ...target })).resolves.toEqual({ ok: true, result });
+      expect(confirmReviewAction).toHaveBeenCalledExactlyOnceWith({ ...options, reviewAction, ...target, sessionId: 'focused' }, expect.any(AbortSignal));
     });
 
   it('forwards merge defaults and the selected merge options without collapsing false or empty values', async () => {
@@ -95,15 +97,24 @@ describe('Meka review action confirmation', () => {
     }, expect.any(AbortSignal));
   });
 
-  it.each([true, false])('forwards the offered upstream close option and explicit confirmation %s', async closeUpstreamReview => {
-    const upstreamCloseOption = { defaultChecked: true, targetType: 'local_p4', reviewRef: '#42' };
-    const result = { cancelled: false as const, closeUpstreamReview };
+  it.each([true, false])('accepts the legacy option %s when cancellation has a submit target', async defaultChecked => {
+    const upstreamCloseOption = { defaultChecked, targetType: 'local_p4', reviewRef: '#42' };
+    const result = { cancelled: false as const, closeUpstreamReview: true as const };
     const confirmReviewAction = vi.fn(async () => result);
     const { bridge } = fixture({ confirmReviewAction });
-    await expect(bridge.request({ ...request, reviewAction: 'cancel', upstreamCloseOption })).resolves.toEqual({ ok: true, result });
+    await expect(bridge.request({ ...request, reviewAction: 'cancel', upstreamCloseOption, submitTarget })).resolves.toEqual({ ok: true, result });
     expect(confirmReviewAction).toHaveBeenCalledExactlyOnceWith({
-      ...options, reviewAction: 'cancel', upstreamCloseOption, sessionId: 'focused',
+      ...options, reviewAction: 'cancel', upstreamCloseOption, submitTarget, sessionId: 'focused',
     }, expect.any(AbortSignal));
+  });
+
+  it('rejects a legacy cancel confirmation without a submit target', async () => {
+    const confirmReviewAction = vi.fn(async () => ({ cancelled: true as const }));
+    const { bridge } = fixture({ confirmReviewAction });
+    await expect(bridge.request({ ...request, reviewAction: 'cancel' })).resolves.toMatchObject({
+      ok: false, code: 'MEKA_REVIEW_UNAVAILABLE', message: expect.stringContaining('请更新提审看板插件'),
+    });
+    expect(confirmReviewAction).not.toHaveBeenCalled();
   });
 
   it('rejects malformed upstream close options and options offered for a non-cancel action', async () => {

@@ -273,20 +273,21 @@ export type MekaReviewActionConfirmResult = { cancelled: true; timedOut?: true }
   reason?: string;
   assignee?: MekaPickedPerson | null;
   confirmDetachGroup?: boolean;
-  closeUpstreamReview?: boolean;
+  closeUpstreamReview?: true;
   mergeOptions?: MekaReviewMergeOptions;
   scope?: MekaReviewMergeScope;
   expectedRevisions?: Record<string, number>;
   perRunMergeOptions?: Record<string, MekaReviewMergeOptions>;
   executed?: true;
   run?: MekaReviewActionRun;
+  outcome?: 'reconciled_completed';
 };
 
 export type MekaReviewActionConfirmResponse = { requestId: string } & MekaReviewActionConfirmResult;
 export type MekaReviewActionRun = Record<string, unknown> & { id: string; revision: number; pipelineStage: string };
-export type MekaReviewActionSubmissionReply = { ok: true; run: MekaReviewActionRun } | {
+export type MekaReviewActionSubmissionReply = { ok: true; run: MekaReviewActionRun; outcome?: 'reconciled_completed' } | {
   errorDetails?: StructuredSubmitError;
-  ok: false; reason: 'conflict' | 'timeout' | 'forbidden' | 'invalid' | 'unavailable' | 'too_large';
+  ok: false; reason: 'conflict' | 'timeout' | 'forbidden' | 'invalid' | 'unavailable' | 'too_large' | 'upstream_close_failed';
   message?: string;
   code?: string;
   cancelled?: boolean;

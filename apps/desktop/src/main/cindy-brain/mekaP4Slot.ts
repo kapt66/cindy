@@ -433,6 +433,8 @@ export async function handleMekaP4HostRequest(deps: MekaP4SlotDeps, ghostId: str
     const { action: _action, callId: originCallId, ...options } = request;
     if (originCallId !== undefined || !deps.confirmReviewAction)
       return failure('PERMISSION_DENIED', 'Review action confirmation requires the Meka workspace panel');
+    if (options.reviewAction === 'cancel' && !options.submitTarget)
+      return failure('MEKA_REVIEW_UNAVAILABLE', '请更新提审看板插件后重试。终止提审需要先确认上游评审已关闭。');
     const result = await deps.confirmReviewAction(options);
     return result
       ? { ok: true as const, result }

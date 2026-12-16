@@ -9,7 +9,7 @@ import { MEKA_REVIEW_ACTION_BODY_MAX_BYTES, MEKA_REVIEW_MERGE_ACTIONS, MEKA_REVI
 import { createMekaTraceId, mekaBearerHttpFailure, mekaCancelResponse, mekaReadJson,
   readMekaPsbModelScope, requestMekaPsbWithRefresh, type MekaPsbModelAccessDeps } from './mekaPsbModelAccess.js';
 import { observeMekaPsbRequest } from './mekaReviewEventRing.js';
-import { cancelledReviewMessage, readPsbReviewError } from './mekaReviewErrorText.js';
+import { cancelledReviewMessage, readPsbReviewError, readPsbReviewFailure } from './mekaReviewErrorText.js';
 
 export const mergeRunIdSchema = z.string().regex(/^[A-Za-z0-9_:-]{1,128}$/u).refine(id =>
   id !== '__proto__' && id !== 'constructor' && id !== 'prototype');
@@ -134,7 +134,9 @@ export async function fetchMekaReviewFileDiff(deps: MekaPsbModelAccessDeps,
 
 const actionResultSchema = z.object({ data: z.object({ run: z.looseObject({
   id: mergeRunIdSchema, revision: z.int().positive(), pipelineStage: label,
-}) }) });
+}), outcome: label.optional(), upstreamCloseResult: z.unknown().optional() }) });
+
+const upstreamCloseResultSchema = z.object({ status: label, errorMessage: z.unknown().optional(), details: z.unknown().optional() });
 
 export async function submitMekaReviewAction(deps: MekaPsbModelAccessDeps,
   target: MekaReviewMergePreviewTarget, action: MekaReviewActionConfirmOptions['reviewAction'],
@@ -147,10 +149,10 @@ export async function submitMekaReviewAction(deps: MekaPsbModelAccessDeps,
   const parsedRunId = mergeRunIdSchema.safeParse(target.runId);
   if (!parsedRunId.success) return { ok: false, reason: 'invalid' };
   const signal = AbortSignal.any([cancelSignal, AbortSignal.timeout(Math.max(1, Math.min(20_000, deadlineAt - Date.now())))]);
-  const { reason, assignee, scope: mergeScope, confirmDetachGroup, mergeOptions, expectedRevisions, perRunMergeOptions, closeUpstreamReview } = confirmation;
+  const { reason, assignee, scope: mergeScope, confirmDetachGroup, mergeOptions, expectedRevisions, perRunMergeOptions } = confirmation;
   const body = JSON.stringify({ action, expectedRevision: target.expectedRevision, reason, assignee: assignee ?? undefined,
     scope: mergeScope, confirmDetachGroup, mergeOptions, expectedRevisions, perRunMergeOptions,
-    ...(action === 'cancel' && closeUpstreamReview !== undefined && { closeUpstreamReview }) });
+    ...(action === 'cancel' && { closeUpstreamReview: true }) });
   if (Buffer.byteLength(body) > MEKA_REVIEW_ACTION_BODY_MAX_BYTES) return { ok: false, reason: 'too_large' };
   const url = new URL('/api/auto-review/runs/' + encodeURIComponent(parsedRunId.data) + '/actions', scope.origin);
   try {
@@ -169,7 +171,8 @@ export async function submitMekaReviewAction(deps: MekaPsbModelAccessDeps,
         const latest = readMekaPsbModelScope(deps);
         if (!('key' in latest) || latest.key !== scope.key) return { ok: false, reason: 'unavailable' };
         const code = details?.detailsCode ?? details?.psbCode;
-        return { ok: false, reason: response.status === 409 ? 'conflict' : response.status === 413 ? 'too_large'
+        return { ok: false, reason: action === 'cancel' && code?.includes('UPSTREAM') && code.includes('CLOSE') ? 'upstream_close_failed'
+          : response.status === 409 ? 'conflict' : response.status === 413 ? 'too_large'
           : response.status === 400 || response.status === 422 ? 'invalid'
             : response.status === 401 || response.status === 403 ? 'forbidden' : 'unavailable',
           message: details.message, errorDetails: details.structuredError, ...(code && { code }) };
@@ -178,8 +181,24 @@ export async function submitMekaReviewAction(deps: MekaPsbModelAccessDeps,
       const latest = readMekaPsbModelScope(deps);
       if (signal.aborted || !('key' in latest) || latest.key !== scope.key) return { ok: false, reason: 'unavailable' };
       if (!parsed.success) throw parsed.error;
-      if (parsed.data.data.run.id !== target.runId) throw new Error('PSB action receipt references a different review run');
-      return { ok: true, run: parsed.data.data.run };
+      const { run, outcome, upstreamCloseResult } = parsed.data.data;
+      if (run.id !== target.runId) throw new Error('PSB action receipt references a different review run');
+      if (action === 'cancel') {
+        if (run.revision < target.expectedRevision) return { ok: false, reason: 'unavailable' };
+        if (run.pipelineStage === 'completed') return { ok: true, run, outcome: 'reconciled_completed' };
+        const close = upstreamCloseResultSchema.safeParse(upstreamCloseResult ?? run.upstreamCloseResult).data;
+        if (close?.status === 'failed') {
+          const { detailsCode, psbCode, message, structuredError } = readPsbReviewFailure({
+            message: close.errorMessage, details: close.details,
+          }, 'publish');
+          return { ok: false, reason: 'upstream_close_failed', code: detailsCode ?? psbCode,
+            message: close.errorMessage || detailsCode || psbCode ? message : undefined, errorDetails: structuredError };
+        }
+        if (run.pipelineStage !== 'cancelled' || outcome === 'reconciled_completed') {
+          return { ok: false, reason: 'unavailable' };
+        }
+      }
+      return { ok: true, run };
     } finally { mekaCancelResponse(response); }
   } catch (error) {
     if (cancelSignal.aborted) return { ok: false, reason: 'timeout', cancelled: true };
