@@ -30,6 +30,7 @@ const reviewCopyKeys = [
   'reviewTargetRevision', 'remoteProjectScope',
   'receiptReturnToEdit', 'fileSelectionLimit', 'p4RevertAfterConfirmation', 'registeredShelfBlocked',
   'noRepos', 'noReposAddGuidance', 'sharedCollaborationClosed', 'sharedOwnerOffline', 'sharedReviewUnsupported',
+  'confirmReviewTitle', 'confirmReviewFileCount', 'confirmReviewAllFiles', 'confirmReviewRemovePerson', 'confirmReviewFailed',
   ...modelCopyKeys,
 ];
 const staleReviewTerms = /\b(?:Resolve|Shelv(?:e|ed|ing)|Markdown|JSON|P4 CLI|Host[- ](?:Protokolle|logs?))\b|宿主|ホスト/iu;

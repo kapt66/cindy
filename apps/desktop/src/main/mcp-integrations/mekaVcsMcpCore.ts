@@ -4,9 +4,10 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprot
 import { z } from 'zod';
 import { SubmitError, redactSubmitErrorText, toStructuredSubmitError } from '../../shared/meka-submit-error.js';
 import { MEKA_REVIEW_DESCRIPTION_MAX_LENGTH, MEKA_REVIEW_SUMMARY_MAX_LENGTH, type MekaReviewSubmitBatchRunReceipt,
-  type MekaReviewInfoOptions, type MekaReviewInfoResult } from '../../shared/meka-review-submit.js';
+  type MekaReviewInfoOptions, type MekaReviewInfoResult, type MekaReviewTarget } from '../../shared/meka-review-submit.js';
 import { parseMcprRemoteHostId } from '../../shared/meka-router.js';
 import { safeMekaSubmitHttpsUrl } from '@cindy/maker-shared/meka-submit-receipt';
+import type { ReviewConfirmationClaim, ReviewConfirmationIssue, ReviewConfirmationRequest } from './mekaReviewConfirmationStore.js';
 
 export const MEKA_SUBMIT_PROVIDER_ID = 'meka-submit';
 export const MEKA_VCS_MCP_SERVER_NAME = 'meka_submit';
@@ -53,14 +54,20 @@ const p4Exec = z.strictObject({
     if (!relativePath.safeParse(file).success) ctx.addIssue({ code: 'custom', path: ['files', index], message: 'Invalid workspace-relative file' });
   });
 });
-const p4Review = z.strictObject({ ...fields, workspacePath: workspacePath.optional(), files: z.array(relativePath).min(1).max(4096).optional(),
+const p4Scope = { workspacePath: workspacePath.optional(), files: z.array(relativePath).min(1).max(4096).optional(),
   changelist: changelistId
     .transform(value => value.toLowerCase() === 'default' ? undefined : value).optional()
     .describe('Omit or use default to create a new pending changelist. Use a number to select an existing changelist.'),
   updateReviewId: numberId.optional(),
   allowReopenFromChangelists: z.array(numberId).max(20).optional()
     .describe('Source pending changelist numbers explicitly authorized for moving selected files to a separate review, for example ["6646816"].'),
-  keepLocalEdits: z.boolean().optional().describe('Leave unset to use the user’s review preference, which defaults to restoring local files after Swarm confirms the review. Set true only when the user explicitly asks to keep local edits, or false when the user explicitly asks to restore them.') });
+};
+const confirmationFields = {
+  confirmationToken: z.string().optional().describe('One-time token returned by meka_pick_review_info for this submission.'),
+  chatConfirmed: z.boolean().optional().describe('Headless fallback only. Set true after the user explicitly confirms this exact submission in chat.'),
+};
+const keepLocalEdits = z.boolean().optional().describe('Prefill the P4 choice only when the user explicitly asks to keep or restore local edits. Omit at publication to use the confirmed choice.');
+const p4Review = z.strictObject({ ...fields, ...p4Scope, ...confirmationFields, keepLocalEdits });
 const gitTarget = {
   instanceId: instanceId.optional().describe('Omit for the current MCPRouter session or its only bound instance. Use meka_review_lookup with mode instances to discover choices.'),
   submodulePath: relativePath.max(512).optional(),
@@ -97,18 +104,23 @@ const gitExec = z.strictObject({
     ctx.addIssue({ code: 'custom', path: ['subcommand'], message: 'Required for action ' + input.action });
   }
 });
-const gitReview = z.strictObject({ ...fields, ...gitTarget,
-  paths: z.array(relativePath).min(1).max(128).optional(), targetBranch: branch.optional() });
+const gitScope = { ...gitTarget, paths: z.array(relativePath).min(1).max(128).optional(), targetBranch: branch.optional() };
+const gitReview = z.strictObject({ ...fields, ...gitScope, ...confirmationFields });
 const jiraProjectKey = z.string().min(1).max(48).refine(value => /^[A-Za-z][A-Za-z0-9_]*$/u.test(value), 'Invalid Jira project key').optional();
 const pickReviewInfo = z.strictObject({
+  vcsKind: z.enum(['p4_review', 'gitlab_mr']),
+  ...p4Scope, ...gitScope, keepLocalEdits,
   needJira: z.boolean().default(true),
   needReviewers: z.boolean().default(true),
   summary: fields.summary.optional(),
   projectKey: jiraProjectKey,
   selectedJiraKey: canonicalJiraKey.transform(key => key.toUpperCase()).optional(),
   selectedReviewers: z.array(reviewerName).max(20).optional(),
-}).refine(input => input.needJira || input.needReviewers, {
-  path: ['needJira'], message: 'Request a Jira issue, reviewers, or both',
+}).superRefine((input, ctx) => {
+  const otherScope = input.vcsKind === 'p4_review' ? gitScope : { ...p4Scope, keepLocalEdits };
+  for (const key of Object.keys(otherScope) as (keyof typeof input)[]) {
+    if (input[key] !== undefined) ctx.addIssue({ code: 'custom', path: [key], message: 'Unavailable for ' + input.vcsKind });
+  }
 });
 const lookup = z.strictObject({ mode: z.enum(['jira', 'reviewers', 'status', 'diagnose', 'instances']),
   query: z.string().trim().min(1).max(512).optional(),
@@ -137,13 +149,14 @@ const lookup = z.strictObject({ mode: z.enum(['jira', 'reviewers', 'status', 'di
 
 export type MekaP4ExecInput = z.output<typeof p4Exec>;
 type MekaP4ReviewToolInput = z.output<typeof p4Review>;
-export type MekaP4ReviewInput = Omit<MekaP4ReviewToolInput, 'keepLocalEdits'> & { revertAfterShelve: boolean };
+export type MekaP4ReviewInput = Omit<MekaP4ReviewToolInput, 'keepLocalEdits' | keyof typeof confirmationFields> & { revertAfterShelve: boolean };
 type GitExecParams = z.output<typeof gitExec>;
 export type MekaGitExecInput = {
   [Action in GitExecAction]: Pick<GitExecParams, keyof typeof gitTarget | typeof gitExecFields[Action][number]> &
     { action: Action } & (Action extends 'read' | 'write' ? { subcommand: string } : unknown);
 }[GitExecAction];
-export type MekaGitReviewInput = z.output<typeof gitReview>;
+type MekaGitReviewToolInput = z.output<typeof gitReview>;
+export type MekaGitReviewInput = Omit<MekaGitReviewToolInput, keyof typeof confirmationFields>;
 export type MekaGitInstance = { instanceId: string; name: string };
 type WithGitInstance<T> = T & { instanceId: string };
 export type MekaReviewLookupInput = z.output<typeof lookup>;
@@ -151,14 +164,20 @@ type Reviewer = { id: string; name: string; email: string; assignee?: string | n
 export type MekaReviewIdentity = { jiraKey: string; jiraTitle: string; jiraUrl?: string; reviewers: Reviewer[] };
 export interface MekaVcsSessionPorts {
   pickReviewInfo(input: MekaReviewInfoOptions): Promise<MekaReviewInfoResult>;
+  prepareReviewTarget(target: MekaReviewTarget): Promise<MekaReviewTarget>;
+  hasDesktopWindow(): boolean;
+  issueConfirmation(target: MekaReviewTarget, confirmation: ReviewConfirmationIssue): string;
+  claimConfirmation(token: string, target: MekaReviewTarget, request: ReviewConfirmationRequest): ReviewConfirmationClaim | undefined;
+  releaseConfirmation(claim: ReviewConfirmationClaim): void;
+  consumeConfirmation(claim: ReviewConfirmationClaim): boolean;
   readP4RevertPreference(): Promise<boolean>;
   psbReviewUrl(jiraKey: string): string;
   p4Exec(input: MekaP4ExecInput): Promise<unknown>;
-  p4Review(input: MekaP4ReviewInput, identity: MekaReviewIdentity): Promise<MekaReviewSubmitBatchRunReceipt>;
+  p4Review(input: MekaP4ReviewInput, identity: MekaReviewIdentity, beginPublication: () => void): Promise<MekaReviewSubmitBatchRunReceipt>;
   resolveGitInstance(): Promise<{ instanceId: string } | { instances: MekaGitInstance[] }>;
   listGitInstances(): Promise<MekaGitInstance[]>;
   gitExec(input: WithGitInstance<MekaGitExecInput>, confirmedDestructive?: true): Promise<unknown>;
-  gitReview(input: WithGitInstance<MekaGitReviewInput>, identity: MekaReviewIdentity): Promise<MekaReviewSubmitBatchRunReceipt>;
+  gitReview(input: WithGitInstance<MekaGitReviewInput>, identity: MekaReviewIdentity, beginPublication: () => void): Promise<MekaReviewSubmitBatchRunReceipt>;
   jira(input: { query?: string; projectKey?: string }): Promise<{ items: { key: string; summary: string; url?: string | null }[] }>;
   reviewers(): Promise<{ items: Reviewer[] }>;
   status(input: MekaReviewLookupInput): Promise<unknown>;
@@ -294,16 +313,59 @@ function checkReceipt(result: MekaReviewSubmitBatchRunReceipt) {
 const reviewTextFormat = 'Set summary to one sentence about the change, without the Jira key or title, and description to the change details. The review starts with the Jira key, Jira title and summary, followed by the change details and platform metadata.';
 const reviewReceiptGuidance = 'Publication usually takes 5–20 seconds. Wait for the result without polling every second. The successful receipt confirms publication and any applicable local revert outcome. Do not run opened, diff, or status to recheck.';
 const noDesktopWindow = { ok: true, cancelled: true, reason: 'NO_DESKTOP_WINDOW',
-  message: 'No desktop window is available. Ask for the missing Jira key or reviewers in chat.' };
+  message: 'Confirm this exact scope, Jira, reviewers and any P4 revert choice with the user in chat before using the fallback token.' };
+
+export function mekaReviewConfirmationRequired() {
+  return failure('MEKA_REVIEW_CONFIRMATION_REQUIRED', 'This submission needs a fresh confirmation for its scope, Jira, reviewers and P4 revert choice.',
+    ['Call meka_pick_review_info now with the exact review scope and prefilled Jira and reviewers. Wait for confirmation and pass the new token to the publication tool.']);
+}
+
+function requireConfirmationToken(token?: string): string {
+  if (!token || !/^[A-Za-z0-9_-]{32}$/u.test(token)) throw mekaReviewConfirmationRequired();
+  return token;
+}
+
+async function publishConfirmed(
+  ports: MekaVcsSessionPorts, token: string, target: MekaReviewTarget, request: ReviewConfirmationRequest,
+  publish: (claim: ReviewConfirmationClaim, beginPublication: () => void) => Promise<MekaReviewSubmitBatchRunReceipt>,
+) {
+  const claim = ports.claimConfirmation(token, target, request);
+  if (!claim) throw mekaReviewConfirmationRequired();
+  try {
+    let started = false;
+    const result = await publish(claim, () => {
+      if (!ports.consumeConfirmation(claim)) throw mekaReviewConfirmationRequired();
+      started = true;
+    });
+    if (!started && result.publishStatus === 'created') throw mekaReviewConfirmationRequired();
+    return result;
+  } finally {
+    ports.releaseConfirmation(claim);
+  }
+}
+
+function p4ReviewTarget(input: z.output<typeof p4Review> | z.output<typeof pickReviewInfo>): MekaReviewTarget {
+  const { workspacePath, files, changelist, updateReviewId, allowReopenFromChangelists } = input;
+  return { vcsKind: 'p4_review', scope: { workspacePath, files, changelist, updateReviewId, allowReopenFromChangelists } };
+}
+
+async function gitReviewTarget(input: MekaGitReviewInput | z.output<typeof pickReviewInfo>, ports: MekaVcsSessionPorts): Promise<MekaReviewTarget> {
+  const { submodulePath, targetBranch, paths } = input;
+  return { vcsKind: 'gitlab_mr', scope: { instanceId: await resolveGitInstance(ports, input.instanceId), submodulePath, targetBranch, paths } };
+}
 
 const tools = {
   meka_p4_exec: { schema: p4Exec, description: 'Run a Perforce operation in a task workspace. Omit files for diff or opened to inspect pending edits immediately. Paths can be relative to workspacePath or the workspace root. Status lists opened files for an omitted or workspace-wide scope. When checking pending changes with status, pass a narrow directory/... such as Assets/Scripts/... to avoid scanning a whole engine root. Pass file paths or directory/... to scan for unopened changes. To request review, use meka_p4_request_review.',
     run: (input: MekaP4ExecInput, ports: MekaVcsSessionPorts) => ports.p4Exec(input) },
-  meka_p4_request_review: { schema: p4Review, description: 'Use this after meka_p4_exec for commit or review requests in Meka Perforce workspaces. For a new Swarm review, pass files directly. The tool creates a separate pending changelist, shelves the selected changes, and requests review. Leave new files in the default changelist after opening them. Pass changelist or updateReviewId only when deliberately targeting an existing changelist or review. Use meka_pick_review_info if the Jira key or reviewers are missing. ' + reviewTextFormat + ' ' + reviewReceiptGuidance,
-    async run({ keepLocalEdits, ...input }: MekaP4ReviewToolInput, ports: MekaVcsSessionPorts) {
+  meka_p4_request_review: { schema: p4Review, description: 'Publish a P4 Swarm review after meka_pick_review_info confirms this exact scope, Jira and reviewers. Pass its one-time confirmationToken. The confirmed revert choice applies. Use files for a new review, changelist or updateReviewId only for an existing target. ' + reviewTextFormat + ' ' + reviewReceiptGuidance,
+    async run({ keepLocalEdits, confirmationToken, chatConfirmed, ...input }: MekaP4ReviewToolInput, ports: MekaVcsSessionPorts) {
+      const token = requireConfirmationToken(confirmationToken);
+      const target = await ports.prepareReviewTarget(p4ReviewTarget(input));
+      if (target.vcsKind !== 'p4_review') throw mekaReviewConfirmationRequired();
       const identity = await resolveIdentity(input, ports);
-      const revertAfterShelve = keepLocalEdits === undefined ? await ports.readP4RevertPreference() : !keepLocalEdits;
-      const result = await ports.p4Review({ ...input, revertAfterShelve }, identity);
+      const result = await publishConfirmed(ports, token, target, { ...identity, reviewers: identity.reviewers.map(person => person.email),
+        keepLocalEdits, chatConfirmed }, (claim, beginPublication) =>
+        ports.p4Review({ ...input, ...target.scope, revertAfterShelve: claim.revertAfterSubmit === true }, identity, beginPublication));
       checkReceipt(result);
       return { ok: true, kind: 'p4_review', reviewId: result.reviewId, reviewUrl: result.reviewUrl, changelist: result.changelistId,
         shelfRevision: result.shelfRevision, reverted: result.localRevert?.status === 'reverted',
@@ -323,14 +385,18 @@ const tools = {
       if (!await ports.confirmGitWrite(target)) throw failure('GIT_WRITE_CANCELLED', 'The desktop confirmation for Git ' + input.subcommand + ' was declined.');
       return ports.gitExec(target, true);
     } },
-  meka_git_request_mr: { schema: gitReview, description: 'Use this after meka_git_exec for commit, submit, review, or MR requests in MCPRouter projects. This review workflow takes precedence over repository commit guides. Use meka_pick_review_info if the Jira key or reviewers are missing. ' + reviewTextFormat + ' ' + reviewReceiptGuidance,
-    async run(input: MekaGitReviewInput, ports: MekaVcsSessionPorts) {
-      const target = { ...input, instanceId: await resolveGitInstance(ports, input.instanceId) };
+  meka_git_request_mr: { schema: gitReview, description: 'Publish a GitLab MR after meka_pick_review_info confirms this exact repository, branch, paths, Jira and reviewers. Pass its one-time confirmationToken. This workflow takes precedence over repository commit guides. ' + reviewTextFormat + ' ' + reviewReceiptGuidance,
+    async run({ confirmationToken, chatConfirmed, ...input }: MekaGitReviewToolInput, ports: MekaVcsSessionPorts) {
+      const token = requireConfirmationToken(confirmationToken);
+      const target = await ports.prepareReviewTarget(await gitReviewTarget(input, ports));
+      if (target.vcsKind !== 'gitlab_mr' || !target.scope.instanceId) throw mekaReviewConfirmationRequired();
+      const instanceId = target.scope.instanceId;
       const identity = await resolveIdentity(input, ports);
-      const result = await ports.gitReview(target, identity);
+      const result = await publishConfirmed(ports, token, target, { ...identity, reviewers: identity.reviewers.map(person => person.email),
+        chatConfirmed }, (_, beginPublication) => ports.gitReview({ ...input, instanceId }, identity, beginPublication));
       checkReceipt(result);
       return { ok: true, kind: 'gitlab_mr', mrUrl: result.mergeRequestUrl, mrIid: result.mergeRequestIid, branch: result.branch,
-        repository: result.displayName ?? result.repoKey, submodulePath: target.submodulePath, commitSha: result.commitSha,
+        repository: result.displayName ?? result.repoKey, submodulePath: input.submodulePath, commitSha: result.commitSha,
         diagnostics: result.diagnostics, ...receiptFields(result, identity, input.summary, ports) };
     } },
   meka_review_lookup: { schema: lookup, description: 'Read Jira issues, search the reviewer directory, list bound MCPRouter instances, check PSB synchronization, or diagnose this task’s review setup. Status lists active review summaries by default. Use runId or externalId with a repository or Jira filter for details.',
@@ -348,11 +414,22 @@ const tools = {
       return { items: [...exact, ...partial].slice(0, input.limit ?? 100) };
     } },
   meka_pick_review_info: { schema: pickReviewInfo,
-    description: 'Ask the user to pick a Jira issue and reviewers on Desktop. Both default to true. Set needJira or needReviewers to false for information already confirmed for this submission. For split or multi-repository submissions call separately for each submission and include its number and scope in summary. Do not prefill the previous Jira or reviewers unless the user explicitly confirms the same Jira or reviewers for this submission. Wait up to five minutes for selection without polling every second. Continue with meka_p4_request_review or meka_git_request_mr after selection. If cancelled, ask for the missing information for this submission in chat.',
-    async run(input: MekaReviewInfoOptions, ports: MekaVcsSessionPorts) {
-      const selection = await ports.pickReviewInfo(input);
-      if (selection.cancelled && selection.reason === 'NO_DESKTOP_WINDOW') return noDesktopWindow;
-      return { ok: true, ...selection };
+    description: 'Confirm every submission, even when Jira and reviewers are known. Pass vcsKind, the exact publication scope, summary and known Jira and reviewers. For split submissions, call separately for each submission and include its number and scope in summary. Wait up to five minutes. Pass the returned confirmationToken and confirmed values to the publication tool. Use a fallback token only after explicit chat confirmation when no Desktop window is available. A cancelled Desktop confirmation cannot authorize publication.',
+    async run(input: z.output<typeof pickReviewInfo>, ports: MekaVcsSessionPorts) {
+      const { needJira, needReviewers, summary, projectKey, selectedJiraKey, selectedReviewers, keepLocalEdits } = input;
+      const target = await ports.prepareReviewTarget(input.vcsKind === 'p4_review' ? p4ReviewTarget(input) : await gitReviewTarget(input, ports));
+      const defaultRevertAfterSubmit = target.vcsKind === 'p4_review'
+        ? keepLocalEdits === undefined ? await ports.readP4RevertPreference() : !keepLocalEdits : undefined;
+      const selection = await ports.pickReviewInfo({ ...target, needJira, needReviewers, summary, projectKey, selectedJiraKey, selectedReviewers, defaultRevertAfterSubmit });
+      if (selection.cancelled) {
+        if (selection.reason !== 'NO_DESKTOP_WINDOW' || ports.hasDesktopWindow()) return { ok: true, cancelled: true };
+        const fallbackConfirmationToken = ports.issueConfirmation(target, { mode: 'headless_chat_fallback', revertAfterSubmit: defaultRevertAfterSubmit });
+        return { ...noDesktopWindow, fallbackConfirmationToken, revertAfterSubmit: defaultRevertAfterSubmit };
+      }
+      const revertAfterSubmit = target.vcsKind === 'p4_review' ? selection.revertAfterSubmit ?? defaultRevertAfterSubmit : undefined;
+      const confirmationToken = ports.issueConfirmation(target, { mode: 'desktop_modal', jiraKey: selection.jiraKey,
+        reviewers: selection.reviewers, revertAfterSubmit });
+      return { ok: true, ...selection, revertAfterSubmit, confirmationToken };
     } },
 };
 
@@ -386,7 +463,6 @@ export function createMekaVcsMcpServer(context: McpProviderContext, getPorts: ()
             'Check required fields and omit options that do not apply to the selected action.']);
       }
       const runtime = getPorts();
-      if (!runtime && request.params.name === 'meka_pick_review_info') return result(noDesktopWindow);
       if (!runtime) throw failure('MEKA_VCS_UNAVAILABLE', 'The desktop review service is unavailable.');
       const mekaProjectId = active.vendorOptions?.mekaProjectId;
       const ports = await runtime.open({ sessionId: active.sessionId, workingDir: active.workingDir, remoteHostId: active.remoteHostId,

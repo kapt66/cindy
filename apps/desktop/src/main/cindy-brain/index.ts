@@ -3479,6 +3479,10 @@ function desktopMekaReviewWindow(sessionId?: string | null) {
     ?? windows.find(window => window.isFocused()) ?? windows[0];
 }
 
+export function hasDesktopMekaReviewWindow(): boolean {
+  return mainShellWindows().length > 0;
+}
+
 function desktopPersonPickerTarget(contents: WebContents, ownerStamp: DataOwnerPushStamp | undefined): import('./mekaPersonPickerBridge.js').MekaPersonPickerWindow {
   return {
     id: contents.id,
@@ -3506,11 +3510,13 @@ export async function pickDesktopMekaReviewInfo(
   const available = () => !contents.isDestroyed() && isMainShellWindowUrl(contents.getURL());
   if (!available()) return { cancelled: true };
   const result = await mekaPersonPicker.request(desktopPersonPickerTarget(contents, stamp), { sessionId, reviewInfo, discipline: 'program' }, signal);
-  if (result.cancelled || !current() || !available()) return { cancelled: true };
+  if (result.cancelled || !result.jira || !current() || !available()) return { cancelled: true };
   return {
     cancelled: false,
-    ...(result.jira && { jiraKey: result.jira.key, jiraTitle: result.jira.summary }),
-    ...(reviewInfo.needReviewers && { reviewers: result.people.map(person => person.email) }),
+    jiraKey: result.jira.key,
+    jiraTitle: result.jira.summary,
+    reviewers: result.people.map(person => person.email),
+    ...(result.revertAfterSubmit !== undefined && { revertAfterSubmit: result.revertAfterSubmit }),
   };
 }
 

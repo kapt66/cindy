@@ -25,10 +25,11 @@ function setup(windows: ReturnType<typeof shell>[], focus = new Map<number, stri
     isAppSessionBoundaryPending: () => account.pending, watchGhostConfirmWindow: () => vi.fn(),
     onAppSessionInvalidated: () => vi.fn(),
   });
-  const pick = () => pickDesktopMekaReviewInfo('task', { needJira: true, needReviewers: false }, () => true, controller.signal);
+  const pick = () => pickDesktopMekaReviewInfo('task', { vcsKind: 'p4_review', scope: {}, needJira: true, needReviewers: false }, () => true, controller.signal);
   return { pick, account, controller, picker };
 }
 
+const people = [{ name: 'Kai', email: 'kai@example.test' }];
 const jira = { key: 'GAME-12', summary: 'Startup' };
 
 it.each(['session', 'settings', 'first'])('routes the request to the %s window with its original task', async mode => {
@@ -39,10 +40,10 @@ it.each(['session', 'settings', 'first'])('routes the request to the %s window w
   const [target, other] = mode === 'settings' ? [second, first] : [first, second];
   expect(other.webContents.send).not.toHaveBeenCalled();
   expect(target.webContents.send).toHaveBeenCalledExactlyOnceWith('meka-review-submit:person-picker-requested',
-    expect.objectContaining({ sessionId: 'task', discipline: 'program', reviewInfo: { needJira: true, needReviewers: false } }), account.stamp);
+    expect.objectContaining({ sessionId: 'task', discipline: 'program', reviewInfo: { vcsKind: 'p4_review', scope: {}, needJira: true, needReviewers: false } }), account.stamp);
   const { requestId } = target.webContents.send.mock.calls[0][1];
-  expect(picker.respond(target.webContents.id, { requestId, people: [], jira })).toBe(true);
-  await expect(result).resolves.toEqual({ cancelled: false, jiraKey: jira.key, jiraTitle: jira.summary });
+  expect(picker.respond(target.webContents.id, { requestId, people, jira, revertAfterSubmit: false })).toBe(true);
+  await expect(result).resolves.toEqual({ cancelled: false, jiraKey: jira.key, jiraTitle: jira.summary, reviewers: [people[0].email], revertAfterSubmit: false });
 });
 
 it('returns the no-window reason only when no main shell exists', async () => {
@@ -59,7 +60,7 @@ it('discards a reply from an earlier account generation and rejects pending or a
   const result = pick();
   const { requestId } = target.webContents.send.mock.calls[0][1];
   account.stamp = { ...account.stamp, ownerGeneration: 5 };
-  picker.respond(1, { requestId, people: [], jira });
+  picker.respond(1, { requestId, people, jira, revertAfterSubmit: false });
   await expect(result).resolves.toEqual({ cancelled: true });
   account.pending = true;
   await expect(pick()).resolves.toEqual({ cancelled: true });

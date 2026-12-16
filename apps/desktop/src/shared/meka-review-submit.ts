@@ -59,18 +59,39 @@ export type MekaPickedPerson = Pick<MekaReviewReviewerOption, 'email' | 'name'>;
 
 export type MekaReviewLocalCheckAssignee = { email: string; name?: string };
 
-export interface MekaReviewInfoOptions {
+export interface MekaP4ReviewScope {
+  workspacePath?: string;
+  changelist?: string;
+  updateReviewId?: string;
+  files?: string[];
+  allowReopenFromChangelists?: string[];
+}
+
+export interface MekaGitReviewScope {
+  instanceId?: string;
+  instanceName?: string;
+  submodulePath?: string;
+  targetBranch?: string;
+  paths?: string[];
+}
+
+export type MekaReviewTarget =
+  | { vcsKind: 'p4_review'; scope: MekaP4ReviewScope }
+  | { vcsKind: 'gitlab_mr'; scope: MekaGitReviewScope };
+
+export type MekaReviewInfoOptions = MekaReviewTarget & {
   needJira: boolean;
   needReviewers: boolean;
   summary?: string;
   projectKey?: string;
   selectedJiraKey?: string;
   selectedReviewers?: string[];
-}
+  defaultRevertAfterSubmit?: boolean;
+};
 
 export type MekaReviewInfoResult =
   | { cancelled: true; reason?: 'NO_DESKTOP_WINDOW' }
-  | { cancelled: false; jiraKey?: string; jiraTitle?: string; reviewers?: string[] };
+  | { cancelled: false; jiraKey: string; jiraTitle: string; reviewers: string[]; revertAfterSubmit?: boolean };
 
 export type MekaPickedJira = Pick<MekaReviewJiraIssue, 'key' | 'summary'>;
 
@@ -79,6 +100,7 @@ export interface MekaPersonPickerResult {
   cancelled: boolean;
   person: MekaPickedPerson | null;
   people: MekaPickedPerson[];
+  revertAfterSubmit?: boolean;
 }
 
 export interface MekaPersonPickerRequest extends MekaPersonPickerOptions {
@@ -90,6 +112,7 @@ export interface MekaPersonPickerResponse {
   jira?: MekaPickedJira;
   requestId: string;
   people: MekaPickedPerson[];
+  revertAfterSubmit?: boolean;
 }
 
 export function cancelledMekaPersonPicker(): MekaPersonPickerResult {

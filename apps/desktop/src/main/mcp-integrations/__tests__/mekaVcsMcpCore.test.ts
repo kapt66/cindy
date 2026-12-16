@@ -3,6 +3,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import type { McpProviderContext } from '@cindy/maker-core';
 import { readFile } from 'node:fs/promises';
 import { describe, expect, it, vi } from 'vitest';
+import { createMekaReviewConfirmationStore, targetScopeHash } from '../mekaReviewConfirmationStore.js';
 import { createMekaVcsMcpProvider, createMekaVcsMcpServer, type MekaVcsSessionPorts } from '../mekaVcsMcpCore.js';
 
 const draft = { jiraKey: 'game-12', summary: 'Repair startup', description: 'Restore the startup check.', reviewers: ['Kai'] };
@@ -11,7 +12,7 @@ const context: McpProviderContext = { agentKind: 'claude-code', sessionId: 'task
   vendorOptions: { mekaMcpProviderIds: ['meka-submit'] } };
 
 async function withClient(test: (input: ReturnType<typeof fixture> & { client: Client }) => Promise<void>, active = context, headless = false) {
-  const testFixture = fixture();
+  const testFixture = fixture(active.sessionId ?? 'task');
   const client = new Client({ name: 'client', version: '1' });
   const server = createMekaVcsMcpServer(active, () => headless ? null : { open: testFixture.open });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -25,34 +26,59 @@ async function withClient(test: (input: ReturnType<typeof fixture> & { client: C
   }
 }
 
-function fixture() {
+const fixtureToken = 'x'.repeat(32);
+
+function fixture(sessionId: string) {
+  const confirmations = createMekaReviewConfirmationStore();
+  const binding = (target: Parameters<typeof targetScopeHash>[0]) => ({
+    dataOwnerId: 'owner', sessionId, vcsKind: target.vcsKind, targetScopeHash: targetScopeHash(target),
+  });
+  const hasDesktopWindow = vi.fn(() => true);
   const published = { runId: '', targetKey: 'target', repoKey: 'repo', attached: false, pipelineStage: 'published', publishStatus: 'created' as const,
     fileCount: 6, files: ['a.ts', 'b.ts', 'c.ts', 'd.ts', 'e.ts', 'f.ts'] };
+  let preference = true;
   const ports = {
+    prepareReviewTarget: vi.fn<MekaVcsSessionPorts['prepareReviewTarget']>(async target => target),
+    hasDesktopWindow,
+    issueConfirmation: vi.fn<MekaVcsSessionPorts['issueConfirmation']>((target, confirmation) => confirmations.issue(binding(target), confirmation)),
+    claimConfirmation: vi.fn<MekaVcsSessionPorts['claimConfirmation']>((token, target, input) => token === fixtureToken
+      ? { token, revertAfterSubmit: input.keepLocalEdits === undefined ? preference : !input.keepLocalEdits }
+      : confirmations.claim(token, binding(target), input, hasDesktopWindow())),
+    releaseConfirmation: confirmations.release,
+    consumeConfirmation: vi.fn<MekaVcsSessionPorts['consumeConfirmation']>(claim => claim.token === fixtureToken || confirmations.consume(claim, hasDesktopWindow())),
     pickReviewInfo: vi.fn<MekaVcsSessionPorts['pickReviewInfo']>().mockResolvedValue({ cancelled: true }),
     readP4RevertPreference: vi.fn<MekaVcsSessionPorts['readP4RevertPreference']>().mockResolvedValue(true),
     psbReviewUrl: (key: string) => 'https://psb.test/cindy-meka/auto-review?q=' + key,
     p4Exec: vi.fn<MekaVcsSessionPorts['p4Exec']>().mockResolvedValue({ ok: true, exitCode: 0 }),
-    p4Review: vi.fn<MekaVcsSessionPorts['p4Review']>().mockResolvedValue({ ...published, reviewId: '42', reviewUrl: 'https://swarm.test/reviews/42',
-      changelistId: '43', shelfRevision: 'a'.repeat(64) }),
+    p4Review: vi.fn<MekaVcsSessionPorts['p4Review']>(async (_, __, begin) => {
+      begin();
+      return { ...published, reviewId: '42', reviewUrl: 'https://swarm.test/reviews/42', changelistId: '43', shelfRevision: 'a'.repeat(64) };
+    }),
     resolveGitInstance: vi.fn<MekaVcsSessionPorts['resolveGitInstance']>().mockResolvedValue({ instanceId: 'bound-instance' }),
     listGitInstances: vi.fn<MekaVcsSessionPorts['listGitInstances']>().mockResolvedValue([]),
     gitExec: vi.fn<MekaVcsSessionPorts['gitExec']>().mockResolvedValue({ executed: true, ok: false, exitCode: 1, stdout: 'x'.repeat(16_000), stderr: 'conflict' }),
-    gitReview: vi.fn<MekaVcsSessionPorts['gitReview']>().mockResolvedValue({ ...published, mergeRequestIid: '12', mergeRequestUrl: 'https://gitlab.test/mr/12',
-      branch: 'cindy-meka/fix/startup', commitSha: 'b'.repeat(40) }),
+    gitReview: vi.fn<MekaVcsSessionPorts['gitReview']>(async (_, __, begin) => {
+      begin();
+      return { ...published, mergeRequestIid: '12', mergeRequestUrl: 'https://gitlab.test/mr/12',
+        branch: 'cindy-meka/fix/startup', commitSha: 'b'.repeat(40) };
+    }),
     jira: vi.fn<MekaVcsSessionPorts['jira']>().mockResolvedValue({ items: [{ key: 'GAME-12', summary: 'Startup issue' }] }),
     reviewers: vi.fn<MekaVcsSessionPorts['reviewers']>().mockResolvedValue({ items: [person] }),
     status: vi.fn<MekaVcsSessionPorts['status']>().mockResolvedValue({ syncStatus: 'pending', items: [] }),
     diagnose: vi.fn<MekaVcsSessionPorts['diagnose']>().mockResolvedValue({ report: {}, markdown: '# Diagnostics' }),
     confirmGitWrite: vi.fn<MekaVcsSessionPorts['confirmGitWrite']>().mockResolvedValue(true),
   };
-  return { ports, open: vi.fn(async () => ports) };
+  return { ports, setRevertPreference: (enabled: boolean) => { preference = enabled; }, open: vi.fn(async () => ports) };
 }
 
 async function call(client: Client, name: string, arguments_: Record<string, unknown>) {
   const output = await client.callTool({ name, arguments: arguments_ });
   const content = output.content as { text: string }[];
   return JSON.parse(content[0].text);
+}
+
+function publish(client: Client, name: 'meka_p4_request_review' | 'meka_git_request_mr', input: Record<string, unknown>) {
+  return call(client, name, { ...input, confirmationToken: fixtureToken });
 }
 
 function expectPortablePatterns(value: unknown, path: string): void {
@@ -88,7 +114,7 @@ describe('Meka native VCS server', () => {
     for (const { name, inputSchema } of tools) {
       expect(inputSchema.type, name).toBe('object');
       expect(Object.keys(inputSchema.properties ?? {}), name).not.toHaveLength(0);
-      if (name === 'meka_pick_review_info') expect(inputSchema.required ?? []).toEqual([]);
+      if (name === 'meka_pick_review_info') expect(inputSchema.required).toEqual(['vcsKind']);
       else expect(inputSchema.required?.length, name).toBeGreaterThan(0);
       expect(inputSchema.additionalProperties, name).toBe(false);
       for (const keyword of ['anyOf', 'oneOf', 'allOf', 'not']) {
@@ -107,7 +133,7 @@ describe('Meka native VCS server', () => {
     const descriptions = new Map(tools.map(({ name, description }) => [name, description]));
     const picker = descriptions.get('meka_pick_review_info');
     expect(picker).toContain('call separately for each submission and include its number and scope in summary');
-    expect(picker).toContain('Do not prefill the previous Jira or reviewers unless');
+    expect(picker).toContain('Confirm every submission');
     expect(picker).toContain('Wait up to five minutes');
     expect(descriptions.get('meka_p4_exec')).toContain('Omit files for diff or opened');
     expect(descriptions.get('meka_p4_exec')).toContain('Assets/Scripts/...');
@@ -126,22 +152,25 @@ describe('Meka native VCS server', () => {
     expect(skill).toContain('禁止用 `cindy-ui` 代码块重绘结果卡片');
   }));
 
-  it('returns both selections by default and only the requested fields for a single step', () => withClient(async ({ client, open, ports }) => {
-    const issue = { jiraKey: 'GAME-12', jiraTitle: 'Startup issue' };
-    const people = { reviewers: [person.email] };
-    const input = { selectedJiraKey: 'game-12', summary: draft.summary, selectedReviewers: ['Kai'], projectKey: 'GAME' };
-    ports.pickReviewInfo.mockResolvedValueOnce({ cancelled: false, ...issue, ...people })
-      .mockResolvedValueOnce({ cancelled: false, ...people }).mockResolvedValueOnce({ cancelled: false, ...issue });
-    await expect(call(client, 'meka_pick_review_info', input)).resolves.toEqual({ ok: true, cancelled: false, ...issue, ...people });
-    expect(open).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'task' }), expect.any(AbortSignal));
-    expect(ports.pickReviewInfo).toHaveBeenCalledExactlyOnceWith({ ...input, selectedJiraKey: 'GAME-12', needJira: true, needReviewers: true });
-    await expect(call(client, 'meka_pick_review_info', { needJira: false })).resolves.toEqual({ ok: true, cancelled: false, ...people });
-    expect(ports.pickReviewInfo).toHaveBeenLastCalledWith({ needJira: false, needReviewers: true });
-    await expect(call(client, 'meka_pick_review_info', { needReviewers: false })).resolves.toEqual({ ok: true, cancelled: false, ...issue });
-    expect(ports.pickReviewInfo).toHaveBeenLastCalledWith({ needJira: true, needReviewers: false });
-    await expect(call(client, 'meka_pick_review_info', {})).resolves.toEqual({ ok: true, cancelled: true });
+  it('confirms both selections even when both legacy need flags are false', () => withClient(async ({ client, ports }) => {
+    const selection = { cancelled: false, jiraKey: 'GAME-12', jiraTitle: 'Startup issue', reviewers: [person.email], revertAfterSubmit: false } as const;
+    ports.pickReviewInfo.mockResolvedValueOnce({ ...selection, reviewers: [...selection.reviewers] });
+    const input = { vcsKind: 'p4_review', needJira: false, needReviewers: false, files: ['game.ts'],
+      selectedJiraKey: 'game-12', summary: draft.summary, selectedReviewers: ['Kai'] };
+    const picked = await call(client, 'meka_pick_review_info', input);
+    expect(picked).toMatchObject({ ok: true, ...selection, confirmationToken: expect.stringMatching(/^[A-Za-z0-9_-]{32}$/u) });
+    expect(ports.pickReviewInfo).toHaveBeenCalledWith(expect.objectContaining({ vcsKind: 'p4_review', scope: { files: ['game.ts'] },
+      needJira: false, needReviewers: false, selectedJiraKey: 'GAME-12', defaultRevertAfterSubmit: true }));
+    const publishInput = { ...draft, files: ['game.ts'], confirmationToken: picked.confirmationToken };
+    const required = { error: { code: 'MEKA_REVIEW_CONFIRMATION_REQUIRED' } };
+    await expect(call(client, 'meka_p4_request_review', draft)).resolves.toMatchObject(required);
+    await expect(call(client, 'meka_p4_request_review', { ...publishInput, keepLocalEdits: false })).resolves.toMatchObject(required);
+    await expect(call(client, 'meka_p4_request_review', { ...publishInput, files: ['other.ts'] })).resolves.toMatchObject(required);
     expect(ports.p4Review).not.toHaveBeenCalled();
-    expect(ports.gitReview).not.toHaveBeenCalled();
+    await expect(call(client, 'meka_p4_request_review', publishInput)).resolves.toMatchObject({ ok: true });
+    expect(ports.p4Review).toHaveBeenCalledWith(expect.objectContaining({ revertAfterShelve: false }), expect.anything(), expect.any(Function));
+    await expect(call(client, 'meka_p4_request_review', publishInput)).resolves.toMatchObject(required);
+    await expect(call(client, 'meka_pick_review_info', input)).resolves.toEqual({ ok: true, cancelled: true });
   }));
 
   it('exposes the confirmed publication and a bounded file preview for both tools', () => withClient(async ({ client, ports }) => {
@@ -149,25 +178,54 @@ describe('Meka native VCS server', () => {
     const common = { summary: draft.summary, jiraKey: 'GAME-12', jiraTitle: 'Startup', jiraUrl: 'https://jira.test/browse/GAME-12',
       psbUrl: 'https://psb.test/cindy-meka/auto-review?q=GAME-12', reviewers: [person.email], reviewerNames: ['Kai'],
       filesCount: 6, files: ['a.ts', 'b.ts', 'c.ts', 'd.ts', 'e.ts'] };
-    await expect(call(client, 'meka_p4_request_review', draft)).resolves.toMatchObject({
+    await expect(publish(client, 'meka_p4_request_review', draft)).resolves.toMatchObject({
       ...common, kind: 'p4_review', reviewId: '42', changelist: '43',
     });
-    await expect(call(client, 'meka_git_request_mr', { ...draft, instanceId: 'remote', submodulePath: 'lib/ui' })).resolves.toMatchObject({
+    await expect(publish(client, 'meka_git_request_mr', { ...draft, instanceId: 'remote', submodulePath: 'lib/ui' })).resolves.toMatchObject({
       ...common, kind: 'gitlab_mr', mrIid: '12', repository: 'repo', submodulePath: 'lib/ui',
     });
   }));
 
-  it.each([false, true])('returns an actionable missing-window result (headless=%s)', headless => withClient(async ({ client, ports }) => {
+  it('requires explicit chat confirmation and rechecks Desktop availability before publication', () => withClient(async ({ client, ports }) => {
+    ports.hasDesktopWindow.mockReturnValue(false);
     ports.pickReviewInfo.mockResolvedValue({ cancelled: true, reason: 'NO_DESKTOP_WINDOW' });
-    await expect(call(client, 'meka_pick_review_info', {})).resolves.toMatchObject({
-      ok: true, cancelled: true, reason: 'NO_DESKTOP_WINDOW', message: expect.stringContaining('Jira'),
+    const picked = await call(client, 'meka_pick_review_info', { vcsKind: 'gitlab_mr' });
+    expect(picked).toMatchObject({ ok: true, cancelled: true, reason: 'NO_DESKTOP_WINDOW', fallbackConfirmationToken: expect.any(String) });
+    const input = { ...draft, instanceId: 'bound-instance', confirmationToken: picked.fallbackConfirmationToken };
+    const needed = { error: { code: 'MEKA_REVIEW_CONFIRMATION_REQUIRED' } };
+    await expect(call(client, 'meka_git_request_mr', input)).resolves.toMatchObject(needed);
+    ports.hasDesktopWindow.mockReturnValue(true);
+    await expect(call(client, 'meka_git_request_mr', { ...input, chatConfirmed: true })).resolves.toMatchObject(needed);
+    ports.hasDesktopWindow.mockReturnValue(false);
+    await expect(call(client, 'meka_git_request_mr', { ...input, chatConfirmed: true })).resolves.toMatchObject({ ok: true });
+  }));
+
+  it('releases a preflight failure but never reuses a token after a publish attempt', () => withClient(async ({ client, ports }) => {
+    ports.pickReviewInfo.mockResolvedValue({ cancelled: false, jiraKey: 'GAME-12', jiraTitle: 'Startup', reviewers: [person.email] });
+    const picked = await call(client, 'meka_pick_review_info', { vcsKind: 'gitlab_mr', submodulePath: 'lib/ui', paths: ['b.ts', 'a.ts'] });
+    const input = { ...draft, confirmationToken: picked.confirmationToken, instanceId: 'bound-instance',
+      submodulePath: 'lib/ui', paths: ['a.ts', 'b.ts'] };
+    const required = { error: { code: 'MEKA_REVIEW_CONFIRMATION_REQUIRED' } };
+    await expect(call(client, 'meka_git_request_mr', { ...input, submodulePath: 'lib/other' })).resolves.toMatchObject(required);
+    expect(ports.gitReview).not.toHaveBeenCalled();
+    ports.gitReview.mockRejectedValueOnce(new Error('preflight unavailable'))
+      .mockImplementationOnce(async (_, __, begin) => { begin(); throw new Error('upstream unavailable'); });
+    await expect(call(client, 'meka_git_request_mr', input)).resolves.toMatchObject({ error: { summary: 'preflight unavailable' } });
+    await expect(call(client, 'meka_git_request_mr', input)).resolves.toMatchObject({ error: { summary: 'upstream unavailable' } });
+    await expect(call(client, 'meka_git_request_mr', input)).resolves.toMatchObject(required);
+    expect(ports.gitReview).toHaveBeenCalledTimes(2);
+  }));
+
+  it('fails closed when the authenticated review runtime is unavailable', () => withClient(async ({ client }) => {
+    await expect(call(client, 'meka_pick_review_info', { vcsKind: 'p4_review' })).resolves.toMatchObject({
+      error: { code: 'MEKA_VCS_UNAVAILABLE' },
     });
-  }, context, headless));
+  }, context, true));
 
   it.each([
-    ['meka_pick_review_info', { selectedJiraKey: 'invalid' }, 'selectedJiraKey'],
-    ['meka_pick_review_info', { summary: 'Repair\u2028startup' }, 'summary'],
-    ['meka_pick_review_info', { needJira: false, needReviewers: false }, 'needJira'],
+    ['meka_pick_review_info', { vcsKind: 'p4_review', selectedJiraKey: 'invalid' }, 'selectedJiraKey'],
+    ['meka_pick_review_info', { vcsKind: 'p4_review', summary: 'Repair\u2028startup' }, 'summary'],
+    ['meka_pick_review_info', { vcsKind: 'gitlab_mr', files: ['game.ts'] }, 'files'],
     ['meka_p4_request_review', { ...draft, summary: 'Repair\u0000 startup' }, 'summary'],
     ['meka_git_request_mr', { ...draft, instanceId: 'id', summary: 'Repair\u2028startup' }, 'summary'],
     ['meka_git_request_mr', { ...draft, instanceId: 'id', summary: 'Repair\u2029startup' }, 'summary'],
@@ -222,8 +280,8 @@ describe('Meka native VCS server', () => {
     const target = { ...command, instanceId: 'bound-instance' };
     expect(ports.confirmGitWrite).toHaveBeenCalledExactlyOnceWith(target);
     expect(ports.gitExec).toHaveBeenCalledExactlyOnceWith(target, true);
-    await expect(call(client, 'meka_git_request_mr', draft)).resolves.toMatchObject({ ok: true, mrIid: '12' });
-    expect(ports.gitReview).toHaveBeenCalledExactlyOnceWith({ ...draft, instanceId: 'bound-instance' }, expect.any(Object));
+    await expect(publish(client, 'meka_git_request_mr', draft)).resolves.toMatchObject({ ok: true, mrIid: '12' });
+    expect(ports.gitReview).toHaveBeenCalledExactlyOnceWith({ ...draft, instanceId: 'bound-instance' }, expect.any(Object), expect.any(Function));
   }, { ...context, remoteHostId: 'mcpr:bound-instance' }));
 
   it('lists named bindings and requires a selection before dispatch or Jira lookup', () => withClient(async ({ client, ports }) => {
@@ -232,7 +290,7 @@ describe('Meka native VCS server', () => {
     ports.listGitInstances.mockResolvedValue(instances);
     const ambiguity = { ok: false, error: { code: 'MCPR_INSTANCE_AMBIGUOUS' }, instances };
     await expect(call(client, 'meka_git_exec', { action: 'preview' })).resolves.toMatchObject(ambiguity);
-    await expect(call(client, 'meka_git_request_mr', draft)).resolves.toMatchObject(ambiguity);
+    await expect(publish(client, 'meka_git_request_mr', draft)).resolves.toMatchObject(ambiguity);
     await expect(call(client, 'meka_review_lookup', { mode: 'instances' })).resolves.toEqual({ instances });
     expect(ports.gitExec).not.toHaveBeenCalled();
     expect(ports.gitReview).not.toHaveBeenCalled();
@@ -318,10 +376,10 @@ describe('Meka native VCS server', () => {
 
   it('forwards only valid authorized source changelists for a split review', () => withClient(async ({ client, ports }) => {
     const input = { ...draft, files: ['game.ts'], allowReopenFromChangelists: ['6646816'] };
-    await expect(call(client, 'meka_p4_request_review', input)).resolves.toMatchObject({ ok: true });
-    expect(ports.p4Review).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(input), expect.anything());
+    await expect(publish(client, 'meka_p4_request_review', input)).resolves.toMatchObject({ ok: true });
+    expect(ports.p4Review).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(input), expect.anything(), expect.any(Function));
     for (const allowReopenFromChangelists of [['default'], Array(21).fill('1')]) {
-      await expect(call(client, 'meka_p4_request_review', { ...input, allowReopenFromChangelists }))
+      await expect(publish(client, 'meka_p4_request_review', { ...input, allowReopenFromChangelists }))
         .resolves.toMatchObject({ error: { code: 'MEKA_VCS_INVALID_INPUT' } });
     }
     expect(ports.p4Review).toHaveBeenCalledOnce();
@@ -329,11 +387,11 @@ describe('Meka native VCS server', () => {
 
   it('accepts default changelists for new reviews and preserves explicitly numbered changelists', () => withClient(async ({ client, ports }) => {
     for (const changelist of ['default', 'DeFaUlT', '42']) {
-      await expect(call(client, 'meka_p4_request_review', { ...draft, files: ['game.ts'], changelist }))
+      await expect(publish(client, 'meka_p4_request_review', { ...draft, files: ['game.ts'], changelist }))
         .resolves.toMatchObject({ ok: true, changelist: '43' });
     }
     expect(ports.p4Review.mock.calls.map(([input]) => input.changelist)).toEqual([undefined, undefined, '42']);
-    await expect(call(client, 'meka_p4_request_review', { ...draft, changelist: 'unknown' })).resolves.toMatchObject({
+    await expect(publish(client, 'meka_p4_request_review', { ...draft, changelist: 'unknown' })).resolves.toMatchObject({
       error: { code: 'MEKA_VCS_INVALID_INPUT', summary: expect.stringContaining('changelist') },
     });
     expect(ports.p4Review).toHaveBeenCalledTimes(3);
@@ -346,7 +404,7 @@ describe('Meka native VCS server', () => {
       const query = jiraKey === '技能编辑器' ? jiraKey : jiraKey.endsWith('30') && jiraKey.length <= 3 ? '30' : 'SAGA-30';
       await expect(call(client, 'meka_review_lookup', { mode: 'jira', query: jiraKey })).resolves.toEqual({ items: [issue] });
       expect(ports.jira).toHaveBeenCalledWith({ query, projectKey: query === issue.key ? 'SAGA' : undefined });
-      await expect(call(client, 'meka_p4_request_review', { ...draft, jiraKey })).resolves.toMatchObject({
+      await expect(publish(client, 'meka_p4_request_review', { ...draft, jiraKey })).resolves.toMatchObject({
         jiraKey: issue.key, jiraTitle: issue.summary, jiraUrl: issue.url,
       });
     }));
@@ -356,10 +414,10 @@ describe('Meka native VCS server', () => {
     await call(client, 'meka_review_lookup', { mode: 'jira', query: 'model3' });
     expect(ports.jira).toHaveBeenLastCalledWith({ query: 'model3', projectKey: undefined });
     ports.jira.mockResolvedValue({ items: [{ key: 'SAGA-30', summary: 'A' }, { key: 'DEMO-30', summary: 'B' }] });
-    await expect(call(client, 'meka_git_request_mr', { ...draft, jiraKey: '#30' })).resolves.toMatchObject({
+    await expect(publish(client, 'meka_git_request_mr', { ...draft, jiraKey: '#30' })).resolves.toMatchObject({
       error: { code: 'JIRA_ISSUE_AMBIGUOUS', suggestedActions: expect.arrayContaining(['SAGA-30 A', 'DEMO-30 B']) },
     });
-    await expect(call(client, 'meka_git_request_mr', { ...draft, jiraKey: 'SAGA-30\n' })).resolves.toMatchObject({ error: { code: 'MEKA_VCS_INVALID_INPUT' } });
+    await expect(publish(client, 'meka_git_request_mr', { ...draft, jiraKey: 'SAGA-30\n' })).resolves.toMatchObject({ error: { code: 'MEKA_VCS_INVALID_INPUT' } });
     expect(ports.gitReview).not.toHaveBeenCalled();
   }));
 
@@ -368,56 +426,55 @@ describe('Meka native VCS server', () => {
     'resolves one reviewer for %s', query => withClient(async ({ client, ports }) => {
       ports.reviewers.mockResolvedValue({ items: [person, zhou] });
       await expect(call(client, 'meka_review_lookup', { mode: 'reviewers', query })).resolves.toEqual({ items: [zhou] });
-      await expect(call(client, 'meka_git_request_mr', { ...draft, reviewers: [query] })).resolves.toMatchObject({ reviewers: [zhou.email] });
+      await expect(publish(client, 'meka_git_request_mr', { ...draft, reviewers: [query] })).resolves.toMatchObject({ reviewers: [zhou.email] });
     }));
 
   it('ranks exact reviewers first and rejects ambiguous partial matches', () => withClient(async ({ client, ports }) => {
     const other = { id: 'li', name: '李文康', email: 'wenkang@xd.com' };
     ports.reviewers.mockResolvedValue({ items: [zhou, other] });
     await expect(call(client, 'meka_review_lookup', { mode: 'reviewers', query: 'wenkang' })).resolves.toEqual({ items: [other, zhou] });
-    await expect(call(client, 'meka_p4_request_review', { ...draft, reviewers: ['文康'] })).resolves.toMatchObject({
+    await expect(publish(client, 'meka_p4_request_review', { ...draft, reviewers: ['文康'] })).resolves.toMatchObject({
       error: { code: 'REVIEWER_AMBIGUOUS', suggestedActions: expect.arrayContaining(['周文康 <zhouwenkang@xd.com>', '李文康 <wenkang@xd.com>']) },
     });
     expect(ports.p4Review).not.toHaveBeenCalled();
-    await expect(call(client, 'meka_p4_request_review', { ...draft, reviewers: ['wenkang'] })).resolves.toMatchObject({ reviewers: [other.email] });
+    await expect(publish(client, 'meka_p4_request_review', { ...draft, reviewers: ['wenkang'] })).resolves.toMatchObject({ reviewers: [other.email] });
   }));
 
   it('requires an exact Jira match and disambiguates reviewers before publishing', () => withClient(async ({ client, ports }) => {
     ports.jira.mockResolvedValueOnce({ items: [{ key: 'GAME-122', summary: 'Similar issue' }] });
-    await expect(call(client, 'meka_p4_request_review', draft)).resolves.toMatchObject({ error: { code: 'JIRA_ISSUE_NOT_FOUND' } });
+    await expect(publish(client, 'meka_p4_request_review', draft)).resolves.toMatchObject({ error: { code: 'JIRA_ISSUE_NOT_FOUND' } });
     ports.reviewers.mockResolvedValueOnce({ items: [person, { ...person, id: '2', email: 'other@example.test' }] });
-    await expect(call(client, 'meka_p4_request_review', draft)).resolves.toMatchObject({
+    await expect(publish(client, 'meka_p4_request_review', draft)).resolves.toMatchObject({
       error: { code: 'REVIEWER_AMBIGUOUS', suggestedActions: expect.arrayContaining(['Kai <other@example.test>']) },
     });
-    await expect(call(client, 'meka_p4_request_review', { ...draft, reviewers: ['Unknown'] })).resolves.toMatchObject({ error: { code: 'REVIEWER_NOT_FOUND' } });
+    await expect(publish(client, 'meka_p4_request_review', { ...draft, reviewers: ['Unknown'] })).resolves.toMatchObject({ error: { code: 'REVIEWER_NOT_FOUND' } });
     expect(ports.p4Review).not.toHaveBeenCalled();
     await expect(call(client, 'meka_review_lookup', { mode: 'reviewers', query: 'kai-jira' })).resolves.toMatchObject({ items: [person] });
-    await expect(call(client, 'meka_p4_request_review', { ...draft, files: ['source.cpp'], reviewers: ['kai-jira'] })).resolves.toMatchObject({
+    await expect(publish(client, 'meka_p4_request_review', { ...draft, files: ['source.cpp'], reviewers: ['kai-jira'] })).resolves.toMatchObject({
       ok: true, reviewId: '42', changelist: '43', jiraKey: 'GAME-12', jiraTitle: 'Startup issue', reviewers: [person.email],
     });
-    await expect(call(client, 'meka_git_request_mr', { ...draft, instanceId: 'id' })).resolves.toMatchObject({
+    await expect(publish(client, 'meka_git_request_mr', { ...draft, instanceId: 'id' })).resolves.toMatchObject({
       ok: true, mrIid: '12', mrUrl: 'https://gitlab.test/mr/12', jiraTitle: 'Startup issue', reviewers: [person.email],
     });
   }));
 
-  it('defaults P4 review to revert and distinguishes a skipped revert from a completed revert', () => withClient(async ({ client, ports }) => {
+  it('uses the confirmed P4 revert choice and distinguishes a skipped revert from a completed revert', () => withClient(async ({ client, ports, setRevertPreference }) => {
     const receipt = { runId: '', targetKey: 'target', repoKey: 'repo', attached: false, pipelineStage: 'published', publishStatus: 'created' as const,
       reviewId: '42', shelfRevision: 'a'.repeat(64) };
-    ports.p4Review.mockResolvedValueOnce({ ...receipt, localRevert: { status: 'reverted', revertedCount: 1 } });
-    await expect(call(client, 'meka_p4_request_review', draft)).resolves.toMatchObject({ ok: true, reverted: true, reviewId: '42' });
-    expect(ports.p4Review).toHaveBeenLastCalledWith(expect.objectContaining({ revertAfterShelve: true }), expect.anything());
-    ports.p4Review.mockResolvedValueOnce({ ...receipt, localRevert: { status: 'skipped', revertedCount: 0, skippedFiles: ['source.cpp'] } });
-    await expect(call(client, 'meka_p4_request_review', draft)).resolves.toMatchObject({
+    ports.p4Review.mockImplementationOnce(async (_, __, begin) => { begin(); return { ...receipt, localRevert: { status: 'reverted', revertedCount: 1 } }; });
+    await expect(publish(client, 'meka_p4_request_review', draft)).resolves.toMatchObject({ ok: true, reverted: true, reviewId: '42' });
+    expect(ports.p4Review).toHaveBeenLastCalledWith(expect.objectContaining({ revertAfterShelve: true }), expect.anything(), expect.any(Function));
+    ports.p4Review.mockImplementationOnce(async (_, __, begin) => { begin(); return { ...receipt, localRevert: { status: 'skipped', revertedCount: 0, skippedFiles: ['source.cpp'] } }; });
+    await expect(publish(client, 'meka_p4_request_review', draft)).resolves.toMatchObject({
       ok: true, reverted: false, reviewId: '42', localRevert: { status: 'skipped', skippedFiles: ['source.cpp'] },
     });
-    await expect(call(client, 'meka_p4_request_review', { ...draft, keepLocalEdits: true })).resolves.toMatchObject({ ok: true, reverted: false });
-    expect(ports.p4Review).toHaveBeenLastCalledWith(expect.objectContaining({ revertAfterShelve: false }), expect.anything());
-    await call(client, 'meka_p4_request_review', { ...draft, keepLocalEdits: false });
-    expect(ports.p4Review).toHaveBeenLastCalledWith(expect.objectContaining({ revertAfterShelve: true }), expect.anything());
-    expect(ports.readP4RevertPreference).toHaveBeenCalledTimes(2);
-    ports.readP4RevertPreference.mockResolvedValue(false);
-    await call(client, 'meka_p4_request_review', draft);
-    expect(ports.p4Review).toHaveBeenLastCalledWith(expect.objectContaining({ revertAfterShelve: false }), expect.anything());
+    await expect(publish(client, 'meka_p4_request_review', { ...draft, keepLocalEdits: true })).resolves.toMatchObject({ ok: true, reverted: false });
+    expect(ports.p4Review).toHaveBeenLastCalledWith(expect.objectContaining({ revertAfterShelve: false }), expect.anything(), expect.any(Function));
+    await publish(client, 'meka_p4_request_review', { ...draft, keepLocalEdits: false });
+    expect(ports.p4Review).toHaveBeenLastCalledWith(expect.objectContaining({ revertAfterShelve: true }), expect.anything(), expect.any(Function));
+    setRevertPreference(false);
+    await publish(client, 'meka_p4_request_review', draft);
+    expect(ports.p4Review).toHaveBeenLastCalledWith(expect.objectContaining({ revertAfterShelve: false }), expect.anything(), expect.any(Function));
   }));
 
   it('blocks submission and direct pushes, confirms destructive Git writes, and preserves command output', () => withClient(async ({ client, ports }) => {

@@ -660,8 +660,9 @@ describe('codexHttpBridge', () => {
   it.each(['claude-code', 'codex', 'pi'] as const)('exposes native Meka tools for the bound remote %s context', async agentKind => {
     const gitExec = vi.fn<MekaVcsSessionPorts['gitExec']>().mockResolvedValue({ executed: true, ok: true, stdout: '## develop' });
     const status = vi.fn<MekaVcsSessionPorts['status']>().mockResolvedValue({ syncStatus: 'pending' });
-    const pickReviewInfo = vi.fn<MekaVcsSessionPorts['pickReviewInfo']>().mockResolvedValue({ cancelled: false, reviewers: ['kai@example.test'] });
-    const open = vi.fn(async () => ({ gitExec, status, pickReviewInfo }) as unknown as MekaVcsSessionPorts);
+    const pickReviewInfo = vi.fn<MekaVcsSessionPorts['pickReviewInfo']>().mockResolvedValue({ cancelled: false, jiraKey: 'GAME-3', jiraTitle: 'Startup', reviewers: ['kai@example.test'] });
+    const open = vi.fn(async () => ({ gitExec, status, pickReviewInfo, prepareReviewTarget: async (target: unknown) => target,
+      issueConfirmation: () => 'x'.repeat(32) }) as unknown as MekaVcsSessionPorts);
     bridge = await startCodexHttpBridge({
       serverFactories: { [MEKA_VCS_MCP_SERVER_NAME]: () => createMekaVcsMcpServer({ agentKind, workingDir: '',
         getSessionContext: () => {
@@ -685,11 +686,13 @@ describe('codexHttpBridge', () => {
         structuredContent: { syncStatus: 'pending' },
       });
       expect(gitExec).toHaveBeenCalledExactlyOnceWith(git);
-      const draft = { summary: 'Repair startup', needJira: false, needReviewers: true };
+      const draft = { vcsKind: 'gitlab_mr', instanceId: 'project-1', summary: 'Repair startup', needJira: false, needReviewers: true };
       await expect(client.callTool({ name: 'meka_pick_review_info', arguments: draft })).resolves.toMatchObject({
         structuredContent: { ok: true, cancelled: false, reviewers: ['kai@example.test'] },
       });
-      expect(pickReviewInfo).toHaveBeenCalledExactlyOnceWith(draft);
+      expect(pickReviewInfo).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        vcsKind: 'gitlab_mr', summary: draft.summary, scope: { instanceId: 'project-1' },
+      }));
       expect(open).toHaveBeenCalledWith(expect.objectContaining({ remoteHostId: ctx.remoteHostId }), expect.any(AbortSignal));
       bridge.registerSessionCtx(ctx.sessionId, { ...ctx, vendorOptions: { mekaMcpProviderIds: [] } });
       await expect(client.listTools()).resolves.toEqual({ tools: [] });

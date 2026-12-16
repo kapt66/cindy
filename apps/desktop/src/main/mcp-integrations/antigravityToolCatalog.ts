@@ -19,7 +19,7 @@ const DESCRIBE_TOOL = 'describe_tool';
 const RUN_TOOL = 'run_tool';
 const SUMMARY_MAX_BYTES = 100;
 const DETAILS_HINT = ' See describe_tool.';
-const MEKA_SUBMIT_MIN_DECLARATION_BYTES = 3_200;
+const MEKA_SUBMIT_MIN_DECLARATION_BYTES = 3_800;
 
 const SHARE_WEIGHT: Record<string, number> = { cindy: 3, cindy_orca: 3.5, cindy_helper: 2, orca_worker_bridge: 1.5, meka_submit: 2 };
 
@@ -51,11 +51,11 @@ const PREFERRED: Record<string, Array<[name: string, summary?: string]>> = {
   cindy_feishu_bot: [['list_tools'], ['call_tool'], ['send_text'], ['send_markdown']],
   meka_submit: [
     ['meka_p4_exec', 'Run a scoped Perforce command (diff/opened/status/add/edit/reopen).'],
-    ['meka_p4_request_review', 'Create or update a P4 Swarm review and auto-revert per user preference.'],
+    ['meka_p4_request_review', 'Publish a Swarm review with a confirmationToken from meka_pick_review_info.'],
     ['meka_git_exec', 'Run a remote MCPRouter Git read/write/diff/status command.'],
-    ['meka_git_request_mr', 'Create or update a GitLab MR for a remote MCPRouter project.'],
+    ['meka_git_request_mr', 'Publish a GitLab MR with a confirmationToken from meka_pick_review_info.'],
     ['meka_review_lookup', 'Look up Jira issues, program reviewers, review status, or bindings.'],
-    ['meka_pick_review_info', 'Open the desktop picker for Jira issue and reviewers.'],
+    ['meka_pick_review_info', 'Confirm the scope, Jira and reviewers for every submission.'],
   ],
   cindy_im: [
     ['list_targets', 'List IM chats, capabilities, and formatting guides.'],

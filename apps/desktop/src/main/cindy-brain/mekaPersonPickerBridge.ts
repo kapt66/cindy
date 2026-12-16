@@ -13,6 +13,7 @@ export interface MekaPersonPickerWindow {
 
 const responseSchema = z.strictObject({
   requestId: z.uuid(),
+  revertAfterSubmit: z.boolean().optional(),
   jira: z.strictObject({
     key: z.string().regex(/^[A-Z][A-Z0-9_]{0,47}-[1-9]\d{0,14}$/i),
     summary: z.string().trim().min(1).max(4096),
@@ -27,7 +28,7 @@ export class MekaPersonPickerBridge {
   private readonly pending = new Map<number, {
     requestId: string;
     limit: number;
-    finish(people: MekaPickedPerson[], jira?: MekaPickedJira, dismiss?: boolean): void;
+    finish(people: MekaPickedPerson[], jira?: MekaPickedJira, revertAfterSubmit?: boolean, dismiss?: boolean): void;
   }>();
 
   constructor(private readonly timeoutMs = 300_000) {}
@@ -37,7 +38,7 @@ export class MekaPersonPickerBridge {
     const requestId = randomUUID();
     return new Promise(resolve => {
       let stopWatching: (() => void) | undefined;
-      const finish = (people: MekaPickedPerson[], jira?: MekaPickedJira, dismiss = false) => {
+      const finish = (people: MekaPickedPerson[], jira?: MekaPickedJira, revertAfterSubmit?: boolean, dismiss = false) => {
         if (this.pending.get(target.id)?.requestId !== requestId) return;
         this.pending.delete(target.id);
         clearTimeout(timer);
@@ -46,11 +47,11 @@ export class MekaPersonPickerBridge {
         if (dismiss) {
           try { target.dismiss(requestId); } catch {}
         }
-        const complete = Boolean(jira) === (input.reviewInfo?.needJira ?? false) &&
-          Boolean(people.length) === (input.reviewInfo?.needReviewers ?? true);
-        resolve(complete ? { cancelled: false, person: people[0] ?? null, people, ...(jira && { jira }) } : cancelledMekaPersonPicker());
+        const complete = people.length > 0 && (input.reviewInfo ? Boolean(jira) : !jira);
+        resolve(complete ? { cancelled: false, person: people[0], people, ...(jira && { jira }),
+          ...(input.reviewInfo?.vcsKind === 'p4_review' && revertAfterSubmit !== undefined && { revertAfterSubmit }) } : cancelledMekaPersonPicker());
       };
-      const cancel = () => finish([], undefined, true);
+      const cancel = () => finish([], undefined, undefined, true);
       const timer = setTimeout(cancel, this.timeoutMs);
       timer.unref();
       this.pending.set(target.id, { requestId, limit: input.mode === 'single' ? 1 : 20, finish });
@@ -71,7 +72,7 @@ export class MekaPersonPickerBridge {
     if (!reply.success || !entry || reply.data.requestId !== entry.requestId) return false;
     const people = [...new Map(reply.data.people.map(person => [person.email.toLowerCase(), person])).values()];
     if (people.length > entry.limit) entry.finish([]);
-    else entry.finish(people, reply.data.jira);
+    else entry.finish(people, reply.data.jira, reply.data.revertAfterSubmit);
     return true;
   }
 }

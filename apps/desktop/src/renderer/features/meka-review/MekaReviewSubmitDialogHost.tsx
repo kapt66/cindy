@@ -6,10 +6,9 @@ import { isDataOwnerPushCurrent, isDataOwnerPushStampCurrent, subscribeDataOwner
 import { useStableCallback } from '@/hooks/useStableCallback';
 import { toast } from '@/lib/toast';
 
-import type { MekaPersonPickerRequest, MekaPickedPerson, MekaPickedJira, MekaReviewActionConfirmRequest,
+import type { MekaPersonPickerRequest, MekaPickedPerson, MekaPersonPickerResponse, MekaReviewActionConfirmRequest,
   MekaReviewActionConfirmResult, MekaReviewDesktopSubmitBridge, MekaReviewOwnerApprovalRequest } from '../../../shared/meka-review-submit';
-import { useMekaReviewAsyncTasks } from './asyncTasks';
-import { MekaReviewJiraPickerDialog } from './MekaReviewJiraPickerDialog';
+import { MekaReviewConfirmDialog } from './MekaReviewConfirmDialog';
 import { MekaReviewActionConfirmDialog } from './MekaReviewActionConfirmDialog';
 import { MekaReviewDiagnosticsDialog, type MekaReviewDiagnosticsNavigation, type MekaReviewDiagnosticsRecoveryVisit } from './MekaReviewDiagnosticsDialog';
 import { MekaProjectPersonPickerDialog } from './MekaReviewReviewerPickerDialog';
@@ -79,15 +78,10 @@ function OwnerApprovalDialog({ request, onDismiss }: { request: MekaReviewOwnerA
 function PersonPickerRequestDialog({ request, bridge, onFinish }: {
   request: MekaPersonPickerRequest;
   bridge: MekaReviewDesktopSubmitBridge;
-  onFinish(requestId: string, people?: MekaPickedPerson[], jira?: MekaPickedJira): void;
+  onFinish(requestId: string, people?: MekaPickedPerson[]): void;
 }) {
   const { t } = useTranslation();
   const [focusTarget] = useState(() => document.activeElement instanceof HTMLElement ? document.activeElement : null);
-  const info = request.reviewInfo;
-  const [jira, setJira] = useState<MekaPickedJira>();
-  const [reviewers, setReviewers] = useState(info?.selectedReviewers);
-  const cancel = useCallback((requestId: string) => bridge.cancel({ requestId }), [bridge]);
-  const tasks = useMekaReviewAsyncTasks(cancel);
   const close = () => onFinish(request.requestId);
   const restoreFocus = (event: Event) => {
     if (focusTarget?.isConnected) {
@@ -95,46 +89,18 @@ function PersonPickerRequestDialog({ request, bridge, onFinish }: {
       focusTarget.focus();
     }
   };
-  const twoSteps = info?.needJira && info.needReviewers;
-  if (info?.needJira && !jira) {
-    return <MekaReviewJiraPickerDialog
-      bridge={bridge}
-      sessionId={request.sessionId}
-      tasks={tasks}
-      projectKey={info.projectKey ?? info.selectedJiraKey?.split('-')[0]}
-      selectedJiraKey={info.selectedJiraKey}
-      twoSteps={twoSteps}
-      summary={info.summary}
-      onClose={close}
-      onCloseAutoFocus={restoreFocus}
-      onSelect={({ key, summary }) => {
-        if (twoSteps) setJira({ key, summary });
-        else onFinish(request.requestId, [], { key, summary });
-      }}
-    />;
-  }
-  const title = info ? t('mekaReviewSubmit.reviewerPickerTitle', '选择评审人')
-    : request.title ?? t('mekaReviewSubmit.personPickerTitle', '选择成员');
   return <MekaProjectPersonPickerDialog
     bridge={bridge}
     sessionId={request.sessionId}
     mode={request.mode}
-    title={twoSteps ? title + ' (2/2)' : title}
-    summary={info?.summary}
-    jiraKey={jira?.key ?? info?.selectedJiraKey}
-    onReselectJira={twoSteps ? selected => {
-      setReviewers(selected.map(person => person.email));
-      setJira(undefined);
-    } : undefined}
-    selectedReviewers={reviewers}
-    requireSelection={info?.needReviewers}
+    title={request.title ?? t('mekaReviewSubmit.personPickerTitle', '选择成员')}
     searchPlaceholder={request.searchPlaceholder}
     confirmLabel={request.confirmLabel}
     currentEmail={request.currentEmail}
     purpose={request.discipline === 'all' ? 'local_check_assignee' : 'reviewers'}
     onClose={close}
     onCloseAutoFocus={restoreFocus}
-    onConfirm={selected => onFinish(request.requestId, selected.map(({ email, name }) => ({ email, name: name || email })), jira)}
+    onConfirm={selected => onFinish(request.requestId, selected.map(({ email, name }) => ({ email, name: name || email })))}
   />;
 }
 
@@ -160,8 +126,14 @@ export function MekaReviewSubmitDialogHost({ navigation }: { navigation?: MekaRe
     setPersonPicker(null);
     return true;
   }, []);
-  const finishPersonPicker = useCallback((requestId: string, people: MekaPickedPerson[] = [], jira?: MekaPickedJira) => {
-    if (dismissPersonPicker(requestId)) void bridge?.respondPersonPicker?.({ requestId, people, ...(jira && { jira }) }).catch(() => undefined);
+  const finishPersonPicker = useCallback((requestId: string, people: MekaPickedPerson[] = []) => {
+    if (dismissPersonPicker(requestId)) void bridge?.respondPersonPicker?.({ requestId, people }).catch(() => undefined);
+  }, [bridge, dismissPersonPicker]);
+  const respondReviewConfirmation = useCallback(async (response: MekaPersonPickerResponse) => {
+    if (pendingPersonPicker.current?.requestId !== response.requestId) return false;
+    const reply = await bridge?.respondPersonPicker?.(response).catch(() => undefined);
+    if (!reply?.handled) return false;
+    return dismissPersonPicker(response.requestId);
   }, [bridge, dismissPersonPicker]);
   useLayoutEffect(() => {
     const offRequested = bridge?.onPersonPickerRequested?.((request, ownerStamp) => {
@@ -303,7 +275,10 @@ export function MekaReviewSubmitDialogHost({ navigation }: { navigation?: MekaRe
       }}
     />}
     {approval && <OwnerApprovalDialog key={approval.approvalId} request={approval} onDismiss={dismissApproval} />}
-    {bridge && personPicker && <PersonPickerRequestDialog key={personPicker.requestId} request={personPicker} bridge={bridge} onFinish={finishPersonPicker} />}
+    {bridge && personPicker && (personPicker.reviewInfo
+      ? <MekaReviewConfirmDialog key={personPicker.requestId} info={personPicker.reviewInfo} requestId={personPicker.requestId}
+        sessionId={personPicker.sessionId} bridge={bridge} onRespond={respondReviewConfirmation} onCancel={() => finishPersonPicker(personPicker.requestId)} />
+      : <PersonPickerRequestDialog key={personPicker.requestId} request={personPicker} bridge={bridge} onFinish={finishPersonPicker} />)}
     {bridge && actionConfirm && <MekaReviewActionConfirmDialog key={actionConfirm.requestId} request={actionConfirm}
       bridge={bridge} onFinish={result => finishActionConfirm(actionConfirm.requestId, result)}
       onRelogin={navigation && (() => {

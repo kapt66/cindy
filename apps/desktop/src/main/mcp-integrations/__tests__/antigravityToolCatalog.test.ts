@@ -21,6 +21,10 @@ it('declares all six native Meka tools within a shared catalog budget', async ()
     expect(tools).toHaveLength(6);
     expect(projection.hidden).toEqual([]);
     expect(projection.tools.map(tool => tool.name)).toEqual(expect.arrayContaining(tools.map(tool => tool.name)));
+    const publish = projection.tools.find(tool => tool.name === 'meka_git_request_mr');
+    expect(publish?.description).toContain('confirmationToken');
+    expect(publish?.inputSchema.properties).toHaveProperty('confirmationToken');
+    expect(projection.tools.find(tool => tool.name === 'meka_pick_review_info')?.inputSchema.required).toContain('vcsKind');
     expect(servers.reduce((total, name) => total + antigravityServerBudget(name, servers), 0)).toBeLessThanOrEqual(ANTIGRAVITY_TOTAL_DECLARATION_BYTES);
   } finally {
     await client.close();

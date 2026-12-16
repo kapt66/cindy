@@ -70,7 +70,7 @@ describe('Meka review pickers', () => {
   const alice = { id: 'alice', email: 'alice@example.test', name: 'Alice', disciplines: ['program'] };
   const bob = { id: 'dev-42', email: 'bob@example.test', name: 'Bob', gitlabUsername: 'bob-dev', disciplines: ['program', 'graphics'] };
 
-  async function openPicker(options: Partial<MekaReviewInfoOptions>, generation = 4) {
+  async function openPicker(options: Partial<Extract<MekaReviewInfoOptions, { vcsKind: 'p4_review' }>>, generation = 4) {
     const { bridge } = setup();
     const onRequested = vi.fn<NonNullable<MekaReviewDesktopSubmitBridge['onPersonPickerRequested']>>();
     const respond = vi.fn(async () => ({ handled: true }));
@@ -88,7 +88,8 @@ describe('Meka review pickers', () => {
     render(<MekaReviewSubmitDialogHost navigation={navigation} />);
     await act(async () => onRequested.mock.calls[0][0]({
       requestId: 'pick', sessionId: 'origin', discipline: 'program',
-      reviewInfo: { needJira: true, needReviewers: true, summary: '补充登录校验', ...options },
+      reviewInfo: { vcsKind: 'p4_review', scope: { changelist: '42', files: ['a.ts', 'b.ts'] },
+        needJira: true, needReviewers: true, summary: '补充登录校验', ...options },
     }, { dataOwnerId: 'account', ownerGeneration: generation }));
     expect(bridge.listCandidates).not.toHaveBeenCalled();
     expect(bridge.submitBatch).not.toHaveBeenCalled();
@@ -96,50 +97,48 @@ describe('Meka review pickers', () => {
     return { bridge, respond, jira };
   }
 
-  it('picks Jira alone for the calling session while settings is open', async () => {
-    const { bridge, respond, jira } = await openPicker({ needReviewers: false, selectedJiraKey: 'SAGA-30' });
-    expect(screen.getByRole('dialog', { name: '选择 Jira 单' })).toBeTruthy();
-    expect(screen.getByText('补充登录校验')).toBeTruthy();
-    fireEvent.click(await screen.findByRole('option', { name: /SAGA-30/, selected: true }));
+  it.each(['@bob', 'bob-dev'])('prefills Jira and reviewer %s in one window while settings is open', async selectedReviewer => {
+    const { bridge, respond, jira } = await openPicker({ needJira: false, needReviewers: false, selectedJiraKey: 'SAGA-30',
+      selectedReviewers: [selectedReviewer], defaultRevertAfterSubmit: false });
+    const dialog = screen.getByRole('dialog', { name: '确认本次提审' });
+    const confirm = screen.getByRole('button', { name: '确认本次提审' });
+    expect(document.activeElement).toBe(confirm);
+    expect(screen.getByText('CL 42')).toBeTruthy();
+    fireEvent.click(screen.getByText('文件数 2'));
+    expect(screen.getByText('a.ts')).toBeTruthy();
+    expect(screen.getByText(jira.summary)).toBeTruthy();
+    expect(screen.getByRole('button', { name: '移除 Bob' })).toBeTruthy();
+    expect(screen.queryByText('Designer')).toBeNull();
     expect(bridge.searchJira).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'origin', query: 'SAGA-30', projectKey: 'SAGA' }));
-    expect(bridge.listReviewers).not.toHaveBeenCalled();
-    expect(respond).toHaveBeenCalledExactlyOnceWith({ requestId: 'pick', people: [], jira });
-  });
-
-  it.each(['@bob', 'bob-dev'])('preselects a program reviewer using %s without loading Jira', async selectedReviewer => {
-    const { bridge, respond } = await openPicker({ needJira: false, selectedReviewers: [selectedReviewer] });
-    expect(screen.getByRole('dialog', { name: '选择评审人' })).toBeTruthy();
-    expect(screen.getByRole('checkbox', { name: 'Bob', checked: true })).toBeTruthy();
-    expect(screen.queryByRole('checkbox', { name: 'Designer' })).toBeNull();
-    expect(bridge.searchJira).not.toHaveBeenCalled();
-    expect(bridge.listReviewers).toHaveBeenCalledExactlyOnceWith({ sessionId: 'origin', requestId: expect.any(String) });
-    fireEvent.click(screen.getByRole('button', { name: '确定' }));
-    expect(respond).toHaveBeenCalledExactlyOnceWith({ requestId: 'pick', people: [{ name: bob.name, email: bob.email }] });
-  });
-
-  it('returns both steps once and preserves reviewer choices when reselecting Jira', async () => {
-    const { respond } = await openPicker({ projectKey: 'SAGA' });
-    expect(screen.getByRole('dialog', { name: '选择 Jira 单 (1/2)' })).toBeTruthy();
-    fireEvent.click(screen.getByText('SAGA-30'));
-    expect(screen.getByRole('dialog', { name: '选择评审人 (2/2)' })).toBeTruthy();
-    expect(screen.getByText('SAGA-30')).toBeTruthy();
-    expect(screen.getByRole('button', { name: '确定' })).toHaveProperty('disabled', true);
-    fireEvent.click(await screen.findByRole('checkbox', { name: 'Bob' }));
-    fireEvent.click(screen.getByRole('button', { name: '重选 Jira' }));
-    fireEvent.click(await screen.findByText('SAGA-31'));
-    await screen.findByRole('checkbox', { name: 'Bob', checked: true });
+    const revert = screen.getByRole('checkbox', { name: /还原本地 P4/ });
+    expect(revert).toHaveProperty('checked', false);
+    fireEvent.click(revert);
+    fireEvent.keyDown(dialog, { key: 'Enter', ctrlKey: true, isComposing: true });
     expect(respond).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button', { name: '确定' }));
-    expect(respond).toHaveBeenCalledExactlyOnceWith({ requestId: 'pick', jira: { key: 'SAGA-31', summary: '修复注册' },
-      people: [{ name: bob.name, email: bob.email }] });
+    await act(async () => fireEvent.keyDown(screen.getByRole('textbox', { name: '评审人' }), { key: 'Enter', metaKey: true }));
+    expect(respond).toHaveBeenCalledExactlyOnceWith({ requestId: 'pick', people: [{ name: bob.name, email: bob.email }], jira,
+      revertAfterSubmit: true });
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
-  it('discards the Jira choice when the second step is cancelled', async () => {
-    const { respond } = await openPicker({});
-    fireEvent.click(screen.getByText('SAGA-30'));
-    await screen.findByRole('checkbox', { name: 'Bob' });
-    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+  it('focuses the missing item, reselects Jira inline and preserves reviewer edits until confirmation', async () => {
+    const { respond } = await openPicker({ projectKey: 'SAGA' });
+    expect(document.activeElement).toBe(screen.getByRole('textbox', { name: 'Jira 单' }));
+    fireEvent.click(screen.getByRole('button', { name: /SAGA-30/ }));
+    expect(document.activeElement).toBe(screen.getByRole('textbox', { name: '评审人' }));
+    fireEvent.click(screen.getByRole('button', { name: /Bob bob@/ }));
+    fireEvent.click(screen.getByRole('button', { name: '更换' }));
+    fireEvent.click(await screen.findByRole('button', { name: /SAGA-31/ }));
+    expect(screen.getByRole('button', { name: '移除 Bob' })).toBeTruthy();
+    expect(respond).not.toHaveBeenCalled();
+    await act(async () => fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Enter' }));
+    expect(respond).toHaveBeenCalledExactlyOnceWith({ requestId: 'pick', jira: { key: 'SAGA-31', summary: '修复注册' },
+      people: [{ name: bob.name, email: bob.email }], revertAfterSubmit: true });
+  });
+
+  it('cancels the confirmation without sending any selection', async () => {
+    const { respond } = await openPicker({ selectedJiraKey: 'SAGA-30', selectedReviewers: ['Bob'] });
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
     expect(respond).toHaveBeenCalledExactlyOnceWith({ requestId: 'pick', people: [] });
   });
 

@@ -46,6 +46,7 @@ type McprProvider = Omit<RemoteProjectReviewProvider<'mcpr_remote_git'>, 'publis
 type McprBindings = NonNullable<MekaP4CandidateWorkspaces['linkedMcprProjects']>;
 type NativeReviewOptions = {
   signal: AbortSignal; changelist?: number; updateReviewId?: string; targetBranch?: string;
+  beginPublication?: () => void;
 };
 type ReviewOperations = Omit<MekaReviewSubmitBridge, 'onOpenRequested' | 'analyzeScope' | 'submitBatch' | 'listCandidates'> & {
   listCandidates(input: CandidateRequest, nativeP4Signal?: AbortSignal): Promise<MekaReviewCandidatesResponse>;
@@ -1641,6 +1642,8 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
               }
               try {
                 const description = textFor(itemSummary, item.description).p4(authorEmail ?? '');
+                publishCtx.beforeDispatch();
+                native?.beginPublication?.();
                 const publication = await deps.publishLocalP4Review(candidate, { originSessionId: params.originSessionId, sessionId: candidate.sessionId,
                   directory: candidate.canonicalDir, batchId, projectKey, jiraKey, paths: selectedPaths, depotRoot: candidate.depotRoot ?? undefined,
                   description, reviewDescription: description,
@@ -1693,9 +1696,12 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
                       ...(candidate.submodulePath && updateTarget.targetBranch ? { submoduleTargetBranch: updateTarget.targetBranch } : {}),
                     } : {}),
                   };
-                  const published = await callMcpr(publishCtx, provider => provider.publishReview([
-                    checkout ? { ...publication, checkout, ...resolveMcprPublishBranches(publication, checkout) } : publication,
-                  ]), links.length ? Object.fromEntries(links) : undefined);
+                  const publishItem = checkout ? { ...publication, checkout, ...resolveMcprPublishBranches(publication, checkout) } : publication;
+                  const published = await callMcpr(publishCtx, provider => {
+                    publishCtx.beforeDispatch();
+                    native?.beginPublication?.();
+                    return provider.publishReview([publishItem]);
+                  }, links.length ? Object.fromEntries(links) : undefined);
                   const receipt = published[0];
                   if (published.length !== 1 || receipt.remoteProjectId !== remoteProjectId || receipt.submodulePath !== candidate.submodulePath ||
                       !receipt.repoKey.startsWith('gitlab:') || !receiptUrl(receipt.mergeRequestUrl) ||

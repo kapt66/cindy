@@ -59,7 +59,7 @@ vi.mock('../../cindy-brain/index.js', () => ({
   }),
   notifyMekaWorkspaceReviewSubmitted: vi.fn(), readMekaWorkspaceReviewCapability: mocks.capability,
   requestDesktopMekaReviewActionConfirm: mocks.confirmGit,
-  pickDesktopMekaReviewInfo: mocks.pickInfo,
+  hasDesktopMekaReviewWindow: () => true, pickDesktopMekaReviewInfo: mocks.pickInfo,
   notifyMekaWorkspaceManagedAutomationChanged: mocks.notifyAutomationChanged,
   requestMekaWorkspaceDiagnosticsSnapshot: mocks.requestSnapshot,
   setMekaReviewDiagnosticsCollector: mocks.setDiagnosticsCollector,
@@ -377,8 +377,8 @@ it('requests review information only for the active account and its bound MCPRou
   mocks.workspaces.mockResolvedValue({ originSessionId: sessionId, originScope });
   const signal = new AbortController().signal;
   const ports = await mocks.setNativePorts.mock.lastCall![0]!.open({ sessionId, remoteHostId, workingDir: '/repo' }, signal);
-  const input = { summary: 'Repair startup', needJira: true, needReviewers: false };
-  const selection = { cancelled: false, jiraKey: 'GAME-12', jiraTitle: 'Startup' };
+  const input = { vcsKind: 'gitlab_mr' as const, scope: { instanceId: 'bound-instance' }, summary: 'Repair startup', needJira: true, needReviewers: false };
+  const selection = { cancelled: false, jiraKey: 'GAME-12', jiraTitle: 'Startup', reviewers: ['kai@example.test'] };
   mocks.pickInfo.mockResolvedValue(selection);
   await expect(ports.pickReviewInfo(input)).resolves.toEqual(selection);
   expect(mocks.pickInfo).toHaveBeenCalledExactlyOnceWith(sessionId, input, expect.any(Function), signal);
@@ -637,10 +637,11 @@ it.for(['publish', 'unopened', 'non-program', 'subdirectory'] as const)('uses pr
   await expect(ports.reviewers()).resolves.toMatchObject({ items: [reviewer] });
   expect(fetch.mock.lastCall?.[0].searchParams.get('discipline')).toBe('program');
   const selected = scenario === 'non-program' ? designer : reviewer;
+  const beginPublication = vi.fn();
   const request = ports.p4Review({ jiraKey: 'SAGA-101', summary: 'Game update', description: 'Details',
     reviewers: [selected.email], workspacePath, files: [scenario === 'unopened' ? 'new.ts' : 'game.ts'], revertAfterShelve: true,
     allowReopenFromChangelists: ['6646816'] },
-  { jiraKey: 'SAGA-101', jiraTitle: 'Game update', reviewers: [selected] });
+  { jiraKey: 'SAGA-101', jiraTitle: 'Game update', reviewers: [selected] }, beginPublication);
   if (scenario === 'non-program') {
     await expect(request).rejects.toThrow('请选择程序评审人。');
     expect(mocks.publishP4).not.toHaveBeenCalled();
@@ -651,6 +652,7 @@ it.for(['publish', 'unopened', 'non-program', 'subdirectory'] as const)('uses pr
     expect(mocks.publishP4).not.toHaveBeenCalled();
   } else {
     await expect(request).resolves.toMatchObject({ publishStatus: 'created', reviewId: '35' });
+    expect(beginPublication).toHaveBeenCalledBefore(mocks.publishP4);
     expect(mocks.scan).toHaveBeenCalledOnce();
     expect(mocks.workspaces.mock.calls.every(([, , , includeRemote]) => includeRemote === false)).toBe(true);
     expect(fetch.mock.calls.filter(([url]) => url.pathname.endsWith('/candidates/resolve'))).toHaveLength(1);
