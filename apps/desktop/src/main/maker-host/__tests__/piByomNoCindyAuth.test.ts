@@ -211,6 +211,14 @@ describe('Pi pure BYOM auth without a Cindy account', () => {
     );
   });
 
+  it('does not attach the local SuperGrok proxy to a PSB session', async () => {
+    state.loggedIn = true;
+    const result = await resolvePiNativeProviders({
+      workingDir: '/remote/review', remoteHostId: 'psb:review', providerId: 'xai', model: 'xai/grok-4.6',
+    });
+    expect(result.providers.some(provider => provider.id === 'xai' || provider.hostProxyForward)).toBe(false);
+  });
+
   it('restores a migrated custom:xai session from its saved endpoint after SuperGrok is connected', async () => {
     state.loggedIn = true;
     const resolved = await resolvePiNativeProviders({

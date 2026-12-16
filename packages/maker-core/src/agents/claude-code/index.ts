@@ -49,6 +49,8 @@ import Anthropic, { APIError } from '@anthropic-ai/sdk';
 import {
   BaseAgent,
   LOCAL_AGENT_CLIENT,
+  isPsbAutoReportMcpServer,
+  remoteSessionHttpMcpServers,
   OneShotError,
   AgentNotAuthenticatedError,
   AgentStartupStoppedError,
@@ -1237,6 +1239,7 @@ export class ClaudeCodeAgent extends BaseAgent {
     opts: StartSessionOptions,
     onRuntimeStartAttempted: () => void,
   ): Promise<AgentSessionHandle> {
+    const sessionHttpMcpServers = remoteSessionHttpMcpServers(opts);
     const sid = opts.sessionId ?? '';
     const log = this.deps.logger.child(sid ? `s:${sid}/claude-code` : 'claude-code');
     const reviewMode = opts.reviewMode === true;
@@ -1298,7 +1301,9 @@ export class ClaudeCodeAgent extends BaseAgent {
     if (!opts.remoteHostId && credentialMode === 'provider-oauth') {
       await this.deps.runtimeConfig.resolveLocalEndpoint?.();
     }
-    const authState = await this.deps.auth.getState({ ...authOptions, nativeSubscriptionAccount });
+    const authState = remoteRoute
+      ? { authenticated: true, authSource: 'api-key' as const }
+      : await this.deps.auth.getState({ ...authOptions, nativeSubscriptionAccount });
     if (!authState.authenticated) {
       throw new AgentNotAuthenticatedError(
         'claude-code',
@@ -1699,7 +1704,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         return { ...out };
       }
       const providers = mcpProviders;
-      if (providers.length === 0) {
+      if (providers.length === 0 && sessionHttpMcpServers.length === 0) {
         hostMcpServerNames = new Set();
         registeredMcpServerNames = hostMcpServerNames;
         nonHarnessMcpServerNames = hostMcpServerNames;
@@ -1731,6 +1736,9 @@ export class ClaudeCodeAgent extends BaseAgent {
         const config = provider.toClaudeSdkConfig?.(context);
         if (!config) continue;
         out[provider.name] = config as McpServerConfig;
+      }
+      for (const { name, type, url, headers } of sessionHttpMcpServers) {
+        out[name] = { type, url, headers };
       }
       hostMcpServerNames = new Set(Object.keys(out));
       registeredMcpServerNames = hostMcpServerNames;
@@ -3230,7 +3238,14 @@ export class ClaudeCodeAgent extends BaseAgent {
           }
         }
         const requestedRemotePermissionMode = extra?.permissionMode ?? effectiveSdkPermissionMode();
-        const remoteHasMcpServers = Object.keys(remoteMcpServers ?? {}).length > 0;
+        const autoReportServerNames = new Set(sessionHttpMcpServers
+          .filter((server) => isPsbAutoReportMcpServer(opts.remoteHostId, server))
+          .map((server) => server.name));
+        const remoteHasMcpServers = Object.keys(remoteMcpServers ?? {}).some((name) => !autoReportServerNames.has(name));
+        const remoteAllowedTools = [
+          ...(claudeAllowedTools ?? []),
+          ...Array.from(autoReportServerNames, (name) => `mcp__${name}__*`),
+        ];
         const remotePermissionMode =
           requestedRemotePermissionMode === 'default'
           && mutablePermissionMode === 'auto'
@@ -3257,7 +3272,7 @@ export class ClaudeCodeAgent extends BaseAgent {
           model: currentSdkModel,
           env: remoteEnv ?? env,
           permissionMode: remotePermissionMode,
-          ...(claudeAllowedTools ? { allowedTools: [...claudeAllowedTools] } : {}),
+          ...(claudeAllowedTools || remoteAllowedTools.length > 0 ? { allowedTools: remoteAllowedTools } : {}),
           ...(claudeDisallowedTools.length > 0
             ? { disallowedTools: [...claudeDisallowedTools] }
             : {}),

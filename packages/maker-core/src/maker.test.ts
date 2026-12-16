@@ -4754,8 +4754,13 @@ describe('Maker invalid-resume persistence bridge', () => {
 
   it.each([
     { name: 'none when the start froze none', extra: {}, expected: undefined },
-    { name: 'the frozen text otherwise', extra: { hostStartupPreferences: { userPrompt: 'MY PERSONAL' } }, expected: 'MY PERSONAL' },
-  ])('gives a plugin engine only personal instructions frozen at start: $name', async ({ extra, expected }) => {
+    { name: 'frozen preferences', extra: { hostStartupPreferences: { userPrompt: 'MY PERSONAL' } }, expected: 'MY PERSONAL' },
+    { name: 'explicit automation instructions', extra: {
+      userPrompt: 'Review the supplied changes and report the result.',
+      hostStartupPreferences: { userPrompt: 'MY PERSONAL' },
+    }, expected: 'Review the supplied changes and report the result.' },
+    { name: 'explicit empty text', extra: { userPrompt: '', hostStartupPreferences: { userPrompt: 'MY PERSONAL' } }, expected: '' },
+  ])('passes the selected plugin engine instructions: $name', async ({ extra, expected }) => {
     const startSession = vi.fn<(opts: CreateSessionOptions) => Promise<AgentSessionHandle>>(async () => createHandle({ id: 'sdk-1' }));
     const maker = new Maker({
       agents: { acp: { ...createAgent(startSession), kind: 'acp' } as BaseAgent },
@@ -4769,7 +4774,7 @@ describe('Maker invalid-resume persistence bridge', () => {
     });
     await maker.createSession({
       id: 'session-1', agentKind: 'acp', workingDir: '/repo', model: 'default',
-      providerId: 'acp-plugin:dsh-acp:dsh', userPrompt: 'MY PERSONAL', ...extra,
+      providerId: 'acp-plugin:dsh-acp:dsh', ...extra,
     });
     expect(startSession.mock.lastCall?.[0].userPrompt).toBe(expected);
   });

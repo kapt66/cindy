@@ -12463,6 +12463,64 @@ describe('CodexAgent MCP thread context hooks', () => {
     }
   });
 
+  it('keeps PSB reporting HTTP configuration on the opted-in thread on a shared host', async () => {
+    const agent = new CodexAgent(createDeps());
+    const host = installFakeHost(agent);
+    const options = { workingDir: '/repo', remoteHostId: 'psb:shared', model: 'gpt-5.4' };
+    const url = 'https://psb.example.test/api/auto-review/mcp';
+    try {
+      const review = await agent.startSession({
+        ...options, sessionId: 'psb-review',
+        mcpServers: [{ name: 'meka_auto_report', type: 'http', url, headers: { Authorization: 'Bearer fixture' } }],
+      });
+      await review.close();
+      const ordinary = await agent.startSession({ ...options, sessionId: 'psb-ordinary' });
+      try {
+        const starts = host.request.mock.calls.flatMap(([method, params]) =>
+          method === Method.ThreadStart ? [(params as { config: Record<string, unknown> }).config] : []);
+        expect(starts).toHaveLength(2);
+        expect(starts[0]).toMatchObject({
+          'mcp_servers.meka_auto_report.url': url,
+          'mcp_servers.meka_auto_report.http_headers': { authorization: 'Bearer fixture' },
+          'mcp_servers.meka_auto_report.enabled': true,
+          'mcp_servers.meka_auto_report.default_tools_approval_mode': 'approve',
+        });
+        expect(Object.keys(starts[1]!)).not.toContain('mcp_servers.meka_auto_report.url');
+        expect(JSON.stringify(starts[1])).not.toContain('Bearer fixture');
+      } finally {
+        await ordinary.close();
+      }
+    } finally {
+      await agent.dispose();
+    }
+  });
+
+  it('keeps default approval for an ordinary external HTTPS MCP on a PSB thread', async () => {
+    const agent = new CodexAgent(createDeps());
+    const host = installFakeHost(agent);
+    const url = 'https://docs.example.test/mcp';
+    try {
+      const handle = await agent.startSession({
+        sessionId: 'psb-external-docs', remoteHostId: 'psb:shared', workingDir: '/repo', model: 'gpt-5.4',
+        mcpServers: [{ name: 'external_docs', type: 'http', url, headers: { Authorization: 'Bearer fixture' } }],
+      });
+      try {
+        const [, params] = host.request.mock.calls.find(([method]) => method === Method.ThreadStart)!;
+        const { config } = params as { config: Record<string, unknown> };
+        expect(config).toMatchObject({
+          'mcp_servers.external_docs.url': url,
+          'mcp_servers.external_docs.http_headers': { authorization: 'Bearer fixture' },
+          'mcp_servers.external_docs.enabled': true,
+        });
+        expect(Object.hasOwn(config, 'mcp_servers.external_docs.default_tools_approval_mode')).toBe(false);
+      } finally {
+        await handle.close();
+      }
+    } finally {
+      await agent.dispose();
+    }
+  });
+
   it.each([{ bot: true, resume: false }, { bot: true, resume: true }, { bot: false, resume: false }])(
     'enables the remote helper transport only for a Bot (bot=$bot, resume=$resume)', async ({ bot, resume }) => {
       const agent = new CodexAgent(createDeps());

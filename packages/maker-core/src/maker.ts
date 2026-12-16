@@ -752,9 +752,9 @@ export class Maker {
       agentStartAttempted = true;
       if (startOpts.fastModePolicy && !(startOpts.fastModePolicy.isRequestAllowed?.() ?? startOpts.fastModePolicy.isAllowed())) startOpts.fastMode = false;
       if (opts.agentKind === 'acp') {
-        startOpts.userPrompt = startOpts.reviewMode || isolatedBotProfile(startOpts.botRuntimeProfile)
+        startOpts.userPrompt = opts.userPrompt ?? (startOpts.reviewMode || isolatedBotProfile(startOpts.botRuntimeProfile)
           ? undefined
-          : startOpts.hostStartupPreferences?.userPrompt;
+          : startOpts.hostStartupPreferences?.userPrompt);
       }
       if (startOpts.agentDeviceId) {
         const supportsCombinedRemoteWorkspace = opts.agentKind === 'acp'

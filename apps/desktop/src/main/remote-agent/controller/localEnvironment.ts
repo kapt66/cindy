@@ -1,10 +1,19 @@
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import {
-  loadMemoryContext, resolveMemoryScopeKey,
+  isPsbAutoReportMcpServer, loadMemoryContext, remoteSessionHttpMcpServers, resolveMemoryScopeKey,
   type Logger, type MakerMemoryManager, type PiExtraSpawnConfig, type StartSessionOptions,
 } from '@cindy/maker-core';
+import { isPsbSessionHeaderTransport } from '../../../shared/psb-remote-workspace.js';
 import type { LocalMcpTarget } from './router.js';
+
+export function psbAutoReportMcpTarget(opts: StartSessionOptions): Pick<LocalMcpTarget, 'url' | 'headers'> | undefined {
+  if (!opts.remoteHostId || !isPsbSessionHeaderTransport(opts.remoteHostId)) return;
+  const mcpServers = opts.mcpServers?.filter(server => server.type === 'http' && isPsbAutoReportMcpServer(opts.remoteHostId, server));
+  const [server] = remoteSessionHttpMcpServers({ ...opts, mcpServers });
+  if (!server || !isPsbAutoReportMcpServer(opts.remoteHostId, server)) return;
+  return { url: server.url, headers: { authorization: server.headers!.authorization } };
+}
 
 export function mcpTargets(extra: PiExtraSpawnConfig | null): Map<string, LocalMcpTarget> {
   const targets = new Map<string, LocalMcpTarget>();

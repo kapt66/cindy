@@ -59,4 +59,61 @@ describe('review confirmation store', () => {
     store.reset();
     expect(store.claim(next, binding, selection, false)).toBeUndefined();
   });
+
+  it('authorizes only the bound P4 review, account, session, Jira, reviewers and revert choice', () => {
+    const store = createMekaReviewConfirmationStore();
+    const target = { ...scope, dataOwnerId: 'account', sessionId: 'attempt-session', scope: { ...scope.scope, updateReviewId: '72' } };
+    const options = { runId: 'run-1', jiraKey: 'saga-30', reviewers: Object.freeze(['B@example.test', 'a@example.test']), revertAfterSubmit: true };
+    const token = store.issueAutomationConfirmation(target, options);
+    const bound = { ...binding, sessionId: target.sessionId, targetScopeHash: targetScopeHash(target) };
+    const request = { ...selection, keepLocalEdits: false };
+    for (const wrong of [
+      { dataOwnerId: 'other' }, { sessionId: 'ordinary' }, { vcsKind: 'gitlab_mr' as const },
+      { targetScopeHash: targetScopeHash({ ...target, scope: { ...target.scope, updateReviewId: '73' } }) },
+    ]) {
+      expect(store.claim(token, { ...bound, ...wrong }, request, true)).toBeUndefined();
+    }
+    for (const wrong of [{ jiraKey: 'SAGA-31' }, { reviewers: ['a@example.test'] }, { keepLocalEdits: true }]) {
+      expect(store.claim(token, bound, { ...request, ...wrong }, true)).toBeUndefined();
+    }
+    const claim = store.claim(token, bound, request, true)!;
+    expect(claim).toEqual({ token, revertAfterSubmit: true });
+    expect(store.claim(token, bound, request, false)).toBeUndefined();
+    expect(store.consume(claim, false)).toBe(true);
+    expect(store.consume(claim, false)).toBe(false);
+    store.release(claim);
+    expect(store.claim(token, bound, request, true)).toBeUndefined();
+  });
+
+  it('binds Git authorization to the exact instance and path set and enforces expiry at publication', () => {
+    let time = 100;
+    const store = createMekaReviewConfirmationStore(() => time);
+    const target = { dataOwnerId: 'account', sessionId: 'attempt-session', vcsKind: 'gitlab_mr' as const,
+      scope: { instanceId: 'repo-1', paths: ['src/a.ts', 'src/b.ts'] } };
+    const token = store.issueAutomationConfirmation(target, { ...selection, runId: 'run-1', ttlMs: 40 });
+    const gitBinding = { ...binding, sessionId: target.sessionId, vcsKind: target.vcsKind, targetScopeHash: targetScopeHash(target) };
+    for (const changed of [{ instanceId: 'repo-2' }, { paths: ['src/a.ts'] }, { paths: undefined }]) {
+      const targetScopeHashChanged = targetScopeHash({ ...target, scope: { ...target.scope, ...changed } });
+      expect(store.claim(token, { ...gitBinding, targetScopeHash: targetScopeHashChanged }, selection, false)).toBeUndefined();
+    }
+    const reordered = targetScopeHash({ ...target, scope: { ...target.scope, paths: ['src/b.ts', 'src/a.ts'] } });
+    const claim = store.claim(token, { ...gitBinding, targetScopeHash: reordered }, selection, false)!;
+    expect(claim).toEqual({ token, revertAfterSubmit: false });
+    time += 40;
+    expect(store.consume(claim, false)).toBe(false);
+    store.release(claim);
+    expect(store.claim(token, gitBinding, selection, true)).toBeUndefined();
+  });
+
+  it('rejects automated authorization through the interactive issuer and requires a concrete scope', () => {
+    const store = createMekaReviewConfirmationStore();
+    const interactive = { ...modal };
+    Object.assign(interactive, { mode: 'automation_scoped' });
+    expect(() => store.issue(binding, interactive)).toThrow('Invalid interactive review confirmation mode');
+    const owner = { dataOwnerId: 'account', sessionId: 'attempt-session' };
+    const options = { ...selection, runId: 'run-1' };
+    expect(() => store.issueAutomationConfirmation({ ...owner, ...scope }, options)).toThrow('Invalid automation review confirmation scope');
+    expect(() => store.issueAutomationConfirmation({ ...owner, vcsKind: 'gitlab_mr', scope: { instanceId: 'repo' } }, options))
+      .toThrow('Invalid automation review confirmation scope');
+  });
 });

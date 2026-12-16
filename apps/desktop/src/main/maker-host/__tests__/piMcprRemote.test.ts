@@ -316,12 +316,16 @@ describe('createMcprPiTransport：启动身份与 SSH 一致（envHash 覆盖 cm
 
   it('psb: 宿主拥有 cwd —— cmd/env 里不得出现 cd 或虚拟路径（真机 Agent cwd=/ 回归）', async () => {
     const { opener, streams } = recordingOpener();
+    const reportEnv = {
+      CINDY_PI_MCP_BRIDGE: JSON.stringify({ token: '', servers: [{ name: 'meka_auto_report', url: 'https://psb.example.test/api/auto-review/mcp' }] }),
+      CINDY_PI_REMOTE_MCP_SECRET_SESSION_0: 'Bearer fixture',
+    };
     const transport = createMcprPiTransport({
       remoteHostId: 'psb:c79aa2b2-8a35-4c3f-9784-8a74abb9c2c9',
       remoteBinaryPath: '$HOME/.xdt-server/v1/pi/pi',
       args: ['--mode', 'rpc'],
       cwd: '/psb-remote/saga2_project-2',
-      env: { CINDY_PI_API_KEY: 'k' },
+      env: { CINDY_PI_API_KEY: 'k', ...reportEnv },
       sessionId: 's1',
       logger,
       openTunnel: opener,
@@ -332,6 +336,7 @@ describe('createMcprPiTransport：启动身份与 SSH 一致（envHash 覆盖 cm
     await streams[0].ready(2);
     const ensure = JSON.parse(streams[0].lines()[1]) as { params: Record<string, unknown> };
     expect(ensure.params.cmd).toBe('exec "$HOME/.xdt-server/v1/pi/pi" \'--mode\' \'rpc\'');
+    expect(ensure.params.env).toMatchObject(reportEnv);
     expect(JSON.stringify(ensure.params)).not.toContain('/psb-remote/');
     await transport.close('test');
   });

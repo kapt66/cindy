@@ -1,4 +1,4 @@
-import type { AgentKind, McpProvider } from '@cindy/maker-core';
+import type { AgentKind, EngineKind, McpProvider } from '@cindy/maker-core';
 
 import {
   declareMekaRuntimeMcpAgents,
@@ -11,8 +11,8 @@ export interface MekaAgentMcpRegistry {
 }
 
 export type MekaCapabilityRegistration =
-  | { agentKind: AgentKind; action: 'registered'; providers: McpProvider[] }
-  | { agentKind: AgentKind; action: 'skipped'; reason: 'runtime-mcp-unsupported' };
+  | { agentKind: EngineKind; action: 'registered'; providers: McpProvider[] }
+  | { agentKind: EngineKind; action: 'skipped'; reason: 'runtime-mcp-unsupported' };
 
 export function registerMekaCapabilities(
   registry: MekaAgentMcpRegistry,
@@ -26,7 +26,7 @@ export function registerMekaCapabilities(
       outcomes.push({ agentKind, action: 'skipped', reason: 'runtime-mcp-unsupported' });
       continue;
     }
-    const providers = registry.get(agentKind);
+    const providers = registry.get(agentKind === 'acp' ? 'pi' : agentKind);
     if (!providers) {
       throw new Error(
         `Meka runtime MCP provider array is missing for agent "${agentKind}" ` +

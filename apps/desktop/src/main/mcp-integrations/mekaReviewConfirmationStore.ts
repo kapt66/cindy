@@ -11,8 +11,23 @@ type Binding = {
 type ConfirmedSelection = { jiraKey: string; reviewers: string[] };
 export type ReviewConfirmationIssue = { mode: 'desktop_modal' | 'headless_chat_fallback'; revertAfterSubmit?: boolean }
   & Partial<ConfirmedSelection>;
+export type AutomationReviewConfirmationTarget = MekaReviewTarget & Pick<Binding, 'dataOwnerId' | 'sessionId'>;
+export interface AutomationReviewConfirmationOptions {
+  runId: string;
+  jiraKey: string;
+  reviewers: readonly string[];
+  revertAfterSubmit?: boolean;
+  ttlMs?: number;
+}
+type AutomationReviewConfirmationIssue = ConfirmedSelection & {
+  mode: 'automation_scoped';
+  runId: string;
+  revertAfterSubmit: boolean;
+};
 export type ReviewConfirmationRequest = ConfirmedSelection & { chatConfirmed?: boolean; keepLocalEdits?: boolean };
-type Confirmation = Binding & ReviewConfirmationIssue & {
+type Confirmation = Binding & Partial<ConfirmedSelection> & ({ mode: ReviewConfirmationIssue['mode'] }
+  | Pick<AutomationReviewConfirmationIssue, 'mode' | 'runId'>) & {
+  revertAfterSubmit?: boolean;
   token: string;
   issuedAtMs: number;
   expiresAtMs: number;
@@ -43,18 +58,43 @@ const TTL_MS = 600_000;
 
 export function createMekaReviewConfirmationStore(now = Date.now) {
   const entries = new Map<string, { record: Confirmation; claim?: ReviewConfirmationClaim }>();
+  function issue(binding: Binding, selection: ReviewConfirmationIssue | AutomationReviewConfirmationIssue, ttlMs: number) {
+    const issuedAtMs = now();
+    for (const [token, { record }] of entries) {
+      if (record.expiresAtMs <= issuedAtMs || record.state === 'consumed') entries.delete(token);
+    }
+    const token = randomBytes(24).toString('base64url');
+    entries.set(token, { record: { ...binding, ...selection, token,
+      jiraKey: selection.jiraKey?.toUpperCase(), reviewers: normalizedReviewers(selection.reviewers),
+      issuedAtMs, expiresAtMs: issuedAtMs + ttlMs, state: 'available' } });
+    return token;
+  }
+
   return {
     reset() { entries.clear(); },
     issue(binding: Binding, selection: ReviewConfirmationIssue) {
-      const issuedAtMs = now();
-      for (const [token, { record }] of entries) {
-        if (record.expiresAtMs <= issuedAtMs || record.state === 'consumed') entries.delete(token);
+      if (selection.mode !== 'desktop_modal' && selection.mode !== 'headless_chat_fallback') {
+        throw new Error('Invalid interactive review confirmation mode');
       }
-      const token = randomBytes(24).toString('base64url');
-      entries.set(token, { record: { ...binding, ...selection, token,
-        jiraKey: selection.jiraKey?.toUpperCase(), reviewers: normalizedReviewers(selection.reviewers),
-        issuedAtMs, expiresAtMs: issuedAtMs + TTL_MS, state: 'available' } });
-      return token;
+      return issue(binding, selection, TTL_MS);
+    },
+    issueAutomationConfirmation(target: AutomationReviewConfirmationTarget, options: AutomationReviewConfirmationOptions) {
+      const { dataOwnerId, sessionId, vcsKind } = target;
+      const { runId, reviewers, revertAfterSubmit = false, ttlMs = TTL_MS } = options;
+      const jiraKey = options.jiraKey.trim();
+      const hasScope = target.vcsKind === 'p4_review'
+        ? /^[1-9]\d{0,15}$/u.test(target.scope.updateReviewId ?? '') && Number.isSafeInteger(Number(target.scope.updateReviewId))
+        : /^[A-Za-z0-9._-]{1,128}$/u.test(target.scope.instanceId ?? '')
+          && Boolean(target.scope.paths?.length && target.scope.paths.every(path => path.trim()));
+      if (!dataOwnerId.trim() || !sessionId.trim() || !runId.trim() || !hasScope
+        || !/^[A-Za-z][A-Za-z0-9_]{0,47}-[1-9]\d{0,14}$/u.test(jiraKey)
+        || reviewers.length === 0 || reviewers.some(reviewer => !reviewer.trim())
+        || !Number.isSafeInteger(ttlMs) || ttlMs <= 0) {
+        throw new Error('Invalid automation review confirmation scope');
+      }
+      return issue({ dataOwnerId, sessionId, vcsKind, targetScopeHash: targetScopeHash(target) }, {
+        mode: 'automation_scoped', runId, jiraKey, reviewers: [...reviewers], revertAfterSubmit,
+      }, ttlMs);
     },
     claim(token: string, binding: Binding, request: ReviewConfirmationRequest, hasDesktopWindow: boolean): ReviewConfirmationClaim | undefined {
       const entry = entries.get(token);

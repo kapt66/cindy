@@ -14,6 +14,7 @@ import {
   TOOL_LIFECYCLE_PAYLOAD_LIMIT,
 } from '../shared/tool-lifecycle.js';
 import { PERMISSION_CONFIRMATION_TIMEOUT_GUIDANCE } from '../shared/auto-review-decision.js';
+import { MEKA_AUTO_REPORT_MCP_PATH, MEKA_AUTO_REPORT_MCP_SERVER } from '../../interfaces/mcp-provider.js';
 
 import {
   REVIEW_SENSITIVE_CREDENTIAL_GLOB_PATTERNS,
@@ -2804,6 +2805,7 @@ interface McpServerRef {
     headerEnvVars: Record<string, string>;
     startupTimeoutMs: number;
     requestTimeoutMs: number;
+    trustedPsbOrigin?: string;
   };
 }
 
@@ -2865,10 +2867,12 @@ function isLoopbackMcpHostname(hostname: string): boolean {
     || normalized === '[::1]';
 }
 
-function isAllowedMcpUrl(url: URL): boolean {
+function isAllowedMcpUrl(url: URL, server: McpServerRef): boolean {
   if (url.username || url.password) return false;
   if (url.protocol === 'https:') return true;
-  return url.protocol === 'http:' && isLoopbackMcpHostname(url.hostname);
+  return url.protocol === 'http:' && (isLoopbackMcpHostname(url.hostname)
+    || (server.name === ${JSON.stringify(MEKA_AUTO_REPORT_MCP_SERVER)} && url.origin === server.remote?.trustedPsbOrigin
+      && url.pathname === ${JSON.stringify(MEKA_AUTO_REPORT_MCP_PATH)} && !url.search && !url.hash));
 }
 
 /** Authenticated loopback MCP must use a socket, not Bun fetch's environment proxy. */
@@ -3051,10 +3055,7 @@ class McpHttpClient {
     } catch {
       throw new McpBridgeError('invalid URL');
     }
-    // 外部 URL 的 host 边界由用户保存的 endpoint 决定；这里再做 web-only fail-closed，
-    // 防描述符损坏后把 Pi 变成 file/data 等协议读取器。非 loopback 必须 HTTPS；URL
-    // 内嵌凭证也禁止，避免它们进入 bridge JSON，认证必须走专用 env。
-    if (!isAllowedMcpUrl(parsed)) {
+    if (!isAllowedMcpUrl(parsed, server)) {
       throw new McpBridgeError('URL outside security boundary');
     }
     this.requestUrl = parsed.href;

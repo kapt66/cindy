@@ -1105,6 +1105,7 @@ async function resolvePiNativeProviders(ctx: {
   const xaiProviderId = isXaiSubscriptionProviderId(ctx.providerId) ? ctx.providerId! : 'xai';
   if (
     compatProxyReady &&
+    !isRemote &&
     !subscriptions.providers.some((provider) => (provider.sourceProviderId ?? provider.id) === xaiProviderId) &&
     (selectedOfficialXai || hasGrokOAuthLogin(xaiProviderId))
   ) {

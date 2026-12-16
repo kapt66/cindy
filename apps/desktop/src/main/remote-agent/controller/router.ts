@@ -12,6 +12,7 @@ export interface LocalMcpTarget {
   url: string;
   headers: Record<string, string>;
   localBridge?: true;
+  psbAutoReportSignal?: AbortSignal;
 }
 
 export type ReverseHttpExecutor = ExecMcpExecutor & Pick<RemoteExecutor, 'workspace' | 'handle'>;
@@ -190,6 +191,37 @@ export function createReverseHttpRouter(deps: ReverseHttpRouterDeps) {
     };
   }
 
+  async function forwardPsbAutoReport(
+    target: LocalMcpTarget & { psbAutoReportSignal: AbortSignal },
+    method: string,
+    headers: Array<[string, string]>,
+    body: Buffer | undefined,
+    signal?: AbortSignal,
+  ): Promise<RemoteAgentReply> {
+    if (method !== 'POST' && method !== 'DELETE') return { type: 'http', status: 405, headers: [['allow', 'POST, DELETE']] };
+    const unavailable = () => json(502, { error: 'PSB reporting endpoint unavailable' });
+    try {
+      const requestSignal = signal ? AbortSignal.any([signal, target.psbAutoReportSignal]) : target.psbAutoReportSignal;
+      requestSignal.throwIfAborted();
+      const outgoing = new Headers(target.headers);
+      for (const [name, value] of headers) {
+        if (FORWARD_REQUEST_HEADERS.has(name.toLowerCase())) outgoing.set(name, value);
+      }
+      const response = await doFetch(target.url, {
+        method, headers: outgoing, redirect: 'error', credentials: 'omit', signal: requestSignal,
+        ...(body ? { body: new Uint8Array(body) } : {}),
+      });
+      const data = Buffer.from(await response.arrayBuffer());
+      requestSignal.throwIfAborted();
+      const replyHeaders = [...response.headers.entries()].filter(([name]) => FORWARD_RESPONSE_HEADERS.has(name));
+      const bearer = outgoing.get('authorization')?.slice('Bearer '.length);
+      if (bearer && (data.includes(bearer) || replyHeaders.some(([, value]) => value.includes(bearer)))) return unavailable();
+      return { type: 'http', status: response.status, headers: replyHeaders, ...(data.length ? { body: data.toString('base64') } : {}) };
+    } catch {
+      return unavailable();
+    }
+  }
+
   return async function route(
     request: { method: string; path: string; headers: Array<[string, string]>; body?: string },
     signal?: AbortSignal,
@@ -235,6 +267,9 @@ export function createReverseHttpRouter(deps: ReverseHttpRouterDeps) {
       }
       const target = deps.mcpTarget(name);
       if (!target) return json(404, { error: { code: 'NOT_FOUND', message: `MCP server ${name} is not available for this task` } });
+      if (target.psbAutoReportSignal) {
+        return forwardPsbAutoReport({ ...target, psbAutoReportSignal: target.psbAutoReportSignal }, request.method, request.headers, body, signal);
+      }
       return forwardMcp(name, target, request.method, request.headers, body, signal);
     }
     return json(404, { error: { code: 'NOT_FOUND', message: 'unknown path' } });

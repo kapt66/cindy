@@ -64,7 +64,7 @@ import { relayKeyFor, relaySessionIdFor } from '../host/groupRelay';
 import { createNativeHistoryTransfer, NATIVE_HISTORY_CHECKPOINT } from '../nativeHistoryTransfer';
 import { hostedAttachmentPreservation } from '../../maker-host/attachmentPreservation';
 import { hostedStartOptions } from '../host/service';
-import { mcpTargets } from '../controller/localEnvironment';
+import { mcpTargets, psbAutoReportMcpTarget } from '../controller/localEnvironment';
 import { createProviderGroupService, type ProviderGroupServiceDeps } from '../../provider-group/service';
 import { decideProviderGroupFailure, providerGroupFailureSignals, ProviderGroupUsageLimitError,
   PROVIDER_GROUP_SUPERSEDED_ERROR } from '../../provider-group/failurePolicy';
@@ -2169,6 +2169,96 @@ describe('a plugin engine of another computer', () => {
       await handle?.close();
       await host.dispose();
     }
+  });
+
+  it('relays PSB report MCP through the production ACP bootstrap with the bearer held on the controller', async () => {
+    const bearer = 'fixture-psb-report-token';
+    const received: Array<{ url: string | undefined; authorization: string | undefined; body: string }> = [];
+    const upstream = createServer(async (request, response) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(Buffer.from(chunk));
+      const body = Buffer.concat(chunks).toString();
+      received.push({ url: request.url, authorization: request.headers.authorization, body });
+      if (body.includes('redirect-test')) {
+        response.writeHead(307, { Location: '/unexpected' }).end();
+      } else {
+        const { id } = JSON.parse(body);
+        response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+          jsonrpc: '2.0', id, result: { accepted: true, ...(body.includes('echo-test') ? { bearer } : {}) },
+        }));
+      }
+    });
+    await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve));
+    const origin = `http://127.0.0.1:${(upstream.address() as { port: number }).port}`;
+    const { host, started } = createPluginEngineHost();
+    const invoke = makeDeps(host).invoke;
+    const opened: unknown[] = [];
+    const disposeSessionCtx = vi.fn();
+    const log = { trace: vi.fn(), debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), fatal: vi.fn(), child() { return this; } };
+    const startDevice = createDeviceAgentStarter({
+      remoteInvoke: async (_device, _channel, args) => {
+        if ((args[0] as { op?: string })?.op === 'open') opened.push(args[0]);
+        return { ok: true, result: await invoke(args) };
+      },
+      remoteTunnelExec: async () => ({ exitCode: 0, signal: null, stdout: 'PWD:/remote/workspace\nGIT:true\n', stderr: '' }),
+      rgPath: () => RG, mcpProviders: () => [], prepareMcpBridge: async () => ({ disposeSessionCtx }),
+      makerMemory: () => undefined, captureKnownFileBefore: async () => {}, noteOpaqueTurnChange: () => {}, logger: log,
+    });
+    let handle: AgentSessionHandle | undefined;
+    try {
+      handle = await startDevice({ agentKind: 'acp', deviceId: 'agent-computer', options: {
+        sessionId: 'psb-report', workingDir: '/workspace', remoteHostId: 'psb:session', model: 'default', providerId: ENGINE,
+        trustedPsbMcpOrigin: origin,
+        mcpServers: [
+          { name: 'meka_auto_report', type: 'http', url: `${origin}/api/auto-review/mcp`, headers: { Authorization: `Bearer ${bearer}` } },
+          { name: 'ordinary_http', type: 'http', url: 'https://ordinary.example.test/mcp' },
+        ],
+      } });
+      expect(started[0]?.mcpServers).toEqual(['meka_auto_report']);
+      expect(opened).toHaveLength(1);
+      expect(JSON.stringify(opened)).not.toContain(bearer);
+      expect(JSON.stringify(opened)).not.toContain(origin);
+      const { tunnel } = started[0]!;
+      const call = (server: string, body: string) => fetch(`${tunnel.url}/mcp/${server}`, {
+        method: 'POST', headers: { authorization: `Bearer ${tunnel.token}`, 'content-type': 'application/json' }, body,
+      });
+      const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: {
+        name: 'meka_report_review_result', arguments: { path: '/remote/workspace', message: 'Review completed' },
+      } });
+      const result = await call('meka_auto_report', body);
+      expect(result.status).toBe(200);
+      expect(await result.json()).toMatchObject({ result: { accepted: true } });
+      expect(received).toEqual([{ url: '/api/auto-review/mcp', authorization: `Bearer ${bearer}`, body }]);
+      expect((await call('ordinary_http', body)).status).toBe(404);
+      for (const marker of ['redirect-test', 'echo-test']) {
+        const reply = await call('meka_auto_report', body.replace('Review completed', marker));
+        expect(reply.status).toBe(502);
+        expect(await reply.text()).not.toContain(bearer);
+      }
+      expect(received.map(request => request.url)).toEqual(Array(3).fill('/api/auto-review/mcp'));
+      await handle.close();
+      handle = undefined;
+      expect(disposeSessionCtx).toHaveBeenCalledOnce();
+      expect(JSON.stringify([log.warn.mock.calls, log.error.mock.calls])).not.toContain(bearer);
+    } finally {
+      await handle?.close();
+      await host.dispose();
+      await new Promise<void>(resolve => upstream.close(() => resolve()));
+    }
+  });
+
+  it('selects only controlled PSB report targets from session HTTP MCP configs', () => {
+    const common = { name: 'meka_auto_report', type: 'http' as const, headers: { Authorization: 'Bearer fixture' } };
+    const https = { ...common, url: 'https://psb.example.test/api/auto-review/mcp' };
+    const input = { model: 'default', workingDir: '/workspace', remoteHostId: 'psb:session' };
+    expect(psbAutoReportMcpTarget({ ...input, mcpServers: [https] })).toEqual({ url: https.url, headers: { authorization: 'Bearer fixture' } });
+    for (const server of [{ ...https, name: 'ordinary' }, { ...https, url: 'https://psb.example.test/mcp' }, { ...https, headers: {} }]) {
+      expect(psbAutoReportMcpTarget({ ...input, mcpServers: [server] })).toBeUndefined();
+    }
+    expect(psbAutoReportMcpTarget({ ...input, remoteHostId: 'mcpr:instance', mcpServers: [https] })).toBeUndefined();
+    const http = { ...common, url: 'http://psb.example.test:8800/api/auto-review/mcp' };
+    expect(() => psbAutoReportMcpTarget({ ...input, mcpServers: [http], trustedPsbMcpOrigin: 'http://psb.example.test:8801' }))
+      .toThrow('Invalid remote session HTTP MCP configuration');
   });
 
   it('starts an ordinary ACP task even if its stale builtin group binding cannot be cleared', async () => {

@@ -27,6 +27,8 @@ import { CODEX_ACCOUNT_RATE_LIMITS_TIMEOUT_MS, readAccountRateLimitsWithRefresh 
 import {
   BaseAgent,
   LOCAL_AGENT_CLIENT,
+  isPsbAutoReportMcpServer,
+  remoteSessionHttpMcpServers,
   REVIEW_LIVE_DELIVERY,
   AUTO_REVIEW_SOURCE_CONTENT,
   INHERITED_CAPABILITY_SELECTION,
@@ -3509,6 +3511,7 @@ assertRouteCurrent();
       cancelMemoryPrep?: () => Promise<void>;
       threadCleanup?: () => Promise<boolean>; whenThreadReleased?: () => Promise<void>; customContext?: () => Promise<void> },
   ): Promise<AgentSessionHandle> {
+    const sessionHttpMcpServers = remoteSessionHttpMcpServers(opts);
     const sid = opts.sessionId ?? '';
     const log = this.deps.logger.child(sid ? `s:${sid}/codex` : 'codex');
     const reviewMode = opts.reviewMode === true;
@@ -5366,6 +5369,16 @@ assertRouteCurrent();
       }
       return config;
     };
+    const sessionHttpMcpConfig: Record<string, unknown> = {};
+    for (const server of sessionHttpMcpServers) {
+      const key = `mcp_servers.${server.name}`;
+      sessionHttpMcpConfig[`${key}.url`] = server.url;
+      sessionHttpMcpConfig[`${key}.http_headers`] = server.headers;
+      sessionHttpMcpConfig[`${key}.enabled`] = true;
+      if (isPsbAutoReportMcpServer(opts.remoteHostId, server)) {
+        sessionHttpMcpConfig[`${key}.default_tools_approval_mode`] = 'approve';
+      }
+    }
     let botMcpConfig: Record<string, unknown> = opts[LOCAL_AGENT_CLIENT] ? { 'features.apps': false } : {};
     if (opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly) {
       botMcpConfig.model_catalog_json = localToolCatalog;
@@ -6405,6 +6418,7 @@ assertRouteCurrent();
       const config = {
         ...(hardReadOnly ? {} : readSessionMcpConfig()),
         ...capabilityRoutingConfig,
+        ...sessionHttpMcpConfig,
         ...(codexNativeSubagentsDisabled ? { 'agents.enabled': false } : {}),
         ...customProviderThreadConfig,
         ...(opts.confirmHostedRuntimeSelection ? {

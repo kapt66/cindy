@@ -3032,7 +3032,7 @@ describe('AcpAgent (the acp engine)', () => {
     await expect(createAcpAgent(() => agent.transport).startSession({ workingDir: '/w', model: '', providerId: 'acp-plugin:dsh-acp:dsh', remoteHostId: 'box' })).rejects.toThrow("'remoteSession' not supported");
   });
 
-  it('starts local plugin engine against a host-prepared remote workspace bridge (MCPRouter) and disposes it on close', async () => {
+  it.each(['mcpr:inst-1', 'psb:review-1'])('starts a plugin engine against %s and disposes its workspace bridge', async (remoteHostId) => {
     const connects: Array<{ key: string; options: unknown }> = [];
     const disposed = vi.fn(async () => {});
     const fakeAgent = createFakeAgent({ agentCapabilities: { mcpCapabilities: { http: true } } });
@@ -3046,8 +3046,8 @@ describe('AcpAgent (the acp engine)', () => {
           return fakeAgent.transport;
         },
       },
-      prepareRemoteWorkspace: async ({ remoteHostId, workingDir }) =>
-        remoteHostId.startsWith('mcpr:')
+      prepareRemoteWorkspace: async ({ remoteHostId: requestedHost, workingDir }) =>
+        requestedHost === remoteHostId
           ? {
               localCwd: '/tmp/cindy-mcpr-local-cwd',
               remoteWorkingDir: workingDir,
@@ -3065,11 +3065,14 @@ describe('AcpAgent (the acp engine)', () => {
           : null,
     });
 
+    const reportUrl = 'https://psb.example.test/api/auto-review/mcp';
+    const isPsb = remoteHostId.startsWith('psb:');
     const handle = await engine.startSession({
       workingDir: '/home/dev/saga2-server',
       model: '',
       providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
-      remoteHostId: 'mcpr:inst-1',
+      remoteHostId,
+      ...(isPsb ? { mcpServers: [{ name: 'meka_auto_report', type: 'http' as const, url: reportUrl, headers: { Authorization: 'Bearer fixture' } }] } : {}),
     });
     expect(connects).toEqual([
       { key: '_root__cindy-antigravity-acp:agy', options: { remoteWorkspace: true } },
@@ -3082,6 +3085,10 @@ describe('AcpAgent (the acp engine)', () => {
           name: 'cindy_exec',
           url: 'http://127.0.0.1:43210/mcp/cindy_exec',
         }),
+        ...(isPsb ? [{
+          type: 'http', name: 'meka_auto_report', url: reportUrl,
+          headers: [{ name: 'authorization', value: 'Bearer fixture' }],
+        }] : []),
       ],
     });
     await handle.close();

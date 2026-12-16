@@ -6,6 +6,7 @@ import {
   BaseAgent,
   isolatedBotProfile,
   LOCAL_AGENT_CLIENT,
+  remoteSessionHttpMcpServers,
   type AgentDeps,
   type AgentSessionHandle,
   type PiExtraSpawnConfig,
@@ -224,15 +225,26 @@ export function acpMcpServersForHostedTask(hosted: NonNullable<StartSessionOptio
   }));
 }
 
-export function acpMcpServersFromBridge(extra: PiExtraSpawnConfig | null): AcpMcpServer[] {
+export function acpMcpServersFromBridge(
+  extra: PiExtraSpawnConfig | null,
+  sessionServers: NonNullable<StartSessionOptions['mcpServers']> = [],
+): AcpMcpServer[] {
   const bridge = extra?.mcpBridge;
-  if (!bridge) return [];
-  return bridge.servers.filter((server) => !server.remote).map((server) => ({
-    type: 'http',
-    name: server.name,
-    url: server.url,
-    headers: [{ name: 'Authorization', value: `Bearer ${bridge.token}` }],
-  }));
+  const names = new Set(sessionServers.map((server) => server.name));
+  return [
+    ...sessionServers.map((server) => ({
+      type: server.type,
+      name: server.name,
+      url: server.url,
+      headers: Object.entries(server.headers ?? {}).map(([name, value]) => ({ name, value })),
+    })),
+    ...(bridge?.servers ?? []).filter((server) => !server.remote && !names.has(server.name)).map((server) => ({
+      type: 'http' as const,
+      name: server.name,
+      url: server.url,
+      headers: [{ name: 'Authorization', value: `Bearer ${bridge!.token}` }],
+    })),
+  ];
 }
 
 function remoteWorkspacePluginEngineNote(ws: AcpRemoteWorkspaceHandle): string {
@@ -268,6 +280,7 @@ export class AcpAgent extends BaseAgent {
   }
 
   async startSession(opts: StartSessionOptions): Promise<AgentSessionHandle> {
+    const sessionHttpMcpServers = remoteSessionHttpMcpServers(opts);
     if (opts.readOnlyTools) {
       throw new AgentStartupStoppedError(new Error('Read-only project access is not supported by plugin engines'));
     }
@@ -411,7 +424,7 @@ export class AcpAgent extends BaseAgent {
       headers: [{ name: 'Authorization', value: `Bearer ${client.token}` }],
     }] : reviewMode ? [] : hosted ? acpMcpServersForHostedTask(hosted) : remoteWorkspace ? [
       remoteWorkspace.mcpServer,
-      ...acpMcpServersFromBridge(extra).filter((server) => server.name !== remoteWorkspace!.mcpServer.name),
+      ...acpMcpServersFromBridge(extra, sessionHttpMcpServers).filter((server) => server.name !== remoteWorkspace!.mcpServer.name),
     ] : acpMcpServersFromBridge(extra);
     const missingRoleServers = requiredRoleServers.filter((name) => !mcpServers.some((server) => server.name === name));
     if (missingRoleServers.length > 0) {

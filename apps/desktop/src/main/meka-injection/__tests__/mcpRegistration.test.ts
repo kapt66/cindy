@@ -83,7 +83,7 @@ beforeEach(() => {
 });
 
 describe('registerMekaCapabilities', () => {
-  it('三个 agent 在原数组之后依次拿到 mcp_router 和 meka_design', () => {
+  it('四个引擎接入 Meka providers，ACP 复用 Pi 数组', () => {
     const { arrays, registry } = makeRuntimeArrays();
 
     const outcomes = registerMekaCapabilities(registry);
@@ -95,7 +95,10 @@ describe('registerMekaCapabilities', () => {
       outcomes
         .filter((outcome) => outcome.action === 'registered')
         .map((outcome) => outcome.agentKind),
-    ).toEqual([...ALL_AGENT_KINDS]);
+    ).toEqual([...ALL_AGENT_KINDS, 'acp']);
+    expect(outcomes.find((outcome) => outcome.agentKind === 'acp' && outcome.action === 'registered')).toEqual({
+      agentKind: 'acp', action: 'registered', providers: arrays.pi,
+    });
     expect(outcomes.some((outcome) => outcome.action === 'skipped')).toBe(false);
   });
 
@@ -157,8 +160,9 @@ describe('registerMekaCapabilities', () => {
 
     const outcomes = registerMekaCapabilities(registry);
 
-    expect(outcomes).toHaveLength(3);
+    expect(outcomes).toHaveLength(4);
     expect(outcomes.map((outcome) => outcome.action)).toEqual([
+      'registered',
       'registered',
       'registered',
       'registered',
@@ -198,10 +202,10 @@ describe('declareMekaRuntimeMcpAgents 完整性断言', () => {
         { agentKind: 'claude-code', providers: arrays['claude-code'] },
         { agentKind: 'codex', providers: arrays.codex },
       ]),
-    ).toThrow(/incomplete; missing AgentKind\(s\): pi/);
+    ).toThrow(/incomplete; missing AgentKind\(s\): pi, acp/);
   });
 
-  it('矩阵说支持却不给数组时抛错（三个 agent 现在都必须给数组）', () => {
+  it('矩阵说支持却不给数组时抛错', () => {
     const { arrays } = makeRuntimeArrays();
 
     expect(() =>
@@ -209,14 +213,16 @@ describe('declareMekaRuntimeMcpAgents 完整性断言', () => {
         { agentKind: 'claude-code', providers: arrays['claude-code'] },
         { agentKind: 'codex', providers: arrays.codex },
         { agentKind: 'pi', providers: arrays.pi },
+        { agentKind: 'acp', providers: arrays.pi },
       ]),
     ).not.toThrow();
-    for (const missing of ['claude-code', 'codex', 'pi'] as const) {
+    for (const missing of ['claude-code', 'codex', 'pi', 'acp'] as const) {
       expect(() =>
         declareMekaRuntimeMcpAgents([
           { agentKind: 'claude-code', ...(missing === 'claude-code' ? {} : { providers: arrays['claude-code'] }) },
           { agentKind: 'codex', ...(missing === 'codex' ? {} : { providers: arrays.codex }) },
           { agentKind: 'pi', ...(missing === 'pi' ? {} : { providers: arrays.pi }) },
+          { agentKind: 'acp', ...(missing === 'acp' ? {} : { providers: arrays.pi }) },
         ]),
       ).toThrow(/contradicts/);
     }

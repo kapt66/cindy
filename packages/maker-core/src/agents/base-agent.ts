@@ -60,7 +60,13 @@ import type {
 import type { AuthAdapter } from "../interfaces/auth-adapter.js";
 import type { AgentRuntimeConfig } from "../interfaces/runtime-config.js";
 import type { Logger } from "../interfaces/logger.js";
-import type { McpProvider } from "../interfaces/mcp-provider.js";
+import {
+  isAllowedRemoteMcpUrl,
+  isPsbAutoReportMcpUrl,
+  MEKA_AUTO_REPORT_MCP_SERVER,
+  type HttpMcpServerConfig,
+  type McpProvider,
+} from '../interfaces/mcp-provider.js';
 import type { MakerMemoryManager } from "../memory/manager.js";
 import type {
   CodexModelListItem,
@@ -126,6 +132,7 @@ export interface PiMcpServerRef {
     headerEnvVars: Record<string, string>;
     startupTimeoutMs: number;
     requestTimeoutMs: number;
+    trustedPsbOrigin?: string;
   };
 }
 
@@ -1323,6 +1330,8 @@ export interface StartSessionOptions {
   resumeSessionId?: string;
   requireResumeSessionId?: boolean;
   inProcessMcpServers?: Record<string, unknown>;
+  mcpServers?: readonly HttpMcpServerConfig[];
+  trustedPsbMcpOrigin?: string;
   onInvalidResumeSession?: (expectedSdkSessionId: string) => Promise<boolean>;
   codexHistoryHasProductPrompt?: boolean;
   extraDirs?: string[];
@@ -1344,6 +1353,34 @@ export const AUTO_REVIEW_DELEGATED_CONTINUATION = Symbol('autoReviewDelegatedCon
 export const INHERITED_CAPABILITY_SELECTION = Symbol('cindy.inherited-capability-selection');
 
 export const PINNED_SKILL_INVOCATION = Symbol('cindy.pinned-skill-invocation');
+
+export function remoteSessionHttpMcpServers(opts: StartSessionOptions): readonly HttpMcpServerConfig[] {
+  if (!/^(?:psb|mcpr):.+$/.test(opts.remoteHostId ?? '') || opts.deviceHosted || opts[LOCAL_AGENT_CLIENT]
+    || opts.reviewMode || opts.readOnlyTools || isolatedBotProfile(opts.botRuntimeProfile)) return [];
+  const names = new Set<string>();
+  return (opts.mcpServers ?? []).map((server) => {
+    const url = URL.canParse(server.url) ? new URL(server.url) : undefined;
+    const trustedOrigin = isPsbAutoReportMcpServer(opts.remoteHostId, server) ? opts.trustedPsbMcpOrigin : undefined;
+    if (server.type !== 'http' || !/^[A-Za-z0-9_-]+$/.test(server.name) || names.has(server.name)
+      || !url || !isAllowedRemoteMcpUrl(url, trustedOrigin)
+      || (url.protocol === 'http:' && url.origin !== trustedOrigin)) {
+      throw new Error('Invalid remote session HTTP MCP configuration');
+    }
+    names.add(server.name);
+    try {
+      return { ...server, headers: Object.fromEntries(new Headers(server.headers).entries()) };
+    } catch {
+      throw new Error('Invalid remote session HTTP MCP headers');
+    }
+  });
+}
+
+export function isPsbAutoReportMcpServer(remoteHostId: string | undefined, server: HttpMcpServerConfig): boolean {
+  return Boolean(remoteHostId?.startsWith('psb:') && server.name === MEKA_AUTO_REPORT_MCP_SERVER
+    && URL.canParse(server.url) && isPsbAutoReportMcpUrl(new URL(server.url))
+    && Object.entries(server.headers ?? {}).some(([name, value]) =>
+      name.toLowerCase() === 'authorization' && /^Bearer \S+$/.test(value)));
+}
 
 export interface PinnedSkillInvocation {
   readonly name: string;

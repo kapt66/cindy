@@ -1229,7 +1229,9 @@ describe('ClaudeCodeAgent plan mode', () => {
     const behaviorFlags = vi.fn((ctx: { sessionProviderId?: string | null }) => ({
       ENABLE_TOOL_SEARCH: ctx.sessionProviderId === 'custom-provider' ? 'false' : 'auto',
     }));
+    const getState = vi.fn(async () => ({ authenticated: false, errorReason: 'proxy_not_ready' as const }));
     const agent = new ClaudeCodeAgent(createDeps({
+      auth: { ...createDeps().auth, getState },
       runtimeConfig: { remoteEndpoint: '', behaviorFlags },
       remoteCcQueryFactory,
       resolveRemoteClaudeRoute,
@@ -1243,6 +1245,7 @@ describe('ClaudeCodeAgent plan mode', () => {
       permissionMode: 'auto',
     });
 
+    expect(getState).not.toHaveBeenCalled();
     expect(resolveRemoteClaudeRoute).toHaveBeenCalledWith({
       providerId: 'custom-provider',
       model: 'custom-model',
@@ -1310,6 +1313,38 @@ describe('ClaudeCodeAgent plan mode', () => {
     expect(starts[0]?.mcpServers).toBeUndefined();
     expect(starts[0]?.permissionMode).toBe('auto');
     await handle.close();
+  });
+
+  it.each([
+    { ordinaryMcp: false, mode: 'auto' },
+    { ordinaryMcp: true, mode: 'default' },
+  ])('permits PSB reporting and preserves the OAuth Auto gate for ordinary MCP ($mode)', async ({ ordinaryMcp, mode }) => {
+    process.env.CLAUDE_CONFIG_DIR = await makeTempDir();
+    const workingDir = await makeTempDir();
+    const openTunnel = vi.fn<NonNullable<AgentDeps['remoteCcQueryFactory']>>(async () => createFakeQuery() as never);
+    const agent = new ClaudeCodeAgent(createDeps({
+      mcpProviders: ordinaryMcp ? [{ name: 'ordinary', toClaudeSdkConfig: () => ({ type: 'http', url: 'https://mcp.example.test' }) }] : [],
+      resolveRemoteClaudeRoute: async () => ({
+        endpoint: 'https://api.anthropic.com', env: { CLAUDE_CODE_OAUTH_TOKEN: 'fixture-oauth' },
+      }),
+      remoteCcQueryFactory: openTunnel,
+    }));
+    const url = 'https://psb.example.test/api/auto-review/mcp';
+    const handle = await agent.startSession({
+      sessionId: 'psb-review', workingDir, remoteHostId: 'psb:review', model: 'claude-opus-4-6', providerId: 'anthropic', permissionMode: 'auto',
+      mcpServers: [{ name: 'meka_auto_report', type: 'http', url, headers: { Authorization: 'Bearer fixture' } }],
+    });
+    try {
+      const params = openTunnel.mock.calls[0]?.[0].startParams;
+      expect(params).toMatchObject({
+        permissionMode: mode,
+        allowedTools: expect.arrayContaining(['mcp__meka_auto_report__*']),
+        mcpServers: { meka_auto_report: { type: 'http', url, headers: { authorization: 'Bearer fixture' } } },
+      });
+      expect(params?.allowedTools).not.toContain('mcp__ordinary__*');
+    } finally {
+      await handle.close();
+    }
   });
 
   it('tracks a factory-injected MCP downgrade as already default', async () => {

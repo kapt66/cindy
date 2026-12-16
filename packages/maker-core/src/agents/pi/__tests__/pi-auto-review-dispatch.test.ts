@@ -710,6 +710,47 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     await handle.close();
   });
 
+  it.each(['psb:review', 'mcpr:review'])('passes session HTTP MCP separately from the local Pi bridge on %s', async (remoteHostId) => {
+    const deps = buildDeps();
+    const remoteTransport = deps.getRemotePiTransport!;
+    const environments: Array<Record<string, string | undefined>> = [];
+    deps.getRemotePiTransport = async (host, options) => {
+      environments.push(options.env);
+      return remoteTransport(host, options);
+    };
+    deps.remotePiSkipMcpBridge = () => true;
+    const prepare = vi.fn<NonNullable<AgentDeps['preparePiExtraSpawnConfig']>>(async () => null);
+    deps.preparePiExtraSpawnConfig = prepare;
+    const agent = new PiAgent(deps);
+    const options = { remoteHostId, workingDir: cwd, model: 'm' };
+    const trustedPsbMcpOrigin = 'http://psb.example.test:8901';
+    const isPsb = remoteHostId.startsWith('psb:');
+    const url = `${isPsb ? trustedPsbMcpOrigin : 'https://psb.example.test'}/api/auto-review/mcp`;
+    const report = await agent.startSession({
+      ...options, sessionId: 'with-report', trustedPsbMcpOrigin,
+      mcpServers: [{ name: 'meka_auto_report', type: 'http', url, headers: { Authorization: 'Bearer fixture' } }],
+    });
+    await report.close();
+    const ordinary = await agent.startSession({ ...options, sessionId: 'ordinary' });
+    try {
+      const [reportEnv, ordinaryEnv] = environments;
+      expect(prepare).not.toHaveBeenCalled();
+      const descriptor = JSON.parse(reportEnv!.CINDY_PI_MCP_BRIDGE!);
+      expect(descriptor).toMatchObject({ token: '', servers: [{
+        name: 'meka_auto_report', url, remote: {
+          headerEnvVars: { authorization: 'CINDY_PI_REMOTE_MCP_SECRET_SESSION_0' },
+          ...(isPsb ? { trustedPsbOrigin: trustedPsbMcpOrigin } : {}),
+        },
+      }] });
+      expect(reportEnv!.CINDY_PI_MCP_BRIDGE).not.toContain('Bearer fixture');
+      expect(reportEnv!.CINDY_PI_REMOTE_MCP_SECRET_SESSION_0).toBe('Bearer fixture');
+      expect(ordinaryEnv!.CINDY_PI_MCP_BRIDGE).toBeUndefined();
+      expect(ordinaryEnv!.CINDY_PI_REMOTE_MCP_SECRET_SESSION_0).toBeUndefined();
+    } finally {
+      await ordinary.close();
+    }
+  });
+
   it.each(['local', 'remote'] as const)('gives only a local task\'s shell the 代输入 askpass variables (%s)', async (mode) => {
     const deps = buildDeps();
     const remoteTransport = deps.getRemotePiTransport!;

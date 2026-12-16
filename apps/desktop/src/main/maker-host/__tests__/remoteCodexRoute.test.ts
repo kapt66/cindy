@@ -73,6 +73,7 @@ import type {
   PsbRemoteWorkspace,
   PsbSessionStatusResult,
 } from '../../../shared/psb-remote-workspace.js';
+import { bindMekaAutoReviewWorkspace } from '../../meka-psb/mekaAutoReviewWorkspaceBinding.js';
 import { buildMekaManagedProvider } from '../meka-model-provider.js';
 import {
   readRemoteCodexRouteMaterial,
@@ -748,6 +749,41 @@ describe('resolveRemoteCodexRoute — 内置 Cindy Meka 仅限本人占用的 PS
       endpoint: MEKA_ENDPOINT,
       apiKey: MEKA_KEY,
     });
+  });
+
+  it('uses a PSB automation workspace only for the bound review session and account', async () => {
+    const { store } = installReadyMeka();
+    store.readMekaSessionForCredential.mockResolvedValue(mekaPsbStatus({
+      occupancy: { occupied: false, byMe: false, personId: null },
+      workspace: { usable: false },
+    }));
+    const input = mekaRouteInput();
+    const controller = new AbortController();
+    const revoke = bindMekaAutoReviewWorkspace(input.sessionId!, {
+      ownerScope: ownerSession.scopeKey, remoteHostId: input.remoteHostId, signal: controller.signal,
+    });
+    try {
+      const priorScope = ownerSession.scopeKey;
+      ownerSession.scopeKey = 'cloud:owner-b:1';
+      try {
+        await expect(resolveRemoteCodexRoute(input)).rejects.toThrow('[REMOTE_PROVIDER_UNSUPPORTED]');
+      } finally {
+        ownerSession.scopeKey = priorScope;
+      }
+      await expect(resolveRemoteCodexRoute({ ...input, remoteHostId: 'psb:unbound-session' })).rejects.toThrow('[REMOTE_PROVIDER_UNSUPPORTED]');
+      await expect(resolveRemoteCodexRoute({ ...input, sessionId: 'different-local-session' })).rejects.toThrow('[REMOTE_PROVIDER_UNSUPPORTED]');
+      store.readMekaSessionForCredential.mockClear();
+      const route = (await resolveRemoteCodexRoute(input))!;
+      expect(store.readMekaSessionForCredential).not.toHaveBeenCalled();
+      const material = readRemoteCodexRouteMaterial(route, input.remoteHostId);
+      expect(material.apiKey).toBe(MEKA_KEY);
+      controller.abort();
+      expect(material.mekaLease?.signal.aborted).toBe(true);
+      expect(() => material.mekaLease?.assertWrite()).toThrow('[REMOTE_PROVIDER_UNSUPPORTED]');
+    } finally {
+      revoke();
+    }
+    await expect(resolveRemoteCodexRoute(input)).rejects.toThrow('[REMOTE_PROVIDER_UNSUPPORTED]');
   });
 
   it('material 只按本远端身份取用,assertWrite 拒绝跨型号、租约 abort 后拒绝继续写', async () => {

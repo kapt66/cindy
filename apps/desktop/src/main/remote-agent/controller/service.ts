@@ -21,6 +21,7 @@ import type {
 } from '@cindy/maker-core';
 import {
   LOCAL_AGENT_CLIENT,
+  MEKA_AUTO_REPORT_MCP_SERVER,
   AgentStartupStoppedError,
   AgentStartupResourcesReleasedError,
   isTerminalAgentErrorEvent,
@@ -58,7 +59,7 @@ import {
   collectProjectInstructionFiles,
   type LocalManagedSkill,
 } from './projectFiles';
-import { isGitRepo, mcpTargets, prepareRemoteMemorySnapshot } from './localEnvironment.js';
+import { isGitRepo, mcpTargets, prepareRemoteMemorySnapshot, psbAutoReportMcpTarget } from './localEnvironment.js';
 import { RemoteAgentPoller, RemoteAgentRunClient, RemoteAgentRemoteError, remoteAgentInvoker } from './runClient';
 import { decideProviderGroupFailure, ProviderGroupUsageLimitError } from '../../provider-group/failurePolicy.js';
 import { registerPendingRemoteStart, startRemoteAgentSession, type PreparedRemoteMcp } from './startRemote';
@@ -841,6 +842,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
           servers: new Map([[client.mcpName ?? 'client', { url: client.url, headers: { authorization: `Bearer ${client.token}` } }]]),
           dispose() {},
         };
+        const reportTarget = pluginEngine ? psbAutoReportMcpTarget(startOpts) : undefined;
         const extra = await deps.prepareMcpBridge(deps.mcpProviders(), deps.logger, {
           agentKind: kind,
           sessionId: startOpts.sessionId,
@@ -854,9 +856,20 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
           mcpCallerAttested: true,
           ...(input.agentKind === 'acp' ? { recordMcpToolResults: true } : {}),
         });
+        const servers = mcpTargets(extra);
+        const reportScope = reportTarget ? new AbortController() : undefined;
+        if (reportTarget && reportScope) {
+          servers.set(MEKA_AUTO_REPORT_MCP_SERVER, { ...reportTarget, psbAutoReportSignal: reportScope.signal });
+        }
         return {
-          servers: mcpTargets(extra),
-          dispose: () => extra?.disposeSessionCtx?.(),
+          servers,
+          dispose: () => {
+            if (reportScope) {
+              servers.delete(MEKA_AUTO_REPORT_MCP_SERVER);
+              reportScope.abort();
+            }
+            return extra?.disposeSessionCtx?.();
+          },
           closeSessionInstance: () => extra?.closeSessionInstance?.(),
           ...(extra?.takeMcpToolResult ? { takeMcpToolResult: extra.takeMcpToolResult } : {}),
         };

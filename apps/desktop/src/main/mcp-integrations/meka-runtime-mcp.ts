@@ -1,5 +1,5 @@
 import { createMekaVcsMcpProvider, MEKA_SUBMIT_PROVIDER_ID, type MekaVcsMcpPorts } from './mekaVcsMcpCore.js';
-import type { AgentKind, McpProvider, McpProviderContext } from '@cindy/maker-core';
+import type { EngineKind, McpProvider, McpProviderContext } from '@cindy/maker-core';
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
@@ -1067,7 +1067,7 @@ class InlineMekaMcpProvider implements McpProvider {
 }
 
 export interface MekaRuntimeMcpAgentDeclaration {
-  agentKind: AgentKind;
+  agentKind: EngineKind;
   providers?: McpProvider[];
 }
 
@@ -1083,7 +1083,7 @@ export function registerMekaRuntimeMcpArrays(...arrays: McpProvider[][]): void {
 export function declareMekaRuntimeMcpAgents(
   declarations: readonly MekaRuntimeMcpAgentDeclaration[],
 ): void {
-  const declared = new Map<AgentKind, McpProvider[] | undefined>();
+  const declared = new Map<EngineKind, McpProvider[] | undefined>();
   for (const declaration of declarations) {
     if (declared.has(declaration.agentKind)) {
       throw new Error(

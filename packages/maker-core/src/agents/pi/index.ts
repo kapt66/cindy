@@ -43,6 +43,7 @@ import {
   AgentStartupStoppedError,
   BaseAgent,
   LOCAL_AGENT_CLIENT,
+  remoteSessionHttpMcpServers,
   MAIN_OWNED_SEND_CONTEXT,
   MODEL_REQUEST_CONTROL,
   TASK_SYSTEM_PROMPT,
@@ -2322,6 +2323,7 @@ export class PiAgent extends BaseAgent {
     opts: StartSessionOptions,
     onRuntimeStartAttempted: () => void,
   ): Promise<AgentSessionHandle> {
+    const sessionHttpMcpServers = remoteSessionHttpMcpServers(opts);
     const startupTraceId = randomBytes(8).toString('hex');
     const startupCleanupKey = opts.sessionId ?? '<anonymous>';
     if (opts.remoteHostId === '') opts.remoteHostId = undefined;
@@ -3186,7 +3188,7 @@ export class PiAgent extends BaseAgent {
     }
 
     let mcpBridge: PiExtraSpawnConfig['mcpBridge'] = null;
-    let mcpEnv: PiExtraSpawnConfig['mcpEnv'] = {};
+    let mcpEnv: NonNullable<PiExtraSpawnConfig['mcpEnv']> = {};
     let disposeSessionCtx: (() => void) | undefined;
     let closeSessionInstance: (() => void) | undefined;
     let sessionInstanceClosed = false;
@@ -3196,7 +3198,7 @@ export class PiAgent extends BaseAgent {
       closeSessionInstance?.();
     };
     const registeredMcpServerNames = new Set<string>();
-    const remoteSkipMcpBridge = Boolean(
+    const skipControllerMcpBridge = Boolean(
       opts.remoteHostId && this.deps.remotePiSkipMcpBridge?.(opts.remoteHostId));
     const mcpReadyStartedAt = Date.now();
     let mcpReadyStatus: 'ok' | 'degraded' | 'skipped' = 'skipped';
@@ -3209,7 +3211,7 @@ export class PiAgent extends BaseAgent {
       mcpBridge = deviceHostedPiMcpBridge(hosted);
       for (const server of mcpBridge.servers) registeredMcpServerNames.add(server.name);
       mcpReadyStatus = 'ok';
-    } else if (!reviewMode && !remoteSkipMcpBridge && this.deps.preparePiExtraSpawnConfig) {
+    } else if (!reviewMode && !skipControllerMcpBridge && this.deps.preparePiExtraSpawnConfig) {
       try {
         const extra = await this.deps.preparePiExtraSpawnConfig(
           this.deps.mcpProviders ?? [],
@@ -3244,6 +3246,34 @@ export class PiAgent extends BaseAgent {
           message: err instanceof Error ? err.message : String(err),
         });
       }
+    }
+    if (sessionHttpMcpServers.length > 0) {
+      const names = new Set(sessionHttpMcpServers.map((server) => server.name));
+      const remaining = (mcpBridge?.servers ?? []).filter((server) => !names.has(server.name));
+      const omittedEnv = new Set((mcpBridge?.servers ?? []).filter((server) => names.has(server.name))
+        .flatMap((server) => Object.values(server.remote?.headerEnvVars ?? {})));
+      mcpEnv = Object.fromEntries(Object.entries(mcpEnv).filter(([key]) => !omittedEnv.has(key)));
+      let secretIndex = 0;
+      const servers = sessionHttpMcpServers.map(({ name, url, headers }) => {
+        registeredMcpServerNames.add(name);
+        const headerEnvVars = Object.fromEntries(Object.entries(headers ?? {}).map(([header, value]) => {
+          const key = `CINDY_PI_REMOTE_MCP_SECRET_SESSION_${secretIndex++}`;
+          mcpEnv[key] = value;
+          return [header, key];
+        }));
+        return {
+          name,
+          url,
+          remote: {
+            headerEnvVars,
+            startupTimeoutMs: 10_000,
+            requestTimeoutMs: 600_000,
+            ...(new URL(url).protocol === 'http:' ? { trustedPsbOrigin: opts.trustedPsbMcpOrigin } : {}),
+          },
+        };
+      });
+      mcpBridge = { ...mcpBridge, token: mcpBridge?.token ?? '', servers: [...remaining, ...servers] };
+      if (mcpReadyStatus === 'skipped') mcpReadyStatus = 'ok';
     }
     logPiStartupStage(
       this.deps.logger,
