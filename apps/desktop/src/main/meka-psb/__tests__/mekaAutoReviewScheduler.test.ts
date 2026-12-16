@@ -1,0 +1,513 @@
+import type { AgentEvent, CreateSessionOptions, SessionStatus } from '@cindy/maker-core';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { DEFAULT_MEKA_AUTO_REVIEW_SETTINGS, type MekaAutoReviewSettings } from '../../../shared/meka-automation-readiness.js';
+import { createMekaReviewConfirmationStore, targetScopeHash } from '../../mcp-integrations/mekaReviewConfirmationStore.js';
+import { MekaAutoReviewPsbHttpError } from '../mekaAutoReviewPsbClient.js';
+import {
+  startMekaAutoReviewScheduler,
+  type MekaAutoReviewPsbPort,
+  type MekaAutoReviewRun,
+  type MekaAutoReviewSchedulerDeps,
+  type MekaAutoReviewWorkspace,
+} from '../mekaAutoReviewScheduler.js';
+
+const SCAN_MS = 10_000;
+const HEARTBEAT_MS = 30_000;
+const HEARTBEAT_RETRY_MS = 1_500;
+const DONE: AgentEvent = { type: 'done', data: {}, source: 'codex' };
+
+function step(runId: string, action: 'pending_review' | 'pending_fix' = 'pending_review'): MekaAutoReviewRun {
+  return { runId, action, systemPrompt: 'PSB instructions', turnPrompt: action === 'pending_fix' ? 'Latest PSB findings' : 'Review context' };
+}
+
+function setup() {
+  let settings = { ...DEFAULT_MEKA_AUTO_REVIEW_SETTINGS, enabled: true };
+  let onChange: () => void = () => {};
+  let accountKey = 'scope-1';
+  let nextAttempt = 0;
+  const runs = new Map<string, MekaAutoReviewRun>();
+  const workspaces = new Map<string, MekaAutoReviewWorkspace>();
+  const confirmationStore = createMekaReviewConfirmationStore();
+  const publishTarget = {
+    vcsKind: 'p4_review', scope: { updateReviewId: '123', workspacePath: '/psb-remote/test' },
+    dataOwnerId: 'member-1', sessionId: 'submit-session',
+  } as const;
+  const psb = {
+    listClaimable: vi.fn<MekaAutoReviewPsbPort['listClaimable']>(async () =>
+      [...runs.values()].map(({ runId, action }) => ({ runId, action }))),
+    claim: vi.fn<MekaAutoReviewPsbPort['claim']>(async ({ runId }) => {
+      const run = runs.get(runId);
+      return run ? { run, lease: { token: 'lease-' + runId, attemptId: 'attempt-' + ++nextAttempt } } : null;
+    }),
+    heartbeat: vi.fn<MekaAutoReviewPsbPort['heartbeat']>(async () => true),
+    prepareWorkspace: vi.fn<MekaAutoReviewPsbPort['prepareWorkspace']>(async run => {
+      const workspace = workspaces.get(run.runId) ?? {
+        workspaceId: 'space-' + run.runId,
+        psbRemoteHostId: 'psb:session-' + run.runId,
+        workingDir: '/psb-remote/test',
+        confirmationTarget: publishTarget,
+      };
+      workspaces.set(run.runId, workspace);
+      return workspace;
+    }),
+    issueMcpToken: vi.fn<MekaAutoReviewPsbPort['issueMcpToken']>(async () =>
+      ({ url: 'https://psb.example.test/api/auto-review/mcp', bearerToken: 'test-scoped-token' })),
+    readAttemptResult: vi.fn<MekaAutoReviewPsbPort['readAttemptResult']>(async () => ({ reported: true, workspaceDisposition: 'release' })),
+    reportFallbackFailure: vi.fn<MekaAutoReviewPsbPort['reportFallbackFailure']>(async run => {
+      runs.delete(run.runId);
+      return 'release';
+    }),
+    reportPublishResult: vi.fn<MekaAutoReviewPsbPort['reportPublishResult']>(async run => { runs.delete(run.runId); }),
+    releaseWorkspace: vi.fn<MekaAutoReviewPsbPort['releaseWorkspace']>(async run => { workspaces.delete(run.runId); }),
+    releaseLease: vi.fn<MekaAutoReviewPsbPort['releaseLease']>(async () => {}),
+  };
+  const onSend = vi.fn<(emit: (event: AgentEvent) => void) => void>(emit => emit(DONE));
+  const createSession = vi.fn(async (input: CreateSessionOptions) => {
+    const listeners = new Set<(event: AgentEvent) => void>();
+    return {
+      id: input.id!,
+      async send() {
+        onSend(event => { for (const listener of listeners) listener(event); });
+        return { accepted: true } as const;
+      },
+      abort: vi.fn(async () => {}),
+      getStatus: (): SessionStatus => 'active',
+      onEvent(listener: (event: AgentEvent) => void) {
+        listeners.add(listener);
+        return () => { listeners.delete(listener); };
+      },
+      onStatusChange: () => () => {},
+    };
+  });
+  const closeSession = vi.fn(async () => {});
+  const unsubscribe = vi.fn();
+  const deps = {
+    readSettings: () => settings,
+    readAccountScope: () => accountKey ? { key: accountKey, dataOwnerId: 'member-1', psb } : null,
+    subscribeChanges(listener: () => void) {
+      onChange = listener;
+      return unsubscribe;
+    },
+    resolveSessionExecution: vi.fn<MekaAutoReviewSchedulerDeps['resolveSessionExecution']>(() =>
+      ({ engine: 'codex', model: 'chosen-model', reasoningEffort: 'high' })),
+    sessionRunnerDeps: {
+      maker: { createSession, closeSession },
+      resolveExecution: () => ({ model: 'default-model', effort: 'low' as const, providerId: 'fixture-provider' }),
+      onSilentStopSettled: () => () => {},
+      log: { warn: vi.fn() },
+    },
+    confirmations: { issueAutomationConfirmation: vi.fn(confirmationStore.issueAutomationConfirmation) },
+    publishViaUnifiedMekaSubmit: vi.fn<MekaAutoReviewSchedulerDeps['publishViaUnifiedMekaSubmit']>(async () => ({ kind: 'success', revision: '2' })),
+    onActiveSlotsChanged: vi.fn(),
+  } satisfies MekaAutoReviewSchedulerDeps;
+  return {
+    deps, psb, runs, workspaces, onSend, createSession, closeSession, unsubscribe, confirmationStore, publishTarget,
+    start: () => startMekaAutoReviewScheduler(deps),
+    addRun(run: MekaAutoReviewRun) { runs.set(run.runId, run); },
+    settingsChanged(patch: Partial<MekaAutoReviewSettings>) { settings = { ...settings, ...patch }; onChange(); },
+    signedOut() { accountKey = ''; onChange(); },
+  };
+}
+
+beforeEach(() => vi.useFakeTimers());
+afterEach(() => {
+  vi.clearAllTimers();
+  vi.useRealTimers();
+});
+
+it('scans on a timer, caps concurrent claims and suppresses duplicate run IDs across scans', async () => {
+  const f = setup();
+  f.onSend.mockImplementation(() => {});
+  f.addRun(step('first'));
+  const scheduler = f.start();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.psb.claim).toHaveBeenCalledTimes(1);
+  f.addRun(step('second'));
+  f.addRun(step('third'));
+  await vi.advanceTimersByTimeAsync(SCAN_MS);
+  expect(f.psb.listClaimable).toHaveBeenCalledTimes(2);
+  expect(f.psb.claim.mock.calls.map(([run]) => run.runId)).toEqual(['first', 'second']);
+  await vi.advanceTimersByTimeAsync(SCAN_MS);
+  expect(f.psb.claim).toHaveBeenCalledTimes(2);
+  expect(f.deps.onActiveSlotsChanged.mock.calls).toEqual([[1], [2]]);
+  await scheduler.stop();
+  expect(f.deps.onActiveSlotsChanged.mock.calls).toEqual([[1], [2], [1], [0]]);
+  expect(f.psb.releaseLease).toHaveBeenCalledTimes(2);
+});
+
+it('skips scans while disabled or signed out and clamps concurrency to four', async () => {
+  const f = setup();
+  f.settingsChanged({ enabled: false, maxConcurrency: 5 });
+  f.onSend.mockImplementation(() => {});
+  for (let index = 0; index < 5; index++) f.addRun(step(String(index)));
+  const scheduler = f.start();
+  await vi.advanceTimersByTimeAsync(SCAN_MS);
+  expect(f.psb.listClaimable).not.toHaveBeenCalled();
+  f.settingsChanged({ enabled: true });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.psb.claim).toHaveBeenCalledTimes(4);
+  f.signedOut();
+  await vi.advanceTimersByTimeAsync(SCAN_MS);
+  expect(f.psb.listClaimable).toHaveBeenCalledTimes(1);
+  expect(f.psb.releaseLease).toHaveBeenCalledTimes(4);
+  await scheduler.stop();
+});
+
+it.each([
+  [409, 'BASE_UNAVAILABLE', 'BASE_UNAVAILABLE'],
+  [409, 'AUTO_REVIEW_WORKSPACE_QUOTA_EXCEEDED', 'AUTO_REVIEW_WORKSPACE_QUOTA_EXCEEDED'],
+  [503, 'EXECUTOR_UNAVAILABLE', 'EXECUTOR_UNAVAILABLE'],
+  [503, undefined, 'HTTP_503'],
+] as const)('backs off workspace preparation HTTP %i (%s) and reports %s', async (status, code, failureCode) => {
+  const f = setup();
+  const run = step('first');
+  f.addRun(run);
+  const detail = `HTTP ${status} · Node temporarily unavailable`;
+  f.psb.prepareWorkspace.mockRejectedValueOnce(new MekaAutoReviewPsbHttpError(status, code, detail));
+  f.psb.reportFallbackFailure.mockResolvedValueOnce('release');
+  const scheduler = f.start();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.psb.reportFallbackFailure).toHaveBeenCalledExactlyOnceWith(run, { token: 'lease-first', attemptId: 'attempt-1' }, {
+    reason: 'prepare_workspace_failed', failureCode, transientInfra: true, errorMessage: `PSB automation request failed · ${detail}`,
+  }, expect.any(AbortSignal));
+  expect(f.psb.releaseLease).not.toHaveBeenCalled();
+  expect(f.psb.releaseWorkspace).not.toHaveBeenCalled();
+  expect(f.createSession).not.toHaveBeenCalled();
+
+  f.addRun(step('second'));
+  for (let elapsed = 0; elapsed < 29; elapsed++) {
+    f.settingsChanged({});
+    await vi.advanceTimersByTimeAsync(1_000);
+  }
+  expect(f.psb.listClaimable).toHaveBeenCalledTimes(1);
+  expect(f.psb.claim).toHaveBeenCalledTimes(1);
+  expect(scheduler.getWorkspaceError('scope-1')).toContain(detail);
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(f.psb.claim.mock.calls.map(([candidate]) => candidate.runId)).toEqual(['first', 'first']);
+  expect(f.createSession).toHaveBeenCalledTimes(1);
+  expect(f.psb.releaseLease).toHaveBeenCalledTimes(1);
+  expect(scheduler.getWorkspaceError('scope-1')).toBeNull();
+  await scheduler.stop();
+});
+
+it('releases the lease directly when PSB cannot acknowledge an infrastructure fallback', async () => {
+  const f = setup();
+  f.addRun(step('first'));
+  f.psb.prepareWorkspace.mockRejectedValueOnce(new MekaAutoReviewPsbHttpError(503, undefined, 'HTTP 503'));
+  f.psb.reportFallbackFailure.mockRejectedValue(new Error('PSB offline'));
+  const scheduler = f.start();
+  await vi.advanceTimersByTimeAsync(SCAN_MS);
+  expect(f.psb.reportFallbackFailure).toHaveBeenCalledTimes(2);
+  expect(f.psb.releaseLease).toHaveBeenCalledTimes(1);
+  expect(f.psb.claim).toHaveBeenCalledTimes(1);
+  await scheduler.stop();
+});
+
+it('renews at 30 seconds, avoids overlapping renewals and aborts if the lease is lost', async () => {
+  const f = setup();
+  const renewal = Promise.withResolvers<boolean>();
+  f.psb.heartbeat.mockReturnValueOnce(renewal.promise);
+  f.onSend.mockImplementation(() => {});
+  f.addRun(step('review'));
+  const scheduler = f.start();
+  await vi.advanceTimersByTimeAsync(29_999);
+  expect(f.psb.heartbeat).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(30_001);
+  expect(f.psb.heartbeat).toHaveBeenCalledTimes(1);
+  expect(f.psb.heartbeat.mock.calls[0].slice(0, 2)).toEqual([
+    step('review'), { token: 'lease-review', attemptId: 'attempt-1' },
+  ]);
+  f.psb.readAttemptResult.mockResolvedValueOnce({ reported: false });
+  renewal.resolve(false);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.psb.reportFallbackFailure).toHaveBeenCalledWith(
+    step('review'), expect.anything(), { reason: 'lease_lost' }, expect.any(AbortSignal),
+  );
+  expect(f.closeSession).toHaveBeenCalledTimes(1);
+  expect(f.psb.releaseLease).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(f.psb.heartbeat).toHaveBeenCalledTimes(1);
+  await scheduler.stop();
+});
+
+it('retries one transient renewal failure without aborting and starts fresh on the next heartbeat', async () => {
+  const f = setup();
+  f.addRun(step('review'));
+  f.onSend.mockImplementation(() => {});
+  f.psb.heartbeat.mockRejectedValueOnce(new Error('Network disconnected'))
+    .mockResolvedValueOnce(true)
+    .mockRejectedValueOnce(new DOMException('Renewal timed out', 'TimeoutError'))
+    .mockResolvedValueOnce(true);
+  const scheduler = f.start();
+  await vi.advanceTimersByTimeAsync(HEARTBEAT_MS + HEARTBEAT_RETRY_MS - 1);
+  expect(f.psb.heartbeat).toHaveBeenCalledTimes(1);
+  expect(f.psb.prepareWorkspace.mock.calls[0][2].aborted).toBe(false);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(f.psb.heartbeat).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(HEARTBEAT_MS);
+  expect(f.psb.heartbeat).toHaveBeenCalledTimes(4);
+  expect(f.closeSession).not.toHaveBeenCalled();
+  expect(f.psb.reportFallbackFailure).not.toHaveBeenCalled();
+  await scheduler.stop();
+});
+
+it.each(['retry failure', 'retry denied', 'first renewal denied'] as const)('aborts with lease_lost after %s', async outcome => {
+  const f = setup();
+  f.addRun(step('review'));
+  f.onSend.mockImplementation(() => {});
+  f.psb.readAttemptResult.mockResolvedValue({ reported: false });
+  if (outcome === 'first renewal denied') {
+    f.psb.heartbeat.mockResolvedValueOnce(false);
+  } else {
+    f.psb.heartbeat.mockRejectedValueOnce(new Error('Network disconnected'));
+    if (outcome === 'retry denied') f.psb.heartbeat.mockResolvedValueOnce(false);
+    else f.psb.heartbeat.mockRejectedValueOnce(new Error('Network still disconnected'));
+  }
+  const scheduler = f.start();
+  await vi.advanceTimersByTimeAsync(HEARTBEAT_MS);
+  const signal = f.psb.prepareWorkspace.mock.calls[0][2];
+  if (outcome !== 'first renewal denied') {
+    expect(signal.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(HEARTBEAT_RETRY_MS);
+  }
+  expect(signal.aborted).toBe(true);
+  expect(f.psb.reportFallbackFailure).toHaveBeenCalledExactlyOnceWith(
+    step('review'), expect.anything(), {
+      reason: 'lease_lost', ...(outcome === 'retry failure' && { errorMessage: 'Network still disconnected' }),
+    }, expect.any(AbortSignal),
+  );
+  expect(f.psb.releaseLease).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(HEARTBEAT_RETRY_MS);
+  expect(f.psb.heartbeat).toHaveBeenCalledTimes(outcome === 'first renewal denied' ? 1 : 2);
+  await scheduler.stop();
+});
+
+it.each(['completion', 'stop'] as const)('cancels a scheduled lease retry on %s', async event => {
+  const f = setup();
+  f.addRun(step('review'));
+  let finishSession = () => {};
+  f.onSend.mockImplementation(emit => { finishSession = () => emit(DONE); });
+  f.psb.heartbeat.mockRejectedValueOnce(new Error('Network disconnected'));
+  const scheduler = f.start();
+  await vi.advanceTimersByTimeAsync(HEARTBEAT_MS);
+  const renewalSignal = f.psb.heartbeat.mock.calls[0][2];
+  expect(renewalSignal.aborted).toBe(false);
+  if (event === 'completion') finishSession();
+  else await scheduler.stop();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(renewalSignal.aborted).toBe(true);
+  expect(f.psb.releaseLease).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(HEARTBEAT_RETRY_MS);
+  expect(f.psb.heartbeat).toHaveBeenCalledTimes(1);
+  await scheduler.stop();
+});
+
+it.each([true, false])('passes the selected ACP provider and fast mode %s into the session', async fastMode => {
+  const f = setup();
+  f.addRun(step('review'));
+  f.deps.resolveSessionExecution.mockResolvedValue({
+    engine: 'acp', model: 'chosen-model', providerId: 'acp-plugin:foo:bar', reasoningEffort: 'high', fastMode,
+  });
+  f.deps.sessionRunnerDeps.resolveExecution = () => ({
+    model: 'default-model', effort: 'low', providerId: 'fixture-provider', fastMode: !fastMode,
+  });
+  const scheduler = f.start();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.createSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    agentKind: 'acp', model: 'chosen-model', providerId: 'acp-plugin:foo:bar', effort: 'high', fastMode,
+  }), expect.any(AbortSignal));
+  await scheduler.stop();
+});
+
+it.each([
+  { engine: 'acp', selected: 'selected-device', expected: 'selected-device' },
+  { engine: 'acp', selected: null, expected: undefined },
+  { engine: 'acp', selected: undefined, expected: 'default-device' },
+  { engine: 'codex', selected: 'selected-device', expected: undefined },
+] as const)('starts a $engine session with device $expected for selection $selected', async ({ engine, selected, expected }) => {
+  const f = setup();
+  f.addRun(step('review'));
+  f.deps.resolveSessionExecution.mockResolvedValue({ engine, agentDeviceId: selected });
+  f.deps.sessionRunnerDeps.resolveExecution = () => ({
+    model: 'default-model', effort: 'low', providerId: 'acp-plugin:foo:bar', agentDeviceId: 'default-device',
+  });
+  const scheduler = f.start();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.createSession).toHaveBeenCalledOnce();
+  const [input] = f.createSession.mock.calls[0];
+  expect(input).toMatchObject({ agentKind: engine, remoteHostId: 'psb:session-review' });
+  expect(input.agentDeviceId).toBe(expected);
+  await scheduler.stop();
+});
+
+it('runs review, fix and re-review in fresh sessions, then updates the existing submission through the shared entry', async () => {
+  const f = setup();
+  const first = step('run');
+  const fix = step('run', 'pending_fix');
+  const publish = { runId: 'run', action: 'updating_submission', jiraKey: 'TEST-42', reviewers: ['reviewer@example.test'] } as const;
+  f.addRun(first);
+  for (const next of [fix, first, publish]) {
+    f.psb.readAttemptResult.mockImplementationOnce(async () => {
+      f.addRun(next);
+      return { reported: true, workspaceDisposition: 'retain' };
+    });
+  }
+  f.deps.publishViaUnifiedMekaSubmit.mockImplementationOnce(async ({ confirmationToken }) => {
+    const binding = { ...f.publishTarget, targetScopeHash: targetScopeHash(f.publishTarget) };
+    const target = { jiraKey: publish.jiraKey, reviewers: [...publish.reviewers] };
+    const claim = f.confirmationStore.claim(confirmationToken, binding, target, false);
+    expect(claim).toBeDefined();
+    expect(f.confirmationStore.consume(claim!, false)).toBe(true);
+    expect(f.confirmationStore.claim(confirmationToken, binding, target, false)).toBeUndefined();
+    return { kind: 'success', revision: '2' };
+  });
+  const scheduler = f.start();
+  await vi.advanceTimersByTimeAsync(2 * SCAN_MS);
+  const sessions = f.createSession.mock.calls.map(([input]) => input);
+  expect(sessions).toHaveLength(3);
+  expect(new Set(sessions.map(input => input.id)).size).toBe(3);
+  for (const input of sessions) {
+    expect(input).toMatchObject({ agentKind: 'codex', model: 'chosen-model', effort: 'high', remoteHostId: 'psb:session-run' });
+    expect(f.closeSession).toHaveBeenCalledWith(input.id);
+  }
+  expect(sessions[0].userPrompt).toContain('meka_report_review_result');
+  expect(sessions[1].userPrompt).toContain('Do not push, publish, or update the remote submission');
+  expect(sessions[1].userPrompt).toContain('meka_report_fix_result');
+  expect(f.psb.issueMcpToken.mock.calls.map(([, phase, attemptId]) => [phase, attemptId])).toEqual([
+    ['review', 'attempt-1'], ['fix', 'attempt-2'], ['review', 'attempt-3'],
+  ]);
+  expect(f.deps.resolveSessionExecution).toHaveBeenCalledTimes(3);
+  expect(f.psb.releaseWorkspace).not.toHaveBeenCalled();
+  expect(f.deps.publishViaUnifiedMekaSubmit).not.toHaveBeenCalled();
+  const workspace = f.workspaces.get('run');
+  await vi.advanceTimersByTimeAsync(SCAN_MS);
+  expect(f.deps.confirmations.issueAutomationConfirmation).toHaveBeenCalledWith(f.publishTarget, {
+    runId: publish.runId, jiraKey: publish.jiraKey, reviewers: publish.reviewers,
+  });
+  expect(f.deps.publishViaUnifiedMekaSubmit).toHaveBeenCalledExactlyOnceWith({
+    run: publish, workspace, confirmationToken: expect.any(String), signal: expect.any(AbortSignal),
+  });
+  expect(f.psb.reportPublishResult).toHaveBeenCalledWith(
+    publish, expect.anything(), { kind: 'success', revision: '2' }, expect.any(AbortSignal),
+  );
+  expect(f.psb.releaseWorkspace).toHaveBeenCalledExactlyOnceWith(publish, expect.anything(), workspace, expect.any(AbortSignal));
+  expect(f.psb.releaseLease).toHaveBeenCalledTimes(4);
+  expect(f.psb.reportFallbackFailure).not.toHaveBeenCalled();
+  await scheduler.stop();
+});
+
+it.each(['missing_report', 'timeout', 'crashed'] as const)('records %s when the session did not report to PSB', async reason => {
+  const f = setup();
+  f.addRun(step('failed'));
+  f.psb.readAttemptResult.mockResolvedValue({ reported: false });
+  if (reason === 'timeout') f.onSend.mockImplementation(() => {});
+  if (reason === 'crashed') f.onSend.mockImplementation(() => { throw new Error('Agent crashed'); });
+  const scheduler = f.start();
+  await vi.advanceTimersByTimeAsync(reason === 'timeout' ? 15 * 60_000 : 0);
+  expect(f.psb.reportFallbackFailure).toHaveBeenCalledExactlyOnceWith(
+    step('failed'), expect.anything(), { reason, ...(reason === 'crashed' && { errorMessage: 'Agent crashed' }) }, expect.any(AbortSignal),
+  );
+  expect(f.closeSession).toHaveBeenCalledTimes(1);
+  expect(f.psb.releaseWorkspace).toHaveBeenCalledTimes(1);
+  expect(f.psb.releaseLease).toHaveBeenCalledTimes(1);
+  await scheduler.stop();
+});
+
+it.each(['prepareWorkspace', 'issueMcpToken'] as const)('logs and reports a redacted %s failure', async method => {
+  const f = setup();
+  const run = step('failed');
+  f.addRun(run);
+  f.psb[method].mockRejectedValueOnce(Object.assign(new Error('Request rejected lease-failed'), { code: 'EACCES' }));
+  const scheduler = f.start();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.deps.sessionRunnerDeps.log.warn).toHaveBeenCalledWith('Automatic review step failed · EACCES · Request rejected [redacted]');
+  expect(f.psb.reportFallbackFailure).toHaveBeenCalledExactlyOnceWith(run, expect.anything(), {
+    reason: 'crashed', errorMessage: 'EACCES · Request rejected [redacted]',
+  }, expect.any(AbortSignal));
+  expect(f.psb.releaseLease).toHaveBeenCalledTimes(1);
+  await scheduler.stop();
+});
+
+it('releases the workspace when PSB reports a terminal review result', async () => {
+  const f = setup();
+  f.addRun(step('passed'));
+  const scheduler = f.start();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.psb.releaseWorkspace).toHaveBeenCalledTimes(1);
+  expect(f.closeSession.mock.invocationCallOrder[0]).toBeLessThan(f.psb.releaseWorkspace.mock.invocationCallOrder[0]);
+  expect(f.psb.reportFallbackFailure).not.toHaveBeenCalled();
+  await scheduler.stop();
+});
+
+it.each(['no_changes', 'baseline_drift', 'exclusive_lock', 'failure'] as const)('reports the %s publish receipt and releases the temporary workspace', async kind => {
+  const f = setup();
+  const run = { runId: 'publish', action: 'updating_submission', jiraKey: 'TEST-42', reviewers: ['reviewer@example.test'] } as const;
+  f.addRun(run);
+  f.deps.publishViaUnifiedMekaSubmit.mockResolvedValue({ kind });
+  const scheduler = f.start();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.psb.reportPublishResult).toHaveBeenCalledExactlyOnceWith(run, expect.anything(), { kind }, expect.any(AbortSignal));
+  expect(f.psb.releaseWorkspace).toHaveBeenCalledTimes(1);
+  expect(f.psb.releaseLease).toHaveBeenCalledTimes(1);
+  expect(f.createSession).not.toHaveBeenCalled();
+  expect(f.psb.reportFallbackFailure).not.toHaveBeenCalled();
+  await scheduler.stop();
+});
+
+it.each(['disable', 'stop'] as const)('aborts and drains an in-flight attempt on %s', async method => {
+  const f = setup();
+  f.addRun(step('in-flight'));
+  f.onSend.mockImplementation(() => {});
+  f.psb.readAttemptResult.mockResolvedValue({ reported: false });
+  const scheduler = f.start();
+  await vi.advanceTimersByTimeAsync(0);
+  const signal = f.psb.prepareWorkspace.mock.calls[0][2];
+  if (method === 'disable') f.settingsChanged({ enabled: false });
+  else await scheduler.stop();
+  expect(signal.aborted).toBe(true);
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(f.psb.reportFallbackFailure).toHaveBeenCalledWith(
+    step('in-flight'), expect.anything(), { reason: 'aborted' }, expect.any(AbortSignal),
+  );
+  expect(f.psb.reportFallbackFailure.mock.calls[0][3].aborted).toBe(false);
+  expect(f.psb.releaseLease).toHaveBeenCalledTimes(1);
+  expect(f.psb.heartbeat).not.toHaveBeenCalled();
+  expect(f.deps.onActiveSlotsChanged.mock.calls).toEqual([[1], [0]]);
+  await scheduler.stop();
+  expect(f.unsubscribe).toHaveBeenCalledTimes(1);
+});
+
+it('cleans up a claim that succeeds during stop without preparing its workspace', async () => {
+  const f = setup();
+  const pending = Promise.withResolvers<Awaited<ReturnType<MekaAutoReviewPsbPort['claim']>>>();
+  const run = step('late');
+  f.addRun(run);
+  f.psb.claim.mockReturnValueOnce(pending.promise);
+  const scheduler = f.start();
+  await vi.advanceTimersByTimeAsync(0);
+  const stopped = scheduler.stop();
+  expect(f.psb.claim.mock.calls[0][1].aborted).toBe(true);
+  const lease = { token: 'late-lease', attemptId: 'late-attempt' };
+  pending.resolve({ run, lease });
+  await stopped;
+  expect(f.psb.prepareWorkspace).not.toHaveBeenCalled();
+  expect(f.psb.reportFallbackFailure).toHaveBeenCalledWith(run, lease, { reason: 'aborted' }, expect.any(AbortSignal));
+  expect(f.psb.releaseLease).toHaveBeenCalledWith(run, lease, expect.any(AbortSignal));
+});
+
+it('retries a publish receipt without publishing twice and preserves it for fallback reconciliation', async () => {
+  const f = setup();
+  const run = { runId: 'publish', action: 'updating_submission', jiraKey: 'TEST-42', reviewers: ['reviewer@example.test'] } as const;
+  f.addRun(run);
+  f.psb.reportPublishResult.mockRejectedValue(new Error('PSB disconnected'));
+  const scheduler = f.start();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.deps.publishViaUnifiedMekaSubmit).toHaveBeenCalledTimes(1);
+  expect(f.psb.reportPublishResult).toHaveBeenCalledTimes(2);
+  expect(f.psb.reportFallbackFailure).toHaveBeenCalledWith(
+    run, expect.anything(), { reason: 'publish_report_failed', errorMessage: 'PSB disconnected', receipt: { kind: 'success', revision: '2' } }, expect.any(AbortSignal),
+  );
+  expect(f.psb.releaseWorkspace).toHaveBeenCalledTimes(1);
+  expect(f.psb.releaseLease).toHaveBeenCalledTimes(1);
+  await scheduler.stop();
+});
