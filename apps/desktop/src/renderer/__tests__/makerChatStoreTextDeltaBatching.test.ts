@@ -5221,6 +5221,31 @@ describe('makerChatStore text delta batching', () => {
     }
   });
 
+  it('leaves Meka submit results and their tool inputs intact when a long turn compacts', () => {
+    const leave = makerChatStore.enterView(SESSION_ID);
+    const full = 'data'.repeat(1400);
+    const receipt = JSON.stringify({ ok: true, kind: 'p4_review', jiraKey: 'SAGA-30', reviewId: '42',
+      reviewUrl: 'https://swarm.example.test/reviews/42', debug: full });
+    const rows = [
+      { role: 'tool_use', clientId: 'submit-use', toolUseId: 'submit',
+        content: { toolName: 'mcp_tool_call', mcpToolName: 'mcp:meka_submit:meka_p4_request_review', input: { summary: full } } },
+      { role: 'tool_result', clientId: 'submit-result', toolUseId: 'submit', content: receipt },
+      { role: 'tool_use', clientId: 'other-use', toolUseId: 'other', content: { toolName: 'Bash', input: { command: full } } },
+      { role: 'tool_result', clientId: 'other-result', toolUseId: 'other', content: full },
+      ...Array.from({ length: 9 }, (_, index) => ({ role: 'assistant', clientId: 'long-' + index, content: 'x'.repeat(512 * 1024) })),
+      ...Array.from({ length: 60 }, (_, index) => ({ role: 'assistant', clientId: 'tail-' + index, content: 'tail' })),
+    ];
+    rows.forEach((row, index) => onDbMessageCreated?.({ sessionId: SESSION_ID, message: {
+      id: row.clientId, createdAt: new Date(1_800_000_000_000 + index).toISOString(), ...row,
+    } }));
+    leave();
+
+    const compacted = makerChatStore.getSnapshot(SESSION_ID).messages;
+    expect(compacted.find(row => row.clientId === 'other-result')?.content).toBe(full.slice(0, 512));
+    expect(compacted.find(row => row.clientId === 'submit-use')?.toolInput).toEqual({ summary: full });
+    expect(compacted.find(row => row.clientId === 'submit-result')?.content).toBe(receipt);
+  });
+
   it('shows a device-link busy send before remote preflight and enqueue settle', async () => {
     remoteProjectsStore.pinSessionOrigin('device-1', SESSION_ID);
     makerChatStore.__applyStatusUpdateForTest(SESSION_ID, {

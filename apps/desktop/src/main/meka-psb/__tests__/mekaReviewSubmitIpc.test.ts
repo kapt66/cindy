@@ -451,7 +451,7 @@ it('pages concise Jira review summaries and fetches complete terminal details by
     returnedCount: 2, totalCount: 63, activeCount: 24, hasMore: true,
     items: [{ id: 'run-55', pipelineStage: 'completed' }, { id: 'run-56', pipelineStage: 'cancelled' }],
   });
-  await expect(ports.status({ mode: 'status', runId: 'run-55' })).resolves.toMatchObject({
+  await expect(ports.status({ mode: 'status', runId: 'run-55', showReceipt: true })).resolves.toMatchObject({
     syncStatus: 'synced', run: runs[55], history: [{ event: 'finished' }], receipt: {
       ok: true, existing: true, kind: 'gitlab_mr', mrIid: '155', mrUrl: runs[55].externalReview.mergeRequestUrl,
       jiraKey: 'SAGA-30', summary: 'Repair startup', reviewers: ['kai@example.test'], pipelineStage: 'completed',
@@ -459,7 +459,7 @@ it('pages concise Jira review summaries and fetches complete terminal details by
     },
   });
   const callsBeforeExternalLookup = fetch.mock.calls.length;
-  await expect(ports.status({ mode: 'status', repoKey: 'team/game', externalId: '156' })).resolves.toMatchObject({
+  await expect(ports.status({ mode: 'status', repoKey: 'team/game', externalId: '156', showReceipt: true })).resolves.toMatchObject({
     syncStatus: 'synced', items: [runs[56]], history: [{ event: 'finished' }],
     receipt: { existing: true, kind: 'gitlab_mr', mrIid: '156', pipelineStage: 'cancelled' },
   });

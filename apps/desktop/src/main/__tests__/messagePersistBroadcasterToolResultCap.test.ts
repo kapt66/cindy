@@ -33,7 +33,7 @@ vi.mock('../device-link/broadcast-tap.js', () => ({
   tapWindowBroadcast: vi.fn(),
 }));
 
-import { createMessage, updateMessageContent } from '../localDb/ipc/messages.js';
+import { createMessage, patchMessageAgentMetaWithResult, updateMessageContent } from '../localDb/ipc/messages.js';
 import { commitMessageMediaRefs } from '../cindy-media/chatAttachments.js';
 import {
   clearSessionPersistState,
@@ -61,7 +61,7 @@ import {
 const SESSION = 'sess-cap';
 const flushWrites = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-type CreateBody = { role: string; content: unknown; clientId: string };
+type CreateBody = { role: string; content: unknown; clientId: string; agentMeta?: unknown };
 
 function createdToolResultBodies(): CreateBody[] {
   return vi
@@ -76,6 +76,36 @@ beforeEach(() => {
 });
 
 describe('tool_result persistence cap', () => {
+  it('stores receipts after a long sandbox log even when the original result is clipped', async () => {
+    onToolUseEvent(SESSION, { toolUseId: 'exec', toolName: 'exec', input: { code: 'meka_p4_request_review()' } }, null);
+    onToolResultEvent(SESSION, { summary: 'Script running with cell ID 226\nWall time 1 second\nOutput:\n', toolUseIds: ['exec'] }, null);
+    onToolUseEvent(SESSION, { toolUseId: 'wait', toolName: 'wait', input: { cell_id: '226' } }, null);
+    const result = { ok: true, kind: 'p4_review', jiraKey: 'SAGA-30', reviewId: '6648916',
+      reviewUrl: 'https://swarm.example.test/reviews/6648916' };
+    const summary = 'Script completed\nOutput:\n' + 'log output\n'.repeat(50_000) + JSON.stringify(result);
+    onToolResultEvent(SESSION, { summary, toolUseIds: ['wait'] }, null);
+    await flushWrites();
+
+    const [wait] = createdToolResultBodies().slice(-1);
+    expect(String(wait.content)).not.toContain('6648916');
+    expect(String(wait.content).length).toBeLessThanOrEqual(TOOL_RESULT_PERSIST_CONTENT_LIMIT);
+    expect(wait.agentMeta).toMatchObject({ mekaSubmitReceipts: [{ externalId: '6648916', toolUseId: 'exec' }] });
+  });
+
+  it('patches receipt metadata when a long full result follows a short summary', async () => {
+    onToolUseEvent(SESSION, { toolUseId: 'submit', toolName: 'mcp:meka_submit:meka_git_request_mr', input: {} }, null);
+    onToolResultEvent(SESSION, { summary: 'Pending', toolUseIds: ['submit'] }, null);
+    const fullText = JSON.stringify({ debug: 'a'.repeat(TOOL_RESULT_PERSIST_CONTENT_LIMIT * 2), ok: true,
+      kind: 'gitlab_mr', jiraKey: 'SAGA-31', mrIid: '69', mrUrl: 'https://git.example.test/merge_requests/69' });
+    onToolResultFullEvent(SESSION, { toolUseId: 'submit', fullText }, null);
+    await flushWrites();
+
+    expect(patchMessageAgentMetaWithResult).toHaveBeenCalledWith(SESSION, createdToolResultBodies()[0].clientId, {
+      mekaSubmitReceipts: [expect.objectContaining({ kind: 'gitlab_mr', externalId: '69' })],
+    });
+    expect(updateMessageContent).toHaveBeenCalledWith(SESSION, expect.any(String), expect.not.stringContaining('merge_requests/69'));
+  });
+
   it('persists an under-cap result verbatim without a pre-truncation media scan', async () => {
     onToolUseEvent(SESSION, { toolUseId: 't0', toolName: 'Bash', input: {} }, null);
     const r = onToolResultEvent(SESSION, { summary: 'small output', toolUseIds: ['t0'] }, null);

@@ -38,7 +38,7 @@ import { MarkdownRenderer } from './MarkdownRenderer';
 import { handleAssistantCopy } from '@/lib/assistantSelectionCopy';
 import { MessageActionBar } from './MessageActionBar';
 import { MekaSubmitReceiptCard } from './MekaSubmitReceiptCard';
-import type { MekaSubmitChatReceipt } from './mekaSubmitReceiptProjection';
+import type { MekaSubmitChatReceipt } from '@cindy/maker-shared/meka-submit-receipt';
 import { PluginUiSlot, renderPluginUiBody, type PluginUiMessageCandidates } from '@/cindy-brain/PluginUiContributions';
 import { shareSelectionStore } from './shareSelectionStore';
 import { useForkAtMessage } from './useForkAtMessage';

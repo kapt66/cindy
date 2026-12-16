@@ -86,6 +86,7 @@
     "./rich-answer-guide": "./src/richAnswerGuide.ts",
     "./message-render": "./src/messageRender.ts",
     "./message-normalize": "./src/messageNormalize.ts",
+    "./meka-submit-receipt": "./src/mekaSubmitReceipt.ts",
     "./mcp-apps": "./src/mcpApps.ts",
     "./mcp-app-sdk": "./src/mcpAppSdk.ts",
     "./mcp-app-controller": "./src/mcpAppController.ts",

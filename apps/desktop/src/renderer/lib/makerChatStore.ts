@@ -34,6 +34,7 @@ import { readRemoteHistoryCache, remoteHistoryCacheWriter } from './remoteHistor
 import { encodeRemoteHistory, fitsRemoteHistoryCache } from '../../shared/remoteHistoryCache';
 import { createPluginSecretPresentation, createPluginConnectionPresentation } from '../../shared/pluginOauth';
 import { TOOL_RESULT_PERSIST_CONTENT_LIMIT } from '../../shared/toolResultPersistCap';
+import { identifyMekaSubmitCall, readMekaSubmitReceipts, type MekaSubmitChatReceipt } from '@cindy/maker-shared/meka-submit-receipt';
 import { parsePluginConnectionInput, type InputHandoffSnapshot } from '@cindy/device-link';
 
 import { HISTORY_VIEW_VERSION, HISTORY_WORK_PATCH_CHANNEL, HistoryViewController, isHistoryViewUnavailable, mapHistoryViewMessages, historyViewLeaves, historyWorkSummaries, historyPrefetchVersion, historySnapshotCovers, historySnapshotForCache, selectHistoryPrefetchSessions, type HistoryViewPage, type HistoryDetailPage, type HistoryWorkPatch } from '@cindy/maker-shared/message-window';
@@ -501,6 +502,7 @@ function parseReconnectHandoff(reason: unknown, value: unknown): ReconnectHandof
 }
 
 export interface ChatMessage {
+  mekaSubmitReceipts?: MekaSubmitChatReceipt[];
   acp?: AcpToolPresentation;
   unsentInputReceivedAt?: number;
   cacheReceipt?: HistoryCacheReceipt;
@@ -3464,9 +3466,13 @@ function _compactLongTurnToolPayloads(sessionId: string, maxCompactEnd?: number)
   if (!_rowsAreReloadable(sessionId, { allowUnopenedRemote: true })) return;
 
   const completedToolUseIds = new Set<string>();
+  const mekaToolUseIds = new Set<string>();
   for (const row of state.messages) {
     if (row.role === 'tool_result' && row.toolUseId) {
       completedToolUseIds.add(row.toolUseId);
+    }
+    if (row.role === 'tool_use' && row.toolUseId && identifyMekaSubmitCall(row, row.toolUseId)) {
+      mekaToolUseIds.add(row.toolUseId);
     }
   }
 
@@ -3489,7 +3495,7 @@ function _compactLongTurnToolPayloads(sessionId: string, maxCompactEnd?: number)
     if (row.role === 'tool_use') {
       const toolName = row.toolName ?? '';
       if (!row.toolUseId || !completedToolUseIds.has(row.toolUseId)) continue;
-      if (isLongTurnCompactExemptTool(toolName)) continue;
+      if (isLongTurnCompactExemptTool(toolName) || mekaToolUseIds.has(row.toolUseId)) continue;
       if (_valueCharacters(row.toolInput) <= LONG_TURN_COMPACT_PAYLOAD_CHARS) continue;
       const compacted: ChatMessage = {
         ...row,
@@ -3499,6 +3505,7 @@ function _compactLongTurnToolPayloads(sessionId: string, maxCompactEnd?: number)
       nextMessages[i] = compacted;
       changed = true;
     } else if (row.role === 'tool_result') {
+      if (row.mekaSubmitReceipts?.length || (row.toolUseId && mekaToolUseIds.has(row.toolUseId))) continue;
       if (typeof row.content !== 'string' || !canCompactToolResultContent(row.content)) continue;
       const compacted: ChatMessage = {
         ...row,
@@ -18755,6 +18762,8 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
       ...(m.role === 'tool_result' && typeof m.toolUseId === 'string' && m.toolUseId.length > 0
         ? { toolUseId: m.toolUseId }
         : {}),
+      ...(m.role === 'tool_result' && m.agentMeta?.mekaSubmitReceipts
+        ? { mekaSubmitReceipts: readMekaSubmitReceipts(m.agentMeta.mekaSubmitReceipts) } : {}),
       ...(persistedTurnCompleted !== undefined ? { turnCompleted: persistedTurnCompleted } : {}),
       ...(m.role === 'assistant' && turnUsageDetails ? { turnUsageDetails } : {}),
       ...persistedUserTurnCostPatch,

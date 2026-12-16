@@ -91,6 +91,7 @@ export interface TaskMoveDividerMeta {
 }
 
 export interface CcMeta {
+  mekaSubmitReceipts?: import('@cindy/maker-shared/meka-submit-receipt').MekaSubmitChatReceipt[];
   imDelivery?: { state: 'unconfirmed'; channel: 'feishu' };
   inputNotice?: 'oversized-input-skipped';
   pluginModelRoute?: PluginModelRouteNote;

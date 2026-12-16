@@ -8,12 +8,19 @@ import { messages } from '../schema';
 
 export function historyOutlineContent(): SQL<string> {
   const body = messages.content;
+  const toolName = sql`COALESCE(json_extract(${body}, '$.mcpToolName'), json_extract(${body}, '$.toolName'))`;
+  const hasMekaTool = sql`(instr(${body}, 'meka_p4_request_review') > 0 OR instr(${body}, 'meka_git_request_mr') > 0
+    OR instr(${body}, 'meka_review_lookup') > 0)`;
   const callNames = sql.join(GHOST_CALL_TOOL_NAMES.map(name => sql`${name}`), sql`, `);
   const pluginTarget = (path: string) => sql`CASE WHEN json_type(${body}, ${`${path}.namespace`}) IS NULL
     THEN json_object('ghost_id', json_extract(${body}, ${`${path}.ghost_id`}))
     ELSE json_object('ghost_id', json_extract(${body}, ${`${path}.ghost_id`}),
       'namespace', json_extract(${body}, ${`${path}.namespace`})) END`;
   return sql<string>`CASE
+    WHEN ${messages.role} = 'tool_result' AND length(${body}) <= 65536 AND (
+      instr(${body}, 'p4_review') > 0 OR instr(${body}, 'gitlab_mr') > 0
+      OR instr(${body}, 'Script running with cell ID') > 0 OR instr(${body}, 'cell_id') > 0)
+      THEN ${body}
     WHEN ${messages.role} = 'tool_result' AND NOT json_valid(${body})
       AND NOT (length(${body}) <= 16384
         AND (instr(${body}, 'xdt-file://') > 0 OR instr(${body}, 'cindy-media://') > 0))
@@ -24,6 +31,12 @@ export function historyOutlineContent(): SQL<string> {
         OR length(json_extract(${body}, '$.text')) > 0 OR json_extract(${body}, '$.isRedacted') = 1
       THEN 'true' ELSE 'false' END),
       'durationMs', json_extract(${body}, '$.durationMs'))
+    WHEN ${messages.role} = 'tool_use' AND length(${body}) <= 65536 AND (
+      ${toolName} LIKE '%meka_p4_request_review' OR ${toolName} LIKE '%meka_git_request_mr' OR ${toolName} LIKE '%meka_review_lookup'
+      OR ${toolName} IN ('mcp:meka_submit:run_tool', 'mcp__meka_submit__run_tool')
+      OR (${toolName} = 'cindy_mcp_call_tool' AND json_extract(${body}, '$.input.server') = 'meka_submit')
+      OR (${toolName} = 'exec' AND ${hasMekaTool}) OR (${toolName} = 'wait' AND instr(${body}, 'cell_id') > 0))
+      THEN ${body}
     WHEN ${messages.role} = 'tool_use' AND (
       COALESCE(json_extract(${body}, '$.input.outPath'), json_extract(${body}, '$.input.out_path'),
         json_extract(${body}, '$.input.outputPath'), json_extract(${body}, '$.input.output_path'),
@@ -42,6 +55,7 @@ export function historyOutlineContent(): SQL<string> {
           ELSE ${pluginTarget('$.input')} END)
     WHEN ${messages.role} = 'tool_use' THEN json_object(
       'toolName', json_extract(${body}, '$.toolName'),
+      'mcpToolName', json_extract(${body}, '$.mcpToolName'),
       'toolUseId', json_extract(${body}, '$.toolUseId'),
       'input', CASE WHEN json_extract(${body}, '$.toolName') = 'cindy_mcp_call_tool'
         THEN json_object('server', json_extract(${body}, '$.input.server'), 'tool', json_extract(${body}, '$.input.tool'))

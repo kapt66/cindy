@@ -7,8 +7,7 @@ import { findLocalMekaReviewBoard } from '@/cindy-brain/SharedMekaReviewButton';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { openPluginInSidebar } from '@/features/right-sidebar/pluginPlacement';
 import { toast } from '@/lib/toast';
-import { safeMekaSubmitHttpsUrl } from '../../../shared/meka-submit-receipt';
-import type { MekaSubmitChatReceipt } from './mekaSubmitReceiptProjection';
+import { safeMekaSubmitHttpsUrl, type MekaSubmitChatReceipt } from '@cindy/maker-shared/meka-submit-receipt';
 
 const existingStages: ReadonlyMap<string, string> = new Map([
   ['published', 'mekaReviewSubmit.stagePublished'],

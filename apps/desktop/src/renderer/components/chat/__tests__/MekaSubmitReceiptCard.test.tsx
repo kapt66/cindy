@@ -5,7 +5,7 @@ import type { ChatMessage } from '@/lib/makerChatStore';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import type { InstalledGhost } from '../../../../shared/ghost';
 import { MekaSubmitReceiptCard } from '../MekaSubmitReceiptCard';
-import { collectMekaSubmitReceipts, type MekaSubmitChatReceipt } from '../mekaSubmitReceiptProjection';
+import { collectMekaSubmitReceipts, type MekaSubmitChatReceipt } from '@cindy/maker-shared/meka-submit-receipt';
 
 const board = vi.hoisted(() => ({ ghosts: [] as InstalledGhost[], open: vi.fn() }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
@@ -84,7 +84,7 @@ it('projects confirmed Claude, Codex and Pi receipts in the recorded order and d
   expect(projection.has('later')).toBe(false);
 });
 
-type ReceiptToolUse = Pick<ChatMessage, 'toolName' | 'mcpToolName' | 'toolInput'> & { mcpServerName?: string };
+type ReceiptToolUse = Pick<ChatMessage, 'toolName' | 'mcpToolName' | 'toolInput'>;
 
 function toolReceipts(tool: ReceiptToolUse, content: string) {
   return collectMekaSubmitReceipts([
@@ -139,8 +139,8 @@ it('rejects exec receipts with invalid links, identities or status and ignores u
   expect(toolReceipts({ ...tool, toolInput: 'tools.meka_review_lookup(input)' }, execOutput([mrResult]))).toEqual([]);
 });
 
-const existingMr = { ...mrResult, existing: true, pipelineStage: 'completed', summary: 'Fix startup' };
-const exactLookup = { toolName: 'meka_review_lookup', toolInput: { mode: 'status', externalId: '17', repoKey: 'gitlab:team/game' } };
+const existingMr = { ...mrResult, existing: true, showReceipt: true, pipelineStage: 'completed', summary: 'Fix startup' };
+const exactLookup = { toolName: 'meka_review_lookup', toolInput: { mode: 'status', showReceipt: true, externalId: '17', repoKey: 'gitlab:team/game' } };
 
 it.each(['meka_review_lookup', 'mcp__meka_submit__meka_review_lookup', 'mcp:meka_submit:meka_review_lookup'])(
   'renders the existing MR stage from %s', toolName => {
@@ -157,7 +157,7 @@ it.each(['meka_review_lookup', 'mcp__meka_submit__meka_review_lookup', 'mcp:meka
 it('restores a saved exact run from a historical payload and labels an unfamiliar stage', () => {
   const run = { targetType: 'local_p4', reviewId: '42', clNumber: 43, jiraKey: 'GAME-12', reviewUrl: published.reviewUrl,
     submitTitle: '[GAME-12] Fix startup', displayReviewers: ['Kai'], pipelineStage: 'future-stage' };
-  const receipts = toolReceipts({ ...exactLookup, toolInput: { mode: 'status', runId: 'p4-run' } },
+  const receipts = toolReceipts({ ...exactLookup, toolInput: { mode: 'status', showReceipt: true, runId: 'p4-run' } },
     JSON.stringify({ syncStatus: 'synced', run }));
   expect(receipts).toMatchObject([{ existing: true, externalId: '42', reviewers: ['Kai'], summary: 'Fix startup' }]);
   render(<MekaSubmitReceiptCard receipt={receipts[0]} />);
@@ -176,6 +176,19 @@ it('does not make cards from status lists, non-status lookups, or an invalid exa
   }
 });
 
+it('keeps repeated run diagnostics out of the turn even when saved results include receipts', () => {
+  const rows = Array.from({ length: 4 }, (_, index) => {
+    const runId = 'run-' + index;
+    return [
+      { role: 'tool_use', clientId: runId, toolUseId: runId, content: '',
+        toolName: 'mcp:meka_submit:meka_review_lookup', toolInput: { mode: 'status', runId } },
+      { role: 'tool_result', clientId: 'result-' + index, toolUseId: runId,
+        content: JSON.stringify({ receipt: { ...existingMr, mrIid: 50 + index } }) },
+    ];
+  }).flat();
+  expect(collectMekaSubmitReceipts([...rows, { role: 'assistant', clientId: 'answer', content: 'Diagnostics checked' }]).size).toBe(0);
+});
+
 it.each([true, false])('prefers a newly published card when the lookup arrives first = %s', lookupFirst => {
   const calls = [
     { ...exactLookup, result: { syncStatus: 'synced', receipt: existingMr } },
@@ -191,7 +204,7 @@ it.each([true, false])('prefers a newly published card when the lookup arrives f
 });
 
 it('renders an exact Codex exec lookup and ignores a single-item list from the same script', () => {
-  const receipts = toolReceipts({ toolName: 'exec', toolInput: { code: `await tools.meka_review_lookup({mode: 'status', externalId: '17'})` } },
+  const receipts = toolReceipts({ toolName: 'exec', toolInput: { code: `await tools.meka_review_lookup({mode: 'status', showReceipt: true, externalId: '17'})` } },
     execOutput([{ content: [{ type: 'text', text: JSON.stringify({ syncStatus: 'synced', receipt: existingMr }) }] },
       { syncStatus: 'synced', items: [{ ...existingMr, mrIid: '18' }], returnedCount: 1 }]));
   expect(receipts).toMatchObject([{ externalId: '17', existing: true }]);
@@ -206,11 +219,11 @@ it('projects split P4, GitLab and existing review cards from the Meka ACP proxy'
     [{ toolName: 'mcp__meka_submit__run_tool', toolInput: proxy('meka_p4_request_review', { files: ['a.ts'], summary: 'First split' }) }, p4Result],
     [{ mcpToolName: 'mcp:meka_submit:run_tool', toolInput: JSON.stringify(proxy('meka_p4_request_review', { summary: 'Second split' })) },
       { ...p4Result, reviewId: '44', reviewUrl: 'https://swarm.test/reviews/44' }],
-    [{ toolName: 'run_tool', mcpServerName: 'meka_submit', toolInput: proxy('meka_git_request_mr', JSON.stringify({ submodulePath: 'modules/game' })) }, mrResult],
-    [{ toolName: 'mcp__meka_submit__run_tool', toolInput: proxy('meka_review_lookup', { mode: 'status', runId: 'run-18' }) },
+    [{ toolName: 'mcp:meka_submit:run_tool', toolInput: proxy('meka_git_request_mr', JSON.stringify({ submodulePath: 'modules/game' })) }, mrResult],
+    [{ toolName: 'mcp__meka_submit__run_tool', toolInput: proxy('meka_review_lookup', { mode: 'status', showReceipt: true, runId: 'run-18' }) },
       { receipt: { ...existingMr, mrIid: '18' }, syncStatus: 'synced' }],
     [{ toolName: 'mcp__other__run_tool', toolInput: proxy('meka_p4_request_review', {}) }, { ...p4Result, reviewId: '99' }],
-    [{ toolName: 'run_tool', mcpServerName: 'other', toolInput: proxy('meka_p4_request_review', {}) }, { ...p4Result, reviewId: '98' }],
+    [{ toolName: 'mcp:other:run_tool', toolInput: proxy('meka_p4_request_review', {}) }, { ...p4Result, reviewId: '98' }],
     [{ toolName: 'run_tool', toolInput: proxy('meka_p4_request_review', {}) }, { ...p4Result, reviewId: '97' }],
   ];
   const rows = calls.flatMap<ChatMessage>(([tool, output], index) => [

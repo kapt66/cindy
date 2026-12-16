@@ -6,7 +6,7 @@ import { SubmitError, redactSubmitErrorText, toStructuredSubmitError } from '../
 import { MEKA_REVIEW_DESCRIPTION_MAX_LENGTH, MEKA_REVIEW_SUMMARY_MAX_LENGTH, type MekaReviewSubmitBatchRunReceipt,
   type MekaReviewInfoOptions, type MekaReviewInfoResult } from '../../shared/meka-review-submit.js';
 import { parseMcprRemoteHostId } from '../../shared/meka-router.js';
-import { safeMekaSubmitHttpsUrl } from '../../shared/meka-submit-receipt.js';
+import { safeMekaSubmitHttpsUrl } from '@cindy/maker-shared/meka-submit-receipt';
 
 export const MEKA_SUBMIT_PROVIDER_ID = 'meka-submit';
 export const MEKA_VCS_MCP_SERVER_NAME = 'meka_submit';
@@ -115,10 +115,14 @@ const lookup = z.strictObject({ mode: z.enum(['jira', 'reviewers', 'status', 'di
   projectKey: jiraProjectKey,
   jiraKey: jiraReference.optional(), runId: z.string().min(1).max(128).refine(value => /^[A-Za-z0-9_:-]+$/u.test(value), 'Invalid review run ID').optional(),
   repoKey: z.string().trim().min(1).max(512).optional(), externalId: numberId.optional(),
+  showReceipt: z.boolean().optional().describe('Set true on an exact status lookup only when the user explicitly requests to confirm or reuse that specific existing review. Omit for diagnostics.'),
   includeHistory: z.boolean().optional().describe('Include completed and cancelled reviews in a status list. Defaults to false.'),
   limit: z.int().min(1).max(50).optional().describe('Maximum results for Jira, reviewer, or status list queries. Status lists default to 20.'),
   offset: z.int().min(0).optional().describe('Status list offset. Defaults to 0.'),
 }).superRefine((input, ctx) => {
+  if (input.showReceipt !== undefined && (input.mode !== 'status' || (!input.runId && !input.externalId))) {
+    ctx.addIssue({ code: 'custom', path: ['showReceipt'], message: 'Available only for exact status lookups' });
+  }
   if (input.mode !== 'jira' && input.jiraKey && !canonicalJiraKey.safeParse(input.jiraKey).success) {
     ctx.addIssue({ code: 'custom', path: ['jiraKey'], message: 'Use a full Jira issue key' });
   }

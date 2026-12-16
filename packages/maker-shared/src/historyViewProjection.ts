@@ -2,6 +2,7 @@ import { groupWorkRuns } from './workRunGrouping.js';
 import { isContinuationMessage } from './syntheticTrigger.js';
 import { describeToolUse, parseToolName } from './toolUseDescriptor.js';
 import { isAgentPlanToolName, isDeliveryProseText, isSteerUserRow } from './messageRender.js';
+import { createMekaSubmitReceiptReader, readMekaSubmitMessage, type MekaSubmitChatReceipt } from './mekaSubmitReceipt.js';
 import { isAgentTaskToolName } from './agentTask.js';
 import { extractPayloadToolResultMedia, extractPayloadToolResultFiles, extractPayloadToolCardIds } from './payloadSummary.js';
 import { isOrcaCommunicationTool, messageContentToPreview, parseMessageToolUse } from './messageNormalize.js';
@@ -231,11 +232,19 @@ function projectHistorySourceView<T extends HistoryMessageSource>(
   rows: readonly T[], streaming: boolean, preserveMixedSegments: boolean,
   readFacts: (row: HistoryMessageSource) => RowFacts,
 ): HistoryViewItem<T>[] {
+  const receiptReader = createMekaSubmitReceiptReader();
+  const receiptsByRow = new Map<T, MekaSubmitChatReceipt[]>();
+  const receiptResultIds = new Set<string>();
   const names = new Map<string, string>();
   const visibleResults = new Set<string>();
   const settledTools = new Set<string>();
   const nestedCalls = new Set<string>();
   for (const row of rows) {
+    const receipts = readMekaSubmitMessage(receiptReader, row);
+    if (receipts.length) {
+      receiptsByRow.set(row, receipts);
+      if (row.toolUseId) receiptResultIds.add(row.toolUseId);
+    }
     if (row.role === 'tool_use') {
       const tool = parseMessageToolUse(row);
       if (tool.toolUseId) names.set(tool.toolUseId, tool.toolName);
@@ -258,7 +267,7 @@ function projectHistorySourceView<T extends HistoryMessageSource>(
     const thought = row.content as { text?: string; durationMs?: number; isRedacted?: boolean } | null;
     const visibleThinking = row.role === 'thinking' && (typeof row.content === 'string' ? !!row.content
       : !!thought?.text || !!thought?.durationMs || thought?.isRedacted === true);
-    const activity = !nested && (visibleThinking || (
+    const activity = receiptsByRow.has(row) || !nested && (visibleThinking || (
       (row.role === 'tool_use' || row.role === 'tool_result')
       && (isHistoryDetailTool(toolName ?? '') || (!preserveMixedSegments && (
         ['Edit', 'Write', 'MultiEdit', 'edit', 'write'].includes(toolName ?? '')
@@ -277,7 +286,12 @@ function projectHistorySourceView<T extends HistoryMessageSource>(
   const flushToolSegment = () => {
     if ((preserveMixedSegments || toolSegment.some((item) => item.row.role === 'tool_result' && readFacts(item.row).visibleResult))
       && toolSegment.some((item) => !item.activity)) {
-      for (const item of toolSegment) { item.activity = false; item.archivable = false; }
+      for (const item of toolSegment) {
+        const id = item.row.role === 'tool_use' ? parseMessageToolUse(item.row).toolUseId : item.row.toolUseId;
+        if (receiptsByRow.has(item.row) || id && receiptResultIds.has(id)) continue;
+        item.activity = false;
+        item.archivable = false;
+      }
     }
     toolSegment = [];
   };
@@ -329,6 +343,7 @@ function projectHistorySourceView<T extends HistoryMessageSource>(
       : firstMs;
     const endedAtMs = run.reduce((end, item) => Math.max(end, rowEndMs(item.row)), 0);
     const hash = historyRowsHash(run.map((item) => item.row), rowHashCache);
+    const mekaSubmitReceipts = run.flatMap(({ row }) => receiptsByRow.get(row) ?? []);
     const pluginCalls = run.flatMap<HistoryPluginCall>(({ row }, index) => {
       if (row.role !== 'tool_use' || (row.agentMeta as { parentUuid?: unknown } | null)?.parentUuid) return [];
       const tool = parseMessageToolUse(row);
@@ -354,6 +369,7 @@ function projectHistorySourceView<T extends HistoryMessageSource>(
       endedAtMs: Number.isFinite(endedAtMs) ? endedAtMs : 0,
       ...(run.some((item) => item.row.historyArtifacts?.length) ? { artifacts: run.flatMap((item) => item.row.historyArtifacts ?? []) } : {}),
       ...(pluginCalls.length ? { pluginCalls } : {}),
+      ...(mekaSubmitReceipts.length ? { mekaSubmitReceipts } : {}),
       messageCount: run.length,
       toolCount: run.filter((item) => item.row.role === 'tool_use').length,
       isStreaming: active,
@@ -361,7 +377,7 @@ function projectHistorySourceView<T extends HistoryMessageSource>(
     } };
   };
   const nest = (result: GroupItem<T>, children: HistoryViewItem<T>[]): GroupItem<T> => {
-    const { artifacts: _leafOnly, pluginCalls: _leafCalls, ...summary } = result.summary;
+    const { artifacts: _leafOnly, pluginCalls: _leafCalls, mekaSubmitReceipts: _leafReceipts, ...summary } = result.summary;
     return { ...result, summary, children };
   };
   const toViewItem = (item: Item): HistoryViewItem<T> => item.type === 'group'
@@ -370,7 +386,8 @@ function projectHistorySourceView<T extends HistoryMessageSource>(
   const activityGroup = (run: SourceItem<T>[], active: boolean, boundary: number | null): GroupItem<T> => {
     const result = group(run, active, boundary);
     const calls = new Set(run.filter((item) => item.row.role === 'tool_use').map((item) => parseMessageToolUse(item.row).toolUseId));
-    const isUnpairedResult = (item: SourceItem<T>) => item.row.role === 'tool_result' && !calls.has(item.row.toolUseId ?? undefined);
+    const isUnpairedResult = (item: SourceItem<T>) => item.row.role === 'tool_result'
+      && !receiptsByRow.has(item.row) && !calls.has(item.row.toolUseId ?? undefined);
     if (run.some(isUnpairedResult)) {
       const children: HistoryViewItem<T>[] = [];
       let segment: SourceItem<T>[] = [];
@@ -388,7 +405,8 @@ function projectHistorySourceView<T extends HistoryMessageSource>(
     if (active) {
       const indexes = run.flatMap((item, index) => item.row.role === 'thinking' || item.row.role === 'tool_use' ? [index] : []);
       const tail = run.slice(indexes[Math.max(0, indexes.length - 5)] ?? 0);
-      result.summary.preview = { ...group(tail, true, boundary).summary, key: `preview-${result.summary.key}` };
+      const { mekaSubmitReceipts: _previewReceipts, ...preview } = group(tail, true, boundary).summary;
+      result.summary.preview = { ...preview, key: `preview-${result.summary.key}` };
     }
     return result;
   };

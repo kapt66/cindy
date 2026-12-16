@@ -68,6 +68,7 @@ import { normalizeSubagentObservation } from '@cindy/maker-shared/subagent-obser
 import { stripInternalWebCitations } from '@cindy/maker-shared/internal-citation';
 import { getSessionProvider } from './maker-host/session-provider-store.js';
 import type { AgentMeta, Message } from '../renderer/lib/ccAgent.types';
+import { createMekaSubmitReceiptReader, identifyMekaSubmitCall } from '@cindy/maker-shared/meka-submit-receipt';
 import { parseToolLoopErrorDetails, type ToolLoopErrorDetails } from '@cindy/maker-core';
 
 export interface MessagePersistencePorts {
@@ -889,6 +890,29 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     string,
     Map<string, { toolName: string; mcpToolName?: string; input?: unknown; isSnapshot?: boolean }>
   >();
+  const mekaReceiptReaders = new Map<string, ReturnType<typeof createMekaSubmitReceiptReader>>();
+
+  function rememberMekaSubmitCall(sessionId: string, data: { toolUseId: string; toolName: string; mcpToolName?: string; input: unknown }) {
+    const call = identifyMekaSubmitCall({ ...data, role: 'tool_use', clientId: data.toolUseId, content: '', toolInput: data.input }, data.toolUseId);
+    if (!call) return;
+    let reader = mekaReceiptReaders.get(sessionId);
+    if (!reader) mekaReceiptReaders.set(sessionId, reader = createMekaSubmitReceiptReader());
+    reader.addCall(data.toolUseId, call);
+  }
+
+  function readMekaResultMeta(sessionId: string, toolUseId: string | undefined, fullText: string) {
+    const receipts = toolUseId ? mekaReceiptReaders.get(sessionId)?.readResult(toolUseId, fullText) : undefined;
+    return receipts?.length ? { mekaSubmitReceipts: receipts } : undefined;
+  }
+
+  function patchMekaResultMeta(sessionId: string, persistId: string, patch: ReturnType<typeof readMekaResultMeta>) {
+    if (!patch) return;
+    const ownerScope = captureOwnerScope();
+    enqueueWrite(`tool_result_receipt:${sessionId}:${persistId}`, async () => {
+      const updated = await patchMessageAgentMetaWithResult(sessionId, persistId, patch);
+      if (updated) await broadcastMessageAgentMetaUpdate(sessionId, persistId, ownerScope);
+    });
+  }
 
   function retainToolUseInputForTurn(
     toolName: string,
@@ -1393,6 +1417,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
         return undefined;
       }
       const tools = toolUseInfoBySession.get(sessionId);
+      if (scope === 'turn' && toolUseId) rememberMekaSubmitCall(sessionId, content);
       if (tools?.has(toolUseId)) {
         tools.set(toolUseId, {
           toolName,
@@ -1471,6 +1496,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     }
 
     if (toolUseId) {
+      if (scope === 'turn') rememberMekaSubmitCall(sessionId, content);
       rememberToolUseId(sessionId, toolUseId, createdAt);
       rememberToolUseInfo(sessionId, toolUseId, toolName, persistedInput, isSnapshot, mcpToolName);
     }
@@ -1925,6 +1951,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       }
       const cappedPrev = prevMeta?.capped ?? capToolResultTextForPersist(prev!);
       const capped = persistableToolResultContent(sessionId, content);
+      if (scope === 'turn') patchMekaResultMeta(sessionId, existing, readMekaResultMeta(sessionId, primaryToolUseId, content));
       storeToolResultContent(contentMap, existing, content, capped);
       if (capped !== cappedPrev) {
         enqueueWrite(`tool_result_update:${sessionId}:${existing}`, () =>
@@ -1947,13 +1974,15 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     for (const id of ids) idMap.set(id, persistId);
     if (usedBufferedContent) releaseToolUseInputOnResult(sessionId, ids);
     const capped = persistableToolResultContent(sessionId, content);
+    const receipts = scope === 'turn' ? readMekaResultMeta(sessionId, primaryToolUseId, content) : undefined;
+    const meta = backgroundState ? backgroundState.agentMeta : toolResultMeta(sessionId, agentMeta);
     storeToolResultContent(contentMap, persistId, content, capped);
     enqueueVisibleDbMessage(`tool_result:${sessionId}:${persistId}`, sessionId, {
       clientId: persistId,
       role: 'tool_result',
       content: capped,
       toolUseId: primaryToolUseId,
-      agentMeta: backgroundState ? backgroundState.agentMeta : toolResultMeta(sessionId, agentMeta),
+      agentMeta: receipts ? { ...meta, ...receipts } : meta,
       createdAt,
     });
     if (scope !== 'background') notePersistedMessage(sessionId, 'tool_result', persistId);
@@ -2075,15 +2104,15 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
         releaseToolUseInputOnResult(sessionId, [toolUseId]);
         pending.delete(toolUseId);
         const capped = persistableToolResultContent(sessionId, fullText);
+        const receipts = scope === 'turn' ? readMekaResultMeta(sessionId, toolUseId, fullText) : undefined;
+        const meta = backgroundState ? backgroundState.agentMeta : toolResultMeta(sessionId, agentMeta);
         storeToolResultContent(contentMap, persistId, fullText, capped);
         enqueueVisibleDbMessage(`tool_result_eager:${sessionId}:${persistId}`, sessionId, {
           clientId: persistId,
           role: 'tool_result',
           content: capped,
           toolUseId,
-          agentMeta: backgroundState
-            ? backgroundState.agentMeta
-            : toolResultMeta(sessionId, agentMeta),
+          agentMeta: receipts ? { ...meta, ...receipts } : meta,
           createdAt: clampAfterToolUse(
             sessionId,
             toolUseId,
@@ -2111,6 +2140,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     const cappedPrev =
       prevMeta?.capped ?? (prev === undefined ? undefined : capToolResultTextForPersist(prev));
     const capped = persistableToolResultContent(sessionId, fullText);
+    if (scope === 'turn') patchMekaResultMeta(sessionId, target, readMekaResultMeta(sessionId, toolUseId, fullText));
     storeToolResultContent(contentMap, target, fullText, capped);
     if (capped !== cappedPrev) {
       enqueueWrite(`tool_result_full:${sessionId}:${target}`, () =>
@@ -2318,13 +2348,14 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       idMap.set(toolUseId, persistId);
       releaseToolUseInputOnResult(sessionId, [toolUseId]);
       const capped = persistableToolResultContent(sessionId, text);
+      const receipts = readMekaResultMeta(sessionId, toolUseId, text);
       storeToolResultContent(contentMap, persistId, text, capped);
       enqueueVisibleDbMessage(`tool_result_orphan:${sessionId}:${persistId}`, sessionId, {
         clientId: persistId,
         role: 'tool_result',
         content: capped,
         toolUseId,
-        agentMeta: meta,
+        agentMeta: receipts ? { ...meta, ...receipts } : meta,
         createdAt: clampAfterToolUse(sessionId, toolUseId, createdAt),
       });
       notePersistedMessage(sessionId, 'tool_result', persistId);
@@ -2389,6 +2420,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     knownToolUseIdsBySession.delete(sessionId);
     toolUseCreatedAtBySession.delete(sessionId);
     toolUseInfoBySession.delete(sessionId);
+    mekaReceiptReaders.delete(sessionId);
     updatableToolUsePersistIdBySession.delete(sessionId);
     lastAgentMetaBySession.delete(sessionId);
     _turnStartedAtBySession.delete(sessionId);

@@ -1,4 +1,5 @@
 import type { HistoryWorkLine } from './historyWorkLines.js';
+import type { MekaSubmitChatReceipt } from './mekaSubmitReceipt.js';
 
 export const HISTORY_VIEW_VERSION = 1 as const;
 export const HISTORY_VIEW_PAGE_ITEMS = 20;
@@ -72,6 +73,7 @@ export interface HistoryWorkSummary extends HistoryWorkReference {
   anchorClientId?: string;
   artifacts?: HistoryFileArtifact[];
   pluginCalls?: HistoryPluginCall[];
+  mekaSubmitReceipts?: MekaSubmitChatReceipt[];
   model?: string;
   preview?: HistoryWorkSummary;
   lines?: HistoryWorkLine[];

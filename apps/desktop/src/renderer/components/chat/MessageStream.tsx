@@ -121,7 +121,7 @@ import {
   createStreamingWorkGroupProjection,
 } from './streamingMessageProjection';
 import { useTurnChangeSets } from './useTurnChangeSets';
-import { collectMekaSubmitReceipts, type MekaSubmitChatReceipt } from './mekaSubmitReceiptProjection';
+import { collectMekaSubmitReceipts, type MekaSubmitChatReceipt } from '@cindy/maker-shared/meka-submit-receipt';
 import {
   canCompensateMessageHeight,
   findRenderItemElement,
@@ -3108,7 +3108,8 @@ export function MessageStream({
   const turnChangeSets = useTurnChangeSets(sessionId, remoteHostId);
 
   const visibleMessages = useMemo(() => selectVisibleMessages(displayMessages), [displayMessages]);
-  const mekaSubmitReceipts = useMemo(() => collectMekaSubmitReceipts(visibleMessages), [visibleMessages]);
+  const mekaSubmitReceipts = useMemo(() => collectMekaSubmitReceipts(selectVisibleMessages(messages), historySnapshot?.items),
+    [messages, historySnapshot?.items]);
   const askUserFollowUpIndex = useMemo(
     () => buildAskUserFollowUpIndex(displayMessages, pendingQueueClientIds),
     [displayMessages, pendingQueueClientIds],

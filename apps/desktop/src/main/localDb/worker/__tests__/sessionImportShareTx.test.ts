@@ -1,8 +1,16 @@
 import Database from 'better-sqlite3';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { historyViewLeaves } from '@cindy/maker-shared/message-window';
+import { collectMekaSubmitReceipts } from '@cindy/maker-shared/meka-submit-receipt';
 
+import { clearCurrentDbClient, setCurrentDbClient } from '../../client/current.js';
+import { createDbClientForHandle } from '../../client/createDbClientForHandle.js';
+import type { SessionImportShareMessageRow } from '../../client/tx/types.js';
+import { createLocalHistoryViewReader } from '../../ipc/localHistoryViewReader.js';
+import * as schema from '../../schema.js';
 import { tx } from '../opHandlers/tx.js';
 
 function createTables(db: Database.Database): void {
@@ -197,6 +205,84 @@ describe('tx session.importShare', () => {
     expect(messages.map((m) => m.id)).toEqual(['m1', 'm2', 'm3']);
     expect(messages.map((m) => m.agent_kind)).toEqual(['cc', 'codex', null]);
     expect(messages[2].rewind_at).toBe(1700000000400);
+  });
+
+  it.each([
+    ['Claude Code', { toolName: 'mcp__meka_submit__meka_p4_request_review', input: {} }],
+    ['Codex direct', { toolName: 'mcp:meka_submit:meka_p4_request_review', input: {} }],
+    ['Pi', { toolName: 'cindy_mcp_call_tool', input: { server: 'meka_submit', tool: 'meka_p4_request_review', args: {} } }],
+    ['ACP direct', { toolName: 'mcp_tool_call', mcpToolName: 'mcp:meka_submit:meka_p4_request_review', input: {} }],
+    ['ACP proxy', { toolName: 'mcp_tool_call', mcpToolName: 'mcp:meka_submit:run_tool',
+      input: JSON.stringify({ name: 'meka_p4_request_review', arguments: {} }) }],
+  ])('restores %s publications through a shared session import and lazy SQLite history', async (_, tool) => {
+    const imported = validArgs();
+    const sessionId = imported.args.session.id;
+    const [user, answer] = imported.args.messages;
+    const call = { toolUseId: 'submit', ...tool };
+    const output = { ok: true, kind: 'p4_review', reviewId: '6648916', jiraKey: 'SAGA-30',
+      reviewUrl: 'https://swarm.example.test/reviews/6648916' };
+    const messages: SessionImportShareMessageRow[] = [
+      user,
+      { ...user, id: 'call', clientId: 'call', role: 'tool_use', toolUseId: 'submit', content: JSON.stringify(call), createdAt: user.createdAt + 1 },
+      { ...user, id: 'result', clientId: 'result', role: 'tool_result', toolUseId: 'submit', content: JSON.stringify(JSON.stringify(output)), createdAt: user.createdAt + 2 },
+      answer,
+    ];
+    tx(db, { ...imported, args: { ...imported.args, messages } });
+    setCurrentDbClient(createDbClientForHandle({ db, drizzle: drizzle(db, { schema }) }), 'test-user');
+    try {
+      const reader = createLocalHistoryViewReader({ running: () => false, live: () => [] });
+      const page = await reader.page(sessionId, undefined, true);
+      const work = historyViewLeaves(page.items).filter(item => item.type === 'work');
+      expect(work.flatMap(item => item.summary.mekaSubmitReceipts ?? [])).toMatchObject([{ kind: 'p4_review', externalId: '6648916' }]);
+      expect(JSON.stringify(page)).not.toContain('"clientId":"result"');
+      const expanded = (await Promise.all(work.map(item => reader.details(sessionId, item.summary)))).flatMap(detail => detail.messages);
+      const restored = collectMekaSubmitReceipts(expanded, JSON.parse(JSON.stringify(page.items))).get(answer.clientId);
+      expect(restored).toHaveLength(1);
+      expect(restored?.[0]).toMatchObject({ kind: 'p4_review', externalId: '6648916' });
+    } finally {
+      clearCurrentDbClient();
+    }
+  });
+
+  it('restores split Codex and Pi sandbox receipts across work groups and truncated imported results', async () => {
+    const imported = validArgs();
+    const [user, answer] = imported.args.messages;
+    const p4 = { ok: true, kind: 'p4_review', reviewId: '6648916', jiraKey: 'SAGA-30', reviewUrl: 'https://swarm.example.test/reviews/6648916' };
+    const git = { ok: true, kind: 'gitlab_mr', mrIid: '69', jiraKey: 'SAGA-31', mrUrl: 'https://git.example.test/merge_requests/69' };
+    const storedRows = [
+      { role: 'tool_use', toolUseId: 'exec', content: { toolName: 'exec', input: { code: 'meka_p4_request_review(); meka_git_request_mr();' } }, agentKind: 'codex' },
+      { role: 'tool_result', toolUseId: 'exec', content: 'Script running with cell ID 226\nWall time 1 second\nOutput:\n', agentKind: 'codex' },
+      { role: 'assistant', toolUseId: null, content: 'Waiting for the reviews.', agentKind: 'codex' },
+      { role: 'tool_use', toolUseId: 'wait', content: { mcpToolName: 'wait', toolName: 'mcp_tool_call', input: { cell_id: '226' } }, agentKind: 'codex' },
+      { role: 'tool_result', toolUseId: 'wait', content: 'Script completed\nOutput:\n' + JSON.stringify(p4) + '\n' + JSON.stringify(git), agentKind: 'codex' },
+      { role: 'tool_use', toolUseId: 'pi-exec', content: { toolName: 'exec', input: { code: 'meka_p4_request_review();' } }, agentKind: 'pi' },
+      { role: 'tool_result', toolUseId: 'pi-exec', content: { cell_id: '227' }, agentKind: 'pi' },
+      { role: 'tool_use', toolUseId: 'pi-wait', content: { toolName: 'wait', input: { cell_id: '227' } }, agentKind: 'pi' },
+      { role: 'tool_result', toolUseId: 'pi-wait', content: 'Script completed\nOutput:\n' + JSON.stringify({ ...p4, reviewId: '6648939' }), agentKind: 'pi' },
+      { role: 'tool_result', toolUseId: 'missing-call', content: 'Truncated log', agentKind: 'pi', agentMeta: JSON.stringify({
+        mekaSubmitReceipts: [{ toolUseId: 'missing-call', kind: 'gitlab_mr', externalId: '70', jiraKey: 'SAGA-31',
+          reviewUrl: 'https://git.example.test/merge_requests/70', reviewers: [] }],
+      }) },
+    ];
+    const messages: SessionImportShareMessageRow[] = [
+      user,
+      ...storedRows.map((row, index) => ({ ...user, ...row, id: 'row-' + index, clientId: 'row-' + index,
+        content: JSON.stringify(row.content), createdAt: user.createdAt + index + 1 })),
+      answer,
+    ];
+    tx(db, { ...imported, args: { ...imported.args, messages } });
+    setCurrentDbClient(createDbClientForHandle({ db, drizzle: drizzle(db, { schema }) }), 'test-user');
+    try {
+      const reader = createLocalHistoryViewReader({ running: () => false, live: () => [], isDeviceLinkCaller: () => true });
+      const page = await reader.page(imported.args.session.id, undefined, true);
+      const leaves = historyViewLeaves(page.items);
+      const ids = leaves.flatMap(item => item.type === 'work' ? (item.summary.mekaSubmitReceipts ?? []).map(receipt => receipt.externalId) : []);
+      expect(ids).toEqual(['6648916', '69', '6648939', '70']);
+      expect(JSON.stringify(page)).not.toContain('Script completed');
+      expect(collectMekaSubmitReceipts([], page.items).get(answer.clientId)?.map(receipt => receipt.externalId)).toEqual(ids);
+    } finally {
+      clearCurrentDbClient();
+    }
   });
 
   it('mid-batch invalid row → zero writes (transaction rollback)', () => {
