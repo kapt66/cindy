@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { ProviderView } from '@cindy/model-providers';
-import { setPluginTaskConfigValidator, type PluginTaskConfig } from '../pluginTaskPrefsStore.js';
+import { setPluginTaskConfigValidator, type PluginTaskConfig, type PluginTaskConfigValidationContext } from '../pluginTaskPrefsStore.js';
 import { MobileTaskSettings } from '../mobileTaskSettings.js';
 const provider = {
   id: 'selected',
@@ -18,7 +18,7 @@ const route = {
   fastMode: true,
 };
 function setup(
-  validate: (config: PluginTaskConfig) => Promise<void> = async () => {},
+  validate: (config: PluginTaskConfig, context: PluginTaskConfigValidationContext) => Promise<void> = async () => {},
   pluginEngines: Parameters<typeof MobileTaskSettings['prototype']['read']> extends never ? never : Array<Record<string, unknown>> = [],
 ) {
   let config: PluginTaskConfig = {
@@ -27,21 +27,26 @@ function setup(
   };
   const write = vi.fn((_id, value: PluginTaskConfig) => (config = value));
   const providers = vi.fn(async () => [provider]);
+  const agents = vi.fn(async () => ['codex']);
   const onModelWritten = vi.fn();
+  const onWritten = vi.fn();
   const service = new MobileTaskSettings({
     read: () => config,
     write,
     onModelWritten,
+    onWritten,
     validate,
     providers,
-    agents: async () => ['codex'],
+    agents,
     pluginEngines: () => pluginEngines as never,
   });
   return {
     service,
     write,
     onModelWritten,
+    onWritten,
     providers,
+    agents,
     change: () => {
       config = { ...config, permissionMode: 'auto' };
     },
@@ -57,6 +62,8 @@ describe('native mobile task preferences', () => {
       { expectedRevision: before.revision, permissionMode: 'bypassPermissions' }, () => {});
     expect(result.config.permissionMode).toBe('bypassPermissions');
     expect(h.onModelWritten).not.toHaveBeenCalled();
+    expect(h.onWritten).toHaveBeenCalledExactlyOnceWith('plugin');
+    expect(h.write.mock.invocationCallOrder[0]).toBeLessThan(h.onWritten.mock.invocationCallOrder[0]);
     expect(h.get().workingDir).toBe('/private/selected-directory');
   });
   it('never projects the private directory and pins complete validated configuration while preserving it', async () => {
@@ -84,6 +91,46 @@ describe('native mobile task preferences', () => {
     expect(h.onModelWritten.mock.calls).toEqual([['plugin'], ['plugin']]);
     expect(h.get().workingDir).toBe('/private/selected-directory');
   });
+  it('saves an opaque route with an explicit effort when the provider has not published effort metadata', async () => {
+    const h = setup();
+    const model = 'm'.repeat(256);
+    const providerId = 'p'.repeat(256);
+    h.providers.mockResolvedValueOnce([{
+      ...provider, id: providerId,
+      models: { codex: [{
+        ...provider.models.codex![0]!, id: model, efforts: [], effortsUnknown: true,
+      }] },
+    }]);
+    const { revision } = h.service.read('plugin', 'installed-1');
+    const selection = { ...route, model, providerId, effort: 'ultra' };
+    await expect(h.service.update('plugin', 'installed-1', {
+      expectedRevision: revision, model: selection,
+    }, () => {})).resolves.toMatchObject({ config: selection });
+  });
+
+  it.each(['meka-workspace', '_root__meka-dev-meka-workspace-bd4f8b50'])(
+    'passes %s to PSB admission without consulting the local engine or provider list',
+    async ghostId => {
+      const validate = vi.fn<(config: PluginTaskConfig, context: PluginTaskConfigValidationContext) => Promise<void>>()
+        .mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('PSB route unavailable'));
+      const h = setup(validate);
+      const before = h.service.read(ghostId, 'installed-1');
+      const model = { ...route, providerId: 'meka', modelGroup: 'review-group' };
+      const saved = await h.service.update(ghostId, 'installed-1', {
+        expectedRevision: before.revision, model,
+      }, () => {});
+      expect(validate).toHaveBeenLastCalledWith(expect.objectContaining(model), { ghostId });
+      expect(h.agents).not.toHaveBeenCalled();
+      expect(h.providers).not.toHaveBeenCalled();
+      expect(saved.config).toMatchObject(model);
+      await expect(h.service.update(ghostId, 'installed-1', {
+        expectedRevision: saved.revision, model: null,
+      }, () => {})).rejects.toThrow('PSB route unavailable');
+      expect(validate).toHaveBeenLastCalledWith({ workingDir: '/private/selected-directory', permissionMode: 'plan' }, { ghostId });
+      expect(h.write).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it('rejects competing settings and changed installation before persistence', async () => {
     const h = setup(),
       before = h.service.read('plugin', 'installed-1');
@@ -155,7 +202,7 @@ describe('native mobile task preferences', () => {
     const saved = await h.service.update(
       'plugin', 'installed-1', { expectedRevision: before.revision, model: remote }, () => {});
     expect(h.providers).not.toHaveBeenCalled();
-    expect(validate).toHaveBeenLastCalledWith(expect.objectContaining({ agentDeviceId: 'share:abc' }));
+    expect(validate).toHaveBeenLastCalledWith(expect.objectContaining({ agentDeviceId: 'share:abc' }), { ghostId: 'plugin' });
     expect(saved.config).toEqual({ ...remote, permissionMode: 'plan' });
     const local = await h.service.update(
       'plugin', 'installed-1', { expectedRevision: saved.revision, model: route }, () => {});
@@ -197,7 +244,7 @@ describe('native mobile task preferences', () => {
       const local = await h.service.update('plugin', 'installed-1',
         { expectedRevision: before.revision, model: savedOnSelf, permissionMode: 'auto' }, () => {});
       expect(h.providers).toHaveBeenCalledOnce();
-      expect(validate).toHaveBeenLastCalledWith(expect.objectContaining({ agentDeviceId: null }));
+      expect(validate).toHaveBeenLastCalledWith(expect.objectContaining({ agentDeviceId: null }), { ghostId: 'plugin' });
       expect(h.get()).toMatchObject({ agentDeviceId: null, workingDir: '/private/selected-directory' });
 
       const remote = await h.service.update('plugin', 'installed-1',

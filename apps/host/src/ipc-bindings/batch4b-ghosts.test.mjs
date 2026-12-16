@@ -44,6 +44,8 @@ import { withCrossProcessLock } from '../../../desktop/src/main/device-link/cros
 import { createGhostKvStore } from '../../../desktop/src/main/cindy-brain/ghostKvStore.ts';
 import { createPluginUiPromptPreferences, deferPluginUiPrompt } from '../../../desktop/src/main/cindy-brain/pluginUiPreferences.ts';
 import { publishedRouteModelsForGhost } from '../../../desktop/src/main/cindy-brain/ghostRuntimeQueriesCore.ts';
+import { createMekaAutoReviewRouteAdmission } from '../../../desktop/src/main/meka-psb/mekaAutoReviewRouteAdmissionCore.ts';
+import { isMekaAutoReviewModelPrefsId } from '../../../desktop/src/shared/meka-automation-readiness.ts';
 import { ghostsIpcBindings } from './ghosts.ts';
 
 function makeGhost(overrides = {}) {
@@ -143,7 +145,7 @@ function createFixture(t, options = {}) {
     isAvailableForSession: (id) => runtimeCurrent && id === 'helper',
     isAvailableForSessionReadOnly: (id) => runtimeCurrent && id === 'helper',
     getGhost: (id) => (runtimeCurrent && id === 'helper' ? ghost : null),
-    getGhostReadOnly: (id) => (runtimeCurrent && id === 'helper' ? ghost : null),
+    getGhostReadOnly: (id) => (runtimeCurrent && id === ghost.manifest.id ? ghost : null),
     readOnlyGhostLookup: () => (id) => (runtimeCurrent && id === 'helper' ? ghost : null),
     readOnlyRoster: () => ({ lookup: (id) => (runtimeCurrent && id === 'helper' ? ghost : null), readFacts: run => run() }),
     readPublishedModels: options.readPublishedModels ?? (() => ({
@@ -236,7 +238,7 @@ function createFixture(t, options = {}) {
       return now.dataOwnerId === ingress.dataOwnerId && now.ownerGeneration === ingress.ownerGeneration;
     },
     isOwnerBoundaryPending: () => false,
-    validateTaskConfig: (cfg, previous) => validateTaskConfigImpl(cfg, previous),
+    validateTaskConfig: (cfg, previous, context) => validateTaskConfigImpl(cfg, previous, context),
     publishPush: (channel, payload, ownerStamp) => pushes.push({ channel, payload, ownerStamp }),
   });
   t.after(() => service.dispose());
@@ -784,6 +786,81 @@ const savedRemoteModel = {
 const readStoredErrandConfig = () => Object.values(
   JSON.parse(fs.readFileSync(ownerScopedUserDataPath('ghost-errand-prefs.json'), 'utf8')).errand,
 )[0];
+
+test('errand-prefs:set accepts and broadcasts the logical auto-review model preference', async (t) => {
+  const fx = createFixture(t, {
+    validateTaskConfig: async (_config, _previous, context) => assert.deepEqual(context, { ghostId: 'meka-workspace' }),
+  });
+  const config = { agentKind: 'codex', providerId: 'meka', model: 'opaque-model', agentDeviceId: null };
+  const saved = await fx.invoke('ghosts:errand-prefs:set', ['meka-workspace', config]);
+  assert.equal(saved.status, 200);
+  assert.equal(readStoredErrandConfig().providerId, 'meka');
+  const push = fx.pushes.find((entry) => entry.channel === 'ghosts:errand-prefs-changed');
+  assert.equal(push.payload.ghostId, 'meka-workspace');
+  assert.deepEqual(push.ownerStamp, getActiveDataOwnerPushStamp());
+});
+
+test('errand-prefs:set uses shared PSB admission for Meka and its dev plugin', async (t) => {
+  const devId = 'meka-dev-meka-workspace-bd4f8b50';
+  const codex = { agentKind: 'codex', model: 'gpt-test', agentDeviceId: null };
+  const meka = { ...codex, providerId: 'meka' };
+  const byok = { ...codex, providerId: 'byok' };
+  const xd = { ...codex, providerId: 'xd' };
+  const oauth = { ...codex, providerId: 'openai' };
+  const acp = { agentKind: 'acp', providerId: 'acp-plugin:antigravity:agy', model: 'gemini-test' };
+  const remoteAcp = { ...acp, agentDeviceId: 'device-b' };
+  const pluginEngine = { key: 'antigravity:agy', providerId: acp.providerId, availability: { state: 'available' },
+    remoteUse: { supported: true, enabled: true }, models: [{ id: acp.model }] };
+  const model = { id: codex.model, name: 'Test model', defaultEffort: null };
+  const responsesRoute = { authStrategy: 'api-key-header', wireProtocol: 'openai-responses' };
+  const provider = (id, method, routing = {}) => ({ id, connected: true, source: id === 'byok' ? 'user' : 'builtin',
+    auth: { method }, models: { codex: [model] }, routing });
+  const group = { id: 'review-group', name: 'Review', strategy: 'order', candidates: [oauth, byok] };
+  let gatewayKey = true;
+  let deviceOnline = true;
+  const admission = createMekaAutoReviewRouteAdmission({
+    scope: () => 'owner-a',
+    providers: () => [provider('meka', 'managed', { codex: responsesRoute }), provider('openai', 'oauth'), provider('xd', 'apiKey'),
+      provider('byok', 'apiKey', { codex: { ...responsesRoute, upstream: 'https://models.example.test/v1' } })],
+    modelGroup: id => id === group.id ? group : null,
+    auxiliaryRoutes: () => [],
+    overrides: () => ({}),
+    isDeviceOnline: async id => id === 'device-b' && deviceOnline,
+    localEngines: () => [pluginEngine],
+    remoteEngines: async () => [pluginEngine],
+    hasApiKey: id => id === 'byok',
+    hasGatewayKey: () => gatewayKey,
+  });
+  const fx = createFixture(t, {
+    manifest: { id: devId },
+    validateTaskConfig: async (config, _previous, context) => {
+      assert.equal(isMekaAutoReviewModelPrefsId(context?.ghostId), true);
+      const decision = await admission.validateAutoReviewModelSelection(config);
+      if (!decision.ok) throw new Error(decision.reason);
+    },
+  });
+  const persist = (config, ghostId = 'meka-workspace') => fx.invoke('ghosts:errand-prefs:set', [ghostId, config]);
+  for (const config of [meka, xd, byok, acp, remoteAcp, { modelGroup: group.id }]) {
+    const { body } = await persist(config);
+    assert.equal(body.ok, true, JSON.stringify(body.error));
+  }
+  const devSave = await persist(meka, devId);
+  assert.equal(devSave.body.ok, true, JSON.stringify(devSave.body.error));
+  assert.deepEqual(readStoredErrandConfig(), meka);
+
+  gatewayKey = false;
+  deviceOnline = false;
+  const pushCount = fx.pushes.length;
+  for (const [config, reason] of [[oauth, 'subscription-oauth'], [xd, 'credential-unavailable'],
+    [savedRemoteModel, 'remote-builtin-engine'], [remoteAcp, 'device-offline'], [{ modelGroup: 'missing' }, 'model-group-missing']]) {
+    const result = await persist(config, devId);
+    assert.equal(result.body.ok, false);
+    assert.equal(result.body.error.code, 'INVALID_PARAMS');
+    assert.equal(result.body.error.message, reason);
+    assert.deepEqual(readStoredErrandConfig(), meka);
+  }
+  assert.equal(fx.pushes.length, pushCount);
+});
 
 test('errand-prefs:set keeps a saved remote model when only other preferences change', async (t) => {
   const fx = createFixture(t);

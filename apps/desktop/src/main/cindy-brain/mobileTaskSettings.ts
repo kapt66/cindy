@@ -5,14 +5,16 @@ import {
   type ProviderView,
 } from '@cindy/model-providers';
 import { GHOST_ERRAND_PERMISSION_MODES } from '../../shared/ghost.js';
+import { isMekaAutoReviewModelPrefsId } from '../../shared/meka-automation-readiness.js';
 import type { PluginEngineView } from '../../shared/pluginEngines.js';
-import { isPluginTaskAgentDeviceId, PLUGIN_TASK_PERMISSION_MODES } from '../../shared/pluginTasks.js';
+import { isPluginTaskAgentDeviceId, PLUGIN_TASK_PERMISSION_MODES, PLUGIN_TASK_ROUTE_ID_MAX_LENGTH } from '../../shared/pluginTasks.js';
 import { isPluginEngineModelRouteAvailable } from './ghostModelPicker.js';
 import {
   normalizePluginTaskAgentDeviceId,
   PLUGIN_TASK_EFFORTS,
   projectPluginTaskConfig,
   type PluginTaskConfig,
+  type PluginTaskConfigValidationContext,
 } from './pluginTaskPrefsStore.js';
 import type { PluginTaskPreferences } from '@cindy/device-link';
 
@@ -22,7 +24,8 @@ export class MobileTaskSettings {
       read(id: string): PluginTaskConfig;
       write(id: string, value: PluginTaskConfig): PluginTaskConfig;
       onModelWritten?(id: string): void;
-      validate(config: PluginTaskConfig): Promise<void>;
+      onWritten?(id: string): void;
+      validate(config: PluginTaskConfig, context: PluginTaskConfigValidationContext): Promise<void>;
       providers(): Promise<ProviderView[]>;
       agents(): Promise<readonly string[]>;
       pluginEngines?: () => readonly PluginEngineView[];
@@ -77,9 +80,9 @@ export class MobileTaskSettings {
         typeof v.providerId !== 'string' ||
         typeof v.model !== 'string' ||
         !v.model ||
-        v.model.length > 128 ||
+        v.model.length > PLUGIN_TASK_ROUTE_ID_MAX_LENGTH ||
         !v.providerId ||
-        v.providerId.length > 128 ||
+        v.providerId.length > PLUGIN_TASK_ROUTE_ID_MAX_LENGTH ||
         (v.agentKind === 'acp' && (!v.providerId.startsWith('acp-plugin:') || v.fastMode !== false)) ||
         (v.effort !== undefined &&
           !(PLUGIN_TASK_EFFORTS as readonly unknown[]).includes(v.effort)) ||
@@ -97,8 +100,9 @@ export class MobileTaskSettings {
       } else {
         next.modelGroup = (v.modelGroup as string).trim();
       }
-      if (agentDeviceId) {
-        next.agentDeviceId = agentDeviceId;
+      if (agentDeviceId || isMekaAutoReviewModelPrefsId(id)) {
+        if (agentDeviceId === undefined) delete next.agentDeviceId;
+        else next.agentDeviceId = agentDeviceId;
         next.providerId = v.providerId;
         next.model = v.model;
       } else if (v.agentKind === 'acp') {
@@ -128,7 +132,7 @@ export class MobileTaskSettings {
           !provider ||
           !model ||
           !isModelSelectableForNewRoute(model, { userProvider: provider.source === 'user' }) ||
-          (v.effort !== undefined && !model.efforts.includes(v.effort as never)) ||
+          (v.effort !== undefined && model.effortsUnknown !== true && !model.efforts.includes(v.effort as never)) ||
           (v.fastMode && (model.supportsFastMode !== true || (v.fastMode === 'ultrafast' && (agent !== 'codex' || model.supportsUltrafastMode !== true))))
         )
           throw new Error('PLUGIN_MODEL_UNAVAILABLE');
@@ -149,9 +153,10 @@ export class MobileTaskSettings {
       next.permissionMode = input.permissionMode as PluginTaskConfig['permissionMode'];
     }
     checkRevision();
-    await this.deps.validate(projectPluginTaskConfig(next));
+    await this.deps.validate(projectPluginTaskConfig(next), { ghostId: id });
     checkRevision();
     this.deps.write(id, projectPluginTaskConfig(next));
+    this.deps.onWritten?.(id);
     if (input.model !== undefined) this.deps.onModelWritten?.(id);
     return this.read(id, installation);
   }

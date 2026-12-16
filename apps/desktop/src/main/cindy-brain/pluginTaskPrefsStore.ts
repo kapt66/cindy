@@ -10,7 +10,9 @@ import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
 import { createOverrideSettingsFile, type OverrideSettingsFile } from '../maker-host/override-settings-file.js';
 import { ownerScopedUserDataPath } from '../appSessionState.js';
 import { decodeCatalogModelPin } from '../../shared/catalogModelPin.js';
-import { isPluginTaskAgentDeviceId } from '../../shared/pluginTasks.js';
+import { isPluginTaskAgentDeviceId, PLUGIN_TASK_ROUTE_ID_MAX_LENGTH } from '../../shared/pluginTasks.js';
+import { PLUGIN_ENGINE_EFFORTS } from '../../shared/pluginEngines.js';
+import { isMekaAutoReviewModelPrefsId, MEKA_AUTO_REVIEW_MODEL_PREFS_ID } from '../../shared/meka-automation-readiness.js';
 import { assertGhostPrefsWritable, relocateGhostPreferenceMaps } from './ghostPreferenceRelocation.js';
 import {
   GHOST_CINDY_PREFS_FILE,
@@ -35,7 +37,7 @@ export async function relocateGhostErrandPrefs(from: string, to: string): Promis
 export const PLUGIN_TASK_AGENT_KINDS = ['cc', 'codex', 'pi', 'acp'] as const;
 export type PluginTaskAgentKind = (typeof PLUGIN_TASK_AGENT_KINDS)[number];
 
-export const PLUGIN_TASK_EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'] as const;
+export const PLUGIN_TASK_EFFORTS = PLUGIN_ENGINE_EFFORTS;
 export type PluginTaskEffort = (typeof PLUGIN_TASK_EFFORTS)[number];
 
 export interface PluginTaskConfig {
@@ -81,7 +83,11 @@ function projectPluginTaskConfigs(errand: PluginTaskPrefs['errand']): PluginTask
   return Object.fromEntries(Object.entries(errand).map(([id, config]) => [id, { ...projectPluginTaskConfig(config) }]));
 }
 
-function normalizeConfig(raw: unknown): PluginTaskConfig {
+function isModelGroupId(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0 && value.length <= 128;
+}
+
+function normalizeConfig(raw: unknown, autoReview = false): PluginTaskConfig {
   if (!raw || typeof raw !== 'object') return {};
   const r = raw as Record<string, unknown>;
   const cfg: PluginTaskConfig = {};
@@ -91,7 +97,7 @@ function normalizeConfig(raw: unknown): PluginTaskConfig {
   ) {
     cfg.agentKind = r.agentKind as PluginTaskAgentKind;
   }
-  if (typeof r.model === 'string' && r.model.length > 0 && r.model.length <= 128) {
+  if (typeof r.model === 'string' && r.model.length > 0 && r.model.length <= PLUGIN_TASK_ROUTE_ID_MAX_LENGTH) {
     cfg.model = r.model;
   }
   if (
@@ -102,14 +108,14 @@ function normalizeConfig(raw: unknown): PluginTaskConfig {
   }
   if ((typeof r.fastMode === 'boolean' || r.fastMode === 'ultrafast')
     && (cfg.agentKind !== 'acp' || r.fastMode === false)) cfg.fastMode = r.fastMode;
-  if (typeof r.providerId === 'string' && r.providerId.length > 0 && r.providerId.length <= 128
+  if (typeof r.providerId === 'string' && r.providerId.length > 0 && r.providerId.length <= PLUGIN_TASK_ROUTE_ID_MAX_LENGTH
     && (cfg.agentKind !== 'acp' || r.providerId.startsWith('acp-plugin:'))) {
     cfg.providerId = r.providerId;
   }
   if ((r.agentDeviceId === null || isPluginTaskAgentDeviceId(r.agentDeviceId)) && cfg.agentKind && cfg.model && cfg.providerId) {
     cfg.agentDeviceId = r.agentDeviceId;
   }
-  if (typeof r.modelGroup === 'string' && r.modelGroup.trim().length > 0 && r.modelGroup.length <= 128) {
+  if (isModelGroupId(r.modelGroup) && (autoReview || (cfg.agentKind && cfg.model && cfg.providerId))) {
     cfg.modelGroup = r.modelGroup.trim();
   }
   if (
@@ -130,7 +136,7 @@ function normalize(raw: unknown): PluginTaskPrefs {
   const errand: PluginTaskPrefs['errand'] = {};
   if (errandRaw && typeof errandRaw === 'object') {
     for (const [ghostId, cfgRaw] of Object.entries(errandRaw as Record<string, unknown>)) {
-      const cfg = normalizeConfig(cfgRaw);
+      const cfg = normalizeConfig(cfgRaw, isMekaAutoReviewModelPrefsId(ghostId));
       if (Object.keys(cfg).length > 0) errand[ghostId] = cfg;
     }
   }
@@ -168,6 +174,27 @@ function createStore(): OverrideSettingsFile<PluginTaskPrefs> {
 }
 
 let store = createStore();
+const mekaModelListeners = new Set<() => void>();
+
+export function onMekaAutoReviewModelChanged(listener: () => void): () => void {
+  mekaModelListeners.add(listener);
+  return () => { mekaModelListeners.delete(listener); };
+}
+
+function mekaModelConfig(config: PluginTaskConfig): PluginTaskConfig {
+  const { agentKind, model, providerId, agentDeviceId, effort, fastMode, modelGroup } = projectPluginTaskConfig(config);
+  return model && agentKind ? { agentKind, model, providerId, agentDeviceId, effort, fastMode, modelGroup }
+    : modelGroup ? { modelGroup } : {};
+}
+
+function readMekaModelConfig(errand: PluginTaskPrefs['errand'], ghostId: string): PluginTaskConfig {
+  const canonical = errand[MEKA_AUTO_REVIEW_MODEL_PREFS_ID];
+  if (canonical?.model || canonical?.modelGroup) return mekaModelConfig(canonical);
+  const candidates = [errand[ghostId], ...Object.keys(errand).sort()
+    .filter(isMekaAutoReviewModelPrefsId).map(id => errand[id])];
+  const legacy = candidates.find(config => config?.modelGroup || (config?.model && config.agentKind));
+  return legacy ? mekaModelConfig(legacy) : {};
+}
 
 export function inspectGhostErrandPrefs(root: string) {
   return inspectSettingsJson(path.join(root, 'ghost-errand-prefs.json'), raw => {
@@ -176,6 +203,7 @@ export function inspectGhostErrandPrefs(root: string) {
       if (!isSettingsRecord(config)) throw new Error('invalid errand preferences');
       const normalized = normalizeConfig(config);
       for (const key of ['agentKind', 'model', 'effort', 'fastMode', 'providerId', 'modelGroup', 'permissionMode', 'workingDir']) {
+        if (key === 'modelGroup' && isModelGroupId(config.modelGroup)) continue;
         if (Object.hasOwn(config, key) && !Object.hasOwn(normalized, key)) throw new Error('invalid errand preference');
       }
     }
@@ -184,26 +212,41 @@ export function inspectGhostErrandPrefs(root: string) {
   });
 }
 
-let validateSelection: ((config: PluginTaskConfig, previous?: PluginTaskConfig) => Promise<void>) | null = null;
+export interface PluginTaskConfigValidationContext {
+  ghostId?: string;
+}
+
+type PluginTaskConfigValidator = (
+  config: PluginTaskConfig, previous?: PluginTaskConfig, context?: PluginTaskConfigValidationContext,
+) => Promise<void>;
+let validateSelection: PluginTaskConfigValidator | null = null;
 export function setPluginTaskConfigValidator(
-  validator: (config: PluginTaskConfig, previous?: PluginTaskConfig) => Promise<void>,
+  validator: PluginTaskConfigValidator,
   selfDeviceId?: () => string | null,
 ): void {
   validateSelection = validator;
   readSelfDeviceId = selfDeviceId ?? (() => null);
 }
-export async function validatePluginTaskConfig(raw: unknown, previous?: PluginTaskConfig | null): Promise<void> {
-  const config = normalizeConfig(raw);
+export async function validatePluginTaskConfig(
+  raw: unknown, previous?: PluginTaskConfig | null, context?: PluginTaskConfigValidationContext,
+): Promise<void> {
+  const autoReview = context?.ghostId !== undefined && isMekaAutoReviewModelPrefsId(context.ghostId);
+  const config = normalizeConfig(raw, autoReview);
   if (raw && typeof raw === 'object') {
     for (const key of ['agentKind', 'model', 'providerId', 'agentDeviceId', 'modelGroup', 'effort', 'fastMode', 'permissionMode', 'workingDir'] as const) {
-      if ((raw as Record<string, unknown>)[key] !== undefined && config[key] === undefined) {
+      const value = (raw as Record<string, unknown>)[key];
+      if (key === 'agentDeviceId' && value === null) continue;
+      if (key === 'modelGroup' && isModelGroupId(value)) continue;
+      if (value !== undefined && config[key] === undefined) {
         throw new Error(`任务配置 ${key} 无效，请重新选择`);
       }
     }
   }
-  if (![config.agentKind, config.model, config.providerId, config.effort, config.fastMode].some(v => v !== undefined)) return;
+  const hasRoute = config.agentKind || config.model || config.providerId;
+  if (autoReview ? !hasRoute && !config.modelGroup && !config.agentDeviceId
+    : !hasRoute && config.effort === undefined && config.fastMode === undefined) return;
   if (!validateSelection) throw new Error('模型服务尚未就绪，请稍后重试');
-  await validateSelection(projectPluginTaskConfig(config), previous ? projectPluginTaskConfig(previous) : undefined);
+  await validateSelection(projectPluginTaskConfig(config), previous ? projectPluginTaskConfig(previous) : undefined, context);
 }
 
 type LegacyPinMerge =
@@ -306,7 +349,9 @@ function migrateLegacyOneshotPins(): void {
 export function readPluginTaskConfig(ghostId: string, options?: { allowMigrate?: boolean }): PluginTaskConfig {
   if (options?.allowMigrate !== false) migrateLegacyOneshotPins();
   store.invalidateIfChanged();
-  return projectPluginTaskConfig(store.read().errand[ghostId] ?? {});
+  const errand = store.read().errand;
+  return isMekaAutoReviewModelPrefsId(ghostId) ? readMekaModelConfig(errand, MEKA_AUTO_REVIEW_MODEL_PREFS_ID)
+    : projectPluginTaskConfig(errand[ghostId] ?? {});
 }
 
 export function readAllPluginTaskConfigs(options?: { allowMigrate?: boolean }): Record<string, PluginTaskConfig> {
@@ -335,7 +380,21 @@ export function writePluginTaskConfig(ghostId: string, config: unknown): PluginT
   migrateLegacyOneshotPins();
   store.invalidateIfChanged();
   const errand = projectPluginTaskConfigs(store.read().errand);
-  const cfg = projectPluginTaskConfig(normalizeConfig(config));
+  const autoReview = isMekaAutoReviewModelPrefsId(ghostId);
+  const normalized = normalizeConfig(config, autoReview);
+  if (autoReview) {
+    const cfg = mekaModelConfig(normalized);
+    for (const id of Object.keys(errand).filter(isMekaAutoReviewModelPrefsId)) {
+      const { permissionMode, workingDir } = errand[id];
+      if (permissionMode || workingDir) errand[id] = { permissionMode, workingDir };
+      else delete errand[id];
+    }
+    if (cfg.model || cfg.modelGroup) errand[MEKA_AUTO_REVIEW_MODEL_PREFS_ID] = { ...errand[MEKA_AUTO_REVIEW_MODEL_PREFS_ID], ...cfg };
+    store.writePatch({ errand });
+    for (const listener of mekaModelListeners) listener();
+    return cfg;
+  }
+  const cfg = projectPluginTaskConfig(normalized);
   if (Object.keys(cfg).length === 0) delete errand[ghostId];
   else errand[ghostId] = cfg;
   store.writePatch({ errand });

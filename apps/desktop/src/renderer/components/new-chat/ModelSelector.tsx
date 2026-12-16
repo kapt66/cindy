@@ -154,6 +154,8 @@ import {
   type AgentKind,
 } from '@/hooks/useAgentCapabilities';
 import { useApiKey } from '@/hooks/useApiKey';
+import { useSelectableDevices } from '@/hooks/useControllableDevices';
+import { evaluatePsbAutoReviewCandidate, isPsbAutoReviewProviderAllowed } from '../../../shared/mekaAutoReviewRoutePolicy';
 import { useConnectedSource } from '@/hooks/useConnectedSource';
 import { useGatewayModelPricing, useReferenceModelPricing } from '@/hooks/useModelPricing';
 import {
@@ -717,6 +719,7 @@ export type ModelSelectorSource =
 export type ModelSelectorProps = ModelSelectorBaseProps & ModelSelectorSource;
 
 export interface ModelSelectorBaseProps {
+  executionTarget?: 'psb-auto-review';
   mekaModelAllowlist?: MekaModelFilterSelection | null;
   mekaModelAllowlistRefresh?: () => void;
   mekaModelFilterExpected?: boolean;
@@ -793,6 +796,7 @@ export interface ModelSelectorBaseProps {
   ultraCompactToolbar?: boolean;
   composerRef?: { readonly current: HTMLElement | null };
   triggerVariant?: 'toolbar' | 'field';
+  wrapFieldLabel?: boolean;
   visualVariant?: 'default' | 'create-agent';
   useMorphPopover?: boolean;
   showEffortShortcut?: boolean;
@@ -830,6 +834,7 @@ export interface ModelSelectorBaseProps {
 export type ModelSelectorContentProps = ModelSelectorContentBaseProps & ModelSelectorSource;
 
 export interface ModelSelectorContentBaseProps {
+  executionTarget?: 'psb-auto-review';
   mekaModelAllowlist?: MekaModelFilterSelection | null;
   mekaModelFilterExpected?: boolean;
   mekaManagedSelectionBlocked?: boolean;
@@ -994,6 +999,7 @@ export function ModelSelectorContent(props: ModelSelectorContentProps) {
 }
 
 const NO_MODEL_SELECTION = { providerId: null, modelId: '' } as const;
+const PSB_AUTO_REVIEW_AGENTS: readonly AgentKind[] = ['claude-code', 'codex', 'pi'];
 
 export function isMekaManagedPickerProvider(provider: ProviderView | null | undefined): boolean {
   return provider?.id === MEKA_MANAGED_MODEL_PROVIDER_ID &&
@@ -1001,13 +1007,14 @@ export function isMekaManagedPickerProvider(provider: ProviderView | null | unde
 }
 
 function ModelSelectorContentView({
+  executionTarget,
   mekaModelAllowlist,
   mekaModelFilterExpected,
   mekaManagedSelectionBlocked: requestedMekaSelectionBlocked,
   pluginModels,
   modelGroups: modelGroupsProp,
   readModelGroupDevices,
-  pluginEngines,
+  pluginEngines: requestedPluginEngines,
   providersOverride,
   providersOverrideState,
   taskSourceProvider,
@@ -1024,7 +1031,7 @@ function ModelSelectorContentView({
   preferenceStore,
   vendorKey,
   deviceId: deviceIdProp,
-  remoteAgent,
+  remoteAgent: requestedRemoteAgent,
   excludeSubscriptionDirect,
   excludeChatBridgedCodex,
   remoteCodexTransport,
@@ -1072,6 +1079,21 @@ function ModelSelectorContentView({
   referencePricing: ModelPricingCatalog | null;
   modelAccessAccountTier: ModelAccessAccountTier | null;
 }) {
+  const psbAutoReview = executionTarget === 'psb-auto-review';
+  const remoteAgent = psbAutoReview ? undefined : requestedRemoteAgent;
+  const { devices: selectableDevices } = useSelectableDevices();
+  const pluginEngines = useMemo(() => {
+    if (!psbAutoReview || !requestedPluginEngines) return requestedPluginEngines;
+    return {
+      ...requestedPluginEngines,
+      engines: requestedPluginEngines.engines.filter(engine => evaluatePsbAutoReviewCandidate({
+        agentKind: 'acp',
+        agentDeviceId: engine.deviceId,
+        deviceOnline: selectableDevices.some(device => device.deviceId === engine.deviceId && device.online),
+        pluginEngine: engine,
+      }).ok),
+    };
+  }, [psbAutoReview, requestedPluginEngines, selectableDevices]);
   const confirmDialog = useOptionalConfirmDialog();
   const hasPluginEngines = !!pluginEngines && (
     pluginEngines.engines.length > 0 || !!pluginEngines.active || pluginEngines.catalogueLoading === true
@@ -1143,7 +1165,7 @@ function ModelSelectorContentView({
           : null,
     );
   }, [preferredBrowseDeviceId]);
-  const deviceId = remoteAgent ? (remoteBrowse?.deviceId ?? homeDeviceId) : deviceIdProp;
+  const deviceId = psbAutoReview ? undefined : remoteAgent ? (remoteBrowse?.deviceId ?? homeDeviceId) : deviceIdProp;
   const catalogDeviceId = modelCatalogKey(deviceId, remoteAgent?.catalogHostDeviceId);
   const recordRecentModelsOnSelect = recordRecentUsage && !deviceId;
   const browsingSelectedCatalog =
@@ -1205,7 +1227,7 @@ function ModelSelectorContentView({
   const agentKind = agentSwitch
     ? vendorKeyToAgentKind(browseVendor)
     : vendorKeyToAgentKind(vendorKey);
-  const unifiedAgents = (browsingSelectedCatalog ? requestedUnifiedAgents : undefined) ??
+  const unifiedAgents = (psbAutoReview ? PSB_AUTO_REVIEW_AGENTS : browsingSelectedCatalog ? requestedUnifiedAgents : undefined) ??
     (vendorKey && agentKind && !onUnifiedSelectProp && !sessionEngineFilter ? [agentKind] : undefined);
   const browseTargetLabel =
     browseVendor === 'codex' ? 'Codex' : browseVendor === 'pi' ? 'Pi' : 'Claude Code';
@@ -1220,7 +1242,8 @@ function ModelSelectorContentView({
   const cc = useAgentCapabilities('claude-code', catalogDeviceId);
   const codex = useAgentCapabilities('codex', catalogDeviceId);
   const pi = useAgentCapabilities('pi', catalogDeviceId);
-  const { hasSavedKey, canReadKey } = useApiKey();
+  const { hasSavedKey, canReadKey, isReconciling } = useApiKey();
+  const hasGatewayKey = canReadKey && !isReconciling ? hasSavedKey : undefined;
   const localProviders = useProviders();
   const remoteProviders = useDeviceProviders(catalogDeviceId);
   const homeDeviceProviders = useDeviceProviders(homeDeviceId);
@@ -1477,29 +1500,42 @@ function ModelSelectorContentView({
     },
     [providersOverride, sshCodexActive, deviceId, remoteProviders.modelVisibilityOverrides, visibilityVersion, checkSourceRouteVisibility],
   );
-  const mekaManagedSelectionBlocked = requestedMekaSelectionBlocked ?? (excludeChatBridgedCodex === true);
+  const mekaManagedSelectionBlocked = !psbAutoReview &&
+    (requestedMekaSelectionBlocked ?? (excludeChatBridgedCodex === true));
   const mekaSelectableProviders = useMemo(
     () => mekaManagedSelectionBlocked
       ? providers.filter(provider => !isMekaManagedPickerProvider(provider))
       : providers,
     [mekaManagedSelectionBlocked, providers],
   );
-  const unifiedExcludeProvider = useMemo(
-    () => (provider: ProviderView, agent: AgentKind): boolean =>
-      (excludeChatBridgedCodex === true && isLocalOnlyProviderForAgent(provider, agent)) ||
+  const excludeProviderAt = useCallback((provider: ProviderView, agent: AgentKind, targetDeviceId?: string): boolean => {
+    if (psbAutoReview) return !isPsbAutoReviewProviderAllowed({
+      agentKind: agent, provider, agentDeviceId: targetDeviceId, hasGatewayKey,
+    });
+    return (excludeChatBridgedCodex === true && isLocalOnlyProviderForAgent(provider, agent)) ||
       (isMekaManagedPickerProvider(provider) && (
-        agent !== 'codex' || mekaManagedSelectionBlocked || !!deviceId || !provider.connected ||
+        agent !== 'codex' || mekaManagedSelectionBlocked || !!targetDeviceId || !provider.connected ||
         provider.suspended === true || provider.routing.codex?.disabled === true
-      )),
-    [excludeChatBridgedCodex, mekaManagedSelectionBlocked, deviceId],
+      ));
+  }, [psbAutoReview, hasGatewayKey, excludeChatBridgedCodex, mekaManagedSelectionBlocked]);
+  const unifiedExcludeProvider = useCallback(
+    (provider: ProviderView, agent: AgentKind) => excludeProviderAt(provider, agent, deviceId),
+    [excludeProviderAt, deviceId],
+  );
+  const homeExcludeProvider = useCallback(
+    (provider: ProviderView, agent: AgentKind) => excludeProviderAt(provider, agent, homeDeviceId),
+    [excludeProviderAt, homeDeviceId],
   );
   const unifiedExcludeModel = useMemo(
     () =>
-      excludeSubscriptionDirect
+      psbAutoReview
+        ? (model: CatalogModel, provider: ProviderView, agent: AgentKind): boolean =>
+            !isPsbAutoReviewProviderAllowed({ agentKind: agent, provider, model: model.id, hasGatewayKey })
+        : excludeSubscriptionDirect
         ? (model: { id: string }, provider: ProviderView): boolean =>
             !isMekaManagedPickerProvider(provider) && isSubscriptionDirectModel(model.id)
         : undefined,
-    [excludeSubscriptionDirect],
+    [psbAutoReview, hasGatewayKey, excludeSubscriptionDirect],
   );
   const unifiedScope: 'draft' | 'session' = actualRoute ? 'session' : 'draft';
   const unifiedAgentsKey = unifiedAgents ? unifiedAgents.join(',') : 'all';
@@ -1610,7 +1646,8 @@ function ModelSelectorContentView({
       base: taskProviders,
       baseExempt: (providerId) => taskDeviceId
         ? remoteProviderGroups.groups.has(remoteProviderEntryKey(taskDeviceId, providerId))
-        : !!localProviderGroups[providerId],
+        : !!localProviderGroups[providerId] ||
+          taskProviders.some(provider => provider.id === providerId && isMekaManagedPickerProvider(provider)),
       others,
       current: currentProviderIdProp ? { deviceId: remoteAgentDeviceId, providerId: currentProviderIdProp } : null,
       honorRunLocation: true,
@@ -2084,6 +2121,12 @@ function ModelSelectorContentView({
     return t('chat.remoteError.REMOTE_PROVIDER_UNSUPPORTED');
   };
   const modelDisabledOf = (provider: ProviderView | null, id: string, rowAgent?: AgentKind): boolean => {
+    if (psbAutoReview) {
+      const agent = rowAgent ?? agentKind;
+      return !agent || !isPsbAutoReviewProviderAllowed({
+        agentKind: agent, provider, model: id, agentDeviceId: deviceId, hasGatewayKey,
+      });
+    }
     if (provider && isMekaManagedPickerProvider(provider)) {
       const agent = rowAgent ?? agentKind;
       return agent !== 'codex' || unifiedExcludeProvider(provider, agent) ||
@@ -2157,8 +2200,10 @@ function ModelSelectorContentView({
       : (providerId: string, model: { id: string; defaultEnabled?: boolean }, agent: AgentKind) =>
           isModelEnabled(agent, providerId, model);
     const entries = unifiedModelEntries({
-      providers: homeProviders.filter((provider) => !runLocationFold.hiddenLocal.has(provider.id) &&
-        (!isMekaManagedPickerProvider(provider) || (!homeDeviceId && !mekaManagedSelectionBlocked))),
+      providers: homeProviders.filter((provider) => !runLocationFold.hiddenLocal.has(provider.id)),
+      agents: unifiedAgents,
+      excludeProvider: homeExcludeProvider,
+      excludeModel: unifiedExcludeModel,
       isVisible: (providerId, model, agent) =>
         (homeDeviceId !== undefined || (mekaPickerContains?.(providerId, model, agent) ?? true)) &&
         (checkSourceRouteVisibility(providerId, model, agent, checkHost, 'home') ?? checkHost(providerId, model, agent)),
@@ -2176,7 +2221,9 @@ function ModelSelectorContentView({
     runLocationFold,
     checkSourceRouteVisibility,
     mekaPickerContains,
-    mekaManagedSelectionBlocked,
+    unifiedAgents,
+    homeExcludeProvider,
+    unifiedExcludeModel,
   ]);
 
   const sectionProviders = useMemo(() => {
@@ -4162,6 +4209,7 @@ function useTailCollapse(
 }
 
 export function ModelSelector({
+  executionTarget,
   mekaModelAllowlist,
   mekaModelAllowlistRefresh,
   mekaModelFilterExpected,
@@ -4212,6 +4260,7 @@ export function ModelSelector({
   ultraCompactToolbar = false,
   composerRef,
   triggerVariant = 'toolbar',
+  wrapFieldLabel = false,
   visualVariant = 'default',
   useMorphPopover = false,
   showEffortShortcut = false,
@@ -5020,6 +5069,7 @@ export function ModelSelector({
     !isMekaManagedPickerProvider(budgetProvider ?? displayProvider) &&
     (budgetSourceId === null || budgetSourceId === 'xd');
   const isFieldTrigger = triggerVariant === 'field';
+  const fieldLabelClass = wrapFieldLabel ? 'whitespace-normal break-words' : 'max-w-[260px] truncate';
   const modelDescription = unknownLabel && !localizedName &&
     !remoteModelLoading && !triggerRemoteModelLoadFailed && !fallbackOption?.active
     ? unknownModelDescription : undefined;
@@ -5571,7 +5621,7 @@ export function ModelSelector({
         isFieldTrigger
           ? cn(
               'w-full rounded-full border border-[var(--border-default)] bg-[var(--settings-input-bg)] px-3',
-              'h-9',
+              wrapFieldLabel ? 'min-h-9 py-1.5' : 'h-9',
               'hover:bg-[var(--surface-hover-soft)]',
               (error || ariaInvalid === true) &&
                 'border-[var(--error-border)] focus-visible:border-[var(--error-fg)] focus-visible:ring-[var(--error-fg)]',
@@ -5674,7 +5724,7 @@ export function ModelSelector({
               isCreateAgentVariant
                 ? 'truncate'
                 : isFieldTrigger
-                  ? 'max-w-[260px] truncate'
+                  ? fieldLabelClass
                   : 'truncate',
               isCreateAgentVariant ? 'text-[var(--create-agent-control-text)]' : 'text-[var(--text-primary)]',
               isCreateAgentVariant ? 'text-12' : dense ? 'text-12' : 'text-13',
@@ -5840,7 +5890,7 @@ export function ModelSelector({
               isCreateAgentVariant
                 ? 'truncate'
                 : isFieldTrigger
-                  ? 'max-w-[260px] truncate'
+                  ? fieldLabelClass
                   : 'truncate',
               isCreateAgentVariant ? 'text-12' : dense ? 'text-12' : 'text-13',
             )}
@@ -5933,7 +5983,7 @@ export function ModelSelector({
               isCreateAgentVariant
                 ? 'truncate'
                 : isFieldTrigger
-                  ? 'max-w-[260px] truncate'
+                  ? fieldLabelClass
                   : 'truncate',
               !isBudget &&
                 (isCreateAgentVariant
@@ -6094,6 +6144,7 @@ export function ModelSelector({
         </div>
       )}
     <ModelSelectorContentView
+      executionTarget={executionTarget}
       mekaModelAllowlist={mekaModelAllowlist}
       mekaModelFilterExpected={mekaModelFilterExpected}
       mekaManagedSelectionBlocked={mekaManagedSelectionBlocked}

@@ -1132,6 +1132,7 @@ it.each([
     mekaTunnelFilter: createMekaTunnelModelGroupFilter({
       codexRouting: (provider) => provider.routing.codex ?? null,
       hasCodexApiKey: () => true,
+      hasGatewayKey: () => true,
       isProviderUpdating: () => false,
       hasMekaLease: () => false,
       readCodexEgress,
@@ -1145,6 +1146,30 @@ it.each([
   });
   expect(sshCodexViews).not.toHaveBeenCalled();
   expect(readCodexEgress).toHaveBeenCalledTimes(egressReads);
+});
+
+it('admits only credentials and execution devices supported by the PSB tunnel', async () => {
+  let hasGatewayKey = false;
+  const filter = createMekaTunnelModelGroupFilter({
+    codexRouting: () => null,
+    hasCodexApiKey: () => false,
+    hasGatewayKey: () => hasGatewayKey,
+    isProviderUpdating: () => false,
+    hasMekaLease: () => false,
+    readCodexEgress: async () => 'unsupported',
+    claudeByok: async () => false,
+    piByok: async () => false,
+  })('psb:workspace');
+  const gateway = { providerId: 'xd', agentKind: 'codex', model: 'gpt-5.5' } as const;
+  const acp = { providerId: 'acp-plugin:example:runner', agentKind: 'acp', model: 'model' } as const;
+  expect(await filter(gateway, undefined)).toBe(false);
+  hasGatewayKey = true;
+  expect(await filter(gateway, undefined)).toBe(true);
+  expect(await filter({ ...gateway, agentDeviceId: 'device' }, undefined)).toBe(false);
+  expect(await filter(acp, undefined)).toBe(true);
+  expect(await filter({ ...acp, agentDeviceId: 'device' }, undefined)).toBe(true);
+  expect(await filter({ ...acp, agentDeviceId: 'share:connection' }, undefined)).toBe(false);
+  expect(await filter({ ...acp, providerId: acp.providerId + '@xd' }, undefined)).toBe(false);
 });
 
 it('resolves flattened per-account candidates with individual quotas without invoking innerQuota', async () => {

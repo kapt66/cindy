@@ -5,25 +5,36 @@ import { useTranslation } from 'react-i18next';
 import { Bot, FolderOpen, X } from 'lucide-react';
 
 import type { PluginTaskPreferences } from '@cindy/device-link';
+import { getModel, remoteProviderDisableKey } from '@cindy/model-providers';
 import { Button } from '@/components/ui/button';
 import { useModelPickerAgents } from '@/hooks/useAvailableAgents';
+import { useApiKey } from '@/hooks/useApiKey';
+import { useSelectableDevices } from '@/hooks/useControllableDevices';
 import { useModelRouteDevices } from '@/hooks/useModelRouteDevices';
 import { usePluginModelPickerEngines } from '@/hooks/usePluginModelPickerEngines';
+import { useProviders } from '@/hooks/useProviders';
 import { useCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
 import { normalizePluginEngineDeviceId, PLUGIN_ENGINE_DEFAULT_MODEL, resolveActivePluginEngine } from '@/lib/pluginEngineSelection';
 import { extractIpcError } from '@/utils/ipcError';
 import { cn } from '@/lib/utils';
-import { ModelSelector } from '@/components/new-chat/ModelSelector';
+import { isMekaManagedPickerProvider, ModelSelector } from '@/components/new-chat/ModelSelector';
 import { MODEL_FIELD_MIN_WIDTH_CLASS } from '@/components/new-chat/modelFieldWidth';
 import { previewModelGroup, useModelGroups } from '@/features/model-groups/modelGroupsClient';
 import { resolveDeviceModelGroup, useDeviceModelGroups } from '@/features/model-groups/remoteModelGroups';
 import { PermissionSelector } from '@/components/new-chat/PermissionSelector';
-import { MODEL_GROUPS_DEFAULTS, type ModelGroupSelection } from '../../shared/modelGroups';
+import { expandMergedSources, findModelGroupRoute, MODEL_GROUPS_DEFAULTS, type ModelGroupCandidate, type ModelGroupSelection } from '../../shared/modelGroups';
 import { getEffortForModel, getFastModeForModel } from '@/state/newMakerDraft';
 import type { Effort } from '@/lib/userPreferences.types';
 import { modelCatalogKey } from '../../shared/controlledModelCatalog';
 import type { GhostErrandPermissionMode } from '../../shared/ghost.js';
 import { isPluginTaskPermissionMode, PLUGIN_TASK_PERMISSION_MODES } from '../../shared/pluginTasks.js';
+import { isMekaAutoReviewModelPrefsId, MEKA_AUTO_REVIEW_MODEL_PREFS_ID } from '../../shared/meka-automation-readiness.js';
+import { redactSubmitErrorText } from '../../shared/meka-submit-error';
+import { evaluatePsbAutoReviewCandidate, PSB_AUTO_REVIEW_UNAVAILABLE_KEYS, type PsbAutoReviewRouteDecision } from '../../shared/mekaAutoReviewRoutePolicy';
+import { pluginEngineHostProviderIdFromProviderId, pluginEngineKeyFromProviderId } from '../../shared/pluginEngines';
+import { isProviderShareAgentDeviceId } from '../../shared/providerShare';
+import { toast } from '@/lib/toast';
+import { useMekaModelAllowlist } from '@/lib/useMekaModelAllowlist';
 
 const TASK_EFFORTS = new Set(['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
 
@@ -43,7 +54,8 @@ export function PluginTaskPrefs({
   ghostId,
   appearance = 'settings',
   legacyDefault = false,
-  showTaskRows = true,
+  showTaskRows: requestedTaskRows = true,
+  embeddedModel,
   remote,
   disabled = false,
 }: {
@@ -51,6 +63,7 @@ export function PluginTaskPrefs({
   appearance?: 'settings' | 'plugin';
   legacyDefault?: boolean;
   showTaskRows?: boolean;
+  embeddedModel?: { title: string; settingId: string; toastErrorsOnly?: boolean };
   remote?: {
     deviceId: string;
     value: PluginTaskPreferences;
@@ -60,10 +73,15 @@ export function PluginTaskPrefs({
   disabled?: boolean;
 }) {
   const { t } = useTranslation();
+  const mekaModel = !remote && isMekaAutoReviewModelPrefsId(ghostId);
+  const prefsId = mekaModel ? MEKA_AUTO_REVIEW_MODEL_PREFS_ID : ghostId;
+  const showTaskRows = requestedTaskRows && !mekaModel;
+  const taskModel = showTaskRows || mekaModel;
+  const allowPluginModels = taskModel;
   const [initial] = useState(() =>
     remote
       ? { config: {}, auxiliaryModelLabel: null, ready: true }
-      : window.electronAPI.ghosts.errandPrefsSync(ghostId),
+      : window.electronAPI.ghosts.errandPrefsSync(prefsId),
   );
   const [localConfig, setConfig] = useState<TaskConfig>(() => (initial.config ?? {}) as TaskConfig);
   const [snapshotReady, setSnapshotReady] = useState(initial.ready !== false);
@@ -79,13 +97,33 @@ export function PluginTaskPrefs({
   const [pickerOpenRequest, setPickerOpenRequest] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const { providers, disabledProviders } = useProviders();
+  const { devices: selectableDevices } = useSelectableDevices();
+  const { hasSavedKey, canReadKey, isReconciling } = useApiKey();
+  const { selection: mekaModelAllowlist, refresh: refreshMekaModelAllowlist } = useMekaModelAllowlist(mekaModel ? prefsId : null);
+  const managedSupplyReady = providers.some(provider => isMekaManagedPickerProvider(provider) &&
+    evaluatePsbAutoReviewCandidate({ agentKind: 'codex', provider }).ok);
+  const activateMekaModelSupply = useCallback(() => {
+    if (!mekaModel || managedSupplyReady) return;
+    void window.electronAPI?.mekaModelSupply?.activate?.()?.catch(() => undefined);
+  }, [mekaModel, managedSupplyReady]);
+  useEffect(activateMekaModelSupply, [activateMekaModelSupply]);
+  const onMekaModelPickerOpen = useCallback(() => {
+    activateMekaModelSupply();
+    refreshMekaModelAllowlist();
+  }, [activateMekaModelSupply, refreshMekaModelAllowlist]);
+
+  const reportError = useCallback((message: string) => {
+    setError(message);
+    toast.error(message);
+  }, []);
 
   const readMirror = useCallback(() => {
-    const next = window.electronAPI.ghosts.errandPrefsSync(ghostId);
+    const next = window.electronAPI.ghosts.errandPrefsSync(prefsId);
     setConfig((next.config ?? {}) as TaskConfig);
     setSnapshotReady(next.ready !== false);
     setLocalAuxiliaryModelLabel(next.auxiliaryModelLabel ?? null);
-  }, [ghostId]);
+  }, [prefsId]);
 
   const save = useCallback(
     async (next: TaskConfig) => {
@@ -97,11 +135,12 @@ export function PluginTaskPrefs({
       try {
         const result = await (remote
           ? remote.onChange(next)
-          : window.electronAPI.ghosts.setErrandConfig(ghostId, next as Record<string, unknown>));
+          : window.electronAPI.ghosts.setErrandConfig(prefsId, next as Record<string, unknown>));
         if (remote) setConfig((result.config ?? {}) as TaskConfig);
         return true;
       } catch (cause) {
-        setError(extractIpcError(cause)?.message || t('settings.ghosts.errors.generic'));
+        const detail = redactSubmitErrorText(extractIpcError(cause)?.message || (cause instanceof Error ? cause.message : ''));
+        reportError(detail || t('settings.ghosts.errors.generic'));
         return false;
       } finally {
         saveLock.current = false;
@@ -109,7 +148,7 @@ export function PluginTaskPrefs({
         setSaving(false);
       }
     },
-    [disabled, remote, ghostId, snapshotReady, readMirror, t],
+    [disabled, remote, prefsId, snapshotReady, readMirror, reportError, t],
   );
 
   useEffect(() => {
@@ -117,13 +156,13 @@ export function PluginTaskPrefs({
     const subscribe = window.electronAPI.ghosts.onErrandPrefsChanged;
     if (typeof subscribe !== 'function') return undefined;
     const off = subscribe((payload) => {
-      if (payload?.ghostId && payload.ghostId !== ghostId) return;
+      if (payload?.ghostId && payload.ghostId !== prefsId) return;
       if (saveLock.current) return;
       readMirror();
     });
     if (!saveLock.current) readMirror();
     return () => off();
-  }, [ghostId, remote, readMirror]);
+  }, [prefsId, remote, readMirror]);
 
   const customized = [
     config.agentKind,
@@ -133,21 +172,67 @@ export function PluginTaskPrefs({
     config.fastMode,
     config.modelGroup,
   ].some((value) => value !== undefined);
-  const localGroups = useModelGroups(!remote);
+  const localGroups = useModelGroups(!remote, { includeHidden: mekaModel });
   const remoteGroups = useDeviceModelGroups(remote?.deviceId ?? null, !!remote);
   const groupsConfig = remote ? remoteGroups.config ?? MODEL_GROUPS_DEFAULTS : localGroups.config;
   const groupsAvailable = !remote || !!remoteGroups.config;
+
+  const assessAutoReviewCandidate = (candidate: ModelGroupCandidate): PsbAutoReviewRouteDecision => {
+    const { agentKind, agentDeviceId, providerId, model } = candidate;
+    const unavailable = { ok: false, reason: 'model-unavailable', messageKey: PSB_AUTO_REVIEW_UNAVAILABLE_KEYS['model-unavailable'] } as const;
+    const isDisabled = (id: string) => disabledProviders?.[agentDeviceId ? remoteProviderDisableKey(agentDeviceId, id) : id] === true;
+    if (candidate.off || !providerId || !model || isDisabled(providerId)) return unavailable;
+    if (agentKind !== 'acp') {
+      return evaluatePsbAutoReviewCandidate({
+        agentKind: agentKind === 'cc' ? 'claude-code' : agentKind,
+        agentDeviceId, providerId, model,
+        provider: providers.find(provider => provider.id === providerId),
+        hasGatewayKey: canReadKey && !isReconciling ? hasSavedKey : undefined,
+      });
+    }
+
+    const key = pluginEngineKeyFromProviderId(providerId);
+    const deviceOnline = selectableDevices.some(device => device.deviceId === agentDeviceId && device.online);
+    const route = { agentKind, agentDeviceId, providerId, model, deviceOnline };
+    if (isProviderShareAgentDeviceId(agentDeviceId) || (agentDeviceId && !deviceOnline)) {
+      return evaluatePsbAutoReviewCandidate(route);
+    }
+    if (pluginEngineHostProviderIdFromProviderId(providerId)) {
+      return { ok: false, reason: 'provider-unsupported', messageKey: PSB_AUTO_REVIEW_UNAVAILABLE_KEYS['provider-unsupported'] };
+    }
+    const engine = key ? pluginEngines?.engines.find(item =>
+      item.key === key && (item.deviceId ?? null) === (agentDeviceId ?? null)) : undefined;
+    if (!engine || isDisabled(engine.providerId) || engine.disabledModels?.some(item => item.id === model)) {
+      return evaluatePsbAutoReviewCandidate(route);
+    }
+    return evaluatePsbAutoReviewCandidate({ ...route, pluginEngine: engine });
+  };
+
   const selectPluginModelGroup = async (
     selection: ModelGroupSelection,
     context?: { effort?: string; taskEffort?: true; fastMode?: true | 'ultrafast' },
   ): Promise<boolean> => {
+    if (mekaModel) {
+      const route = findModelGroupRoute(groupsConfig, selection);
+      const candidates = route ? expandMergedSources(route, groupsConfig).candidates : [];
+      let errorKey: string | undefined;
+      for (const candidate of candidates) {
+        const decision = assessAutoReviewCandidate(candidate);
+        if (decision.ok) {
+          return save({ permissionMode: config.permissionMode, workingDir: config.workingDir, modelGroup: selection.id });
+        }
+        errorKey ??= decision.messageKey;
+      }
+      reportError(t(errorKey ?? PSB_AUTO_REVIEW_UNAVAILABLE_KEYS['model-unavailable']));
+      return false;
+    }
     const routeContext = context && Object.keys(context).length > 0 ? context : undefined;
-    const location = showTaskRows ? undefined : { agentDeviceId: null };
+    const location = taskModel ? undefined : { agentDeviceId: null };
     const preview = remote
       ? await resolveDeviceModelGroup(remote.deviceId, selection, routeContext, location, { dryRun: true })
       : await previewModelGroup(selection, routeContext, location);
-    if (preview?.outcome !== 'routed' || (!showTaskRows && preview.route.agentKind === 'acp')) {
-      setError(t('settings.ghosts.modelPicker.unavailable'));
+    if (preview?.outcome !== 'routed' || (!allowPluginModels && preview.route.agentKind === 'acp')) {
+      reportError(t('settings.ghosts.modelPicker.unavailable'));
       return false;
     }
     const isAcp = preview.route.agentKind === 'acp';
@@ -156,7 +241,7 @@ export function PluginTaskPrefs({
       agentKind: preview.route.agentKind,
       providerId: preview.route.providerId,
       model: isAcp ? (preview.route.model || PLUGIN_ENGINE_DEFAULT_MODEL) : preview.route.model,
-      agentDeviceId: showTaskRows ? (preview.route.agentDeviceId ?? null) : null,
+      agentDeviceId: taskModel ? (preview.route.agentDeviceId ?? null) : null,
       effort: TASK_EFFORTS.has(preview.route.effort ?? '') ? preview.route.effort : undefined,
       fastMode: isAcp ? false : (preview.route.fastMode ?? false),
       modelGroup: selection.id,
@@ -169,13 +254,13 @@ export function PluginTaskPrefs({
   const selfDeviceId = useCurrentAuthDeviceId();
   const effectiveAgentDeviceId = normalizePluginEngineDeviceId(agentDeviceId, remote?.deviceId, selfDeviceId);
   const builtinAgentDeviceId = isAcpVendor ? null : effectiveAgentDeviceId;
-  const remoteRoutesSupported = showTaskRows && (!remote || remote.value.remoteRoutes === true);
+  const remoteRoutesSupported = taskModel && (!remote || remote.value.remoteRoutes === true);
   const routeDevices = useModelRouteDevices({
     controlledDeviceId: remote ? remote.deviceId : null,
     leadAgentDeviceId: builtinAgentDeviceId,
   });
   const pluginEngines = usePluginModelPickerEngines({
-    enabled: showTaskRows,
+    enabled: allowPluginModels,
     allowRemote: remoteRoutesSupported,
     hostDeviceId: remote?.deviceId,
     active: { ...config, agentDeviceId: effectiveAgentDeviceId },
@@ -194,9 +279,9 @@ export function PluginTaskPrefs({
     ? (routeDevices.devices?.find((device) => device.deviceId === builtinAgentDeviceId)?.name ?? null)
     : null;
   const remoteAgent =
-    remoteRoutesSupported && routeDevices.devices
+    !mekaModel && remoteRoutesSupported && ((routeDevices.devices?.length ?? 0) > 0 || Boolean(builtinAgentDeviceId))
       ? {
-          devices: routeDevices.devices,
+          devices: routeDevices.devices ?? [],
           selectedDeviceId: builtinAgentDeviceId,
           ...(remote ? { homeDeviceId: remote.deviceId } : {}),
           ...(routeDevices.catalogHostDeviceId
@@ -204,7 +289,7 @@ export function PluginTaskPrefs({
             : {}),
         }
       : undefined;
-  const modelSource = !showTaskRows
+  const modelSource = !taskModel
     ? { localOnlyReason: 'one-shot-local-request' as const }
     : { remoteAgent };
   const triggerCatalogDeviceId = remoteAgent
@@ -218,8 +303,12 @@ export function PluginTaskPrefs({
     && !resolveActivePluginEngine(pluginEngines.engines, pluginEngines.active);
   const shownModel = config.model ?? '';
   const localMemory = !remote && !effectiveAgentDeviceId;
-  const shownEffort = (config.effort ??
-    (localMemory ? (getEffortForModel(shownModel) ?? 'high') : '')) as Effort;
+  const catalogAgent = builtinVendor === 'cc' ? 'claude-code' : builtinVendor;
+  const catalogProvider = localMemory ? providers.find(provider => provider.id === config.providerId) : undefined;
+  const catalogModel = catalogAgent && catalogProvider ? getModel(catalogProvider, shownModel, catalogAgent) : undefined;
+  const shownEffort = (catalogModel?.efforts.length === 0
+    ? ''
+    : config.effort ?? (localMemory ? getEffortForModel(shownModel) : undefined) ?? '') as Effort;
   const shownFast = config.fastMode ?? (localMemory ? getFastModeForModel(shownModel) : false);
   const permissionMode =
     config.permissionMode ??
@@ -244,6 +333,7 @@ export function PluginTaskPrefs({
 
   const textCls = appearance === 'plugin' ? 'text-13 leading-5' : 'text-12 leading-4';
   const row = (key: string, control: ReactNode): ReactNode => (
+    mekaModel && key === 'model' ? control :
     <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2" data-plugin-task-row={key}>
       <span className={cn('w-24 shrink-0 text-[var(--text-secondary)]', textCls)}>
         {t(`settings.ghosts.detail.errandPrefs.${key}`)}
@@ -256,11 +346,11 @@ export function PluginTaskPrefs({
     <fieldset
       disabled={saving || disabled || !snapshotReady}
       className={cn(
-        'ghost-errand-prefs min-w-0 max-w-full flex flex-col gap-3 rounded-xl border px-5 py-4',
-        'border-[var(--settings-theme-card-border)] bg-[var(--settings-theme-card-bg)]',
+        'ghost-errand-prefs min-w-0 max-w-full flex flex-col gap-3',
+        !embeddedModel && 'rounded-xl border px-5 py-4 border-[var(--settings-theme-card-border)] bg-[var(--settings-theme-card-bg)]',
       )}
     >
-      <div className="flex flex-col gap-1">
+      {!embeddedModel && <div className="flex flex-col gap-1">
         <div className="flex items-center gap-2">
           <Bot size={14} className="text-[var(--text-tertiary)]" />
           <p
@@ -269,21 +359,24 @@ export function PluginTaskPrefs({
               appearance === 'plugin' ? 'text-14 leading-[1.571]' : 'text-13',
             )}
           >
-            {t('settings.ghosts.detail.errandPrefs.title')}
+            {t(mekaModel ? 'mekaAutoReview.model' : 'settings.ghosts.detail.errandPrefs.title')}
           </p>
         </div>
         <p className={cn('text-[var(--text-tertiary)]', textCls)}>
-          {t(`settings.ghosts.detail.errandPrefs.${showTaskRows ? 'desc' : 'descModelOnly'}`)}
+          {t(mekaModel ? 'mekaAutoReview.modelDescription' : `settings.ghosts.detail.errandPrefs.${showTaskRows ? 'desc' : 'descModelOnly'}`)}
         </p>
-      </div>
+      </div>}
 
       {row(
         'model',
         <>
           <div className="min-w-0 flex-1">
             <ModelSelector
-              purpose={showTaskRows ? 'task-config' : 'model-only'}
-              {...(showTaskRows ? {} : { configurationEnabled: false })}
+              purpose={taskModel ? 'task-config' : 'model-only'}
+              executionTarget={mekaModel ? 'psb-auto-review' : undefined}
+              mekaModelAllowlist={mekaModelAllowlist}
+              mekaModelAllowlistRefresh={mekaModel ? onMekaModelPickerOpen : undefined}
+              {...(taskModel ? {} : { configurationEnabled: false })}
               {...modelSource}
               {...(triggerCatalogDeviceId ? { deviceId: triggerCatalogDeviceId } : {})}
               agentDevice={builtinAgentDeviceId && remoteAgent ? { deviceId: builtinAgentDeviceId, name: agentDeviceName } : undefined}
@@ -313,7 +406,7 @@ export function PluginTaskPrefs({
                   agentKind: engine,
                   providerId,
                   model: modelId,
-                  agentDeviceId: agentDevice?.deviceId ?? null,
+                  agentDeviceId: mekaModel ? null : (agentDevice?.deviceId ?? null),
                   effort: TASK_EFFORTS.has(effort ?? '') ? effort : undefined,
                   fastMode: fast,
                   modelGroup: undefined,
@@ -325,9 +418,11 @@ export function PluginTaskPrefs({
               vendorKey={builtinVendor}
               currentProviderId={isAcpVendor ? null : (config.providerId ?? null)}
               triggerVariant="field"
+              wrapFieldLabel={mekaModel}
+              data-setting-id={embeddedModel?.settingId}
               popoverSide="bottom"
               dense={appearance !== 'plugin'}
-              ariaContext={t('settings.ghosts.detail.errandPrefs.model')}
+              ariaContext={embeddedModel?.title ?? t('settings.ghosts.detail.errandPrefs.model')}
               fallbackOption={{
                 active: !customized,
                 label: followLabel,
@@ -340,8 +435,10 @@ export function PluginTaskPrefs({
                   ...config,
                   agentKind: builtinVendor,
                   model: modelId,
+                  agentDeviceId: mekaModel ? undefined : config.agentDeviceId,
                   effort: undefined,
                   fastMode: false,
+                  modelGroup: undefined,
                 });
               }}
               onEffortChange={(effort) => {
@@ -360,7 +457,9 @@ export function PluginTaskPrefs({
                   model: modelId ?? config.model,
                   effort: TASK_EFFORTS.has(reconciledEffort ?? '') ? reconciledEffort : undefined,
                   providerId: providerId ?? undefined,
+                  agentDeviceId: providerId && !mekaModel ? config.agentDeviceId : undefined,
                   fastMode: reconciledFast ?? false,
+                  modelGroup: undefined,
                 });
               }}
             />
@@ -368,7 +467,7 @@ export function PluginTaskPrefs({
         </>,
       )}
 
-      {effectiveAgentDeviceId ? (
+      {effectiveAgentDeviceId && !mekaModel ? (
         <p className="text-12 leading-[1.667] text-[var(--text-tertiary)]">
           {t('settings.ghosts.detail.errandPrefs.remoteQuickAnswerHint')}
         </p>
@@ -465,7 +564,7 @@ export function PluginTaskPrefs({
         )
       ) : null}
 
-      {error ? <ErrorNotice role="alert" message={error} /> : null}
+      {error && !embeddedModel?.toastErrorsOnly ? <ErrorNotice role="alert" message={error} /> : null}
     </fieldset>
   );
 }

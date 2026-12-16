@@ -6,7 +6,9 @@ import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataO
 import { setCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
 import { findPluginEngineForDisplay } from '@/lib/pluginEngineSelection';
 import { modelCatalogKey } from '../../../shared/controlledModelCatalog';
-import type { PluginEngineView } from '../../../shared/pluginEngines';
+import { pluginEngineHostRoutedProviderId, type PluginEngineView } from '../../../shared/pluginEngines';
+import type { ProviderView } from '@cindy/model-providers';
+import type { ModelGroupCandidate } from '../../../shared/modelGroups';
 
 const antigravity: PluginEngineView = {
   key: 'antigravity:agy', providerId: 'acp-plugin:antigravity:agy', ghostId: 'antigravity', harnessId: 'agy',
@@ -19,7 +21,13 @@ const state = vi.hoisted(() => ({
   auxiliaryModelLabel: 'Grok 4.6' as string | null | undefined,
   ready: undefined as boolean | undefined,
   engines: [] as PluginEngineView[],
+  remoteEngines: new Map<string, readonly PluginEngineView[]>(),
   enginesSettled: false,
+  providers: [] as ProviderView[],
+  onlineDevices: [] as { deviceId: string; name: string; online: boolean }[],
+  routeDevices: [] as { deviceId: string; name: string }[],
+  toastError: vi.fn(),
+  activate: vi.fn(),
   save: vi.fn(),
   listeners: new Set<(payload: { ghostId: string | null }) => void>(),
 }));
@@ -31,22 +39,33 @@ vi.mock('react-i18next', () => ({
   }),
 }));
 vi.mock('@/hooks/useAvailableAgents', () => ({ useModelPickerAgents: () => [] }));
+vi.mock('@/hooks/useApiKey', () => ({ useApiKey: () => ({ canReadKey: false }) }));
+vi.mock('@/hooks/useProviders', () => ({ useProviders: () => ({ providers: state.providers }) }));
+vi.mock('@/hooks/useControllableDevices', () => ({ useSelectableDevices: () => ({ devices: state.onlineDevices, loaded: true }) }));
+vi.mock('@/lib/toast', () => ({ toast: { error: state.toastError } }));
 vi.mock('@/hooks/usePluginEngines', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/hooks/usePluginEngines')>()),
   usePluginEngines: () => state.engines,
   usePluginEnginesSettled: () => state.enginesSettled,
+  useDevicesPluginEngines: (ids: readonly string[]) => ({
+    catalogues: new Map(ids.map(id => [id, state.remoteEngines.get(id) ?? null])),
+    settled: new Map(ids.map(id => [id, true])),
+    read: vi.fn(),
+  }),
 }));
 vi.mock('@/hooks/useModelRouteDevices', () => ({
   useModelRouteDevices: ({ controlledDeviceId }: { controlledDeviceId: string | null }) => ({
     leadAgentDeviceId: null,
-    devices: [{ deviceId: 'share:abc', name: 'Shared' }],
+    devices: state.routeDevices,
     ...(controlledDeviceId ? { catalogHostDeviceId: controlledDeviceId } : {}),
   }),
 }));
 vi.mock('@/state/newMakerDraft', () => ({
   getEffortForModel: () => undefined, getFastModeForModel: () => false,
 }));
-vi.mock('@/components/new-chat/ModelSelector', () => ({ ModelSelector: (props: any) => (
+vi.mock('@/components/new-chat/ModelSelector', () => ({
+  isMekaManagedPickerProvider: (provider: ProviderView) => provider.id === 'meka',
+  ModelSelector: (props: any) => (
   <>
   <button disabled={props.disabled} data-testid="model" onClick={() => props.onUnifiedSelect({ engine: 'codex', providerId: 'openai', modelId: 'chosen', effort: 'high', fast: false })}>
     {props.fallbackOption?.active ? props.fallbackOption.label : `${props.vendorKey}/${props.currentProviderId}/${props.modelId}`}
@@ -56,9 +75,18 @@ vi.mock('@/components/new-chat/ModelSelector', () => ({ ModelSelector: (props: a
     providerId: 'openai', modelId: 'chosen', effort: 'high', fast: false,
     agentDevice: { deviceId: props.remoteAgent.devices[0].deviceId, name: 'Shared' } })}>remote</button> : null}
   <button data-testid="fast" onClick={() => props.onFastModeChange(true)}>Fast</button>
+  <button data-testid="plain-model" onClick={() => props.onModelChange('plain')}>Model</button>
+  <button data-testid="plain-provider" onClick={() => props.onProviderChange('byok', 'plain')}>Provider</button>
+  <span data-testid="trigger-effort">{props.effort}</span>
+  {props.executionTarget && <button onClick={props.mekaModelAllowlistRefresh}>{props.executionTarget}</button>}
   {props.pluginEngines ? <button data-testid="acp-engine" onClick={() => props.pluginEngines.onSelect({
     providerId: 'acp-plugin:antigravity:agy', modelId: 'gemini-4-neon', effort: 'high',
   })}>acp</button> : null}
+  {props.pluginEngines?.engines.some((engine: { deviceId?: string }) => engine.deviceId === 'peer') ? (
+    <button data-testid="remote-acp-engine" onClick={() => props.pluginEngines.onSelect({
+      providerId: 'acp-plugin:antigravity:agy', modelId: 'gemini-4-neon', effort: 'high', deviceId: 'peer',
+    })}>remote acp</button>
+  ) : null}
   <span data-testid="trigger-catalog">{props.deviceId ?? 'local'}</span>
   <span data-testid="builtin-selected-device">{props.remoteAgent?.selectedDeviceId ?? 'home'}</span>
   {props.pluginEngines?.active && <span data-testid="active-engine">{
@@ -66,6 +94,11 @@ vi.mock('@/components/new-chat/ModelSelector', () => ({ ModelSelector: (props: a
       ?? (props.pluginEngines.catalogueLoading ? 'loading' : 'unavailable')
   }</span>}
   {!!props.openRequest && <span>Picker requested</span>}
+  {props.modelGroups?.config.routes.some((route: { id: string }) => route.id === 'grp_auto-review') && (
+    <button data-testid="pick-review-group" onClick={() => props.modelGroups.onSelect({ type: 'route', id: 'grp_auto-review' })}>
+      Review group
+    </button>
+  )}
   {props.modelGroups?.onPickMerged ? (
     <button
       data-testid="pick-merged"
@@ -101,13 +134,19 @@ beforeEach(() => {
   state.auxiliaryModelLabel = 'Grok 4.6';
   state.ready = undefined;
   state.engines = [];
+  state.remoteEngines.clear();
   state.enginesSettled = false;
+  state.providers = [];
+  state.onlineDevices = [];
+  state.routeDevices = [{ deviceId: 'share:abc', name: 'Shared' }];
+  state.toastError.mockClear();
+  state.activate.mockReset().mockResolvedValue('ready');
   state.listeners.clear();
   state.save.mockReset().mockImplementation(async (_id, config) => {
     state.config = (config ?? {}) as Record<string, unknown>;
     return { config: state.config };
   });
-  (window as unknown as { electronAPI: unknown }).electronAPI = { ghosts: {
+  (window as unknown as { electronAPI: unknown }).electronAPI = { mekaModelSupply: { activate: state.activate }, ghosts: {
     errandPrefsSync: () => ({
       config: state.config,
       auxiliaryModelLabel: state.auxiliaryModelLabel,
@@ -123,6 +162,132 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   setCurrentAuthDeviceId(null);
+});
+it('uses the PSB model picker for Meka and activates managed supply on mount and open', () => {
+  render(<PluginTaskPrefs ghostId="meka-workspace" />);
+  expect(state.activate).toHaveBeenCalledTimes(1);
+  expect(screen.queryByTestId('remote-row')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'psb-auto-review' }));
+  expect(state.activate).toHaveBeenCalledTimes(2);
+});
+
+it('uses the local model panel when there are no remote routes', () => {
+  state.routeDevices = [];
+  render(<PluginTaskPrefs ghostId="plugin" />);
+  expect(screen.queryByTestId('remote-row')).toBeNull();
+  expect(state.activate).not.toHaveBeenCalled();
+});
+
+it.each(['plain-model', 'plain-provider'])('clears the previous model group on %s and omits effort for effortless models', async control => {
+  state.config = { agentKind: 'codex', providerId: 'byok', model: 'old', modelGroup: 'grp_saved', effort: 'high' };
+  state.providers = [{
+    id: 'byok', name: 'BYOK', source: 'user', agents: ['codex'], connected: true,
+    auth: { method: 'apiKey' }, routing: {},
+    models: { codex: [{ id: 'old', name: 'Old', contextWindow: 100_000, efforts: [], defaultEffort: null }] },
+  }];
+  render(<PluginTaskPrefs ghostId="plugin" />);
+  expect(screen.getByTestId('trigger-effort').textContent).toBe('');
+  fireEvent.click(screen.getByTestId(control));
+  await waitFor(() => expect(state.save).toHaveBeenCalledWith('plugin', expect.objectContaining({
+    model: 'plain', modelGroup: undefined, effort: undefined,
+  })));
+});
+it('keeps the Meka model in sync between settings and a dev workspace instance', async () => {
+  state.engines = [antigravity];
+  state.enginesSettled = true;
+  state.save.mockImplementation(async (id, config) => {
+    state.config = config;
+    for (const listener of state.listeners) listener({ ghostId: id });
+    return { config };
+  });
+  render(<>
+    <PluginTaskPrefs ghostId="meka-workspace" embeddedModel={{ title: 'Model', settingId: 'mekaAutoReview.model' }} />
+    <PluginTaskPrefs ghostId="meka-dev-meka-workspace-bd4f8b50" appearance="plugin" />
+  </>);
+  expect(screen.queryByTestId('permission')).toBeNull();
+  const [settings, workspace] = screen.getAllByTestId('model');
+  fireEvent.click(workspace);
+  await waitFor(() => expect(settings.textContent).toBe('codex/openai/chosen'));
+  expect(state.save.mock.calls[0]).toEqual(['meka-workspace', expect.objectContaining({ model: 'chosen', effort: 'high' })]);
+  fireEvent.click(screen.getAllByTestId('acp-engine')[0]);
+  await waitFor(() => expect(screen.getAllByTestId('active-engine').map(node => node.textContent)).toEqual(['Antigravity', 'Antigravity']));
+  expect(state.save.mock.calls[1]).toEqual(['meka-workspace', expect.objectContaining({ agentKind: 'acp', model: 'gemini-4-neon', effort: 'high' })]);
+});
+
+it('keeps a remembered remote Antigravity route selectable in both Meka model fields', async () => {
+  state.enginesSettled = true;
+  state.remoteEngines.set('peer', [{ ...antigravity, remoteUse: { supported: true, enabled: true } }]);
+  state.config = { agentKind: 'acp', providerId: antigravity.providerId, model: 'gemini-4-neon', effort: 'high', agentDeviceId: 'peer' };
+  render(<>
+    <PluginTaskPrefs ghostId="meka-workspace" embeddedModel={{ title: 'Model', settingId: 'mekaAutoReview.model' }} />
+    <PluginTaskPrefs ghostId="meka-dev-meka-workspace-bd4f8b50" appearance="plugin" />
+  </>);
+  expect(screen.queryByTestId('permission')).toBeNull();
+  expect(screen.queryByText('settings.ghosts.detail.errandPrefs.remoteQuickAnswerHint')).toBeNull();
+  expect(screen.getAllByTestId('active-engine').map(node => node.textContent)).toEqual(['Antigravity', 'Antigravity']);
+  fireEvent.click(screen.getAllByTestId('remote-acp-engine')[0]);
+  await waitFor(() => expect(state.save).toHaveBeenCalledExactlyOnceWith('meka-workspace',
+    expect.objectContaining({ agentDeviceId: 'peer', model: 'gemini-4-neon', effort: 'high' })));
+});
+
+it.each(['byok', 'meka', 'remote-acp', 'acp-host', 'none'] as const)('uses the PSB rules for a mixed model group (%s)', async fallback => {
+  const owner = getDataOwnerGeneration();
+  setDataOwnerGeneration(`review-group-${fallback}`, owner.generation + 1);
+  const model = { id: 'review-model', name: 'Review model', contextWindow: 128_000, efforts: [], defaultEffort: null };
+  const routing = { upstream: 'https://models.example.test/v1', authStrategy: 'api-key-header', wireProtocol: 'openai-responses' } as const;
+  state.providers = [
+    { id: 'oauth', name: 'OAuth', source: 'builtin', auth: { method: 'oauth', native: 'codex' },
+      agents: ['codex'], connected: true, routing: { codex: routing }, models: { codex: [model] } },
+    { id: 'byok', name: 'BYOK', source: 'user', auth: { method: 'apiKey' },
+      agents: ['codex'], connected: true, routing: { codex: routing }, models: { codex: [model] } },
+    { id: 'meka', name: 'Cindy Meka', source: 'builtin', auth: { method: 'managed' },
+      agents: ['codex'], connected: true, routing: { codex: routing }, models: { codex: [model] } },
+  ];
+  state.engines = [{ ...antigravity, hostModelRouting: { protocols: ['openai-responses'] } }];
+  state.enginesSettled = true;
+  state.config = {
+    agentKind: 'codex', providerId: 'old-provider', model: 'old-model', effort: 'high', fastMode: true,
+    agentDeviceId: 'old-device', permissionMode: 'ask', workingDir: '/selected',
+  };
+  const oauth: ModelGroupCandidate = { agentKind: 'codex', providerId: 'oauth', model: model.id };
+  const candidates = [oauth];
+  if (fallback === 'acp-host') {
+    candidates.unshift({ agentKind: 'acp', providerId: pluginEngineHostRoutedProviderId(antigravity.key, 'byok'), model: model.id });
+  } else if (fallback === 'remote-acp') {
+    const agentDeviceId = 'review-peer';
+    state.onlineDevices = [{ deviceId: agentDeviceId, name: 'Review peer', online: true }];
+    state.remoteEngines.set(agentDeviceId, [{ ...antigravity, remoteUse: { supported: true, enabled: true } }]);
+    candidates.push({ agentKind: 'acp', providerId: antigravity.providerId, model: 'gemini-4-neon', agentDeviceId });
+  } else {
+    candidates.push({ agentKind: 'codex', providerId: fallback === 'none' ? 'byok' : fallback, model: model.id, off: fallback === 'none' });
+  }
+  const resolve = vi.fn(async () => ({ outcome: 'routed', route: oauth }));
+  Object.assign(window.electronAPI, {
+    modelGroups: {
+      get: vi.fn(async () => ({ routes: [{ id: 'grp_auto-review', name: 'Review group', strategy: 'priority', candidates }] })),
+      resolve,
+      onChanged: () => () => {},
+    },
+  });
+  try {
+    render(<PluginTaskPrefs ghostId="meka-workspace" />);
+    fireEvent.click(await screen.findByTestId('pick-review-group'));
+    if (fallback === 'none' || fallback === 'acp-host') {
+      const error = fallback === 'acp-host'
+        ? 'chat.remoteError.REMOTE_PROVIDER_UNSUPPORTED'
+        : 'chat.remoteError.REMOTE_NATIVE_OAUTH_UNAVAILABLE';
+      await waitFor(() => expect(state.toastError).toHaveBeenCalledExactlyOnceWith(error));
+      expect(state.save).not.toHaveBeenCalled();
+    } else {
+      await waitFor(() => expect(state.save).toHaveBeenCalledExactlyOnceWith('meka-workspace', {
+        modelGroup: 'grp_auto-review', permissionMode: 'ask', workingDir: '/selected',
+      }));
+    }
+    expect(resolve).not.toHaveBeenCalled();
+  } finally {
+    cleanup();
+    setDataOwnerGeneration(owner.dataOwnerId, owner.generation);
+  }
 });
 it('offers full access and saves only after the user changes the legacy choice', async () => {
   state.config = { permissionMode: 'acceptEdits' };
@@ -327,11 +492,15 @@ it('resetting the model via the follow row preserves explicitly selected permiss
   await waitFor(() => expect(state.save).toHaveBeenCalledWith('plugin', { permissionMode: 'auto', workingDir: '/selected' }));
   expect(screen.getByTestId('model').textContent).toBe('settings.ghosts.detail.errandPrefs.followAuxiliary:Grok 4.6');
 });
-it('shows actionable host validation errors and restores the saved selection', async () => {
-  state.save.mockRejectedValue(new Error('[INVALID_PARAMS] 供应商未连接，请修复连接后重试'));
+it.each([
+  ['[INVALID_PARAMS] 供应商未连接，请修复连接后重试。', '供应商未连接，请修复连接后重试。'],
+  ['Settings file is locked.', 'Settings file is locked.'],
+])('shows the reason for a rejected save and restores the saved selection (%s)', async (error, message) => {
+  state.save.mockRejectedValue(new Error(error));
   render(<PluginTaskPrefs ghostId="plugin" />);
   fireEvent.click(screen.getByTestId('model'));
-  await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('修复连接'));
+  await waitFor(() => expect(screen.getByRole('alert').textContent).toBe(message));
+  expect(state.toastError).toHaveBeenCalledWith(message);
   expect(screen.getByTestId('model').textContent).toBe('settings.ghosts.detail.errandPrefs.followAuxiliary:Grok 4.6');
   expect((screen.getByTestId('model') as HTMLButtonElement).disabled).toBe(false);
 });

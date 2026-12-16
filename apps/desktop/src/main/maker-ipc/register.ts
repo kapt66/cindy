@@ -890,6 +890,8 @@ import {
   type OrcaWorkerPermissionMode,
 } from '../../shared/orca-worker-permission-mode.js';
 import { t } from '../i18n.desktop.js';
+import { validateAutoReviewModelSelection } from '../meka-psb/mekaAutoReviewRouteAdmission.js';
+import { isMekaAutoReviewModelPrefsId } from '../../shared/meka-automation-readiness.js';
 import { createLogger, getCurrentMainLogPath, getLogDir, getLogStreamHealth } from '../logger.js';
 import { readHostMainLogTail, readPluginRuntimeDiagnostics } from '../diagnostics/hostDiagnosticsCore.js';
 import { createSessionActionRuntime, type SessionRuntimeAction } from './sessionActionRuntime.js';
@@ -17301,7 +17303,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     };
   };
   let offlinePluginTaskDeviceId: string | undefined;
-  setPluginTaskConfigValidator(async config => {
+  setPluginTaskConfigValidator(async (config, _previous, context) => {
+    if (context?.ghostId !== undefined && isMekaAutoReviewModelPrefsId(context.ghostId)) {
+      const decision = await validateAutoReviewModelSelection(config);
+      if (!decision.ok) throw new Error(t(decision.messageKey));
+      return;
+    }
     const remote = savedPluginTaskRemoteRoute(config);
     if (remote) {
       await resolveRemotePluginTaskRoute(remote, {

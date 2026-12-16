@@ -1,6 +1,6 @@
 import type { AgentKind } from '@cindy/maker-core';
 import { getUtilityModelProfile } from '../../shared/utilityModelProfiles.js';
-import { parsedAuxiliaryModelRefs } from '../utility-model/resolveAuxiliaryModelChain.js';
+import { parseAuxiliaryModelRef } from '../../shared/auxiliaryModelChain.js';
 
 export interface PluginTaskDefaultCandidate {
   agentKind: AgentKind;
@@ -20,7 +20,9 @@ function profileRoute(id: Parameters<typeof getUtilityModelProfile>[0]): PluginT
 export function auxiliaryChainSessionCandidates(refs: readonly string[]): PluginTaskDefaultCandidate[] {
   const out: PluginTaskDefaultCandidate[] = [];
   const seen = new Set<string>();
-  for (const ref of parsedAuxiliaryModelRefs(refs)) {
+  for (const raw of refs) {
+    const ref = parseAuxiliaryModelRef(raw);
+    if (!ref || (ref.kind === 'catalog' && ref.route.agentDeviceId)) continue;
     const candidate = ref.kind === 'catalog'
       ? { agentKind: ref.route.agentKind as AgentKind, providerId: ref.route.providerId, model: ref.route.model }
       : profileRoute(ref.id);

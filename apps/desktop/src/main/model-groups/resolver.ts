@@ -449,7 +449,10 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
           && !(engine.defaultModelAllowed === false
             && (candidate.model === PLUGIN_ENGINE_DEFAULT_MODEL || !modelEntry))
           && (candidate.model === PLUGIN_ENGINE_DEFAULT_MODEL || engine.models.length === 0 || !!modelEntry);
-        const baseEligible = !candidate.off && remoteAllowed && !remoteHostId && locationAllowed && engineAvailable && modelAllowed;
+        const transportAllowed = !remoteHostId || (mekaTunnel && engine?.remoteUse?.supported === true
+          && !!mekaTunnelFilter && await within(mekaTunnelFilter(candidate, undefined),
+            deps.remoteWaitMs ?? MODEL_GROUP_REMOTE_WAIT_MS).catch(() => false));
+        const baseEligible = !candidate.off && remoteAllowed && transportAllowed && locationAllowed && engineAvailable && modelAllowed;
         const supportedEfforts = (modelEntry?.efforts ?? []).filter(isPluginEngineEffort);
         const detail = engine?.reportedModelDetails?.find((item) => item.modelId === candidate.model);
         const acceptsImage = acpCandidateAcceptsImage(detail, candidate.model);

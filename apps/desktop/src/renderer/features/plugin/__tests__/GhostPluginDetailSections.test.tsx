@@ -222,19 +222,23 @@ describe('detail content defaults', () => {
     ['meka-workspace', true, 'approved', false],
     ['meka-workspace', false, 'legacy-unapproved', false],
     ['another-plugin', false, 'approved', false],
-  ] as const)('shows the shared paths for %s (remote=%s, approval=%s)', async (ghostId, remote, approvalState, visible) => {
+  ] as const)('shows the shared paths and model for %s (remote=%s, approval=%s)', async (ghostId, remote, approvalState, visible) => {
     const getP4 = vi.fn(async () => ({ p4RootPath: '/saga2', localServerPath: '/server', subfolders: [] }));
-    Object.assign(window.electronAPI, { mekaSettings: { getP4 } });
-    render(<GhostPluginDetailView {...props} remote={remote} detail={{ ...local, ghostId, approvalState }} />);
+    const errandPrefsSync = vi.fn(() => ({ config: {}, auxiliaryModelLabel: null }));
+    Object.assign(window.electronAPI, { mekaSettings: { getP4 }, ghosts: { errandPrefsSync } });
+    render(<GhostPluginDetailView {...props} remote={remote} detail={{ ...local, id: ghostId, ghostId, approvalState }} />);
     if (visible) {
       expect(screen.getByRole('heading', { name: 'settings.ghosts.detail.configurationTitle' })).toBeTruthy();
       expect(await screen.findByText('/saga2')).toBeTruthy();
       expect(screen.getByText('/server')).toBeTruthy();
       expect(getP4).toHaveBeenCalledOnce();
+      expect(screen.getByText('mekaAutoReview.model')).toBeTruthy();
+      expect(errandPrefsSync).toHaveBeenCalledWith('meka-workspace');
     } else {
       expect(screen.queryByRole('region', { name: 'settings.meka.p4.title' })).toBeNull();
       expect(screen.queryByRole('region', { name: 'settings.meka.localServer.title' })).toBeNull();
       expect(getP4).not.toHaveBeenCalled();
+      expect(errandPrefsSync).not.toHaveBeenCalled();
     }
   });
 

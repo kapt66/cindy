@@ -212,6 +212,14 @@ export function isMekaWorkspaceGhostId(id: string | null | undefined): boolean {
   return id === 'meka-workspace' || /^meka-dev-meka-workspace-[a-f0-9]{8}$/.test(id ?? '');
 }
 
+export function isRetiredMekaReviewHeader(
+  ghostId: string | undefined,
+  contribution: { position?: string; kind?: string; id: string; tool?: string },
+): boolean {
+  return isMekaWorkspaceGhostId(ghostId) && contribution.position === 'session.header' &&
+    contribution.kind === 'button' && (contribution.id === 'review' || contribution.tool === 'auto_review_open');
+}
+
 export function parsePluginInstanceId(value: string): PluginLogicalIdentity | null {
   return parsePluginInstallRelId(value) ?? parsePluginStoragePart(value);
 }

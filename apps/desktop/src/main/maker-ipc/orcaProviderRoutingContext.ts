@@ -52,7 +52,11 @@ export function deviceWorkerRoutingContext(views: ProviderView[], agent: AgentKi
         fastModels: models.filter((model) => model.supportsFastMode).map((model) => model.id),
         ultrafastModels: models.filter((model) => kind === 'codex' && model.supportsUltrafastMode).map((model) => model.id),
         effortMetaByModel: Object.fromEntries(
-          models.map((model) => [model.id, { efforts: model.efforts, defaultEffort: model.defaultEffort }]),
+          models.map((model) => [model.id, {
+            efforts: model.efforts,
+            defaultEffort: model.defaultEffort,
+            ...(model.effortsUnknown === true ? { effortsUnknown: true } : {}),
+          }]),
         ),
       };
     });

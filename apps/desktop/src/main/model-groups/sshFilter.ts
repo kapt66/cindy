@@ -6,11 +6,18 @@ import {
   type ProviderView,
   type RoutingDescriptor,
 } from '@cindy/model-providers';
+import { isDisallowedPluginEngineDeviceId } from '../maker-ipc/pluginEngineSessionAdmission.js';
+import { pluginEngineHostProviderIdFromProviderId, pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
+import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import type { ModelGroupCandidate } from '../../shared/modelGroups.js';
 import { remoteCodexProviderAvailability, type RemoteCodexOauthEgressSupport } from '../../shared/remoteCodexAvailability.js';
 import { classifyRemoteSessionTransport } from '../maker-host/remote-session-routing.js';
 
 const SSH_CODEX_CACHE_TTL_MS = 15_000;
+
+export function isMekaTunnelPluginEngineProviderAllowed(providerId: string): boolean {
+  return Boolean(pluginEngineKeyFromProviderId(providerId)) && !pluginEngineHostProviderIdFromProviderId(providerId);
+}
 
 export function createSshModelGroupSupport(ports: {
   listSshCodexProviders?: (hostId: string) => Promise<ProviderView[]>;
@@ -65,6 +72,7 @@ export function createSshModelGroupFilter(ports: {
 export function createMekaTunnelModelGroupFilter(ports: {
   codexRouting(view: ProviderView, model: string): RoutingDescriptor | null;
   hasCodexApiKey(providerId: string): boolean;
+  hasGatewayKey(): boolean;
   isProviderUpdating(providerId: string): boolean;
   hasMekaLease(): boolean;
   readCodexEgress(remoteHostId: string): Promise<RemoteCodexOauthEgressSupport>;
@@ -74,12 +82,18 @@ export function createMekaTunnelModelGroupFilter(ports: {
   return (remoteHostId: string) => {
     const transport = classifyRemoteSessionTransport(remoteHostId);
     let egress: Promise<RemoteCodexOauthEgressSupport> | undefined;
-    return async ({ providerId, agentKind, model }: ModelGroupCandidate, view: ProviderView | undefined) => {
+    return async ({ providerId, agentKind, model, agentDeviceId }: ModelGroupCandidate, view: ProviderView | undefined) => {
       if (transport !== 'psb' && transport !== 'mcpr') return false;
+      if (agentKind === 'acp') {
+        return isMekaTunnelPluginEngineProviderAllowed(providerId)
+          && !isProviderShareAgentDeviceId(agentDeviceId)
+          && !isDisallowedPluginEngineDeviceId(agentDeviceId);
+      }
+      if (agentDeviceId) return false;
       const subscriptionDirect = isSubscriptionDirectModel(model);
       if (subscriptionDirect && (transport !== 'mcpr' || agentKind !== 'codex'
         || !model.startsWith(CHATGPT_MODEL_PREFIX) || view?.auth?.method !== 'oauth')) return false;
-      if (providerId === 'xd') return true;
+      if (providerId === 'xd') return ports.hasGatewayKey();
       if (!view || ports.isProviderUpdating(providerId)) return false;
       if (agentKind === 'codex') {
         const routing = ports.codexRouting(view, model);

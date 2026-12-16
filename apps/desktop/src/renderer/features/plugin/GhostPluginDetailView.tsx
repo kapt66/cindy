@@ -617,7 +617,7 @@ export function GhostPluginDetailView({
                 </p>
               ) : null}
               {showWorkspacePaths && <MekaWorkspacePathsSection appearance="plugin" />}
-              {detail.hasTaskPreferences ? (
+              {detail.hasTaskPreferences || showWorkspacePaths ? (
                 <PluginTaskPrefs ghostId={detail.id} appearance="plugin"
                   showTaskRows={detail.hasPluginTasks}
                   legacyDefault={ghost?.manifest.agent?.errand === true && !ghost.manifest.agent?.tasks && !ghost.manifest.workspace} />

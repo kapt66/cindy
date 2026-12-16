@@ -116,7 +116,7 @@ const providersRef = vi.hoisted(() => {
       models: { codex: [codexModel('codex/gpt-5.6-sol', 'codex/gpt-5.6-sol')] },
     },
   ] as unknown[];
-  return { DEFAULT_PROVIDERS, providers: DEFAULT_PROVIDERS };
+  return { DEFAULT_PROVIDERS, providers: DEFAULT_PROVIDERS, remoteProviders: [] as unknown[] };
 });
 vi.mock('@/hooks/useProviders', () => ({
   useProviders: () => ({ providers: providersRef.providers, providerOrder: [] }),
@@ -126,15 +126,22 @@ vi.mock('@/hooks/useDeviceProviders', () => ({
   evictDeviceProviders: vi.fn(),
   prefetchDeviceProviders: vi.fn(async () => {}),
   useDeviceProviders: () => ({
-    providers: [],
+    providers: providersRef.remoteProviders,
     loading: false,
     error: null,
     unsupported: false,
   }),
 }));
 
+vi.mock('@/hooks/useDevicesProviders', () => ({
+  useDevicesProviders: (deviceIds: string[]) => new Map(deviceIds.map(deviceId => [
+    deviceId, { providers: providersRef.remoteProviders, loading: false, error: null },
+  ])),
+}));
+
 vi.mock('@/lib/providerModels', () => ({
   providerMonogram: (name: string) => name.slice(0, 1).toUpperCase(),
+  isDeviceModelVisible: () => true,
   isLocalOnlyProviderForAgent: () => false,
   filterChatBridgedCodexProviders: (providers: unknown[]) => providers,
   resolveVisibleModelAgentKind: ({ agentKind }: { agentKind: string | null }) =>
@@ -167,6 +174,7 @@ const requestProviderModelsAutoRefresh = vi.fn(async () => ({ ok: true as const 
 beforeEach(() => {
   requestProviderModelsAutoRefresh.mockClear();
   providersRef.providers = providersRef.DEFAULT_PROVIDERS;
+  providersRef.remoteProviders = [];
   (window as unknown as { electronAPI: unknown }).electronAPI = {
     maker: { requestProviderModelsAutoRefresh },
   };
@@ -293,6 +301,88 @@ it.each([false, true])('offers a connected bare-catalog Meka Codex model indepen
   } finally {
     cleanup();
     removeModelFavorite(mekaFavorite);
+  }
+});
+
+it('uses the PSB catalog instead of the locally installed agent list', async () => {
+  const catalogModel = { mode: 'chat', contextWindow: 128_000, efforts: [], defaultEffort: null };
+  providersRef.providers = [
+    {
+      id: 'meka', name: 'Cindy Meka', source: 'builtin', agents: ['codex'], auth: { method: 'managed' },
+      connected: true, routing: { codex: { upstream: '', authStrategy: 'api-key-header', wireProtocol: 'openai-responses' } },
+      models: { codex: [{ ...catalogModel, id: 'meka-ready', name: 'Managed PSB' }] },
+    },
+    ...([
+      ['claude-code', 'PSB Claude', 'https://claude.example.test', 'anthropic-messages', 'apiKey'],
+      ['pi', 'PSB Pi', 'https://pi.example.test', 'openai-responses', 'apiKey'],
+      ['claude-code', 'Local Claude', 'http://127.0.0.1:8080', 'anthropic-messages', 'apiKey'],
+      ['codex', 'Chat bridge Codex', 'https://bridge.example.test', 'openai-chat', 'apiKey'],
+      ['codex', 'OAuth Codex', 'https://oauth.example.test', 'openai-responses', 'oauth'],
+    ] as const).map(([agent, name, upstream, wireProtocol, method], index) => ({
+      id: `source-${index}`, name, source: 'user', agents: [agent], auth: { method }, connected: true,
+      routing: { [agent]: { upstream, authStrategy: 'api-key-header', wireProtocol } },
+      models: { [agent]: [{ ...catalogModel, id: `model-${index}`, name }] },
+    })),
+  ];
+  const onUnifiedSelect = vi.fn();
+  try {
+    renderSelector({ executionTarget: 'psb-auto-review', unifiedAgents: [], onUnifiedSelect });
+    await openDropdown();
+    const picker = within(screen.getByTestId('model-options-popover'));
+    fireEvent.click(document.querySelector<HTMLElement>('[data-rail-item="all"]')!);
+    for (const name of ['Managed PSB', 'PSB Claude', 'PSB Pi']) {
+      expect(picker.getByRole('option', { name: new RegExp(name) })).toBeTruthy();
+    }
+    for (const name of ['Local Claude', 'Chat bridge Codex', 'OAuth Codex']) {
+      expect(picker.queryByRole('option', { name: new RegExp(name) })).toBeNull();
+    }
+    fireEvent.click(picker.getByRole('option', { name: /Managed PSB/ }));
+    expect(onUnifiedSelect).toHaveBeenCalledWith(expect.objectContaining({ providerId: 'meka', engine: 'codex', modelId: 'meka-ready' }));
+  } finally {
+    cleanup();
+  }
+});
+
+it('keeps managed Meka on the local rail when an offered remote copy has the same identity', async () => {
+  const meka = {
+    id: 'meka', name: 'Cindy Meka', source: 'builtin', agents: ['codex'], auth: { method: 'managed' },
+    connected: true, runLocation: 'peer',
+    routing: { codex: { upstream: '', authStrategy: 'api-key-header', wireProtocol: 'openai-responses' } },
+    models: { codex: [{ id: 'meka-ready', name: 'Managed model', mode: 'chat', contextWindow: 128_000,
+      efforts: [], defaultEffort: null, remoteInvocationEnabled: true }] },
+  };
+  providersRef.providers = [meka];
+  providersRef.remoteProviders = [{ ...meka, remoteInvocationEnabled: true }];
+  try {
+    renderSelector({
+      remoteAgent: { devices: [{ deviceId: 'peer', name: 'Peer' }], selectedDeviceId: null },
+      unifiedAgents: ['codex'], onUnifiedSelect: vi.fn(),
+    });
+    await openDropdown();
+    const localProviderTab = document.querySelector<HTMLElement>('[data-rail-item="provider:meka"]');
+    expect(localProviderTab).toBeTruthy();
+    fireEvent.click(localProviderTab!);
+    expect(within(screen.getByTestId('model-options-popover')).getByRole('option', { name: /Managed model/ })).toBeTruthy();
+  } finally {
+    cleanup();
+  }
+});
+
+it('omits local rail sources that lack models in the selected agent catalog', async () => {
+  providersRef.providers = [...providersRef.DEFAULT_PROVIDERS, {
+    id: 'meka', name: 'Cindy Meka', source: 'builtin', agents: ['codex'], auth: { method: 'managed' },
+    connected: true, routing: { codex: { upstream: '', authStrategy: 'api-key-header', wireProtocol: 'openai-responses' } },
+    models: { codex: [{ id: 'meka-ready', name: 'Managed model', contextWindow: 128_000, efforts: [], defaultEffort: null }] },
+  }];
+  try {
+    renderSelector({
+      remoteAgent: { devices: [{ deviceId: 'peer', name: 'Peer' }], selectedDeviceId: null },
+      unifiedAgents: ['pi'], onUnifiedSelect: vi.fn(),
+    });
+    await openDropdown();
+    expect(document.querySelector('[data-rail-item="provider:meka"]')).toBeNull();
+  } finally {
+    cleanup();
   }
 });
 

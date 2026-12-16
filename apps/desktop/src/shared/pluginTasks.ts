@@ -12,6 +12,8 @@ export interface PluginTaskRoute {
   fastMode: boolean | 'ultrafast';
   modelGroup?: string;
 }
+export const PLUGIN_TASK_ROUTE_ID_MAX_LENGTH = 256;
+
 export function isPluginTaskAgentDeviceId(value: unknown): value is string {
   return typeof value === 'string' && /^[A-Za-z0-9_.:-]{1,128}$/.test(value) && value !== 'local';
 }

@@ -22,12 +22,8 @@ import {
   type PluginModelPickerResult,
   type PluginModelPickerRoute,
 } from '../../shared/pluginModelPicker.js';
-import {
-  PLUGIN_ENGINE_DEFAULT_MODEL,
-  isPluginEngineEffort,
-  pluginEngineKeyFromProviderId,
-  type PluginEngineView,
-} from '../../shared/pluginEngines.js';
+import { pluginEngineHostProviderIdFromProviderId, type PluginEngineView } from '../../shared/pluginEngines.js';
+import { admitDispatchedPluginEngineTarget, isDisallowedPluginEngineDeviceId } from '../maker-ipc/pluginEngineSessionAdmission.js';
 import { GHOST_REMOTE_AGENT_MODELS } from './ghostAgentModels.js';
 
 export async function readPluginModelRouteCatalog(
@@ -114,23 +110,14 @@ export function isPluginEngineModelRouteAvailable(
   engines: readonly PluginEngineView[],
 ): boolean {
   if (route.agentKind !== 'acp' || route.fastMode !== false) return false;
-  const key = pluginEngineKeyFromProviderId(route.providerId);
-  if (!key) return false;
-  const engine = engines.find((item) => item.key === key || item.providerId === route.providerId);
-  if (!engine || engine.suspended || engine.availability.state === 'unavailable') return false;
-  const model = route.model.trim();
-  if (!model) return false;
-  if (engine.disabledModels?.some((item) => item.id === model)) return false;
-  if (model === PLUGIN_ENGINE_DEFAULT_MODEL) {
-    if (engine.defaultModelAllowed === false) return false;
-  } else if (!engine.models.some((item) => item.id === model)) {
+  if (!route.model.trim() || isDisallowedPluginEngineDeviceId(route.agentDeviceId)) return false;
+  if (route.agentDeviceId && pluginEngineHostProviderIdFromProviderId(route.providerId)?.startsWith('byok-')) return false;
+  try {
+    const admitted = admitDispatchedPluginEngineTarget(route, engines);
+    return !route.effort || route.effort === admitted.effort;
+  } catch {
     return false;
   }
-  if (route.effort) {
-    const offered = engine.models.find((item) => item.id === model)?.efforts ?? [];
-    if (!isPluginEngineEffort(route.effort) || !offered.includes(route.effort)) return false;
-  }
-  return true;
 }
 
 export function isPluginModelPickerRouteAvailable(
@@ -150,7 +137,7 @@ export function isPluginModelPickerRouteAvailable(
     !!provider &&
     !!model &&
     isModelSelectableForNewRoute(model, { userProvider: provider.source === 'user' }) &&
-    (!route.effort || model.efforts.includes(route.effort as never)) &&
+    (!route.effort || model.effortsUnknown === true || model.efforts.includes(route.effort as never)) &&
     (!route.fastMode ||
       (model.supportsFastMode === true &&
         (route.fastMode !== 'ultrafast' ||
@@ -174,10 +161,11 @@ export async function isGhostCardModelRouteAvailable(
     if (!agentDeviceId) {
       return isPluginEngineModelRouteAvailable(base, sources.localPluginEngines?.() ?? []);
     }
+    if (isDisallowedPluginEngineDeviceId(agentDeviceId)) return false;
     if (!sources.locations || !sources.remotePluginEngines) return false;
     const { locations } = await sources.locations();
     if (!locations.some((location) => location.agentDeviceId === agentDeviceId)) return false;
-    return isPluginEngineModelRouteAvailable(base, await sources.remotePluginEngines(agentDeviceId));
+    return isPluginEngineModelRouteAvailable(route, await sources.remotePluginEngines(agentDeviceId));
   }
   if (!agentDeviceId) return isPluginModelPickerRouteAvailable(base, await sources.localViews(), sources.localAgents());
   if (!sources.locations || !sources.remoteViews) return false;

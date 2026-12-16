@@ -301,6 +301,16 @@ import { MODEL_ACCESS_STATUS_CHANNEL } from '../../desktop/src/shared/modelAcces
 import { createProviderCatalog } from './agent/providers.mjs';
 import { closeCliProxyBridge } from '../../desktop/src/main/maker-host/cli-proxy-bridge.js';
 import { getActiveCatalog, getActiveCustomProviderConfigs, getXdGatewayModels, isXdGatewayPaymentRequiredRoute, markXdGatewayModelAccessUnknown, setXdGatewayModels } from '../../desktop/src/main/maker-host/active-catalog.js';
+import { buildMekaManagedProvider, isMekaManagedProviderConnected, mekaResponsesBaseUrl } from '../../desktop/src/main/maker-host/meka-model-provider.js';
+import { createMekaModelSupplyService, MEKA_MODEL_SUPPLY_SOURCE_ID } from '../../desktop/src/main/maker-host/meka-model-supply.js';
+import { hasCustomProviderKey } from '../../desktop/src/main/maker-host/provider-route.js';
+import { auxiliaryChainSessionCandidates } from '../../desktop/src/main/maker-ipc/pluginTaskDefaultRoute.js';
+import { createMekaAutoReviewRouteAdmission } from '../../desktop/src/main/meka-psb/mekaAutoReviewRouteAdmissionCore.js';
+import { readModelGroupsConfigForSelected } from '../../desktop/src/main/model-groups/store.js';
+import { resolvePsbEndpoint } from '../../desktop/src/main/remote-workspace/psbEndpoint.js';
+import { uiText } from '../../desktop/src/main/uiText.js';
+import { isMekaAutoReviewModelPrefsId } from '../../desktop/src/shared/meka-automation-readiness.js';
+import { expandMergedSources, findModelGroupRoute } from '../../desktop/src/shared/modelGroups.js';
 import { cindyAiAccountName } from '../../desktop/src/shared/cindyAiPresentation.js';
 import { resolveSessionContextWindow } from '../../desktop/src/shared/sessionContextWindow.js';
 import { createHostAuxiliaryModels, hostOneshotCredentials } from './agent/auxiliary-models.js';
@@ -322,7 +332,7 @@ import { hostAuthFetch } from './auth-fetch.mjs';
 import type { Effort, McpProvider, PermissionMode } from '@cindy/maker-core';
 import { isBotToolsetProviderAvailable } from '../../desktop/src/main/maker-host/botToolsetAvailability.js';
 import { codexWorkspaceIdFromTokens, readChatgptIdTokenClaims } from '../../desktop/src/main/maker-host/codex-auth-identity.js';
-import { PLUGIN_ENGINE_DEFAULT_MODEL } from '../../desktop/src/shared/pluginEngines.js';
+import { parseOfferedPluginEngines, PLUGIN_ENGINES_INVOKE, PLUGIN_ENGINE_DEFAULT_MODEL } from '../../desktop/src/shared/pluginEngines.js';
 import { createRequire } from 'node:module';
 import { createModelMarketEndpointReader, readAuthEndpoints } from './auth/endpoints.mjs';
 import { assertHostSessionRegion, HostCrossRegionPersonalAccountError, hostPackageRegion } from './auth/region-policy.js';
@@ -3013,7 +3023,63 @@ const readImProjectionProviders = () => readImProviders({
 const { reason: hostWriteRefusal, assertWritable: assertHostIpcWritable } = createHostWriteAdmission(
   inputQueue.profileHoldReason, () => nativeSkillDraining?.('owner') ?? false,
 );
-const hostAuxiliaryModelChain = createHostAuxiliaryModelChain({ userDataDir: profileDir });
+const hostAuxiliaryModelChain = createHostAuxiliaryModelChain({
+  userDataDir: profileDir,
+  expandRouteRef: routeId => hostModelGroups.expandAuxiliaryRouteRef(routeId),
+});
+const hostAutoReviewAdmission = createMekaAutoReviewRouteAdmission({
+  scope: () => isAppSessionBoundaryPending() || inputQueue.isHeldForDesktop() ? null
+    : JSON.stringify([activeOwnerScopeKey(), inputQueue.profileHoldGeneration()]),
+  async providers(selections, assertCurrent) {
+    const providers = await providerConfig?.publicViewsReadOnly(Boolean(currentGateway())) ?? [];
+    assertCurrent();
+    const pluginRuntime = plugins;
+    if (!pluginRuntime || providers.some(provider => provider.id === MEKA_MODEL_SUPPLY_SOURCE_ID)
+      || !selections.some(selection => selection.agentKind === 'codex' && selection.providerId === MEKA_MODEL_SUPPLY_SOURCE_ID
+        && !selection.agentDeviceId)) return providers;
+    const supply = createMekaModelSupplyService({
+      getAuthState: () => ({ ...projectAuthState(), edition: resolveHostRegion(), mode: getActiveAppSession().mode,
+        deviceId: currentDeviceId ?? '', hostUnavailable: null }),
+      getPsbOrigin: () => resolvePsbEndpoint().origin,
+      isOwnerTransitioning: () => isAppSessionBoundaryPending() || inputQueue.isHeldForDesktop() || !pluginRuntime.current(),
+      tokens: pluginRuntime.authorization.connectionTokens,
+      fetch: hostOutbound.outboundFetch,
+      deriveModelsUrl: baseUrl => {
+        const url = mekaResponsesBaseUrl(baseUrl);
+        if (!url) throw new Error('Invalid model supply URL');
+        url.pathname += '/models';
+        return url.href;
+      },
+    });
+    try {
+      await supply.connect();
+      assertCurrent();
+      const provider = buildMekaManagedProvider(supply, getActiveCatalog().modelRegistry);
+      return [...providers, { ...provider, connected: isMekaManagedProviderConnected(provider) }];
+    } finally {
+      supply.clear();
+    }
+  },
+  modelGroup(groupId) {
+    const config = readModelGroupsConfigForSelected();
+    const route = findModelGroupRoute(config, { type: 'route', id: groupId });
+    return route && expandMergedSources(route, config);
+  },
+  auxiliaryRoutes: () => auxiliaryChainSessionCandidates(hostAuxiliaryModelChain.chain.getEffectiveAuxiliaryModelRefs()),
+  overrides: readModelDisableOverrides,
+  async isDeviceOnline(deviceId) {
+    const directory = await deviceLink?.listAccountDevices().catch(() => null);
+    return directory?.accountDirectory === true && directory.devices.some(device =>
+      device.deviceId === deviceId && device.online && device.remoteControlEnabled && device.controlEnabled && !device.isSelf);
+  },
+  localEngines: listPluginEngineViews,
+  async remoteEngines(deviceId, assertCurrent) {
+    const reply = await deviceLink?.invokeRemoteWorker(deviceId, PLUGIN_ENGINES_INVOKE.LIST, [], assertCurrent, true);
+    return reply?.ok ? parseOfferedPluginEngines(reply.result) : [];
+  },
+  hasApiKey: hasCustomProviderKey,
+  hasGatewayKey: () => Boolean(currentGateway()),
+});
 const ghostsIpcService = createHostGhostsIpcService({
   getMaker: () => agentGraph?.maker ?? null,
   getPlugins: () => plugins,
@@ -3029,7 +3095,12 @@ const ghostsIpcService = createHostGhostsIpcService({
     return now.dataOwnerId === ingress.dataOwnerId && now.ownerGeneration === ingress.ownerGeneration;
   },
   isOwnerBoundaryPending: isAppSessionBoundaryPending,
-  validateTaskConfig: async (config, previous) => {
+  validateTaskConfig: async (config, previous, context) => {
+    if (context?.ghostId && isMekaAutoReviewModelPrefsId(context.ghostId)) {
+      const decision = await hostAutoReviewAdmission.validateAutoReviewModelSelection(config);
+      if (!decision.ok) throw new Error(uiText(decision.messageKey, '所选模型无法在 PSB 远程工作区执行自动审查'));
+      return;
+    }
     if (isPluginTaskAgentDeviceId(config.agentDeviceId)) {
       assertSavedRemotePluginTaskRouteUnchanged(previous, config);
       return;

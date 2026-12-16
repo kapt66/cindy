@@ -17,6 +17,7 @@ import type {
   InstalledGhost,
 } from '../../../desktop/src/shared/ghost.js';
 import { ghostInstallApprovalToken, ghostRequiresCindyAccount, isGhostControlPointId } from '../../../desktop/src/shared/ghost.js';
+import { isMekaAutoReviewModelPrefsId, MEKA_AUTO_REVIEW_MODEL_PREFS_ID } from '../../../desktop/src/shared/meka-automation-readiness.js';
 import { modernLocaleOf, type SupportedLocale } from '../../../desktop/src/shared/locale.js';
 import {
   projectGhostComposerEntries,
@@ -83,6 +84,7 @@ import {
   validatePluginTaskConfig,
   writePluginTaskConfig,
   type PluginTaskConfig,
+  type PluginTaskConfigValidationContext,
 } from '../../../desktop/src/main/cindy-brain/pluginTaskPrefsStore.js';
 import {
   readDeclinedPluginUiPrompts,
@@ -132,7 +134,7 @@ export interface HostGhostsIpcServiceDeps {
   assertWritable(): void;
   isOwnerCurrent(owner: HostIpcOwnerStamp): boolean;
   isOwnerBoundaryPending(): boolean;
-  validateTaskConfig(config: PluginTaskConfig, previous?: PluginTaskConfig): Promise<void>;
+  validateTaskConfig(config: PluginTaskConfig, previous?: PluginTaskConfig, context?: PluginTaskConfigValidationContext): Promise<void>;
   publishPush(channel: string, payload: unknown, owner: HostIpcOwnerStamp): void;
   log?: Logger;
 }
@@ -143,7 +145,7 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
     if (deps.isOwnerCurrent(owner) && !deps.isOwnerBoundaryPending()) deps.publishPush(channel, payload, owner);
   };
 
-  setPluginTaskConfigValidator((config, previous) => deps.validateTaskConfig(config, previous));
+  setPluginTaskConfigValidator((config, previous, context) => deps.validateTaskConfig(config, previous, context));
 
   type WindowFocus = {
     runtime: PluginRuntime;
@@ -527,14 +529,18 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
       assertMutationStillValid(runtime, owner);
       const assertRunEpoch = runtime.captureManagementMutation();
       const expectedOwner = runtime.captureMutationOwner();
-      const target = runtime.getGhostReadOnly(ghostId);
-      if (!target) throwIpcError('NOT_FOUND', '插件实例已变化，请刷新后重试');
-      const storagePart = installedGhostStoragePart(target);
+      const resolveStoragePart = () => {
+        if (ghostId === MEKA_AUTO_REVIEW_MODEL_PREFS_ID) return ghostId;
+        const ghost = runtime.getGhostReadOnly(ghostId);
+        return ghost ? installedGhostStoragePart(ghost) : null;
+      };
+      const storagePart = resolveStoragePart();
+      if (!storagePart) throwIpcError('NOT_FOUND', '插件实例已变化，请刷新后重试');
       const previous = isPluginTaskAgentDeviceId(config?.agentDeviceId)
         ? readSavedPluginTaskConfig(storagePart) : null;
       const retainsSavedRemoteRoute = isUnchangedSavedRemotePluginTaskRoute(previous, config);
       try {
-        await validatePluginTaskConfig(config, previous);
+        await validatePluginTaskConfig(config, previous, { ghostId: storagePart });
       } catch (error) {
         signal?.throwIfAborted();
         throwIpcError('INVALID_PARAMS', error instanceof Error ? error.message : '任务配置不可用');
@@ -546,8 +552,7 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
       try {
         assertMutationStillValid(runtime, owner);
         assertRunEpoch();
-        const ghost = runtime.getGhostReadOnly(ghostId);
-        if (!ghost || installedGhostStoragePart(ghost) !== storagePart) {
+        if (resolveStoragePart() !== storagePart) {
           throwIpcError('NOT_FOUND', '插件实例已变化，请刷新后重试');
         }
         if (retainsSavedRemoteRoute && !isUnchangedSavedRemotePluginTaskRoute(previous, readSavedPluginTaskConfig(storagePart))) {
@@ -555,11 +560,11 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
         }
         signal?.throwIfAborted();
         const written = writePluginTaskConfig(storagePart, config);
-        publishPush('ghosts:errand-prefs-changed', {
-          ghostId: storagePart,
-          config: written,
-          auxiliaryModelLabel: deps.getAuxiliaryModelLabel(),
-        }, owner);
+        const auxiliaryModelLabel = deps.getAuxiliaryModelLabel();
+        publishPush('ghosts:errand-prefs-changed', { ghostId: storagePart, config: written, auxiliaryModelLabel }, owner);
+        if (storagePart !== MEKA_AUTO_REVIEW_MODEL_PREFS_ID && isMekaAutoReviewModelPrefsId(storagePart)) {
+          publishPush('ghosts:errand-prefs-changed', { ghostId: MEKA_AUTO_REVIEW_MODEL_PREFS_ID, config: written, auxiliaryModelLabel }, owner);
+        }
         return { config: written };
       } finally {
         release();

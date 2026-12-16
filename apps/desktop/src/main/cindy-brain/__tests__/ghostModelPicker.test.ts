@@ -278,6 +278,11 @@ it('validates effort and Fast against the exact connected model and available en
   expect(isPluginModelPickerRouteAvailable(route, [provider], [])).toBe(false);
   provider.models.codex![0].supportsUltrafastMode = false;
   expect(isPluginModelPickerRouteAvailable(route, [provider], ['codex'])).toBe(false);
+  provider.models.codex![0].efforts = [];
+  provider.models.codex![0].effortsUnknown = true;
+  expect(isPluginModelPickerRouteAvailable({ ...route, effort: 'ultra', fastMode: false }, [provider], ['codex'])).toBe(true);
+  provider.models.codex![0].effortsUnknown = false;
+  expect(isPluginModelPickerRouteAvailable({ ...route, effort: 'ultra', fastMode: false }, [provider], ['codex'])).toBe(false);
   provider.connected = false;
   expect(
     isPluginModelPickerRouteAvailable({ ...route, fastMode: false }, [provider], ['codex']),
@@ -341,6 +346,18 @@ it('checks local and remote plugin-engine (acp) card and picker routes against o
   expect(isPluginModelPickerRouteAvailable({ ...acpRoute, effort: 'xhigh' }, [], [], [localEngine])).toBe(false);
   expect(isPluginModelPickerRouteAvailable({ ...acpRoute, model: 'missing' }, [], [], [localEngine])).toBe(false);
   expect(isPluginModelPickerRouteAvailable(acpRoute, [], [], [{ ...localEngine, suspended: true }])).toBe(false);
+  expect(isPluginModelPickerRouteAvailable({ ...acpRoute, model: 'default', effort: '' }, [], [], [
+    { ...localEngine, defaultModelAllowed: false },
+  ])).toBe(false);
+  const hostRoute = { ...acpRoute, providerId: localEngine.providerId + '@xd', model: 'host-model', effort: 'ultra', agentDeviceId: 'mac-mini' };
+  const hostEngine: PluginEngineView = {
+    ...remoteEngine, hostModelRouting: { protocols: ['anthropic-messages'] },
+    defaultModelAllowed: false,
+  };
+  expect(await isGhostCardModelRouteAvailable(hostRoute, { ...sources, remotePluginEngines: async () => [hostEngine] })).toBe(true);
+  expect(await isGhostCardModelRouteAvailable({ ...hostRoute, model: 'default' }, {
+    ...sources, remotePluginEngines: async () => [hostEngine],
+  })).toBe(false);
   expect(await isGhostCardModelRouteAvailable(acpRoute, sources)).toBe(true);
   expect(await isGhostCardModelRouteAvailable({ ...acpRoute, model: 'gemini-remote', agentDeviceId: 'mac-mini' }, sources)).toBe(true);
   expect(await isGhostCardModelRouteAvailable({ ...acpRoute, model: 'gemini-4-neon', agentDeviceId: 'mac-mini' }, sources)).toBe(false);

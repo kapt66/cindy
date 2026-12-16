@@ -323,6 +323,19 @@ describe('Worker of a lead whose agent runs on another computer', () => {
     expect(deps.buildCreateOptsWithStderr).toHaveBeenCalledWith(expect.objectContaining({ agentDeviceId: 'device-b' }));
   });
 
+  it('preserves unknown effort metadata at the selected provider on another device', () => {
+    const [spark] = views;
+    const deviceViews = [{
+      ...spark!, models: { pi: [{
+        ...spark!.models.pi![0]!, efforts: [], effortsUnknown: true, defaultEffort: null,
+      }] },
+    }];
+    const routing = deviceWorkerRoutingContext(deviceViews, 'pi');
+    expect(Object.values(routing.availability.pi![0]!.effortMetaByModel!)).toEqual([
+      { efforts: [], defaultEffort: null, effortsUnknown: true },
+    ]);
+  });
+
   it("starts from that computer's first model when the lead uses another agent", async () => {
     const routing = deviceWorkerRoutingContext(views, 'claude-code');
     const { deps, service } = createDeps({

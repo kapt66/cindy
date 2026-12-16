@@ -17,6 +17,7 @@ const {
   __testing,
   getHostPluginErrandStore,
   inspectGhostErrandPrefs,
+  onMekaAutoReviewModelChanged,
   readAllPluginTaskConfigs,
   readAllPluginTaskConfigsStrict,
   readPluginTaskConfig,
@@ -95,6 +96,23 @@ describe('normalizeConfig(单插件配置清洗)', () => {
       agentKind: 'acp',
       model: 'gemini-4-neon',
     });
+  });
+
+  it('normalizes cleared location and group without rejecting the save', async () => {
+    const config = { agentDeviceId: null, modelGroup: 'saved-group', permissionMode: 'ask' };
+    expect(__testing.normalizeConfig(config)).toEqual({ permissionMode: 'ask' });
+    await expect(validatePluginTaskConfig(config)).resolves.toBeUndefined();
+    await expect(validatePluginTaskConfig({ agentDeviceId: 'workstation' })).rejects.toThrow('agentDeviceId');
+    await expect(validatePluginTaskConfig({ modelGroup: [] })).rejects.toThrow('modelGroup');
+  });
+
+  it('preserves opaque IDs up to the same length for models and providers', () => {
+    const prefix = 'acp-plugin:example:runner@';
+    const providerId = prefix + 'p'.repeat(256 - prefix.length);
+    const model = 'm'.repeat(256);
+    expect(__testing.normalizeConfig({ agentKind: 'acp', providerId, model, effort: 'ultra' }))
+      .toEqual({ agentKind: 'acp', providerId, model, effort: 'ultra' });
+    expect(__testing.normalizeConfig({ providerId: providerId + 'x', model: model + 'x' })).toEqual({});
   });
 
   it('插件引擎(acp)兜底与智能路由 modelGroup 一同保留', () => {
@@ -191,19 +209,37 @@ describe('validating user task preferences before saving', () => {
     await expect(validatePluginTaskConfig(null)).resolves.toBeUndefined();
     expect(validate).not.toHaveBeenCalled();
   });
-  it('validates an explicit self-device choice and the old saved choice as local', async () => {
+  it('passes both routes as local and forwards the logical plugin ID separately', async () => {
     const validate = vi.fn(async () => {});
     setPluginTaskConfigValidator(validate, () => 'host-device');
     try {
-      await validatePluginTaskConfig(localRoute, localRoute);
+      const context = { ghostId: 'helper' };
+      const previous = { ...localRoute, model: 'previous' };
+      await validatePluginTaskConfig(localRoute, previous, context);
       expect(validate).toHaveBeenCalledWith(
         { ...localRoute, agentDeviceId: null },
-        { ...localRoute, agentDeviceId: null },
+        { ...previous, agentDeviceId: null },
+        context,
       );
     } finally {
       setPluginTaskConfigValidator(async () => {});
     }
   });
+
+  it.each(['meka-workspace', 'meka-dev-meka-workspace-bd4f8b50', '_root__meka-dev-meka-workspace-bd4f8b50'])(
+    'validates a model group but allows resetting to the auxiliary model for %s',
+    async ghostId => {
+      const validate = vi.fn(async () => {});
+      setPluginTaskConfigValidator(validate);
+      await validatePluginTaskConfig({ modelGroup: 'review-group' }, undefined, { ghostId });
+      expect(validate).toHaveBeenCalledExactlyOnceWith({ modelGroup: 'review-group' }, undefined, { ghostId });
+      validate.mockRejectedValue(new Error('auxiliary model unavailable'));
+      const previous = { modelGroup: 'review-group' };
+      await expect(validatePluginTaskConfig(null, previous, { ghostId })).resolves.toBeUndefined();
+      await expect(validatePluginTaskConfig({ agentDeviceId: null }, previous, { ghostId })).resolves.toBeUndefined();
+      expect(validate).toHaveBeenCalledOnce();
+    },
+  );
 });
 
 describe('self-device plugin task preferences', () => {
@@ -225,6 +261,37 @@ describe('self-device plugin task preferences', () => {
     expect(writePluginTaskConfig('remote-plugin', remote)).toEqual(remote);
     const saved = JSON.parse(fs.readFileSync(path.join(owner.root, 'ghost-errand-prefs.json'), 'utf8'));
     expect(saved.errand).toEqual({ 'local-plugin': local, 'remote-plugin': remote });
+  });
+
+  it('projects an existing dev Meka model into the canonical preference and clears its old selection on reset', () => {
+    const devId = 'meka-dev-meka-workspace-bd4f8b50';
+    const canonicalId = 'meka-workspace';
+    const file = path.join(owner.root, 'ghost-errand-prefs.json');
+    fs.writeFileSync(file, JSON.stringify({ errand: { [devId]: { ...localRoute, effort: 'high', workingDir: '/repo' } } }));
+    expect(readPluginTaskConfig(canonicalId, { allowMigrate: false })).toMatchObject({ model: 'selected', effort: 'high' });
+    const onChange = vi.fn();
+    const off = onMekaAutoReviewModelChanged(onChange);
+    try {
+      const selected = { agentKind: 'acp', providerId: 'acp-plugin:example:acp', model: 'gemini-4-neon', effort: 'high', agentDeviceId: 'peer' };
+      writePluginTaskConfig(canonicalId, selected);
+      expect(readPluginTaskConfig(devId)).toMatchObject(selected);
+      expect(JSON.parse(fs.readFileSync(file, 'utf8')).errand).toEqual({
+        [devId]: { workingDir: '/repo' }, [canonicalId]: selected,
+      });
+      writePluginTaskConfig(devId, {});
+      expect(readPluginTaskConfig(canonicalId)).toEqual({});
+      expect(readPluginTaskConfig(devId)).toEqual({});
+      expect(onChange).toHaveBeenCalledTimes(2);
+    } finally {
+      off();
+    }
+  });
+
+  it('persists a Meka model group without a stale model snapshot', () => {
+    const devId = '_root__meka-dev-meka-workspace-bd4f8b50';
+    expect(writePluginTaskConfig(devId, { modelGroup: 'review-group' })).toEqual({ modelGroup: 'review-group' });
+    expect(readPluginTaskConfig('meka-workspace', { allowMigrate: false })).toEqual({ modelGroup: 'review-group' });
+    expect(readPluginTaskConfig(devId)).toEqual({ modelGroup: 'review-group' });
   });
 
   it('projects a cached legacy device ID as local as soon as the identity is available', () => {

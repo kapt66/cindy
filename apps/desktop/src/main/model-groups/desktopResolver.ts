@@ -19,6 +19,7 @@ import { t } from '../i18n.desktop.js';
 import { getSessionRowSnapshot } from '../localDb/sessionDispatchSnapshot.js';
 import { getDesktopProviderService } from '../maker-host/createDesktopProviderService.js';
 import { isRemoteProviderInvocationAllowed } from '../maker-host/remote-provider-access-store.js';
+import { readClaudeApiKey } from '../maker-host/auth-adapters.js';
 import { getMekaManagedSupply } from '../maker-host/meka-model-provider.js';
 import { resolvePiNativeProviders } from '../maker-host/pi-host.js';
 import { hasCustomProviderKey, isProviderRouteMutationInProgress, providerRoutingForModel } from '../maker-host/provider-route.js';
@@ -666,6 +667,7 @@ async function readMekaModelGroupCodexEgress(remoteHostId: string): Promise<Remo
 const mekaTunnelFilter = createMekaTunnelModelGroupFilter({
   codexRouting: (provider, model) => providerRoutingForModel(provider, 'codex', model),
   hasCodexApiKey: (providerId) => hasCustomProviderKey(providerId, 'codex'),
+  hasGatewayKey: () => Boolean(readClaudeApiKey()),
   isProviderUpdating: (providerId) => isProviderRouteMutationInProgress(providerId),
   hasMekaLease: () => {
     if (isDeviceLinkInvoke()) return false;

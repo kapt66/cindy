@@ -21,7 +21,7 @@ export const PLUGIN_ENGINES_PUSH = {
   CHANGED: 'maker:plugin-engines-changed',
 } as const;
 
-export const PLUGIN_ENGINE_EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
+export const PLUGIN_ENGINE_EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'] as const;
 export type PluginEngineEffort = (typeof PLUGIN_ENGINE_EFFORTS)[number];
 
 export function isPluginEngineEffort(value: unknown): value is PluginEngineEffort {
