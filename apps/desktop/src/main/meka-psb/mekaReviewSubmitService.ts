@@ -6,7 +6,7 @@ import { createIpcError, isIpcError } from '../../shared/ipc-errors.js';
 import type { MekaReviewDiagnosticsReport, MekaReviewDiagnosticsRequest } from '../../shared/meka-review-diagnostics.js';
 import {
   createMekaReviewOwnerApprovalError, formatMekaReviewTitle, isP4SubmittedReview, MEKA_REVIEW_OPEN_STAGES, MEKA_REVIEW_VCS_STATES,
-  maxSelectedFilesForTarget, resolveMekaReviewRepoKind,
+  MEKA_REVIEW_TERMINAL_STAGES, maxSelectedFilesForTarget, resolveMekaReviewRepoKind,
   type MekaReviewAddRepoRequest, type MekaReviewAddRepoResponse, type MekaReviewOwnerApprovalRequest,
   type MekaReviewCandidateRepo, type MekaReviewCandidatesResponse, type MekaReviewChangedFile, type MekaReviewFileDiffRequest, type MekaReviewFileDiffResponse,
   type MekaReviewFileSubmittedP4Review, type MekaReviewOpenTarget, type MekaReviewReviewerOption,
@@ -410,7 +410,7 @@ function readCandidates(raw: unknown, sessionId: string) {
 
 const optionalReceiptText = z.union([responseId.max(4096), z.number().int()]).nullish()
   .transform(value => value == null ? undefined : String(value).trim() || undefined);
-const terminalPsbP4Stages = new Set(['cancelled', 'completed', 'abandoned']);
+const terminalPsbP4Stages = new Set<string>([...MEKA_REVIEW_TERMINAL_STAGES, 'abandoned']);
 const terminalSwarmP4States = new Set(['rejected', 'archived', 'approved:commit']);
 const p4StateLookupTimeout = 2_000;
 const p4StateResponseReserve = 500;

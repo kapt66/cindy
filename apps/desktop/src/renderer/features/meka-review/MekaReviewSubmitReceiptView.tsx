@@ -9,6 +9,7 @@ import { toast } from '@/lib/toast';
 
 import type { MekaReviewLocalRevertReceipt, MekaReviewSubmitBatchResponse, MekaReviewSubmitBatchRunReceipt } from '../../../shared/meka-review-submit';
 import { formatMekaReviewDetail, formatStructuredSubmitError, humanSubmitSummary } from './errorFormatting';
+import { mekaReviewStageLabel } from './mekaReviewStageLabel';
 
 type ReceiptRepoFallback = Pick<MekaReviewSubmitBatchRunReceipt,
   'repoKey' | 'targetKey' | 'displayName' | 'repoKind' | 'targetType' | 'fileCount' | 'submitSummary'>;
@@ -65,43 +66,6 @@ export function ReceiptLink({ url, label }: { url: string | null; label: string 
   return <Button variant="secondary" tone="quiet" size="sm" compact onClick={() => void open()}>
     <ExternalLink size={12} aria-hidden="true" />{label}
   </Button>;
-}
-
-function stageLabel(t: TFunction, stage: string): string {
-  switch (stage) {
-    case 'published': return t('mekaReviewSubmit.stagePublished', '已发布');
-    case 'submitted':
-    case 'collecting': return t('mekaReviewSubmit.stageQueued', '正在收集改动');
-    case 'organizing_cl': return t('mekaReviewSubmit.stagePreparing', '准备变更清单');
-    case 'pending_local_check': return t('mekaReviewSubmit.stageLocalChecking', '本地初检') + ' · ' + t('cindyMakeDoctor.checkStatus.pending', '待检查');
-    case 'local_checking': return t('mekaReviewSubmit.stageLocalChecking', '本地初检');
-    case 'local_fixing': return t('mekaReviewSubmit.stageLocalFixing', '本地修复');
-    case 'local_check_failed': return t('mekaReviewSubmit.stageLocalChecking', '本地初检') + ' · ' + t('ccAgent.gitContext.pr.failed', '未通过');
-    case 'local_check_passed': return t('mekaReviewSubmit.stageLocalChecking', '本地初检') + ' · ' + t('ccAgent.gitContext.pr.passed', '已通过');
-    case 'waiting_related_submissions': return t('chat.ghostCall.prStatus.mergeWaiting', '等待合并');
-    case 'merge_reviewing':
-    case 'joint_reviewing':
-    case 'remote_reviewing': return t('mekaReviewSubmit.stageRemoteReviewing', '云端评审');
-    case 'merge_review_failed':
-    case 'joint_review_failed': return t('mekaReviewSubmit.stageRemoteReviewing', '云端评审') + ' · ' + t('ccAgent.gitContext.pr.failed', '未通过');
-    case 'merge_review_passed':
-    case 'joint_review_passed': return t('mekaReviewSubmit.stageRemoteReviewing', '云端评审') + ' · ' + t('ccAgent.gitContext.pr.passed', '已通过');
-    case 'gate_checking': return t('mekaReviewSubmit.stageGateChecking', '检查合入条件');
-    case 'remote_fixing': return t('mekaReviewSubmit.stageRemoteFixing', '云端修复');
-    case 'paused_local_limit':
-    case 'paused_remote_manual':
-    case 'paused_cleanup_blocked': return t('mekaReviewSubmit.stagePaused', '已暂停');
-    case 'program_intervention':
-    case 'waiting_human_approval': return t('mekaReviewSubmit.stageWaitingApproval', '待程序终审');
-    case 'auto_submitting': return t('mekaReviewSubmit.stageSubmitting', '正在入库');
-    case 'merge_failed': return t('ccAgent.gitContext.pr.merge', '合并') + ' · ' + t('ccAgent.gitContext.pr.failed', '失败');
-    case 'failed': return t('ccAgent.gitContext.pr.failed', '未通过');
-    case 'outcome_unknown': return t('mekaReviewSubmit.stageOutcomeUnknown', '入库结果待核实');
-    case 'local_cleaning': return t('mekaReviewSubmit.stageCleaning', '正在清理');
-    case 'completed': return t('mekaReviewSubmit.stageCompleted', '已完成');
-    case 'cancelled': return t('mekaReviewSubmit.stageCancelled', '已取消');
-    default: return t('mekaReviewSubmit.stagePending', '等待状态更新');
-  }
 }
 
 function localRevertLabel(t: TFunction, result: MekaReviewLocalRevertReceipt): string {
@@ -172,7 +136,7 @@ function RunReceipt({ run, fallback, batchTitle, batchPsbFailed, batchErrorDetai
         <Badge tone="outline" className="text-[var(--text-danger)]">{t('mekaReviewSubmit.receiptPublishFailed', '发布失败')}</Badge>
       ) : psbFailed ? (
         <Badge tone="outline" className="text-[var(--warning-fg)]">{t('mekaReviewSubmit.receiptPsbRunFailed', 'PSB 同步未确认')}</Badge>
-      ) : !run.updated && <Badge tone="outline">{stageLabel(t, run.pipelineStage)}</Badge>}
+      ) : !run.updated && <Badge tone="outline">{mekaReviewStageLabel(t, run.pipelineStage)}</Badge>}
       {run.updated && <Badge tone="outline" className="ml-auto">{t('mekaReviewSubmit.receiptUpdated', '已更新评审')}</Badge>}
       {run.attached && !run.updated && <Badge tone="plan">{t('mekaReviewSubmit.receiptAttached', '已关联原单')}</Badge>}
     </div>

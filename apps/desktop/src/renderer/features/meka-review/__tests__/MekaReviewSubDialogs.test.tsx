@@ -136,6 +136,23 @@ describe('Meka review pickers', () => {
       people: [{ name: bob.name, email: bob.email }], revertAfterSubmit: true });
   });
 
+  it.each([undefined, 'SAGA'])('preserves only an explicit Jira project filter when replacing a prefill (%s)', async projectKey => {
+    const { bridge, respond } = await openPicker({ projectKey, selectedJiraKey: 'SAGA-30', selectedReviewers: ['Bob'] });
+    expect(bridge.searchJira).toHaveBeenCalledWith(expect.objectContaining({ query: 'SAGA-30', projectKey: 'SAGA' }));
+    const otherJira = { key: 'DEMO-31', summary: '修复另一个项目' };
+    bridge.searchJira.mockImplementation(async params => ({ projectKey: params.projectKey ?? 'DEMO', source: 'live',
+      items: params.query === otherJira.key && !params.projectKey ? [{ ...otherJira, status: 'Open' }] : [] }));
+    fireEvent.click(screen.getByRole('button', { name: '更换' }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'Jira 单' }), { target: { value: otherJira.key } });
+    await screen.findByText(projectKey ? '未找到匹配的 Jira 单' : otherJira.summary);
+    expect(bridge.searchJira).toHaveBeenLastCalledWith(expect.objectContaining({ query: otherJira.key, projectKey }));
+    if (!projectKey) {
+      fireEvent.click(screen.getByRole('button', { name: /DEMO-31/ }));
+      await act(async () => fireEvent.click(screen.getByRole('button', { name: '确认本次提审' })));
+      expect(respond).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ jira: otherJira }));
+    }
+  });
+
   it('cancels the confirmation without sending any selection', async () => {
     const { respond } = await openPicker({ selectedJiraKey: 'SAGA-30', selectedReviewers: ['Bob'] });
     fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });

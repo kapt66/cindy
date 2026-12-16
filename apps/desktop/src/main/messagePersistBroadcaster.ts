@@ -3170,6 +3170,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
   }
 
   function clearSessionPersistState(sessionId: string): void {
+    mekaReceiptReaders.delete(sessionId);
     samplingRuntimeIds.delete(sessionId);
     assistantItemPersistIds.delete(sessionId);
     pendingSamplingItems.delete(sessionId);

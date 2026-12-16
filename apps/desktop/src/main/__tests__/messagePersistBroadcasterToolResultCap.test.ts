@@ -76,6 +76,32 @@ beforeEach(() => {
 });
 
 describe('tool_result persistence cap', () => {
+  it('discards a pending review sandbox cell when a session is cleared', async () => {
+    const result = JSON.stringify({ ok: true, kind: 'p4_review', jiraKey: 'SAGA-30', reviewId: '42',
+      reviewUrl: 'https://swarm.example.test/reviews/42' });
+    const yieldReview = (toolUseId: string) => {
+      onToolUseEvent(SESSION, { toolUseId, toolName: 'exec', input: { code: 'meka_p4_request_review()' } }, null);
+      onToolResultEvent(SESSION, { summary: 'Script running with cell ID 226\nWall time 1 second\nOutput:\n', toolUseIds: [toolUseId] }, null);
+    };
+    const finishReview = (toolUseId: string) => {
+      onToolUseEvent(SESSION, { toolUseId, toolName: 'wait', input: { cell_id: '226' } }, null);
+      onToolResultEvent(SESSION, { summary: 'Script completed\nOutput:\n' + result, toolUseIds: [toolUseId] }, null);
+    };
+    yieldReview('old-exec');
+    await flushWrites();
+    clearSessionPersistState(SESSION);
+    finishReview('old-wait');
+    await flushWrites();
+    expect(createdToolResultBodies().at(-1)?.agentMeta ?? {}).not.toHaveProperty('mekaSubmitReceipts');
+
+    yieldReview('new-exec');
+    finishReview('new-wait');
+    await flushWrites();
+    expect(createdToolResultBodies().at(-1)?.agentMeta).toMatchObject({
+      mekaSubmitReceipts: [{ externalId: '42', toolUseId: 'new-exec' }],
+    });
+  });
+
   it('stores receipts after a long sandbox log even when the original result is clipped', async () => {
     onToolUseEvent(SESSION, { toolUseId: 'exec', toolName: 'exec', input: { code: 'meka_p4_request_review()' } }, null);
     onToolResultEvent(SESSION, { summary: 'Script running with cell ID 226\nWall time 1 second\nOutput:\n', toolUseIds: ['exec'] }, null);

@@ -264,10 +264,12 @@ it('merges PSB and MCPR open targets, filters by repository, and keeps the five 
   const answer = deps.request.getMockImplementation()!;
   deps.request.mockImplementation(async (route, ctx, body) => {
     if (route === openReviewsRequest) return { openReviews: [{ ...gitOpenTarget, localCheckAssignee: designAssignee },
-      { ...p4OpenTarget, revision: 4, updatedAt: 200, localCheckAssignee: null },
+      { ...p4OpenTarget, revision: 4, pipelineStage: 'paused_cleanup_blocked', updatedAt: 200, localCheckAssignee: null },
       ...Array.from({ length: 6 }, (_, i) => ({ ...gitOpenTarget, runId: 'git-run-' + i, updatedAt: i })),
       { ...p4OpenTarget, runId: 'private', repoKey: 'p4:other' },
       { ...gitOpenTarget, runId: 'unsafe', mergeRequestUrl: 'file:///private/path', updatedAt: 300 },
+      { ...gitOpenTarget, runId: 'closed', pipelineStage: 'cancelled', updatedAt: 300 },
+      { ...gitOpenTarget, runId: 'future', pipelineStage: 'future_stage', updatedAt: 300 },
     ] };
     return { ...await answer(route, ctx, body) as object, openReviews: [p4OpenTarget] };
   });
@@ -278,6 +280,7 @@ it('merges PSB and MCPR open targets, filters by repository, and keeps the five 
   ]);
   expect(candidates[0].openReviews?.[0]).not.toHaveProperty('depotRoot');
   expect(candidates[0].openReviews?.[0]?.localCheckAssignee).toBeNull();
+  expect(candidates[0].openReviews?.[0]?.pipelineStage).toBe('paused_cleanup_blocked');
   expect(candidates[1].openReviews?.[0]?.localCheckAssignee).toEqual(designAssignee);
   expect(candidates[1].openReviews?.[1]).not.toHaveProperty('localCheckAssignee');
 });

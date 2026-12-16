@@ -44,6 +44,7 @@ export function MekaReviewConfirmDialog({ info, requestId, sessionId, bridge, on
   const { t } = useTranslation();
   const [returnFocus] = useState(() => document.activeElement instanceof HTMLElement ? document.activeElement : null);
   const [jiraQuery, setJiraQuery] = useState(info.selectedJiraKey ?? '');
+  const [prefillProjectKey, setPrefillProjectKey] = useState(info.selectedJiraKey?.split('-')[0]);
   const [jira, setJira] = useState<MekaReviewJiraIssue>();
   const [issues, setIssues] = useState<MekaReviewJiraIssue[]>([]);
   const [people, setPeople] = useState<MekaReviewReviewerOption[]>([]);
@@ -62,7 +63,7 @@ export function MekaReviewConfirmDialog({ info, requestId, sessionId, bridge, on
   const cancelRequest = useCallback((id: string) => bridge.cancel({ requestId: id }), [bridge]);
   const tasks = useMekaReviewAsyncTasks(cancelRequest);
   const { jiraSearch, reviewers } = useMekaReviewTaskStates(tasks);
-  const projectKey = info.projectKey ?? info.selectedJiraKey?.split('-')[0];
+  const projectKey = info.projectKey ?? prefillProjectKey;
   const term = jiraQuery.trim();
   const searchJira = useCallback(() => {
     setIssues([]);
@@ -163,6 +164,7 @@ export function MekaReviewConfirmDialog({ info, requestId, sessionId, bridge, on
               <Badge>{jira.key}</Badge><span className="min-w-0 flex-1 break-words">{jira.summary}</span>
               <Button size="sm" compact variant="secondary" disabled={submitting} onClick={() => {
                 refocus.current = true;
+                setPrefillProjectKey(undefined);
                 setJira(undefined);
               }}>{t('mekaReviewSubmit.changeJira', '更换')}</Button>
             </div> : <>

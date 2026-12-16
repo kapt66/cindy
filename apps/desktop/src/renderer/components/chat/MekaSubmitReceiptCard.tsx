@@ -7,40 +7,15 @@ import { findLocalMekaReviewBoard } from '@/cindy-brain/SharedMekaReviewButton';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { openPluginInSidebar } from '@/features/right-sidebar/pluginPlacement';
 import { toast } from '@/lib/toast';
+import { mekaReviewStageLabel } from '@/features/meka-review/mekaReviewStageLabel';
 import { safeMekaSubmitHttpsUrl, type MekaSubmitChatReceipt } from '@cindy/maker-shared/meka-submit-receipt';
-
-const existingStages: ReadonlyMap<string, string> = new Map([
-  ['published', 'mekaReviewSubmit.stagePublished'],
-  ['submitted', 'mekaReviewSubmit.stageQueued'],
-  ['collecting', 'mekaReviewSubmit.stageQueued'],
-  ['organizing_cl', 'mekaReviewSubmit.stagePreparing'],
-  ['pending_local_check', 'mekaReviewSubmit.stageLocalChecking'],
-  ['local_checking', 'mekaReviewSubmit.stageLocalChecking'],
-  ['local_fixing', 'mekaReviewSubmit.stageLocalFixing'],
-  ['waiting_related_submissions', 'chat.ghostCall.prStatus.mergeWaiting'],
-  ['merge_reviewing', 'mekaReviewSubmit.stageRemoteReviewing'],
-  ['joint_reviewing', 'mekaReviewSubmit.stageRemoteReviewing'],
-  ['remote_reviewing', 'mekaReviewSubmit.stageRemoteReviewing'],
-  ['gate_checking', 'mekaReviewSubmit.stageGateChecking'],
-  ['remote_fixing', 'mekaReviewSubmit.stageRemoteFixing'],
-  ['paused_local_limit', 'mekaReviewSubmit.stagePaused'],
-  ['paused_remote_manual', 'mekaReviewSubmit.stagePaused'],
-  ['paused_cleanup_blocked', 'mekaReviewSubmit.stagePaused'],
-  ['program_intervention', 'mekaReviewSubmit.stageWaitingApproval'],
-  ['waiting_human_approval', 'mekaReviewSubmit.stageWaitingApproval'],
-  ['auto_submitting', 'mekaReviewSubmit.stageSubmitting'],
-  ['outcome_unknown', 'mekaReviewSubmit.stageOutcomeUnknown'],
-  ['local_cleaning', 'mekaReviewSubmit.stageCleaning'],
-  ['completed', 'mekaReviewSubmit.stageCompleted'],
-  ['cancelled', 'mekaReviewSubmit.stageCancelled'],
-]);
 
 export function MekaSubmitReceiptCard({ receipt }: { receipt: MekaSubmitChatReceipt }) {
   const { t } = useTranslation();
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
   const board = findLocalMekaReviewBoard(useInstalledGhosts(Boolean(owner.dataOwnerId)));
   const p4 = receipt.kind === 'p4_review';
-  const status = receipt.existing ? existingStages.get(receipt.pipelineStage ?? '') ?? 'mekaSubmitCard.existing' : 'mekaReviewSubmit.stagePublished';
+  const status = mekaReviewStageLabel(t, receipt.existing ? receipt.pipelineStage : 'published', receipt.existing);
   const title = [receipt.jiraKey, receipt.summary].filter(Boolean).join(' ');
   const repo = [receipt.repository, receipt.submodulePath].filter(Boolean).join(' · ');
   const count = receipt.filesCount === undefined ? undefined : t('mekaSubmitCard.files', { count: receipt.filesCount });
@@ -65,7 +40,7 @@ export function MekaSubmitReceiptCard({ receipt }: { receipt: MekaSubmitChatRece
   return <section aria-label={title} className="w-full max-w-xl space-y-2 rounded-md border border-[var(--border-default)] bg-[var(--surface-elevated)] p-3">
     <div className="flex flex-wrap items-center gap-1.5">
       <Badge tone="outline">{p4 ? 'P4 Swarm' : 'GitLab MR'}</Badge>
-      <Badge tone="outline">{t(status)}</Badge>
+      <Badge tone="outline">{status}</Badge>
       <span className="text-12 tabular-nums text-[var(--text-secondary)]">
         {p4 ? '#' + receipt.externalId + (receipt.changelist ? ' · CL ' + receipt.changelist : '') : '!' + receipt.externalId}
       </span>

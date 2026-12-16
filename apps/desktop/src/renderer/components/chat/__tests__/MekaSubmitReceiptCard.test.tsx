@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import type { ChatMessage } from '@/lib/makerChatStore';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import type { InstalledGhost } from '../../../../shared/ghost';
+import { MEKA_REVIEW_OPEN_STAGES, MEKA_REVIEW_TERMINAL_STAGES } from '../../../../shared/meka-review-submit';
 import { MekaSubmitReceiptCard } from '../MekaSubmitReceiptCard';
 import { collectMekaSubmitReceipts, type MekaSubmitChatReceipt } from '@cindy/maker-shared/meka-submit-receipt';
 
@@ -24,6 +25,12 @@ const published: MekaSubmitChatReceipt = {
   toolUseId: 'p4-1', kind: 'p4_review', externalId: '42', changelist: '43', jiraKey: 'GAME-12',
   summary: 'Fix startup', reviewers: ['Kai'], filesCount: 3, reviewUrl: 'https://swarm.test/reviews/42',
 };
+
+it.each([...MEKA_REVIEW_OPEN_STAGES, ...MEKA_REVIEW_TERMINAL_STAGES])('shows a localized badge for the PSB stage %s', pipelineStage => {
+  render(<MekaSubmitReceiptCard receipt={{ ...published, existing: true, pipelineStage }} />);
+  expect(screen.queryByText('mekaSubmitCard.existing')).toBeNull();
+  expect(screen.getByText(/^(mekaReviewSubmit\.stage|chat\.ghostCall\.prStatus\.mergeWaiting|ccAgent\.gitContext\.pr\.merge)/u)).toBeTruthy();
+});
 
 it.each([
   ['reverted', 'mekaSubmitCard.reverted', false],
