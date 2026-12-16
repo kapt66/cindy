@@ -17,7 +17,7 @@ import { bindPluginSessionPage } from './pluginSession.js';
 import { nativePluginUi, parsePluginUiInterests } from './nativeRuntime.js';
 import { manageAppSettings } from '../app-settings/sections.js';
 import { matchesGhostHostUiAttachment, isDynamicComposerContribution, type GhostHostUiContribution } from '@cindy/plugin-protocol';
-import { isMekaWorkspaceGhostId } from '../../shared/pluginIdentity.js';
+import { isRetiredMekaReviewHeader } from '../../shared/pluginIdentity.js';
 import { preparePluginAttachmentResult } from './pluginAttachment.js';
 import { getActiveAppSession } from '../appSessionState.js';
 import { stageLocalFileToCache, cleanupOwnedUnpersistedStagedChatAttachments } from '../file-browser/remote-file-cache.js';
@@ -88,7 +88,6 @@ export function registerMcpAppsIpc(
   ) => Promise<AutoReviewDecision>,
   allowPendingPage?: (sessionId: string, requestId: string) => void,
   isComposerWindow?: (window: BrowserWindow) => boolean,
-  readMekaWorkspaceReviewCapability?: typeof import('../cindy-brain/index.js').readMekaWorkspaceReviewCapability,
 ): void {
   let saving = false;
   const slots = new McpAppViewSlots();
@@ -240,28 +239,6 @@ export function registerMcpAppsIpc(
     log: (message, fields) => answerLog.debug(message, fields),
   });
   const reviewLog = createLogger('shared-meka-review');
-  const readReview = async (sessionId: string, current: () => boolean, context: 'local' | 'psb-remote') => {
-    if (!current()) return null;
-    try {
-      const capability = await readMekaWorkspaceReviewCapability?.(sessionId, current);
-      if (!capability || capability.sessionId !== sessionId || !current()) return null;
-      const { owner, session } = await assertSession(sessionId);
-      const entry = readPluginHostUi(capability.instanceId);
-      const declaration = entry?.host.contributions?.find(item => item.id === 'review' && item.position === 'session.header' &&
-        item.kind === 'button' && item.tool === 'auto_review_open' && item.contexts?.includes(context) && item.visible !== false);
-      if (!entry || !declaration || !isMekaWorkspaceGhostId(entry.ghost.manifest.id) ||
-          entry.config.plugin?.revision !== capability.approvalRevision ||
-          session.planModeEnabled || session.permissionMode === 'plan') return null;
-      const assertApprovalCurrent = () => {
-        try {
-          if (!current() || owner !== currentOwner() || readPluginHostUi(capability.instanceId) !== entry) return false;
-          entry.config.plugin!.assertCurrent(sessionId);
-          return current();
-        } catch { return false; }
-      };
-      return assertApprovalCurrent() ? assertApprovalCurrent : null;
-    } catch { return null; }
-  };
   const nativeReviewSessions = new Map<string, symbol>();
   onPagePermissionSessionChanged((sessionId, patch) => {
     if (['planModeEnabled', 'permissionMode', 'status', 'clearedAt', 'remoteHostId', 'agentDeviceId', 'deviceLinkDeviceId',
@@ -359,6 +336,9 @@ export function registerMcpAppsIpc(
         const action = readSharedTaskPluginAction(body);
         if (!action || typeof deviceId !== 'string' || parseSharedTaskPeer(deviceId)?.role !== 'host' || !getAppCapabilities().canUseDeviceLink)
           throw new Error('MCP_APP_INVALID_REQUEST');
+        const entry = readPluginHostUi(action.instanceId);
+        if (entry?.host.contributions?.some(contribution => contribution.id === action.id &&
+            isRetiredMekaReviewHeader(entry.ghost?.manifest.id, contribution))) throw new Error('MCP_APP_SOURCE_UNAVAILABLE');
         const owner = currentOwner();
         const assertCurrent = () => {
           if (!owner || owner !== currentOwner() || event.sender.isDestroyed()) throw new Error('MCP_APP_SOURCE_UNAVAILABLE');
@@ -377,9 +357,8 @@ export function registerMcpAppsIpc(
           : entry?.host.contributions?.find(contribution => contribution.id === action.id);
         if (!entry || !declaration?.tool) throw new Error('MCP_APP_SOURCE_UNAVAILABLE');
         const position = 'position' in declaration ? declaration.position : undefined;
-        const mekaReview = action.id === 'review' && position === 'session.header' && declaration.tool === 'auto_review_open' &&
-          isMekaWorkspaceGhostId(entry.ghost.manifest.id);
-        if (mekaReview && (shared || sessionId === null)) throw new Error('MCP_APP_SOURCE_UNAVAILABLE');
+        if ('position' in declaration && isRetiredMekaReviewHeader(entry.ghost?.manifest.id, declaration))
+          throw new Error('MCP_APP_SOURCE_UNAVAILABLE');
         const ownerId = position === 'composer.attachment' ? getActiveAppSession().dataOwnerId : null;
         const cleanup = (paths: string[]) => ownerId
           ? cleanupOwnedUnpersistedStagedChatAttachments({ ownerId, filePaths: paths }) : Promise.resolve();
@@ -427,16 +406,6 @@ export function registerMcpAppsIpc(
             signal.throwIfAborted();
           };
           await assertCurrent();
-          if (mekaReview && sessionId !== null) {
-            if (action.value !== undefined || action.input !== undefined || action.requestId !== undefined)
-              throw new Error('MCP_APP_INVALID_REQUEST');
-            const approval = await readReview(sessionId, () => owner === currentOwner() && !signal.aborted && !event.sender.isDestroyed(),
-              hostId ? 'psb-remote' : 'local');
-            await assertCurrent();
-            if (!approval?.()) throw new Error('MCP_APP_SOURCE_UNAVAILABLE');
-            event.sender.send('meka-review-submit:open-requested', { sessionId, source: 'header' });
-            return {};
-          }
           let value: string | undefined;
           if (action.value !== undefined) {
             const allowed = dynamic || 'options' in declaration && Array.isArray(declaration.options) && declaration.options.some(option => option.value === action.value);

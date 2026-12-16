@@ -17,7 +17,7 @@ import { z } from 'zod';
 import { createIpcError, isIpcError, isMekaReviewErrorCode, type MekaReviewErrorCode } from '../../shared/ipc-errors.js';
 import { installedGhostStoragePart, isMekaWorkspaceGhostId } from '../../shared/pluginIdentity.js';
 import { MCP_APPS_INVOKE } from '../../shared/mcpApps.js';
-import { renderMekaReviewDiagnosticsMarkdown, type MekaReviewConnectivityHealth, type MekaReviewDiagnosticsRequest, type MekaReviewDiagnosticsReport } from '../../shared/meka-review-diagnostics.js';
+import { renderMekaReviewDiagnosticsMarkdown, type MekaAutoReviewDiagnosticStatus, type MekaReviewConnectivityHealth, type MekaReviewDiagnosticsRequest, type MekaReviewDiagnosticsReport } from '../../shared/meka-review-diagnostics.js';
 import { createMekaReviewOwnerApprovalError, isMekaReviewOwnerApprovalErrorCode, maxSelectedFilesForTarget,
   MEKA_REVIEW_ANALYSIS_HINT_MAX_LENGTH } from '../../shared/meka-review-submit.js';
 import { getAppCapabilities } from '../appCapabilities.js';
@@ -26,8 +26,8 @@ import { getActiveAppSession, isAppSessionBoundaryPending, onAppSessionInvalidat
 import {
   beginMekaReviewMergePreview, submitPendingMekaReviewAction, createMekaReviewWorkspaceHost, getConnectionTokenProvider, getGhostManager, getGhostNodeRuntimeBroker, getGhostRuntimeStates,
   getMekaReviewFileDiffTarget,
-  isGhostAvailableForActiveSession, notifyMekaWorkspaceManagedAutomationChanged, notifyMekaWorkspaceReviewSubmitted, requestMekaWorkspaceDiagnosticsSnapshot,
-  listMekaGitlabCredentialHosts, resolveMekaGitlabToken, runLocalCheckAutomation, setLocalCheckAutomationRuntime, setMekaReviewDiagnosticsCollector,
+  isGhostAvailableForActiveSession, notifyMekaWorkspaceReviewSubmitted, requestMekaWorkspaceDiagnosticsSnapshot,
+  listMekaGitlabCredentialHosts, resolveMekaGitlabToken, setMekaReviewDiagnosticsCollector,
   hasDesktopMekaReviewWindow, pickDesktopMekaReviewInfo, requestDesktopMekaReviewActionConfirm,
 } from '../cindy-brain/index.js';
 import { getDeviceLinkStatus, getPeerControlState, getRemoteLinkCloseEpoch, remoteInvoke } from '../device-link/index.js';
@@ -44,7 +44,6 @@ import { getMekaP4SettingsService, getMekaRouterService } from '../meka-settings
 import { collectCandidateWorkspaces, invalidateMekaP4SubmittedReview, publishNativeP4Review, readCandidateP4FileDiff,
   readMekaP4SwarmReviewState, scanCandidateChanges, unshelveNativeP4Review } from '../cindy-brain/mekaP4HostRoute.js';
 import { mekaReviewP4ErrorCode, type MekaReviewPluginSnapshot } from '../cindy-brain/mekaP4Slot.js';
-import { mekaWorkspaceInstancePriority, MekaManagedAutomationError } from '../cindy-brain/mekaManagedAutomation.js';
 import { P4CliDiagnostic } from '../meka-p4-host/p4CliDiscovery.js';
 import { createP4AtomicRunner, trustedExecutable } from '../meka-p4-host/p4AtomicRunner.js';
 import { abortAllActiveP4Processes } from '../meka-p4-host/p4ProcessControl.js';
@@ -56,15 +55,10 @@ import { getMekaProjectById } from '../localDb/ipc/mekaProjects.js';
 import { normalizePluginTaskAgentDeviceId, readPluginTaskConfig } from '../cindy-brain/pluginTaskPrefsStore.js';
 import { sessions } from '../localDb/schema.js';
 import { getDesktopSelectableCatalog } from '../maker-host/createDesktopProviderService.js';
-import { resolveDefaultScheduleRoute, verdictForModelRoute } from '../maker-host/model-route-guard-live.js';
-import { getRemoteNewMakerDefaults } from '../maker-host/newMakerDefaultsCache.js';
 import { getSessionProvider, hasSessionProvider } from '../maker-host/session-provider-store.js';
-import { broadcastSchedulerChanged } from '../maker-ipc/schedule.js';
 import { getPsbRemoteService } from '../remote-workspace/index.js';
 import { PSB_REVIEW_CONNECTION_PLUGIN_SLUG } from '../remote-workspace/psbAuth.js';
 import { resolvePsbEndpoint } from '../remote-workspace/psbEndpoint.js';
-import { getSchedulerIfInitialized } from '../scheduler-host/index.desktop.js';
-import { getScheduleWebhookHost } from '../scheduler-host/webhook/runtime.js';
 import { pluginEventSourceStatus } from '../scheduler-host/webhook/pluginEvents.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import {
@@ -87,8 +81,10 @@ function readReviewPluginModel(): MekaReviewScopeModelChoice {
   const states = getGhostRuntimeStates();
   const instances = manager.list().filter(ghost => isMekaWorkspaceGhostId(ghost.manifest.id)).map(ghost => {
     const instanceId = installedGhostStoragePart(ghost);
-    return { ghost, instanceId, priority: mekaWorkspaceInstancePriority(ghost.manifest.id,
-      pluginEventSourceStatus(instanceId).state === 'listening', states[instanceId]) };
+    const runtime = states[instanceId];
+    const priority = Number(pluginEventSourceStatus(instanceId).state === 'listening') * 4 +
+      Number(runtime === 'running' || runtime === 'starting') * 2 + Number(ghost.manifest.id === 'meka-workspace');
+    return { ghost, instanceId, priority };
   });
   const selected = instances.toSorted((a, b) => b.priority - a.priority).find(({ ghost, instanceId }) =>
     ghost.enabled && ghost.approval.state === 'approved' && isGhostAvailableForActiveSession(instanceId) &&
@@ -177,13 +173,6 @@ const diagnostics = z.strictObject({ sessionId: optionalSessionId, runId: nullis
   jiraKey: nullishString(z.string().max(80).regex(/^[A-Z][A-Z0-9_]*-[1-9]\d*$/iu)),
   includeLogs: z.boolean().optional(), ownerApprovalRequested: z.boolean().optional(), requestId });
 const reviewRequestSession = new AsyncLocalStorage<string | undefined>();
-const managedKey = z.literal('local_check');
-const localDiagnostics = diagnostics.extend({ managedAutomation: z.discriminatedUnion('action', [
-  z.strictObject({ action: z.literal('ensure_managed_automation'), managedKey, syncDefaultModel: z.boolean().optional() }),
-  z.strictObject({ action: z.literal('toggle_managed_automation'), managedKey, enabled: z.boolean() }),
-  z.strictObject({ action: z.literal('open_managed_automation_runs'), managedKey }),
-  z.strictObject({ action: z.enum(['open_plugin_settings', 'open_model_settings']), managedKey }),
-]).optional() });
 const saveDiagnostics = z.strictObject({ format: z.enum(['markdown', 'json']),
   content: z.string().min(1).max(1_000_000).refine(value => Buffer.byteLength(value) <= 1_000_000),
   suggestedFileName: optionalString(z.string().max(160)) });
@@ -856,8 +845,8 @@ async function probeGitLab(assertCurrent: () => void, signal: AbortSignal): Prom
 }
 
 export async function collectMekaReviewDiagnostics(input: MekaReviewDiagnosticsRequest, authorized: () => boolean, options: {
-  shared?: boolean; allowGuestHostLogs?: true; pluginSnapshot?: MekaReviewPluginSnapshot; pluginInstance?: string; signal?: AbortSignal; scanAccessScope?: string;
-  compact?: boolean;
+  shared?: boolean; allowGuestHostLogs?: true; pluginSnapshot?: MekaReviewPluginSnapshot; signal?: AbortSignal; scanAccessScope?: string;
+  compact?: boolean; getAutoReviewRuntimeSnapshot?: () => MekaAutoReviewDiagnosticStatus | null;
 } = {}) {
   const owner = getCurrentDbClientSnapshot();
   const account = getActiveAppSession();
@@ -883,13 +872,11 @@ export async function collectMekaReviewDiagnostics(input: MekaReviewDiagnosticsR
   try {
     let p4ClientDetails: { resolvedClient?: string; autoResolved: boolean } | undefined;
     const engine = createMekaReviewDiagnosticsService({
+      getAutoReviewRuntimeSnapshot: options.getAutoReviewRuntimeSnapshot && (() => {
+        assertCurrent();
+        return options.getAutoReviewRuntimeSnapshot!();
+      }),
       hostDiagnostics: !options.shared || options.allowGuestHostLogs ? hostDiagnostics : undefined,
-      managedAutomation: async (_, signal) => {
-        const snapshot = await runLocalCheckAutomation({ action: 'inspect_managed_automation', managedKey: 'local_check' },
-          () => !signal.aborted && current(), options.pluginInstance, options.shared === true);
-        if (!('status' in snapshot)) throw new MekaManagedAutomationError('MANAGED_AUTOMATION_UNAVAILABLE');
-        return snapshot;
-      },
       mcprAndGit: async (_, signal) => {
         const [mcpr, gitlab] = await Promise.allSettled([
           getMekaRouterService().getPluginCapabilityStatus(),
@@ -1171,19 +1158,14 @@ async function invokeSharedReviewService(service: ReviewService, action: SharedM
   }
 }
 
-export function registerMekaReviewSubmitIpc(): void {
+export { setAutoReviewDiagnosticsSnapshotProvider } from './mekaReviewDiagnosticsService.js';
+
+export function registerMekaReviewSubmitIpc({ getAutoReviewRuntimeSnapshot }: {
+  getAutoReviewRuntimeSnapshot?: () => MekaAutoReviewDiagnosticStatus | null;
+} = {}): void {
   const disposeNativeVcs = createNativeVcsRuntime();
-  setLocalCheckAutomationRuntime({
-    getScheduler: () => getSchedulerIfInitialized(),
-    readyForReconcile: () => getScheduleWebhookHost() !== null,
-    getPreferredAgent: () => getRemoteNewMakerDefaults('claude-code').selectedAgentKind,
-    resolveDefault: (...args) => resolveDefaultScheduleRoute(...args),
-    modelVerdict: (...args) => verdictForModelRoute(...args),
-    broadcast: scheduleId => broadcastSchedulerChanged(scheduleId),
-    syncSubscriptions: async () => { await getScheduleWebhookHost()?.syncNow(); },
-    pendingEventCount: scheduleId => getScheduleWebhookHost()?.pendingEventCount(scheduleId),
-  });
-  setMekaReviewDiagnosticsCollector(collectMekaReviewDiagnostics);
+  setMekaReviewDiagnosticsCollector((input, authorized, options) =>
+    collectMekaReviewDiagnostics(input, authorized, { ...options, getAutoReviewRuntimeSnapshot }));
   const sharedServices = new Set<ReviewService>();
   const diagnosticRequests = new Map<string, AbortController>();
   const activeSenders = new Map<WebContents, { callbacks: Set<() => void>; remove: () => void; abort: () => void }>();
@@ -1373,7 +1355,7 @@ export function registerMekaReviewSubmitIpc(): void {
       const sessionId = id.safeParse(mekaReviewActionSessionId(action, mekaObject(value) ?? {})).data;
       return serializeReviewIpcFailure(() => observeReviewCall('ipc', action, sessionId, async () => {
         const { deviceId, ...body } = z.looseObject({ deviceId: nullishString(z.string().max(512)) }).parse(value);
-        const localDiagnosticsRequest = action === 'diagnose' && deviceId == null ? localDiagnostics.parse(body) : undefined;
+        const localDiagnosticsRequest = action === 'diagnose' && deviceId == null ? diagnostics.parse(body) : undefined;
         const input = localDiagnosticsRequest ?? operations[action].parse(body);
         try {
           if (typeof deviceId === 'string') {
@@ -1382,7 +1364,7 @@ export function registerMekaReviewSubmitIpc(): void {
               () => proxy(event, deviceId, action, input));
           }
           if (localDiagnosticsRequest) {
-            const { managedAutomation, ...diagnosticInput } = localDiagnosticsRequest;
+            const diagnosticInput = localDiagnosticsRequest;
             const controller = new AbortController();
             const key = diagnosticInput.requestId && JSON.stringify([event.sender.id, diagnosticInput.requestId]);
             if (key && diagnosticRequests.has(key)) throwReviewError('MEKA_REVIEW_INVALID_INPUT');
@@ -1396,19 +1378,7 @@ export function registerMekaReviewSubmitIpc(): void {
                 active.dataOwnerId === account.dataOwnerId && active.generation === account.generation;
             };
             try {
-              let managedAutomationError: MekaReviewDiagnosticsReport['managedAutomationError'];
-              if (managedAutomation) {
-                try {
-                  await runLocalCheckAutomation(managedAutomation, current);
-                  if (managedAutomation.action === 'ensure_managed_automation' || managedAutomation.action === 'toggle_managed_automation')
-                    notifyMekaWorkspaceManagedAutomationChanged(current);
-                }
-                catch (error) {
-                  managedAutomationError = error instanceof MekaManagedAutomationError ? error.code : 'MANAGED_AUTOMATION_UNAVAILABLE';
-                }
-              }
-              const report = await collectMekaReviewDiagnostics(diagnosticInput, current, { signal });
-              return managedAutomationError ? { ...report, managedAutomationError } : report;
+              return await collectMekaReviewDiagnostics(diagnosticInput, current, { signal, getAutoReviewRuntimeSnapshot });
             } finally {
               if (key) diagnosticRequests.delete(key);
               unwatch();

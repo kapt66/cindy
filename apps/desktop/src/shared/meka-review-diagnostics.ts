@@ -1,12 +1,24 @@
 import type { StructuredSubmitError } from './meka-submit-error';
-import type { MekaManagedAutomationErrorCode, MekaManagedAutomationHealth, MekaManagedAutomationRequest } from './meka-managed-automation';
+import type { MekaAutoReviewEngine, MekaAutomationReadinessError } from './meka-automation-readiness';
 
 export type MekaReviewDiagnosticSectionStatus = 'ok' | 'partial' | 'error' | 'timeout' | 'skipped' | 'unavailable';
 
-export type MekaReviewRecoveryKind = 'ensure_managed_automation' | 'open_automation_runs' | 'open_model_settings'
-  | 'open_plugin_settings' | 'relogin' | 'retry_diagnostics';
+export type MekaReviewRecoveryKind = 'open_auto_review_settings' | 'open_plugin_settings' | 'relogin' | 'retry_diagnostics';
 
-export type MekaReviewAutomationCommand = Exclude<MekaManagedAutomationRequest, { action: 'inspect_managed_automation' }>;
+export interface MekaAutoReviewDiagnosticStatus {
+  enabled: boolean;
+  running: boolean;
+  ready: boolean;
+  reason: 'disabled' | 'account_unavailable' | 'route_checking' | 'route_unavailable' | 'stopped' | null;
+  preferredEngine: MekaAutoReviewEngine;
+  modelLabel: string | null;
+  activeSlots: number;
+  maxConcurrency: number;
+  lastReportedAt: number | null;
+  lastSyncOk: boolean;
+  lastError: MekaAutomationReadinessError | null;
+  lastErrorDetail: string | null;
+}
 
 export interface MekaReviewConnectivityHealth {
   mcpr: 'authenticated' | 'unauthenticated' | 'expired' | 'unavailable';
@@ -95,7 +107,6 @@ export interface MekaReviewDiagnosticsRequest {
   includeLogs?: boolean;
   ownerApprovalRequested?: boolean;
   requestId?: string;
-  managedAutomation?: MekaReviewAutomationCommand;
 }
 
 export interface MekaReviewDiagnosticsReport {
@@ -104,7 +115,6 @@ export interface MekaReviewDiagnosticsReport {
   scope: 'local' | 'shared_guest';
   totalDurationMs: number;
   timedOut: boolean;
-  managedAutomationError?: MekaManagedAutomationErrorCode;
   bottlenecks: MekaReviewDiagnosticBottleneck[];
   sections: {
     environment: MekaReviewDiagnosticSection<Record<string, unknown>>;
@@ -116,7 +126,7 @@ export interface MekaReviewDiagnosticsReport {
     psbRuns: MekaReviewDiagnosticSection<Record<string, unknown>>;
     aiScopeAnalysis?: MekaReviewDiagnosticSection<MekaReviewScopeTranscript[]>;
     guestLocal?: MekaReviewDiagnosticSection<Record<string, unknown>>;
-    managedAutomation?: MekaReviewDiagnosticSection<MekaManagedAutomationHealth>;
+    autoReviewAutomation?: MekaReviewDiagnosticSection<MekaAutoReviewDiagnosticStatus>;
     mcprAndGit?: MekaReviewDiagnosticSection<MekaReviewConnectivityHealth>;
   };
   markdown: string;
@@ -170,9 +180,9 @@ export function formatMekaReviewDiagnosticsForAgent(report: MekaReviewDiagnostic
 
 export function formatMekaReviewDiagnosticsForChat(report: MekaReviewDiagnosticsReport): string {
   const { bottlenecks, sections } = report;
-  const { managedAutomation, mcprAndGit, p4Cli, psbRuns, recentEvents, environment, pluginRuntime, sessionAndRepos, guestLocal, hostLogs } = sections;
+  const { autoReviewAutomation, mcprAndGit, p4Cli, psbRuns, recentEvents, environment, pluginRuntime, sessionAndRepos, guestLocal, hostLogs } = sections;
   const markdown = '请根据以下提审诊断分析卡点，并给出下一步建议。\n\n' + renderMekaReviewDiagnosticsMarkdown({
-    ...report, bottlenecks, sections: { managedAutomation, mcprAndGit, p4Cli, psbRuns, recentEvents,
+    ...report, bottlenecks, sections: { autoReviewAutomation, mcprAndGit, p4Cli, psbRuns, recentEvents,
       environment, pluginRuntime, sessionAndRepos, guestLocal, hostLogs },
   });
   const limit = 12_000;

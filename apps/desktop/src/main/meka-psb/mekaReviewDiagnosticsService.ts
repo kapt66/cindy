@@ -13,10 +13,9 @@ import {
   type MekaReviewConnectivityHealth,
   type MekaReviewScopeTranscript,
 } from '../../shared/meka-review-diagnostics.js';
-import type { MekaManagedAutomationHealth } from '../../shared/meka-managed-automation.js';
+import type { MekaAutoReviewDiagnosticStatus } from '../../shared/meka-review-diagnostics.js';
 import { MAIN_LOG_RECORD_HEAD_RE } from '../../shared/mainLogRecordFormat.js';
 import { isMekaWorkspaceGhostId } from '../../shared/pluginIdentity.js';
-import { mekaManagedAutomationRecoveryAction } from '../cindy-brain/mekaManagedAutomation.js';
 import { readPluginRuntimeDiagnostics, type HostDiagnosticsCoreDeps } from '../diagnostics/hostDiagnosticsCore.js';
 import { startsWithFormatSentinel, type RandomAccessFile } from '../log-upload/mainLogReader.js';
 import { listMekaReviewEvents, MEKA_REVIEW_SCOPE_TRACE_MAX_LENGTH, redactMekaReviewDiagnosticText } from './mekaReviewEventRing.js';
@@ -36,7 +35,7 @@ export interface MekaReviewDiagnosticsDeps {
   pluginRuntime?: Collector;
   psbRuns?: Collector;
   guestLocal?: Collector;
-  managedAutomation?: Collector<MekaManagedAutomationHealth>;
+  getAutoReviewRuntimeSnapshot?(): MekaAutoReviewDiagnosticStatus | null;
   mcprAndGit?: Collector<MekaReviewConnectivityHealth>;
   aiScopeAnalysis?: () => MekaReviewScopeTranscript[];
   hostDiagnostics?: HostDiagnosticsCoreDeps;
@@ -49,7 +48,7 @@ export const MEKA_REVIEW_DIAGNOSTICS_TIMEOUT_MS = 15_000;
 const sectionTimeouts = {
   environment: 5_000, sessionAndRepos: 8000, p4Cli: 3000, recentEvents: 1000,
   hostLogs: 2000, pluginRuntime: 1500, psbRuns: 5_000, guestLocal: 2000, aiScopeAnalysis: 1000,
-  managedAutomation: 2500, mcprAndGit: 3000,
+  autoReviewAutomation: 2500, mcprAndGit: 3000,
 } satisfies Record<keyof Sections, number>;
 
 function object(value: unknown): Snapshot {
@@ -355,32 +354,19 @@ function projectEvents(value: unknown, sessionId: string | null | undefined, gue
   });
 }
 
-function projectAutomation(snapshot: MekaManagedAutomationHealth, guest: boolean, homeDir?: string): MekaManagedAutomationHealth {
-  const { model, eventSource, recentRuns } = snapshot;
-  const warningCode = model?.warningCode;
-  const modelWarnings = {
-    warning: safeText(model?.warning, homeDir),
-    ...(warningCode === null || (warningCode && /^[a-z][a-z0-9-]{1,63}$/u.test(warningCode)) ? { warningCode } : {}),
-    ...(model?.fallbackReason === 'remote_plugin_model' || model?.fallbackReason === null ? { fallbackReason: model.fallbackReason } : {}),
-  };
-  if (!guest) return { ...snapshot, name: safeText(snapshot.name, homeDir) ?? '',
-    reconcileWarning: safeText(snapshot.reconcileWarning, homeDir),
-    recoveryAction: snapshot.recoveryAction === undefined ? mekaManagedAutomationRecoveryAction(snapshot) : snapshot.recoveryAction,
-    model: model && { agentKind: model.agentKind, model: model.model, providerId: model.providerId, valid: model.valid,
-      ...(model.source !== undefined && { source: model.source }),
-      ...(model.modelGroup !== undefined && { modelGroup: safeText(model.modelGroup, homeDir) ?? null }), ...modelWarnings },
-    recentRuns: recentRuns.slice(0, 3).map(run => ({ ...run, errorMsg: safeText(run.errorMsg, homeDir) })) };
+let autoReviewSnapshotProvider: MekaReviewDiagnosticsDeps['getAutoReviewRuntimeSnapshot'];
+
+export function setAutoReviewDiagnosticsSnapshotProvider(provider: MekaReviewDiagnosticsDeps['getAutoReviewRuntimeSnapshot']): void {
+  autoReviewSnapshotProvider = provider;
+}
+
+function projectAutoReview(snapshot: MekaAutoReviewDiagnosticStatus, homeDir?: string): MekaAutoReviewDiagnosticStatus {
   return {
-    status: snapshot.status, issues: snapshot.issues, presetVersion: snapshot.presetVersion,
-    expectedPresetVersion: snapshot.expectedPresetVersion, consecutiveFailures: snapshot.consecutiveFailures,
-    pendingEvents: snapshot.pendingEvents, name: '', scheduleId: null,
-    model: model && { agentKind: '', model: null, providerId: null, valid: model.valid, source: model.source,
-      ...modelWarnings },
-    eventSource: { plugin: '', state: eventSource.state, subscribed: eventSource.subscribed,
-      reportedAt: eventSource.reportedAt, lastEventAt: eventSource.lastEventAt },
-    recentRuns: recentRuns.slice(0, 3).map(({ status, firedAt, finishedAt, errorMsg }, index) => ({
-      id: String(index), status, firedAt, finishedAt, errorMsg: safeText(errorMsg, homeDir, 240),
-    })),
+    enabled: snapshot.enabled, running: snapshot.running, ready: snapshot.ready,
+    reason: snapshot.reason, preferredEngine: snapshot.preferredEngine,
+    modelLabel: safeText(snapshot.modelLabel, homeDir) ?? null, activeSlots: snapshot.activeSlots,
+    maxConcurrency: snapshot.maxConcurrency, lastReportedAt: snapshot.lastReportedAt, lastSyncOk: snapshot.lastSyncOk,
+    lastError: snapshot.lastError, lastErrorDetail: safeText(snapshot.lastErrorDetail, homeDir, 1200) ?? null,
   };
 }
 
@@ -436,41 +422,18 @@ export function inferBottlenecks(input: Sections | Pick<MekaReviewDiagnosticsRep
     add('warning', 'PLUGIN_NOT_READY', 'Meka 工作区插件未就绪', '插件尚未启用、未获批准或无法正常运行。', '检查插件是否已启用和批准，并刷新工作区。',
       { kind: 'open_plugin_settings', label: '打开插件设置' });
   }
-  const automation = sections.managedAutomation?.data;
-  if (automation && automation.status !== 'healthy') {
-    const recovery = automation.recoveryAction === undefined ? mekaManagedAutomationRecoveryAction(automation) : automation.recoveryAction;
-    const labels = { ensure_managed_automation: '初始化自动初检', open_model_settings: '打开模型设置',
-      open_plugin_settings: '打开插件设置', open_automation_runs: '查看运行记录', retry_diagnostics: '重新诊断' } as const;
-    const kind = recovery?.kind === 'open_diagnostics' ? 'retry_diagnostics' : recovery?.kind;
-    const action: MekaReviewDiagnosticBottleneck['recoveryAction'] = kind ? { kind, label: labels[kind] } : undefined;
-    const automationFindings: Array<[string, string, string]> = [];
-    if (automation.status === 'missing') automationFindings.push(['AUTOMATION_MISSING', '自动本地初检尚未创建', '当前账号尚未启用自动初检。']);
-    if (automation.status === 'disabled') automationFindings.push(['AUTOMATION_DISABLED', '自动本地初检已停用', '自动初检当前处于暂停状态。']);
-    if (automation.model?.warningCode === 'remote-model-probe-pending' || automation.model?.warningCode === 'model-probe-pending') {
-      automationFindings.push(['MODEL_PROBE_PENDING', '正在核验自动初检模型', automation.model.warning ?? '模型设置暂未核验完成。']);
-    }
-    const driftIssues = ['TRIGGER_MISMATCH', 'PRESET_OUTDATED', 'EVENT_SOURCE_ERROR'];
-    if (automation.reconcileWarning && automation.status === 'unhealthy' && !automation.issues.some(issue => driftIssues.includes(issue))) {
-      automationFindings.push(['AUTOMATION_RECONCILE_FAILED', '自动初检暂未恢复', automation.reconcileWarning]);
-    }
-    const issues = {
-      MODEL_UNAVAILABLE: ['自动初检模型不可用', automation.model?.warning ?? '当前选择的模型无法运行。'],
-      TRIGGER_MISMATCH: ['自动初检的触发设置有误', '自动初检无法收到当前 Meka 工作区的待检查任务。'],
-      PRESET_OUTDATED: ['自动初检设置需要更新', '当前设置与这个版本的 Cindy 不兼容。'],
-      EVENT_SOURCE_ERROR: ['自动初检无法自动启动', 'Meka 工作区未就绪，或自动初检没有收到任务。'],
-      RECENT_RUN_FAILURES: ['自动本地初检连续失败', '最近几次检查连续失败。'],
-    } as const;
-    for (const issue of automation.issues) {
-      if (!Object.hasOwn(issues, issue)) continue;
-      const [title, evidence] = issues[issue];
-      automationFindings.push([issue, title, evidence]);
-    }
-    for (const [code, title, evidence] of automationFindings) {
-      const diagnosticAction: MekaReviewDiagnosticBottleneck['recoveryAction'] =
-        code === 'RECENT_RUN_FAILURES' && automation.scheduleId ? { kind: 'open_automation_runs', label: labels.open_automation_runs }
-          : automation.status === 'unhealthy' && (code === 'AUTOMATION_RECONCILE_FAILED' || driftIssues.includes(code))
-            ? { kind: 'retry_diagnostics', label: labels.retry_diagnostics } : action;
-      add('warning', code, title, evidence, !guest && diagnosticAction ? diagnosticAction.label + '后复检。' : '稍后重新诊断。', diagnosticAction);
+  const automation = sections.autoReviewAutomation?.data;
+  if (automation) {
+    const settings = { kind: 'open_auto_review_settings', label: '前往 AI 自动审查设置' } as const;
+    if (!automation.enabled) {
+      add('info', 'AUTO_REVIEW_DISABLED', 'AI 自动审查已关闭', '此设备未开启 AI 自动审查。', '可在设置中启用。', settings);
+    } else if (automation.lastError) {
+      add('warning', 'AUTO_REVIEW_SYNC_FAILED', 'AI 自动审查状态同步失败',
+        automation.lastErrorDetail || '暂时无法同步此设备的审查状态。', '检查连接后重新诊断。',
+        { kind: 'retry_diagnostics', label: '重新诊断' });
+    } else if (!automation.ready) {
+      add('warning', 'AUTO_REVIEW_NOT_READY', 'AI 自动审查尚未就绪',
+        automation.lastErrorDetail || '此设备暂时无法接收新的审查任务。', '检查所选模型与设备状态。', settings);
     }
   }
   const connectivity = sections.mcprAndGit?.data;
@@ -513,8 +476,8 @@ export function inferBottlenecks(input: Sections | Pick<MekaReviewDiagnosticsRep
       event.errorCode?.startsWith('P4_') && event.reviewRunId && event.reviewRunId === (failedCheck.id ?? failedCheck.runId));
     const detail = [failedCheck.localCheckFailureDetail ?? failedCheck.pauseReason, recentP4Error?.message]
       .flatMap(value => safeText(value) ?? []).filter(reason => !reason.startsWith('<redacted:'));
-    add('warning', 'LOCAL_CHECK_FAILED', failedCheck.localCheckStopKind === 'runtime_error' ? '本地初检执行失败' : '本地初检未通过',
-      [...new Set(detail)].join(' · ') || '这条提审的本地初检没有通过。', '检查失败原因，处理后重新初检。');
+    add('warning', 'LOCAL_CHECK_FAILED', failedCheck.localCheckStopKind === 'runtime_error' ? 'AI 自动审查执行失败' : 'AI 自动审查未通过',
+      [...new Set(detail)].join(' · ') || '这条提审的 AI 自动审查没有通过。', '检查失败原因，处理后重新发起审查。');
   }
   if (activeRuns.some(run => run.localCheckStopKind === 'manual_stop' || /^paused(?:_|$)/u.test(String(run.pipelineStage)))) {
     add('warning', 'RUN_PAUSED', '提审单已暂停', 'PSB 返回当前提审单处于暂停状态。', '查看提审单的暂停原因，处理后恢复流程。');
@@ -588,7 +551,8 @@ export async function collectMekaReviewDiagnostics(request: MekaReviewDiagnostic
     return JSON.parse(JSON.stringify(transcripts, (_, field: unknown) =>
       typeof field === 'string' ? redactMekaReviewScopePaths(field, homeDir) : field)) as MekaReviewScopeTranscript[];
   };
-  const [environment, sessionAndRepos, p4Cli, recentEvents, hostLogs, pluginRuntime, psbRuns, guestLocal, aiScopeAnalysis, managedAutomation, mcprAndGit] = await Promise.allSettled([
+  const readAutoReview = guest ? undefined : deps.getAutoReviewRuntimeSnapshot ?? autoReviewSnapshotProvider;
+  const [environment, sessionAndRepos, p4Cli, recentEvents, hostLogs, pluginRuntime, psbRuns, guestLocal, aiScopeAnalysis, autoReviewAutomation, mcprAndGit] = await Promise.allSettled([
     environmentSnapshot,
     sessionSnapshot,
     collect('p4Cli', deps.p4Cli, value => fields(value, [
@@ -604,7 +568,7 @@ export async function collectMekaReviewDiagnostics(request: MekaReviewDiagnostic
     psbSnapshot,
     guest && deps.guestLocal ? collect('guestLocal', deps.guestLocal, value => fields(value, ['appVersion', 'platform', 'connected', 'deviceLinkConnected', 'errorCode'], homeDir)) : Promise.resolve(skipped),
     collect('aiScopeAnalysis', !compact && deps.aiScopeAnalysis && (!guest || request.sessionId) ? deps.aiScopeAnalysis : undefined, projectAnalysis),
-    collect('managedAutomation', deps.managedAutomation, value => projectAutomation(value as MekaManagedAutomationHealth, guest, homeDir)),
+    collect('autoReviewAutomation', readAutoReview, value => projectAutoReview(value as MekaAutoReviewDiagnosticStatus, homeDir)),
     collect('mcprAndGit', deps.mcprAndGit, value => {
       const { mcpr, gitlab } = value as MekaReviewConnectivityHealth;
       return {
@@ -618,7 +582,7 @@ export async function collectMekaReviewDiagnostics(request: MekaReviewDiagnostic
   const sections: Sections = { environment: settled(environment), sessionAndRepos: settled(sessionAndRepos), p4Cli: settled(p4Cli),
     recentEvents: settled(recentEvents), hostLogs: settled(hostLogs), pluginRuntime: settled(pluginRuntime), psbRuns: settled(psbRuns),
     ...(!compact && deps.aiScopeAnalysis && (!guest || request.sessionId) ? { aiScopeAnalysis: settled(aiScopeAnalysis) } : {}),
-    ...(deps.managedAutomation ? { managedAutomation: settled(managedAutomation) } : {}),
+    ...(readAutoReview ? { autoReviewAutomation: settled(autoReviewAutomation) } : {}),
     ...(deps.mcprAndGit ? { mcprAndGit: settled(mcprAndGit) } : {}),
     ...(guest && deps.guestLocal ? { guestLocal: settled(guestLocal) } : {}) };
   const report: MekaReviewDiagnosticsReport = { schemaVersion: 1, generatedAt: new Date().toISOString(), scope,

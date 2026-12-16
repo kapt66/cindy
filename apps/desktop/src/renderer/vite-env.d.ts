@@ -1780,6 +1780,7 @@ interface ElectronAPI {
   sidebarSettingsOnPinnedOrderChanged: (cb: (order: string[]) => void) => () => void;
 
   mekaSettings: {
+    autoReview?: import('../shared/meka-automation-readiness').MekaAutomationReadinessBridge;
     getP4: () => Promise<import('../shared/meka-settings').MekaP4Settings>;
     setP4Root: (directoryPath: string) => Promise<import('../shared/meka-settings').MekaP4Settings>;
     setLocalServerPath: (directoryPath: string | null) => Promise<import('../shared/meka-settings').MekaP4Settings>;

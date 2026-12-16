@@ -3,6 +3,7 @@ import type { Agent } from 'node:http';
 import { isCanonicalBase64 } from '@cindy/maker-shared';
 import WebSocket from 'ws';
 import type { GhostNetworkEvent, GhostPipeNetworkResult } from '../../shared/ghost.js';
+import { mekaOperationErrorDetail } from '../meka-psb/mekaAutoReviewPsbClient.js';
 
 const CHUNK_BYTES = 64 * 1024;
 const BUFFER_BYTES = 1024 * 1024;
@@ -161,15 +162,22 @@ export class HostNetworkConnections {
         entry.closed = true;
         this.append(entry, { type: 'end', code });
       });
-      socket.on('error', () => {
+      socket.on('error', error => {
         entry.closed = true;
-        this.append(entry, { type: 'error', errorCode: 'NETWORK_WEBSOCKET_FAILED' });
+        const secrets = Object.entries(input.headers).flatMap(([name, value]) => {
+          if (!/authorization|cookie|token|secret|key|auth|session|credential|password/iu.test(name)) return [];
+          const parts = value.replace(/^(?:Bearer|Basic)\s+/iu, '').split(/;\s*/u);
+          return [value, ...parts, ...parts.map(part => part.split(/=(.*)/su)[1] ?? '')];
+        });
+        const data = mekaOperationErrorDetail(error, secrets, 512);
+        this.append(entry, { type: 'error', errorCode: 'NETWORK_WEBSOCKET_FAILED', ...(data && { data }) });
       });
       await new Promise<void>((resolve, reject) => {
         const opened = () => { cleanup(); resolve(); };
-        const failed = () => { cleanup(); reject(new Error('NETWORK_WEBSOCKET_FAILED')); };
-        const cleanup = () => { socket.off('open', opened); socket.off('error', failed); socket.off('close', failed); };
-        socket.once('open', opened); socket.once('error', failed); socket.once('close', failed);
+        const failed = (cause: Error) => { cleanup(); reject(new Error('NETWORK_WEBSOCKET_FAILED', { cause })); };
+        const closed = (code: number) => failed(new Error(`WebSocket closed before opening (${code})`));
+        const cleanup = () => { socket.off('open', opened); socket.off('error', failed); socket.off('close', closed); };
+        socket.once('open', opened); socket.once('error', failed); socket.once('close', closed);
       });
       entry.assertCurrent();
       if (entry.disposed) throw new Error('NETWORK_CONNECTION_UNAVAILABLE');

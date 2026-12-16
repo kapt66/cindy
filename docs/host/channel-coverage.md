@@ -80,6 +80,7 @@
 | B | 可信桌面窗口返回共享提审审批决定 | `^meka-review-submit:owner-approval-respond$` | — |
 | B | 可信桌面窗口返回本窗口的选人结果 | `^meka-review-submit:person-picker-respond$` | — |
 | B | 可信桌面窗口打开或关闭提审确认弹窗，并返回本窗口的确认结果 | <code>^meka-review-submit:action-confirm-(requested&#124;dismissed&#124;respond)$</code> | — |
+| B | 可信桌面窗口打开或关闭自动审查配置弹窗，并返回本窗口的配置结果 | <code>^meka-review-submit:auto-review-setup-(requested&#124;dismissed&#124;respond)$</code> | — |
 | B | 读取当前可信桌面窗口待确认提审的合并预览 | `^meka-review-submit:fetch-merge-preview$` | — |
 | B | 受理当前可信桌面窗口确认的提审操作 | `^meka-review-submit:submit-review-action$` | — |
 | B | 读取当前可信桌面窗口待确认文件的改动 | `^meka-review-submit:fetch-file-diff$` | — |
@@ -92,6 +93,7 @@
 | A | Meka 账号设置中的远程项目后端偏好 | `^meka:settings:set-remote-project-backend$` | — |
 | W | 可信桌面窗口保存仅用于本机设置的服务器目录，并同步路径设置到本机窗口 | <code>^meka-settings:(set-local-server-path&#124;p4-changed)$</code> | — |
 | W | 可信桌面窗口保存本机 P4 提审偏好并同步本机窗口 | `^meka-settings:set-revert-p4-after-shelve$` | — |
+| W | 可信桌面窗口读写该桌面实例的自动审查配置并读取其 PSB 心跳状态 | <code>^meka-settings:auto-review:(get-status&#124;update-settings)$</code> | — |
 | A | PSB 个人远程项目的资源、版本控制、构建与任务 | <code>^psb-remote:project(?:s$&#124;-)</code> | — |
 | W | 窗口草稿与默认项归窗口，Host 默认值只经显式 apply 更新 | `^maker:sync-new-maker-draft$` | — |
 | W | 当前可信窗口的浏览器标签与桌面窗口目录 | `^maker:at-context:list$` | — |
@@ -1451,6 +1453,7 @@
 | `meka-review-submit:action-confirm-respond` | invoke | B（可信桌面窗口打开或关闭提审确认弹窗，并返回本窗口的确认结果） | 两次快照都未注册（按需注册或未走到） | 0 | `cindy-brain/index.ts` |
 | `meka-review-submit:add-repo` | invoke | C-设备互联（两半已接通）（桌面发起添加仓库，共享任务通过既有设备互联通道由房主审批和执行） | — | 0 | `meka-psb/mekaReviewSubmitIpc.ts` |
 | `meka-review-submit:analyze-scope` | invoke | A（Meka 提审的仓库扫描、诊断、范围分析与批量提交） | — | 0 | `meka-psb/mekaReviewSubmitIpc.ts` |
+| `meka-review-submit:auto-review-setup-respond` | invoke | B（可信桌面窗口打开或关闭自动审查配置弹窗，并返回本窗口的配置结果） | 两次快照都未注册（按需注册或未走到） | 0 | `cindy-brain/index.ts` |
 | `meka-review-submit:availability` | invoke | A（Meka 提审的仓库扫描、诊断、范围分析与批量提交） | — | 0 | `meka-psb/mekaReviewSubmitIpc.ts` |
 | `meka-review-submit:cancel` | invoke | A（Meka 提审的仓库扫描、诊断、范围分析与批量提交） | — | 0 | `meka-psb/mekaReviewSubmitIpc.ts` |
 | `meka-review-submit:diagnose` | invoke | A（Meka 提审的仓库扫描、诊断、范围分析与批量提交） | — | 0 | `meka-psb/mekaReviewSubmitIpc.ts` |
@@ -1473,6 +1476,8 @@
 | `meka-role:list` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `localDb/ipc/mekaRoles.ts` |
 | `meka-role:read-manifest` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `localDb/ipc/mekaRoles.ts` |
 | `meka-role:update` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `localDb/ipc/mekaRoles.ts` |
+| `meka-settings:auto-review:get-status` | invoke | W（可信桌面窗口读写该桌面实例的自动审查配置并读取其 PSB 心跳状态） | 两次快照都未注册（按需注册或未走到） | 0 | `meka-psb/mekaAutomationReadinessIpc.ts` |
+| `meka-settings:auto-review:update-settings` | invoke | W（可信桌面窗口读写该桌面实例的自动审查配置并读取其 PSB 心跳状态） | 两次快照都未注册（按需注册或未走到） | 0 | `meka-psb/mekaAutomationReadinessIpc.ts` |
 | `meka-settings:design:connect` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `meka-settings/ipc.ts` |
 | `meka-settings:design:disconnect` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `meka-settings/ipc.ts` |
 | `meka-settings:design:use-router` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `meka-settings/ipc.ts` |

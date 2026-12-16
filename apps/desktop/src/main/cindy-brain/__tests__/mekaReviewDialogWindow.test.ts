@@ -29,6 +29,38 @@ function setup(windows: ReturnType<typeof shell>[], focus = new Map<number, stri
   return { pick, account, controller, picker };
 }
 
+const loadWindowRoutes = createGhostProductionCallbacks<{
+  desktopMekaReviewWindow(sessionId?: string | null): ReturnType<typeof shell> | undefined;
+  recordGhostWindowSessionFocus(sender: { id: number; once: ReturnType<typeof vi.fn> }, input: unknown): string | null;
+}>({ functions: ['desktopMekaReviewWindow', 'mainShellWindows', 'recordGhostWindowSessionFocus'] });
+
+it('targets the focused main shell then the most recent session report for a panel open', () => {
+  const first = shell(1);
+  const second = shell(2);
+  const sidebar = shell(3, true, 'file:///index.html?sidebarWindow=1');
+  const settings = shell(4, true);
+  let windows = [first, second, sidebar, settings];
+  const { desktopMekaReviewWindow, recordGhostWindowSessionFocus } = loadWindowRoutes({
+    BrowserWindow: { getAllWindows: () => windows }, isMainShellWindowUrl,
+    ghostSessionFocusByWebContents: new Map(), ghostSessionFocusTrackedWebContents: new Set(),
+  });
+  const note = (id: number, sessionId: string | null) => recordGhostWindowSessionFocus({ id, once: vi.fn() }, sessionId);
+  note(1, 'task-a');
+  note(2, 'task-b');
+  note(3, 'sidebar-task');
+  note(4, null);
+  expect(desktopMekaReviewWindow(null)).toBe(settings);
+  expect(desktopMekaReviewWindow('task-a')).toBe(first);
+  windows = [first, second, sidebar];
+  expect(desktopMekaReviewWindow(null)).toBe(second);
+  note(1, 'task-a');
+  expect(desktopMekaReviewWindow(null)).toBe(first);
+  note(1, null);
+  expect(desktopMekaReviewWindow(null)).toBe(second);
+  note(2, null);
+  expect(desktopMekaReviewWindow(null)).toBe(first);
+});
+
 const people = [{ name: 'Kai', email: 'kai@example.test' }];
 const jira = { key: 'GAME-12', summary: 'Startup' };
 

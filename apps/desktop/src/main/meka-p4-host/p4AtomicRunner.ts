@@ -8,7 +8,6 @@ import type { MekaReviewExternalP4Review, MekaReviewFileSubmittedP4Review, MekaR
 import { mapWithConcurrency } from '../git-review/cappedDiff.js';
 import { recordMekaReviewEvent } from '../meka-psb/mekaReviewEventRing.js';
 import { binaryFile, detectDigestDrift, exclusiveType, p4FileAction, relativeFile, type FileDigests, type GuardFile, type P4FileAction } from './p4Guards.js';
-import { runLocalCheck, workspaceCheckFiles, type LocalCheckFiles, type LocalPolicy, type ProjectCheckers } from './localCheckRunner.js';
 import { bindWorkspace, containsPath, isP4CanonicalTextType, isP4TextType, nestedGitDirectories, pathKey, P4_REVIEW_DIGEST_FORMAT,
   sameObject, workspaceDigests, workspaceReviewDigests, type P4ReviewDigestFormat, type WorkspaceFiles } from './p4WorkspaceFiles.js';
 import { snapshotWritableRoots, insideWritableRoot, withReviewJournal, type WritableRoots, type P4Identity, type PostShelveRevertFile, type ReviewFile, type ReviewReceipt, type ReviewShelf, type SaveReview } from './p4ReviewJournal.js';
@@ -78,7 +77,6 @@ export interface P4ReviewBinding {
   authorizedReuseChangelist?: number;
   authorizedSwarmReviewId?: string;
   previousBaseline?: NonNullable<ReviewReceipt['baseline']> & { changelist: number };
-  preventRepairAfterRevert?: true;
 }
 export interface P4RunnerOptions extends P4Context {
   execP4?: ExecP4; cli?: P4CliProfile; review?: P4ReviewBinding;
@@ -581,15 +579,10 @@ async function workspaceChanges(workspace: WorkspaceFiles, run: CheckedRun, opti
 }
 
 async function reviewInventory(workspace: WorkspaceFiles, run: Run, selected: WorkspaceChange[],
-  previous: (OpenedFile & ReviewFile)[] = [], includeUnopened = false) {
-  const warnings: string[] = [];
-  const openedFiles = await opened(workspace, run, undefined, undefined, includeUnopened ? undefined : warnings);
-  const pending = includeUnopened
-    ? await workspaceChanges(workspace, run, { alreadyOpened: openedFiles, skipNestedGit: true, warnings })
-    : undefined;
-  if (includeUnopened && warnings.some(warning => !warning.startsWith('已自动跳过'))) throw new Error('Incomplete P4 repair inventory');
+  previous: (OpenedFile & ReviewFile)[] = []) {
+  const openedFiles = await opened(workspace, run, undefined, undefined, []);
   const inventory = new Map<string, OpenedFile & ReviewFile>();
-  for (const file of [...pending?.values() ?? openedFiles, ...selected]) inventory.set(pathKey(file.path), file);
+  for (const file of [...openedFiles, ...selected]) inventory.set(pathKey(file.path), file);
   for (const file of previous) if (!inventory.has(pathKey(file.path))) inventory.set(pathKey(file.path), file);
   const fileDigests = await workspaceDigests(workspace, [...inventory.values()].map(file => file.path));
   return { files: [...inventory.values()].map(file => ({
@@ -850,28 +843,6 @@ export async function describeShelf(run: Run, receipt: ReviewReceipt, expected: 
   });
 }
 
-function shelfCheckFiles(run: Run, receipt: ReviewReceipt, shelf: ReviewShelf, legacyWorkspace?: WorkspaceFiles): LocalCheckFiles {
-  const files = new Map(shelf.files.map(file => [file.path, file]));
-  let failure: unknown;
-  return {
-    assertCurrent() { if (failure !== undefined) throw failure; },
-    async withFile(name, check) {
-      const file = files.get(name);
-      if (!file) throw new Error('File is missing from the verified shelf: ' + name);
-      if (file.action.endsWith('delete')) return false;
-      try {
-        assertDepotSpec(file.depotFile);
-        return await withDepotFile(run, file.depotFile + '@=' + receipt.changelist, async scratch => {
-          if (!await matchesPrintedShelfFile(scratch, shelf, file, legacyWorkspace)) throw new Error('Shelf bytes differ: ' + name);
-          return workspaceCheckFiles(scratch).withFile('content', check);
-        });
-      } catch (error) {
-        failure ??= error;
-        throw error;
-      }
-    },
-  };
-}
 export interface ReviewOperation {
   workspace: WorkspaceFiles; run: Run; receipt: ReviewReceipt; save: SaveReview; backupRoot: string; binding: P4ReviewBinding;
   signal: AbortSignal;
@@ -1118,9 +1089,6 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
             throw new Error('Review server, client, account or workspace changed');
           }
           const receipt: ReviewReceipt = existing ?? { version: 1, id: binding.id, root: workspace.root, identity: who };
-          if (binding.preventRepairAfterRevert && receipt.postShelveRevert) {
-            throw new Error('Restore the shelved changes in your workspace and update the review before attempting a repair');
-          }
           (receipt.identity as WorkspaceIdentity).stream ??= who.stream;
           const save = () => checkpoint(receipt);
           const write: ReviewOperation['write'] = async (step, args, { apply, stdin, argLines, atomic, onRejected, beforeLaunch } = {}) => {
@@ -1352,45 +1320,10 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
         baseline: receipt.baseline && receipt.changelist !== undefined ? { ...receipt.baseline, changelist: receipt.changelist } : undefined,
       }));
     },
-    checkReviewShelf(input: WorkspaceRequest & { changelist: number; shelfRevision: string; policy: LocalPolicy; authorizedPaths: string[];
-      projectCheckers: ProjectCheckers }) {
-      return review(input, async ({ receipt, workspace, run, signal }) => {
-        const shelf = receipt.shelf;
-        if (!shelf || receipt.changelist !== input.changelist || shelf.version !== input.shelfRevision || receipt.pending || receipt.finished) {
-          throw new Error('The verified Perforce shelf is no longer current');
-        }
-        uniquePaths(shelf.files.map(file => file.path));
-        if (Object.keys(shelf.digests).length !== shelf.files.length || shelf.files.some(file => {
-          const digest = shelf.digests[file.path];
-          return !Object.hasOwn(shelf.digests, file.path) || (file.action.endsWith('delete') ? digest !== null : !digest || !/^[a-f\d]{64}$/u.test(digest));
-        })) throw new Error('Incomplete Perforce shelf digests');
-        await verifyShelfListing(run, receipt, shelf);
-        const source = shelfCheckFiles(run, receipt, shelf, receipt.postShelveRevert ? undefined : workspace);
-        const files = shelf.files.map(file => ({ ...file, isBinary: binaryFile(file.path, file.filetype) }));
-        const result = await runLocalCheck({ directory: workspace.root, targetType: 'local_p4', files,
-          authorizedPaths: input.authorizedPaths, policy: input.policy }, input.projectCheckers,
-        () => !signal.aborted && (options.isCurrent?.() ?? true), undefined, undefined, source);
-        await verifyShelfListing(run, receipt, shelf);
-        const active = receipt.postShelveRevert ? [] : await opened(workspace, run, undefined, receipt.changelist);
-        const byPath = new Map(active.map(file => [file.path, file]));
-        const sameOpenedFiles = active.length === files.length && files.every(file => {
-          const local = byPath.get(file.path);
-          return local?.action === file.action && local.depotFile === file.depotFile && local.filetype === file.filetype;
-        });
-        const autoFixEligible = sameOpenedFiles && await mapWithConcurrency(files, 8, async file => {
-          try {
-            if (file.action.endsWith('delete')) return await workspace.withFile(file.path, async () => true) === null;
-            const local = await workspace.reviewDigests(file.path, file.filetype, shelf.digestFormat);
-            return (shelf.digestFormat ? local.review : local.raw) === shelf.digests[file.path];
-          } catch { return false; }
-        }).then(matches => matches.every(Boolean));
-        return { ...result, autoFixEligible };
-      });
-    },
-    captureReviewChanges(input: WorkspaceRequest, baseline: NonNullable<ReviewReceipt['baseline']>, changelists: number[] = [], includeUnopened = false) {
+    captureReviewChanges(input: WorkspaceRequest, baseline: NonNullable<ReviewReceipt['baseline']>, changelists: number[] = []) {
       return operation(input, async (workspace, run) => {
         const selected = (await Promise.all(changelists.map(cl => opened(workspace, run, undefined, cl)))).flat();
-        const inventory = await reviewInventory(workspace, run, selected, baseline.files, includeUnopened);
+        const inventory = await reviewInventory(workspace, run, selected, baseline.files);
         const changed = inventory.files.filter(file =>
           inventory.fileDigests[file.path] !== baseline.fileDigests[file.path] &&
           (Object.hasOwn(baseline.text, file.path) || !Object.hasOwn(baseline.fileDigests, file.path)));

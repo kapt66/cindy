@@ -5,6 +5,7 @@ import { ScriptTarget, transpileModule } from 'typescript';
 import { expect, it, vi } from 'vitest';
 import { SESSION_DISCUSSION_IPC } from '../../../shared/sessionDiscussionMode.js';
 import { HOST_ONLY_AGENT_PREFIX } from '../../../shared/agentInputQueue.js';
+import { DEFAULT_MEKA_AUTO_REVIEW_SETTINGS, type MekaAutoReviewSettings } from '../../../shared/meka-automation-readiness.js';
 import type { Message } from '../../../renderer/lib/ccAgent.types.js';
 import type { SessionDiscussionIpcPorts } from '../discussionIpc.js';
 
@@ -142,6 +143,16 @@ it.each(['darwin', 'linux'] as const)('assembles PSB collaboration and rechecks 
   let ports!: Parameters<typeof import('../../meka-psb/mekaPsbCollabIpc.js').registerMekaPsbCollabIpc>[0];
   const handlers = new Map<string, (...args: any[]) => unknown>();
   const unsubscribeAuth = vi.fn(), unsubscribeSession = vi.fn(), dispose = vi.fn();
+  const automationReadiness = {
+    start: vi.fn<(deps: {
+      evaluateAutoReviewReadiness(settings: MekaAutoReviewSettings, signal: AbortSignal): Promise<unknown>;
+      subscribeRouteChanges(listener: () => void): () => void;
+    }) => void>(),
+    dispose: vi.fn(),
+  };
+  const evaluateAutoReviewReadiness = vi.fn(async () => ({ preferredEngine: 'codex', availableEngines: ['codex'] }));
+  const subscribeAutoReviewRouteChanges = vi.fn(() => () => {});
+  const setMekaAutoReviewHostControl = vi.fn();
   const readDiscussionMode = vi.fn(async () => ({ mode: 'group', executorRoleName: 'AI' }));
   const send = vi.fn();
   const main = { webContents: { mainFrame: { send } } };
@@ -193,6 +204,10 @@ it.each(['darwin', 'linux'] as const)('assembles PSB collaboration and rechecks 
     getDeviceLinkInvokeContext: () => guest ? { sharedTask: {} } : null,
     throwIpcError: (code: string) => { throw new Error(code); },
     registerMekaPsbCollabIpc: (value: typeof ports) => { ports = value; return dispose; },
+    automationReadiness,
+    evaluateAutoReviewReadiness,
+    subscribeAutoReviewRouteChanges,
+    setMekaAutoReviewHostControl,
     ipcMain: { handle: (channel: string, handler: (...args: any[]) => unknown) => handlers.set(channel, handler),
       removeHandler: (channel: string) => handlers.delete(channel) },
     authManager: { getAuthState: () => ({ user: { email: 'member@example.invalid' } }),
@@ -213,6 +228,13 @@ it.each(['darwin', 'linux'] as const)('assembles PSB collaboration and rechecks 
   });
   expect(ports.getMainWindow()).toBe(main);
   expect(ports.getPsbOrigin()).toBe('https://psb.test');
+  expect(automationReadiness.start).toHaveBeenCalledOnce();
+  expect(setMekaAutoReviewHostControl).toHaveBeenCalledExactlyOnceWith(automationReadiness);
+  const readinessPorts = automationReadiness.start.mock.calls[0][0];
+  expect(readinessPorts.subscribeRouteChanges).toBe(subscribeAutoReviewRouteChanges);
+  expect(readinessPorts.evaluateAutoReviewReadiness).toBe(evaluateAutoReviewReadiness);
+  await expect(readinessPorts.evaluateAutoReviewReadiness(DEFAULT_MEKA_AUTO_REVIEW_SETTINGS, new AbortController().signal))
+    .resolves.toEqual({ preferredEngine: 'codex', availableEngines: ['codex'] });
   expect(ports.sharedTaskBridge).toBe(bridge);
   const [bridgeDeps] = createSharedTaskCollabBridge.mock.calls[0];
   const preSend = vi.fn();
@@ -319,6 +341,8 @@ it.each(['darwin', 'linux'] as const)('assembles PSB collaboration and rechecks 
   expect(unsubscribeAuth).toHaveBeenCalledOnce();
   expect(unsubscribeSession).toHaveBeenCalledOnce();
   quit();
+  expect(setMekaAutoReviewHostControl).toHaveBeenLastCalledWith(undefined);
+  expect(automationReadiness.dispose).toHaveBeenCalledOnce();
   expect(dispose).toHaveBeenCalledOnce();
   expect(powerEvents.size).toBe(0);
   expect(focusListeners.size).toBe(0);

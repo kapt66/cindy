@@ -57,7 +57,6 @@ const state = vi.hoisted(() => ({
   dispatch: vi.fn(),
   action: vi.fn(),
   plugin: undefined as { host: GhostHostUi; config: AppServerConfig; ghost?: InstalledGhost } | undefined,
-  reviewCapability: vi.fn(),
   readReviewOrigin: vi.fn(),
   createReviewService: vi.fn(),
   reviewOperation: vi.fn(),
@@ -186,7 +185,6 @@ beforeEach(() => {
   state.beforePublish = () => {};
   state.session = { id: 'task', status: 'active', clearedAt: null, permissionMode: 'default', planModeEnabled: false, agentDeviceId: null,
     remoteHostId: null, workspaceKind: null, executionDeviceId: null };
-  state.reviewCapability.mockReset();
   state.readReviewOrigin.mockReset().mockImplementation(async (sessionId: string, current: () => boolean, owner: unknown) => {
     const session = { ...state.session, workingDir: null };
     return sessionId === session.id && current() && owner === state.owner && isMekaNativeReviewOrigin(session) ? session : null;
@@ -245,7 +243,7 @@ beforeEach(() => {
     invoke: state.reviewOperation,
     invokeRepoApprovalAction: state.repoApprovalOperation,
   });
-  registerMcpAppsIpc(async () => {}, request, undefined, undefined, undefined, state.reviewCapability);
+  registerMcpAppsIpc(async () => {}, request);
 });
 describe('MCP App persistence and IPC wiring', () => {
   it('keeps the general answer-component route unavailable to a shared guest', async () => {
@@ -1024,19 +1022,27 @@ function workspaceReviewPlugin(ghostId: string) {
         createTransport() { throw new Error('Unexpected plugin call'); },
       } },
   };
-  state.reviewCapability.mockImplementation(async (sessionId: string, current: () => boolean) => current()
-    ? { sessionId, instanceId: 'host-install', approvalRevision: 'approved' } : null);
 }
 
 it.each(['meka-workspace', 'meka-dev-meka-workspace-a1b2c3d4'])(
-  'opens the native dialog for %s without invoking the plugin form', async ghostId => {
+  'rejects the retired header action for %s in local, PSB and shared sessions', async ghostId => {
     workspaceReviewPlugin(ghostId);
     const send = vi.fn();
     const sender = { id: 10, send, isDestroyed: () => false };
-    await expect(state.handle!({ sender }, 'task', { op: 'plugin-action', instanceId: 'host-install', id: 'review' }))
-      .resolves.toEqual({});
-    expect(send).toHaveBeenCalledExactlyOnceWith('meka-review-submit:open-requested', { sessionId: 'task', source: 'header' });
+    const action = { op: 'plugin-action', instanceId: 'host-install', id: 'review' };
+    await expect(state.handle!({ sender }, 'task', action)).rejects.toThrow('MCP_APP_SOURCE_UNAVAILABLE');
+    state.session.remoteHostId = 'psb:remote-session';
+    await expect(state.handle!({ sender }, 'task', action)).rejects.toThrow('MCP_APP_SOURCE_UNAVAILABLE');
+    await expect(state.handle!({ sender }, 'task', { ...action, deviceId: sharedTaskHostPeer('share', 'device') }))
+      .rejects.toThrow('MCP_APP_SOURCE_UNAVAILABLE');
+    state.remote = { controllerDeviceId: 'guest-peer', sharedTask: {
+      author: { sessionId: 'task', sharedTaskId: 'share', memberId: 'member', accountId: 'guest' },
+      isCurrent: () => true, authorize: () => true,
+    } };
+    await expect(state.handle!({}, 'task', action)).rejects.toThrow('MCP_APP_SOURCE_UNAVAILABLE');
+    expect(send).not.toHaveBeenCalled();
     expect(state.action).not.toHaveBeenCalled();
+    expect(state.invoke).not.toHaveBeenCalled();
   },
 );
 
@@ -1055,7 +1061,6 @@ it.each([
   state.reviewOperation.mockImplementation(async (_service, action: string) => action === 'availability' ? { available: true } : { action });
   await expect(invoke('availability')).resolves.toMatchObject({ available: true });
   await expect(invoke('list-candidates')).resolves.toEqual({ action: 'list-candidates' });
-  expect(state.reviewCapability).not.toHaveBeenCalled();
   state.reviewOperation.mockImplementationOnce(async (service: { current: () => boolean; assertCanSubmit(): Promise<void> }) => {
     state.session.planModeEnabled = true;
     pagePermissionSessionChanged('task', { planModeEnabled: true });

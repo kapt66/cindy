@@ -1,6 +1,5 @@
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { createHash, webcrypto } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
 import { runInNewContext } from 'node:vm';
 import os from 'node:os';
 import path from 'node:path';
@@ -18,8 +17,7 @@ import { installedMarketManifestIdentity } from '../../plugin-market/installedMa
 import { readInstalledGhostManifestSnapshot } from '../../installedGhostManifest.js';
 import { PluginMarketLedger } from '../../plugin-market/ledger.js';
 import { loadConnectionAudienceResolver } from '../connectionAudienceResolver.js';
-import { MEKA_MANAGED_AUTOMATION_ACTIONS } from '../../../shared/meka-managed-automation.js';
-import { readMcprHeadFileSize } from '../mekaReviewGitChecks.js';
+import { PsbClientError } from '../../remote-workspace/psbClient.js';
 
 let directory: string;
 beforeEach(async () => { directory = await realpath(await mkdtemp(path.join(os.tmpdir(), 'meka-p4-route-'))); });
@@ -41,6 +39,83 @@ function fixture(overrides: Partial<MekaP4HostRouteDeps> = {}) {
   const bridge = createGhostPageBridge({ ping: async () => ({ ok: true, id: 'verified-instance' }), send }).api;
   return { bridge, send, execP4, runs, session, deps };
 }
+
+it('consumes the click synchronously and opens quick setup after a delayed readiness failure', async () => {
+  const readiness = { available: true, enabled: false, routeReady: false, lastSyncOk: false, reason: 'engine-unavailable' };
+  const route = Promise.withResolvers<{ status: 'model_unavailable'; readiness: typeof readiness; reason: string }>();
+  const inspectReadiness = vi.fn(async () => readiness);
+  const enableAndSync = vi.fn(() => route.promise);
+  const consumeAutoReviewUserGesture = vi.fn().mockReturnValueOnce(true).mockReturnValue(false);
+  const openAutoReviewSettings = vi.fn(() => true);
+  const openAutoReviewQuickSetup = vi.fn(async () => ({ status: 'cancelled' as const }));
+  const { bridge, session } = fixture({ autoReviewHostControl: { inspectReadiness, enableAndSync },
+    consumeAutoReviewUserGesture, openAutoReviewSettings, openAutoReviewQuickSetup });
+  const request = (action: string) => bridge.request({ kind: 'meka-p4', action });
+  await expect(request('capabilities')).resolves.toMatchObject({ result: { actions: [
+    'inspect_auto_review_readiness', 'enable_auto_review', 'configure_auto_review', 'open_auto_review_settings',
+  ] } });
+  await expect(request('inspect_auto_review_readiness')).resolves.toEqual({ ok: true, result: readiness });
+  expect(consumeAutoReviewUserGesture).not.toHaveBeenCalled();
+  const enabling = request('enable_auto_review');
+  expect(consumeAutoReviewUserGesture).toHaveBeenCalledExactlyOnceWith('verified-instance');
+  expect(consumeAutoReviewUserGesture).toHaveBeenCalledBefore(enableAndSync);
+  expect(openAutoReviewQuickSetup).not.toHaveBeenCalled();
+  route.resolve({ status: 'model_unavailable', readiness, reason: readiness.reason });
+  await expect(enabling).resolves.toEqual({ ok: true, result: { status: 'cancelled' } });
+  expect(openAutoReviewQuickSetup).toHaveBeenCalledExactlyOnceWith(readiness, expect.any(AbortSignal), expect.any(Function));
+  expect(openAutoReviewSettings).not.toHaveBeenCalled();
+  expect(consumeAutoReviewUserGesture).toHaveBeenCalledOnce();
+  expect(session).not.toHaveBeenCalled();
+});
+
+it.each([true, false])('rechecks route readiness before enabling or presenting quick setup (%s)', async routeReady => {
+  const readiness = { available: true, enabled: false, routeReady, lastSyncOk: false };
+  const inspectReadiness = vi.fn(async () => readiness);
+  const enabled = { status: 'enabled', synced: true, readiness: { ...readiness, enabled: true, routeReady: true, lastSyncOk: true } } as const;
+  const enableAndSync = vi.fn(async () => enabled);
+  const openAutoReviewQuickSetup = vi.fn<NonNullable<MekaP4HostRouteDeps['openAutoReviewQuickSetup']>>()
+    .mockImplementation(async (_readiness, signal, complete) => await complete(signal) ?? { status: 'cancelled' });
+  const { bridge } = fixture({ autoReviewHostControl: { inspectReadiness, enableAndSync },
+    consumeAutoReviewUserGesture: () => true, openAutoReviewQuickSetup });
+  await expect(bridge.request({ kind: 'meka-p4', action: 'configure_auto_review' })).resolves.toEqual({ ok: true, result: enabled });
+  expect(inspectReadiness).toHaveBeenCalledBefore(enableAndSync);
+  expect(openAutoReviewQuickSetup).toHaveBeenCalledTimes(routeReady ? 0 : 1);
+});
+
+it.each(['enable', 'model'])('opens the %s settings only on a panel click', async focus => {
+  const openAutoReviewSettings = vi.fn(() => true);
+  const consumeAutoReviewUserGesture = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
+  const { bridge } = fixture({ openAutoReviewSettings, consumeAutoReviewUserGesture });
+  const request = { kind: 'meka-p4', action: 'open_auto_review_settings', focus };
+  await expect(bridge.request({ ...request, focus: 'providers' })).resolves.toMatchObject({ code: 'INVALID_REQUEST' });
+  await expect(bridge.request(request)).resolves.toMatchObject({ code: 'PERMISSION_DENIED' });
+  await expect(bridge.request(request)).resolves.toEqual({ ok: true, result: { opened: true } });
+  expect(openAutoReviewSettings).toHaveBeenCalledExactlyOnceWith(focus);
+});
+
+it('blocks automation controls for tool calls, other approved plugins, and session-scoped requests', async () => {
+  const inspectReadiness = vi.fn();
+  const enableAndSync = vi.fn();
+  const openAutoReviewSettings = vi.fn();
+  const consumeAutoReviewUserGesture = vi.fn();
+  const openAutoReviewQuickSetup = vi.fn();
+  const control = { autoReviewHostControl: { inspectReadiness, enableAndSync }, openAutoReviewSettings, consumeAutoReviewUserGesture, openAutoReviewQuickSetup };
+  const panel = fixture(control).bridge;
+  const other = fixture({ ...control, approvedPlugin: () => ({ id: 'meka-p4', revision: 'receipt' }) }).bridge;
+  const scoped = fixture({ ...control, authorizedReviewSessionId: 'task-1' }).bridge;
+  for (const bridge of [other, scoped]) {
+    await expect(bridge.request({ kind: 'meka-p4', action: 'capabilities' })).resolves.toEqual({ ok: true, result: { actions: [] } });
+  }
+  for (const action of ['inspect_auto_review_readiness', 'enable_auto_review', 'configure_auto_review', 'open_auto_review_settings']) {
+    const request = { kind: 'meka-p4', action, ...(action === 'open_auto_review_settings' && { focus: 'enable' }) };
+    await expect(panel.request({ ...request, callId: 'live' })).resolves.toMatchObject({ code: 'PERMISSION_DENIED' });
+    await expect(other.request(request)).resolves.toMatchObject({ code: 'PERMISSION_DENIED' });
+    await expect(scoped.request(request)).resolves.toMatchObject({ code: 'PERMISSION_DENIED' });
+  }
+  for (const callback of [inspectReadiness, enableAndSync, openAutoReviewSettings, consumeAutoReviewUserGesture, openAutoReviewQuickSetup]) {
+    expect(callback).not.toHaveBeenCalled();
+  }
+});
 it('returns the person picker result through the workspace host request and rejects an unrelated task', async () => {
   const person = { email: 'alice@example.test', name: 'Alice' };
   const pickPerson = vi.fn(async () => ({ cancelled: false, person, people: [person] }));
@@ -216,99 +291,58 @@ describe('Meka workspace diagnostics routing', () => {
   });
 });
 
-describe('Meka managed automation routing', () => {
+describe('retired local checks', () => {
   const request = { kind: 'meka-p4', managedKey: 'local_check' };
-  const reply = { opened: true, scheduleId: 'schedule-1' };
 
-  it('advertises the approved capability and allows inspection without consuming a panel gesture', async () => {
-    const managedAutomation = vi.fn(async () => reply);
-    const consumeManagedAutomationGesture = vi.fn(() => false);
-    const h = fixture({ managedAutomation, localCheckExecution: async () => ({ executions: [] }),
-      consumeManagedAutomationGesture, canManageAutomation: () => true });
+  it('keeps the legacy read responses without advertising the old actions', async () => {
+    const h = fixture({ openSettings: () => true });
     await expect(h.bridge.request({ kind: 'meka-p4', action: 'capabilities' })).resolves.toEqual({
-      ok: true, result: { actions: MEKA_MANAGED_AUTOMATION_ACTIONS },
+      ok: true, result: { actions: ['open_plugin_settings', 'open_model_settings'] },
     });
-    await expect(h.bridge.request({ ...request, action: 'inspect_managed_automation', callId: 'live' })).resolves.toMatchObject({ ok: true });
-    expect(consumeManagedAutomationGesture).not.toHaveBeenCalled();
-    expect(managedAutomation).toHaveBeenCalledExactlyOnceWith('verified-instance',
-      { managedKey: 'local_check', action: 'inspect_managed_automation' }, expect.any(Function));
-  });
-
-  it('allows readback without a gesture and requires a verified panel gesture to open or stop a check', async () => {
-    const localCheckExecution = vi.fn(async () => ({ executions: [] }));
-    const gesture = vi.fn(() => true);
-    const h = fixture({ localCheckExecution, consumeManagedAutomationGesture: gesture, canManageAutomation: () => true });
-    await expect(h.bridge.request({ ...request, action: 'list_local_check_executions' }))
-      .resolves.toEqual({ ok: true, result: { executions: [] } });
-    expect(gesture).not.toHaveBeenCalled();
-    const commands = [{ action: 'open_local_check_session', sessionId: 'scheduled' },
-      { action: 'stop_local_check_session', sessionId: 'scheduled', reviewRunId: 'run-1' }];
-    for (const command of commands) {
-      await expect(h.bridge.request({ ...request, ...command, callId: 'live' })).resolves.toMatchObject({ code: 'PERMISSION_DENIED' });
-      gesture.mockReturnValueOnce(false);
-      await expect(h.bridge.request({ ...request, ...command })).resolves.toMatchObject({ code: 'PERMISSION_DENIED' });
-      await expect(h.bridge.request({ ...request, ...command })).resolves.toMatchObject({ ok: true });
-    }
-    expect(localCheckExecution).toHaveBeenCalledTimes(3);
-  });
-
-  it('rejects writes from LLM calls, requires a trusted gesture and rejects unknown managed keys', async () => {
-    const managedAutomation = vi.fn(async () => reply);
-    const gesture = vi.fn(() => false).mockReturnValueOnce(true);
-    const h = fixture({ managedAutomation, consumeManagedAutomationGesture: gesture, canManageAutomation: () => true });
-    const actions = [{ action: 'ensure_managed_automation', syncDefaultModel: true },
-      { action: 'toggle_managed_automation', enabled: true }, { action: 'open_managed_automation_runs' }];
-    for (const action of actions) {
-      await expect(h.bridge.request({ ...request, ...action, callId: 'live' })).resolves.toMatchObject({ ok: false, code: 'PERMISSION_DENIED' });
-    }
-    await expect(h.bridge.request({ ...request, ...actions[0], managedKey: 'other' })).resolves.toMatchObject({ ok: false, code: 'INVALID_REQUEST' });
-    expect(gesture).not.toHaveBeenCalled();
-    await expect(h.bridge.request({ ...request, ...actions[2] })).resolves.toEqual({ ok: true, result: reply });
-    await expect(h.bridge.request({ ...request, ...actions[0] })).resolves.toMatchObject({ ok: false, code: 'PERMISSION_DENIED' });
-    expect(managedAutomation).toHaveBeenCalledOnce();
-  });
-
-  it.each(['open_plugin_settings', 'open_model_settings'] as const)('requires a fresh panel gesture for %s', async action => {
-    const managedAutomation = vi.fn(async () => ({ opened: true }));
-    const gesture = vi.fn(() => false).mockReturnValueOnce(true);
-    const h = fixture({ managedAutomation, consumeManagedAutomationGesture: gesture, canManageAutomation: () => true });
-    await expect(h.bridge.request({ ...request, action, callId: 'live' })).resolves.toMatchObject({ code: 'PERMISSION_DENIED' });
-    expect(gesture).not.toHaveBeenCalled();
-    await expect(h.bridge.request({ ...request, action })).resolves.toEqual({ ok: true, result: { opened: true } });
-    await expect(h.bridge.request({ ...request, action })).resolves.toMatchObject({ code: 'PERMISSION_DENIED' });
-    expect(managedAutomation).toHaveBeenCalledExactlyOnceWith('verified-instance',
-      { managedKey: 'local_check', action }, expect.any(Function));
-  });
-
-  it.each([['meka-p4', true], ['meka-workspace', false]] as const)('rejects missing plugin authority or its own event declaration (%s, %s)', async (id, declared) => {
-    const managedAutomation = vi.fn(async () => reply);
-    const h = fixture({ managedAutomation, approvedPlugin: () => ({ id, revision: 'receipt' }), canManageAutomation: () => declared });
-    await expect(h.bridge.request({ kind: 'meka-p4', action: 'capabilities' })).resolves.toMatchObject({ ok: true, result: { actions: [] } });
-    await expect(h.bridge.request({ ...request, action: 'inspect_managed_automation' })).resolves.toMatchObject({ ok: false, code: 'PERMISSION_DENIED' });
-    expect(managedAutomation).not.toHaveBeenCalled();
-  });
-
-  it('keeps an unexpected scheduler failure in the diagnostic ring without exposing credentials', async () => {
-    const managedAutomation = vi.fn(async () => { throw new Error('Invalid cron expression; Authorization: Bearer fixture-token'); });
-    const h = fixture({ managedAutomation, canManageAutomation: () => true, consumeManagedAutomationGesture: () => true });
-    await expect(h.bridge.request({ ...request, action: 'ensure_managed_automation' })).resolves.toMatchObject({
-      ok: false, code: 'MEKA_REVIEW_UNAVAILABLE', message: expect.stringContaining('Invalid cron expression'),
-      details: { stage: 'diagnose', summary: 'Invalid cron expression; Authorization: [redacted]' },
+    await expect(h.bridge.request({ ...request, action: 'inspect_managed_automation', callId: 'live' })).resolves.toEqual({
+      ok: true, result: { status: 'disabled', deprecated: true, replacedBy: 'builtin_auto_review', issues: [], recentRuns: [] },
     });
-    const event = listMekaReviewEvents().find(entry => entry.action === 'ensure_managed_automation');
-    expect(event).toMatchObject({ ok: false, errorCode: 'MEKA_REVIEW_UNAVAILABLE',
-      message: 'Invalid cron expression; <redacted:credential>' });
+    await expect(h.bridge.request({ ...request, action: 'list_local_check_executions' })).resolves.toEqual({
+      ok: true, result: { executions: [], deprecated: true },
+    });
+  });
+
+  it.each([
+    { action: 'ensure_managed_automation', syncDefaultModel: true },
+    { action: 'toggle_managed_automation', enabled: false },
+    { action: 'open_managed_automation_runs' },
+    { action: 'open_local_check_session', sessionId: 'scheduled' },
+    { action: 'stop_local_check_session', reviewRunId: 'run-1', sessionId: 'scheduled' },
+  ])('returns an explicit retirement response for $action', async action => {
+    const h = fixture();
+    await expect(h.bridge.request({ ...request, ...action })).resolves.toMatchObject({
+      ok: false, error: 'LEGACY_LOCAL_CHECK_RETIRED', message: expect.stringContaining('AI 自动审查'),
+    });
+    expect(h.session).not.toHaveBeenCalled();
+    expect(h.execP4).not.toHaveBeenCalled();
+  });
+
+  it.each(['open_plugin_settings', 'open_model_settings'] as const)('keeps the %s panel action', async action => {
+    const openSettings = vi.fn(() => true);
+    const { bridge } = fixture({ openSettings });
+    await expect(bridge.request({ ...request, action, callId: 'live' })).resolves.toMatchObject({ code: 'PERMISSION_DENIED' });
+    await expect(bridge.request({ ...request, action })).resolves.toEqual({ ok: true, result: { opened: true } });
+    expect(openSettings).toHaveBeenCalledExactlyOnceWith('verified-instance', action);
+  });
+
+  it('does not expose compatibility to a foreign plugin', async () => {
+    const { bridge } = fixture({ approvedPlugin: () => ({ id: 'meka-p4', revision: 'receipt' }) });
+    await expect(bridge.request({ ...request, action: 'inspect_managed_automation' })).resolves.toMatchObject({ code: 'PERMISSION_DENIED' });
   });
 });
 
 it('advertises and delivers global toasts only for approved workspace panel requests', async () => {
   const showToast = vi.fn(() => true);
-  const consumeManagedAutomationGesture = vi.fn(() => false);
-  const h = fixture({ showToast, consumeManagedAutomationGesture });
+  const h = fixture({ showToast });
   await expect(h.bridge.request({ kind: 'meka-p4', action: 'capabilities' })).resolves.toEqual({
     ok: true, result: { actions: ['show_toast'] },
   });
-  const request = { kind: 'meka-p4', action: 'show_toast', message: '自动初检已启用', variant: 'success' };
+  const request = { kind: 'meka-p4', action: 'show_toast', message: 'AI 自动审查已启用', variant: 'success' };
   await expect(h.bridge.request(request)).resolves.toEqual({ ok: true, result: { shown: true } });
   await expect(h.bridge.request({ ...request, callId: 'live' })).resolves.toMatchObject({ ok: false, code: 'PERMISSION_DENIED' });
   await expect(h.bridge.request({ ...request, message: 'x'.repeat(201) })).resolves.toMatchObject({ ok: false, code: 'INVALID_REQUEST' });
@@ -316,7 +350,6 @@ it('advertises and delivers global toasts only for approved workspace panel requ
   h.deps.approvedPlugin = () => ({ id: 'meka-p4', revision: 'receipt-1' });
   await expect(h.bridge.request(request)).resolves.toMatchObject({ ok: false, code: 'PERMISSION_DENIED' });
   expect(showToast).toHaveBeenCalledExactlyOnceWith({ message: request.message, variant: 'success' });
-  expect(consumeManagedAutomationGesture).not.toHaveBeenCalled();
 });
 
 describe('Meka workspace candidate discovery and scan', () => {
@@ -485,6 +518,16 @@ describe('Meka workspace candidate discovery and scan', () => {
       psbSessionStatus: async () => ({ session: { id: 'unrelated', workspaceId: 'workspace' }, workspace: { id: 'workspace' } }) });
     await expect(collectCandidateWorkspaces(deps, 'focused', () => {}, true, true))
       .rejects.toMatchObject({ code: 'MEKA_REVIEW_UNAVAILABLE' });
+  });
+
+  it('preserves the PSB HTTP status and server code through the workspace failure reply', async () => {
+    const h = fixture({ focusedSession: () => 'focused', session: async () => ({ ...local(directory)!, remoteHostId: 'psb:upstream' }),
+      psbSessionStatus: async () => { throw new PsbClientError({ code: 'AUTH_REQUIRED', messageKey: 'remoteWorkspace.status.needLogin',
+        message: 'Sign in again. Bearer fixture-credential' }, 401, 'SESSION_EXPIRED'); } });
+    const reply = await h.bridge.request(collect('focused'));
+    expect(reply).toMatchObject({ ok: false, code: 'MEKA_REVIEW_UNAVAILABLE', message: expect.stringContaining('SESSION_EXPIRED'),
+      details: { layer: 'psb', cause: { httpStatus: 401, upstreamCode: 'SESSION_EXPIRED' } } });
+    expect(JSON.stringify(reply)).not.toContain('fixture-credential');
   });
 
   it('rebuilds the directory allowlist and rejects the entire batch before launching P4', async () => {
@@ -707,21 +750,48 @@ describe('Meka review origin authorization', () => {
     expect(await trusted.bridge.request(capability('focused'))).toMatchObject({ ok: true, result: { canStartReview: false } });
   });
 
-  it('opens directly for the focused PSB session and scopes the native capability to the host-selected session', async () => {
+  it('opens the active window without requiring a stored focus or consulting PSB', async () => {
+    const openReviewDialog = vi.fn(() => true);
+    const focusedSession = vi.fn(() => null);
+    const psbSessionStatus = vi.fn().mockRejectedValue(new Error('PSB offline'));
+    const h = fixture({ focusedSession, openReviewDialog, psbSessionStatus });
+    const open = { kind: 'meka-p4', action: 'open_review_dialog' };
+    const updateTarget = { runId: 'run-1', jiraKey: 'GAME-42', repoKey: 'gitlab:game/maps', targetType: 'psb_remote_git' };
+    await expect(h.bridge.request(open)).resolves.toMatchObject({ ok: true });
+    await expect(h.bridge.request({ ...open, updateTarget })).resolves.toMatchObject({ ok: true });
+    expect(openReviewDialog.mock.calls).toEqual([[null], [null, updateTarget]]);
+    expect(focusedSession).not.toHaveBeenCalled();
+    expect(h.session).not.toHaveBeenCalled();
+    expect(psbSessionStatus).not.toHaveBeenCalled();
+    h.deps.current = () => false;
+    await expect(h.bridge.request(open)).resolves.toMatchObject({ ok: false });
+    h.deps.current = () => true;
+    h.deps.approvedPlugin = () => ({ id: 'meka-p4', revision: 'manual' });
+    await expect(h.bridge.request(open)).resolves.toMatchObject({ ok: false });
+    expect(openReviewDialog).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps explicit and authorized PSB opens bound to the requested session', async () => {
     const openReviewDialog = vi.fn(() => true);
     const session = async () => ({ status: 'active', workingDir: null, remoteHostId: 'psb:remote-workspace' });
     const psbSessionStatus = async (id: string) => ({ session: { id, workspaceId: 'workspace' }, workspace: { id: 'workspace' } });
     const h = fixture({ session, openReviewDialog, psbSessionStatus });
-    expect(await h.bridge.request({ kind: 'meka-p4', action: 'open_review_dialog' })).toMatchObject({ ok: true });
-    expect(await h.bridge.request(request('open_review_dialog', 'other'))).toMatchObject({ ok: false });
-    expect(openReviewDialog.mock.calls).toEqual([['focused']]);
     const updateTarget = { runId: 'run-1', jiraKey: 'GAME-42', repoKey: 'gitlab:game/maps', targetType: 'psb_remote_git' };
     await expect(h.bridge.request({ ...request('open_review_dialog', 'focused'), updateTarget })).resolves.toMatchObject({ ok: true });
     await expect(h.bridge.request({ ...request('open_review_dialog', 'other'), updateTarget })).resolves.toMatchObject({ ok: false });
-    expect(openReviewDialog.mock.calls).toEqual([['focused'], ['focused', updateTarget]]);
-    const trusted = fixture({ session, psbSessionStatus, nativeReviewCapability: true, authorizedReviewSessionId: 'host-task' });
+    expect(openReviewDialog).toHaveBeenCalledExactlyOnceWith('focused', updateTarget);
+    const trusted = fixture({ session, openReviewDialog, psbSessionStatus, nativeReviewCapability: true, authorizedReviewSessionId: 'host-task' });
     expect(await trusted.bridge.request(capability('host-task'))).toMatchObject({ ok: true, result: { canStartReview: true } });
     expect(await trusted.bridge.request(capability('focused'))).toMatchObject({ ok: true, result: { canStartReview: false } });
+    await expect(trusted.bridge.request({ kind: 'meka-p4', action: 'open_review_dialog' })).resolves.toMatchObject({ ok: true });
+    expect(openReviewDialog).toHaveBeenLastCalledWith('host-task');
+  });
+
+  it('reports the focus of an ordinary local session', async () => {
+    const h = fixture({ session: async () => ({ status: 'active', workingDir: null, title: 'Chat' }) });
+    await expect(h.bridge.request({ kind: 'meka-p4', action: 'focused_session' })).resolves.toEqual({
+      ok: true, result: { sessionId: 'focused', title: 'Chat' },
+    });
   });
 
   it('keeps manual P4 inspection available in an ordinary local session', async () => {
@@ -814,7 +884,7 @@ describe('Meka P4 cindy.request route', () => {
     { status: 'active', workingDir: '/guest', deviceLinkDeviceId: 'guest-device' },
     { status: 'active', workingDir: '/ssh', remoteHostId: 'ssh:host' },
     { status: 'active', workingDir: '/malformed', remoteHostId: 'psb: ' },
-    { status: 'active', workingDir: null },
+    { status: 'active', workingDir: null, executionDeviceId: 'other-device' },
   ])('omits an ineligible focused row %o', async row => {
     const h = fixture({ session: async () => row });
     expect(await h.bridge.request(focusedRequest)).toEqual({ ok: true, result: { sessionId: null } });
@@ -1532,14 +1602,8 @@ it.each(['previousReviewId', 'receipt'] as const)('shelves before local checks a
   expect(fetch.mock.calls.filter(([url]) => String(url).endsWith('/55/changes/'))).toHaveLength(1);
 });
 
-it.each(['pending_local_check', 'local_check_failed'])('allows deterministic P4 checks in %s', async pipelineStage => {
-  const f = await reviewFixture();
-  expect(await f.prepare()).toMatchObject({ ok: true });
-  Object.assign(f.run, { clNumber: 31, revision: 2, pipelineStage });
-  expect(await f.invoke('local_check', {})).toMatchObject({ ok: true, result: { passed: true, items: [{ rule: 'hard-gates', passed: true }] } });
-});
-
-it.each(['local_check', 'evaluate_guards'])('authorizes P4 %s for legacy runs and denies unassigned or foreign-device runs', async action => {
+it('authorizes P4 guards for legacy runs and denies unassigned or foreign-device runs', async () => {
+  const action = 'evaluate_guards';
   const f = await reviewFixture();
   expect(await f.prepare()).toMatchObject({ ok: true });
   Object.assign(f.run, { clNumber: 31, revision: 2, pipelineStage: 'local_checking', sourceDeviceId: 'desktop-device' });
@@ -1555,20 +1619,19 @@ it.each(['local_check', 'evaluate_guards'])('authorizes P4 %s for legacy runs an
   expect(f.execP4).not.toHaveBeenCalled();
 });
 
-it('rejects drift before locally fixing a P4 shelf even when Swarm publication is requested', async () => {
-  const f = await reviewFixture();
-  expect(await f.prepare()).toMatchObject({ ok: true });
-  Object.assign(f.run, { clNumber: 31, revision: 2, pipelineStage: 'local_fixing', localRound: 1,
-    activeLease: { ownerEmail: 'local@example.test', deviceId: 'desktop-device', claimedStage: 'local_checking' } });
-  f.deps.verifyLocalFixLease = vi.fn(async () => true);
-  await writeFile(f.disk, 'user edit');
-  const fix = { source: 'local_fix', leaseToken: 'fixture-token', expectedDigests: { 'a.txt': digest('intended repair') } };
-  expect(await f.invoke('shelve_for_review', { ...fix, changelist: 31, ensureSwarmReview: true }))
-    .toMatchObject({ ok: false, code: 'LOCAL_FIX_DIGEST_DRIFT' });
-  expect(await f.invoke('prepare_cl', { ...fix, jiraKey: 'ABC-1', description: 'review', paths: ['a.txt'], reuseChangelist: 31 }))
-    .toMatchObject({ ok: false, code: 'LOCAL_FIX_DIGEST_DRIFT' });
-  expect(f.deps.verifyLocalFixLease).toHaveBeenCalledWith('run', 'desktop-device', 'fixture-token', expect.any(AbortSignal));
-  expect(f.deps.execP4 && vi.mocked(f.deps.execP4).mock.calls.some(([args]) => args[0] === 'shelve')).toBe(false);
+it('retires legacy P4 repair before looking up the review or opening a workspace', async () => {
+  const h = fixture();
+  const fix = { kind: 'meka-p4', directory, runId: 'run', source: 'local_fix', leaseToken: 'fixture-token',
+    expectedDigests: { 'a.txt': digest('repair') } };
+  for (const action of [
+    { action: 'shelve_for_review', changelist: 31, ensureSwarmReview: true },
+    { action: 'prepare_cl', jiraKey: 'ABC-1', description: 'review', paths: ['a.txt'], reuseChangelist: 31 },
+  ]) {
+    await expect(h.bridge.request({ ...fix, ...action })).resolves.toMatchObject({ ok: false, error: 'LEGACY_LOCAL_CHECK_RETIRED' });
+  }
+  expect(h.runs).not.toHaveBeenCalled();
+  expect(h.session).not.toHaveBeenCalled();
+  expect(h.execP4).not.toHaveBeenCalled();
 });
 
 const originalMr = 'https://git.example/team/game/-/merge_requests/81';
@@ -1624,147 +1687,20 @@ it.each(['pending_local_check', 'local_checking'])('allows the existing manual M
   expect(await f.invoke({ source: 'manual' })).toMatchObject({ ok: true, result: { source: 'manual' } });
 });
 
-const gitCheckPolicy = { policyRevision: 0,
-  localChecks: { allowedPathPrefixes: [], namePatterns: [], maxFileBytes: 1024, protectedPaths: [], checkerIds: [] }, risk: { pathPrefixes: [] } };
-
-it('checks local Git worktree bytes and the bound selection', async () => {
-  const git = (...args: string[]) => execFileSync('git', args, { cwd: directory, stdio: 'pipe' });
-  git('init', '--quiet');
-  git('-c', 'user.email=fixture@example.test', '-c', 'user.name=Fixture',
-    'commit', '--quiet', '--allow-empty', '--no-gpg-sign', '-m', 'Fixture');
-  await writeFile(path.join(directory, 'a.txt'), '<<<<<<< HEAD\n');
-  await writeFile(path.join(directory, 'other.txt'), 'Unselected\n');
-  const run: MekaP4Run = { id: 'local-git-run', sessionId: 'task-1', targetKey: directory,
-    jiraKey: 'ABC-1', projectKey: 'ABC', targetType: 'local_git', pipelineStage: 'pending_local_check',
-    policyRevision: 0, revision: 1, ownerEmail: 'local@example.test', authorizedPaths: ['a.txt'] };
-  const { bridge } = fixture({ runs: async () => [run], policy: async () => gitCheckPolicy });
-  await expect(bridge.request({ kind: 'meka-p4', action: 'local_check', targetType: 'local_git', runId: run.id })).resolves.toMatchObject({
-    ok: true, result: { passed: false, items: [{ rule: 'conflict-marker', file: 'a.txt', line: 1 }, { rule: 'authorized-path', file: 'other.txt' }] },
+it.each(['local_git', 'mcpr_remote_git', 'psb_remote_git', 'local_p4'])('retires legacy %s workspace checks before reading review state', async targetType => {
+  const h = fixture();
+  await expect(h.bridge.request({ kind: 'meka-p4', action: 'local_check', targetType, runId: 'run' })).resolves.toMatchObject({
+    ok: false, error: 'LEGACY_LOCAL_CHECK_RETIRED',
   });
+  expect(h.runs).not.toHaveBeenCalled();
+  expect(h.execP4).not.toHaveBeenCalled();
 });
 
-it('checks MCPR file bytes at the PSB-pinned commit and reports conflict markers', async () => {
+it('retires legacy MCPR repair without opening a remote checkout', async () => {
   const f = mcprRepushFixture();
-  Object.assign(f.run, { pipelineStage: 'pending_local_check', remoteProjectId: 'instance-1', snapshot: nextSnapshot });
-  f.deps.policy = async () => gitCheckPolicy;
-  await expect(dispatchMekaP4HostRequest(f.deps, 'installed', { type: 'host-request', kind: 'meka-p4',
-    action: 'local_check', targetType: 'mcpr_remote_git', runId: f.run.id })).resolves.toMatchObject({
-    ok: true, result: { passed: false, items: [{ rule: 'conflict-marker', file: 'a.txt', line: 1 }] },
-  });
-  expect(f.requests).toEqual([expect.objectContaining({ route: 'git.read', input: { instanceId: 'instance-1', path: 'a.txt', maxBytes: 1048576 } })]);
-});
-
-it('checks PSB workspace Git evidence and blocks an out-of-scope file without reading it', async () => {
-  const run: MekaP4Run = { id: 'psb-run', sessionId: 'task-1', targetKey: 'ws-1', workspaceId: 'ws-1', repositoryId: 'repo-1',
-    jiraKey: 'ABC-1', projectKey: 'ABC', targetType: 'psb_remote_git', pipelineStage: 'local_checking',
-    policyRevision: 0, revision: 1, ownerEmail: 'local@example.test', authorizedPaths: ['a.txt'] };
-  const vcs = vi.fn<NonNullable<MekaP4HostRouteDeps['psbWorkspaceVcs']>>(async request => request.action === 'readFileDiff' ? {
-    kind: 'fileDiff', workspaceId: 'ws-1', repositoryId: 'repo-1', path: request.path,
-    diff: { path: request.path, text: '--- /dev/null\n+++ b/a.txt\n@@ -0,0 +1 @@\n+<<<<<<< HEAD\n', binary: false, truncated: false, lines: 1 },
-  } : { kind: 'repository', workspaceId: 'ws-1', verifiedGitRevert: false, filesSupported: true,
-    snapshot: { repositoryId: 'repo-1', changes: [{ path: 'a.txt', action: 'add' }, { path: 'outside.ts', action: 'edit' }],
-      total: 2, truncated: false, scannedAt: null } });
-  const { bridge } = fixture({ runs: async () => [run], policy: async () => gitCheckPolicy, psbWorkspaceVcs: vcs });
-  await expect(bridge.request({ kind: 'meka-p4', action: 'local_check', targetType: 'psb_remote_git', runId: run.id })).resolves.toMatchObject({
-    ok: true, result: { passed: false, items: [{ rule: 'conflict-marker', file: 'a.txt', line: 1 }, { rule: 'authorized-path', file: 'outside.ts' }] },
-  });
-  expect(vcs.mock.calls.filter(([request]) => request.action === 'readFileDiff')).toEqual([
-    [{ action: 'readFileDiff', workspaceId: 'ws-1', repositoryId: 'repo-1', path: 'a.txt' }],
-  ]);
-});
-
-it.each(['valid', 'conflict', 'invalid encoding'] as const)('checks PSB edits with multiple noninitial hunks and %s', async mode => {
-  const run: MekaP4Run = { id: 'psb-run', sessionId: 'task-1', targetKey: 'ws-1', workspaceId: 'ws-1', repositoryId: 'repo-1',
-    jiraKey: 'ABC-1', projectKey: 'ABC', targetType: 'psb_remote_git', pipelineStage: 'local_checking',
-    policyRevision: 0, revision: 1, ownerEmail: 'local@example.test', authorizedPaths: ['a.txt', 'old.txt'] };
-  const added = { valid: 'new ending', conflict: '<<<<<<< HEAD', 'invalid encoding': '\ufffd' }[mode];
-  const vcs = vi.fn<NonNullable<MekaP4HostRouteDeps['psbWorkspaceVcs']>>(async request => request.action === 'readFileDiff' ? {
-    kind: 'fileDiff', workspaceId: 'ws-1', repositoryId: 'repo-1', path: request.path,
-    diff: { path: request.path, text: `@@ -18 +18 @@\n-old\n+new\n@@ -65 +65 @@\n-ending\n+${added}\n`,
-      binary: false, truncated: false, lines: 6 },
-  } : { kind: 'repository', workspaceId: 'ws-1', verifiedGitRevert: false, filesSupported: true,
-    snapshot: { repositoryId: 'repo-1', changes: [{ path: 'a.txt', action: 'edit' }, { path: 'old.txt', action: 'delete' }],
-      total: 2, truncated: false, scannedAt: null } });
-  const { bridge } = fixture({ runs: async () => [run], policy: async () => gitCheckPolicy, psbWorkspaceVcs: vcs });
-  const result = await bridge.request({ kind: 'meka-p4', action: 'local_check', targetType: run.targetType, runId: run.id });
-  expect(result).toMatchObject({ ok: true, result: { passed: mode === 'valid' } });
-  if (mode === 'conflict') expect(result).toMatchObject({ result: { items: [{ rule: 'conflict-marker', file: 'a.txt', line: 65 }] } });
-  if (mode === 'invalid encoding') expect(result).toMatchObject({ result: { items: [{ rule: 'workspace-file', file: 'a.txt' }] } });
-  expect(vcs.mock.calls.filter(([request]) => request.action === 'readFileDiff').map(([request]) => request)).toEqual([
-    { workspaceId: 'ws-1', repositoryId: 'repo-1', action: 'readFileDiff', path: 'a.txt' },
-  ]);
-});
-
-it.each(['mcpr_remote_git', 'psb_remote_git'])('uses verified size for %s binary assets without running text checks', async targetType => {
-  const asset = 'art/scene.uasset';
-  const head = 'a'.repeat(40);
-  let size = 32;
-  const run: MekaP4Run = { id: 'binary-run', sessionId: 'task-1', targetKey: 'ws-1', workspaceId: 'ws-1', repositoryId: 'repo-1',
-    remoteProjectId: 'instance-1', headSha: head, jiraKey: 'ABC-1', projectKey: 'ABC', targetType, pipelineStage: 'local_checking',
-    policyRevision: 0, revision: 1, ownerEmail: 'local@example.test', authorizedPaths: [asset] };
-  const router = vi.fn(async ({ route }: { route: string }) => ({ ok: true as const, route, contractVersion: 1 as const,
-    output: { commitSha: head, entries: [{ path: asset, type: 'file', size }] } }));
-  const vcs = vi.fn<NonNullable<MekaP4HostRouteDeps['psbWorkspaceVcs']>>(async request => request.action === 'readFileDiff' ? {
-    kind: 'fileDiff', workspaceId: 'ws-1', repositoryId: 'repo-1', path: request.path,
-    diff: { path: request.path, text: '', binary: true, truncated: false, lines: 0 },
-  } : { kind: 'repository', workspaceId: 'ws-1', verifiedGitRevert: false, filesSupported: true,
-    snapshot: { repositoryId: 'repo-1', changes: [{ path: asset, action: 'edit' }], total: 1, truncated: false, scannedAt: null } });
-  const { bridge } = fixture({ runs: async () => [{ ...run, snapshot: { files: [{ path: asset, digest: digest('binary'), binary: true,
-    ...(targetType === 'psb_remote_git' ? { size } : {}) }] } }], policy: async () => gitCheckPolicy,
-  mcprReviewProvider: () => createMcprReviewProvider({ callPluginCapability: router }),
-  readMcprHeadFileSize: (...input) => readMcprHeadFileSize(router, ...input), psbWorkspaceVcs: vcs });
-  const request = { kind: 'meka-p4', action: 'local_check', targetType, runId: run.id };
-  expect(await bridge.request(request)).toMatchObject({ ok: true, result: { passed: true } });
-  size = 9 * 1024 * 1024;
-  expect(await bridge.request(request)).toMatchObject({ ok: true, result: { passed: false, items: [{ rule: 'size', file: asset }] } });
-  if (targetType === 'mcpr_remote_git') expect(router.mock.calls).toEqual(Array.from({ length: 2 }, () => [
-    { route: 'git.tree', contractVersion: 1, input: { instanceId: 'instance-1', path: 'art' } },
-  ]));
-});
-
-it.each(['psb_remote_git', 'mcpr_remote_git'])('lets a reassigned checker run %s checks on the lease device', async targetType => {
-  const contents = 'clean\n';
-  const run: MekaP4Run = { id: 'remote-run', sessionId: 'task-1', targetKey: 'ws-1', workspaceId: 'ws-1', repositoryId: 'repo-1',
-    remoteProjectId: 'instance-1', headSha: 'a'.repeat(40), snapshot: { files: [{ ...nextSnapshot.files[0], path: 'a.txt', digest: digest(contents), action: 'add' }] },
-    jiraKey: 'ABC-1', projectKey: 'ABC', targetType, pipelineStage: 'local_checking', policyRevision: 0, revision: 1,
-    ownerEmail: 'submitter@example.test', sourceDeviceId: 'source-device', localCheckAssignee: { email: 'local@example.test' },
-    activeLease: { ownerEmail: 'local@example.test', deviceId: 'desktop-device', claimedStage: 'local_checking' }, authorizedPaths: ['a.txt'] };
-  const router = vi.fn(async ({ route }: { route: string }) => ({
-    ok: true as const, route, contractVersion: 1 as const,
-    output: { path: 'a.txt', commitSha: run.headSha, size: Buffer.byteLength(contents), content: contents },
-  }));
-  const vcs = vi.fn<NonNullable<MekaP4HostRouteDeps['psbWorkspaceVcs']>>(async request => request.action === 'readFileDiff' ? {
-    kind: 'fileDiff', workspaceId: 'ws-1', repositoryId: 'repo-1', path: request.path,
-    diff: { path: request.path, text: '--- /dev/null\n+++ b/a.txt\n@@ -0,0 +1 @@\n+clean\n', binary: false, truncated: false, lines: 1 },
-  } : { kind: 'repository', workspaceId: 'ws-1', verifiedGitRevert: false, filesSupported: true,
-    snapshot: { repositoryId: 'repo-1', changes: [{ path: 'a.txt', action: 'add' }], total: 1, truncated: false, scannedAt: null } });
-  const { bridge } = fixture({ runs: async () => [structuredClone(run)], policy: async () => gitCheckPolicy,
-    mcprReviewProvider: () => createMcprReviewProvider({ callPluginCapability: router }), psbWorkspaceVcs: vcs });
-  const request = { kind: 'meka-p4', action: 'local_check', targetType, runId: run.id, leaseToken: 'fixture-token' };
-  expect(await bridge.request(request)).toMatchObject({ ok: true, result: { passed: true } });
-
-  router.mockClear();
-  vcs.mockClear();
-  run.activeLease!.deviceId = 'foreign-lease-device';
-  expect(await bridge.request(request)).toMatchObject({ code: 'PERMISSION_DENIED' });
-  expect(router).not.toHaveBeenCalled();
-  expect(vcs).not.toHaveBeenCalled();
-});
-
-it('validates the PSB lease and intended Git repair bytes for a reassigned checker before a guarded append', async () => {
-  const f = mcprRepushFixture();
-  Object.assign(f.run, { pipelineStage: 'local_fixing', localRound: 1, ownerEmail: 'submitter@example.test',
-    sourceDeviceId: 'source-device', localCheckAssignee: { email: 'reviewer@example.test' },
-    activeLease: { ownerEmail: 'reviewer@example.test', deviceId: 'desktop-device', claimedStage: 'local_checking' } });
-  f.deps.policy = async () => gitCheckPolicy;
-  f.deps.verifyLocalFixLease = vi.fn(async (_run, _device, token) => token === 'fixture-token');
-  const fix = { source: 'local_fix', leaseToken: 'fixture-token' };
-  await expect(f.invoke({ ...fix, expectedDigests: { 'a.txt': digest('wrong') } })).resolves.toMatchObject({ code: 'LOCAL_FIX_DIGEST_DRIFT' });
-  expect(f.requests.map(request => request.route)).not.toContain('git.submit');
-  await expect(f.invoke({ ...fix, expectedDigests: { 'a.txt': digest('after\n') } })).resolves.toMatchObject({
-    ok: true, result: { source: 'local_fix', leaseToken: 'fixture-token', snapshot: nextSnapshot },
-  });
-  expect(f.requests.at(-1)).toMatchObject({ route: 'git.submit', input: { expectedAppendSha: 'a'.repeat(40), paths: ['a.txt'] } });
+  await expect(f.invoke({ source: 'local_fix', leaseToken: 'fixture-token', expectedDigests: { 'a.txt': digest('after') } }))
+    .resolves.toMatchObject({ ok: false, error: 'LEGACY_LOCAL_CHECK_RETIRED' });
+  expect(f.requests).toEqual([]);
 });
 
 it('repushes only the PSB-authorized paths on the original MCPR branch and returns the verified snapshot', async () => {

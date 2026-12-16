@@ -15,7 +15,7 @@ import { createHostRosterSync } from './host-roster-sync.js';
 import { registerHostGhostMirrors, selectHostGhostMirrors, type HostGhostMirrorsHandle } from './host-ghost-mirrors.js';
 import { applyMacWindowBackdrop, setMacSidebarWidth } from './macosDesktopBlur';
 import { createPersonalBuildMonitor, createPersonalRendererProbe, personalMonitorEnvironment } from './personalBuildMonitor.js';
-import { configureBrainPsbRemoteService, handoffFolders, bindPluginUsageForegroundInput, reconcileLocalCheckAutomationAtStartup, setPrPublishFallbackGoalActiveProvider, updatePersonalLocalPlugins } from './cindy-brain/index.js';
+import { configureBrainPsbRemoteService, handoffFolders, bindPluginUsageForegroundInput, retireLegacyLocalCheckAutomationAtStartup, setLegacyLocalCheckSchedulerProvider, setMekaAutoReviewHostControl, setPrPublishFallbackGoalActiveProvider, updatePersonalLocalPlugins } from './cindy-brain/index.js';
 import { observeDesktopStartupResult } from './devStartupStatus.js';
 import { getClaudeSessionBackgroundActivity } from './maker-host/claude-session-background-activity';
 import { registerRuntimeSettingsSection } from './app-settings/runtime.js';
@@ -862,6 +862,10 @@ import { broadcastMessageRow } from './localDb/ipc/messages.js';
 import { readSessionCollabAccessMode, registerSessionDiscussionIpc } from './discussion/discussionIpc.js';
 import { SESSION_DISCUSSION_IPC, type CollabAccessMode, type SessionDiscussionState } from '../shared/sessionDiscussionMode.js';
 import { registerMekaPsbCollabIpc } from './meka-psb/mekaPsbCollabIpc.js';
+import { registerMekaAutomationReadinessIpc } from './meka-psb/mekaAutomationReadinessIpc.js';
+import { evaluateAutoReviewReadiness, resolveAutoReviewExecution, subscribeAutoReviewRouteChanges } from './meka-psb/mekaAutoReviewRouteAdmission.js';
+import { getMekaAutoReviewRuntimeSnapshot, startMekaAutoReviewRuntime } from './meka-psb/mekaAutoReviewRuntime.js';
+import type { MekaPsbModelAccessDeps } from './meka-psb/mekaPsbModelAccess.js';
 import { disposeSharedMekaReviewServices } from './mcp-apps/sharedMekaReview.js';
 import { resolvePsbEndpoint } from './remote-workspace/psbEndpoint.js';
 import { parsePsbRemoteHostId } from '../shared/psb-remote-workspace.js';
@@ -939,7 +943,7 @@ import { registerMekaSettingsIpc } from './meka-settings/ipc';
 import { registerPsbRemoteIpc } from './remote-workspace/ipc';
 import { registerMekaWorkspaceGitReviewIpc } from './meka-psb/mekaWorkspaceGitReview.js';
 import { registerMekaWorkspaceReviewIpc } from './meka-psb/mekaWorkspaceReviewIpc.js';
-import { registerMekaReviewSubmitIpc } from './meka-psb/mekaReviewSubmitIpc.js';
+import { registerMekaReviewSubmitIpc, setAutoReviewDiagnosticsSnapshotProvider } from './meka-psb/mekaReviewSubmitIpc.js';
 import { registerMekaLocalWorkspaceVcsIpc } from './remote-workspace/mekaLocalWorkspaceVcsIpc.js';
 import { registerMekaWorkspaceServerStartIpc } from './remote-workspace/mekaWorkspaceServerStartIpc.js';
 import { registerMekaModelFilterIpc } from './maker-host/meka-model-filter-ipc.js';
@@ -1115,6 +1119,7 @@ import {
   restoreOrcaRemoteWorkersForCurrentOwner,
   stopOrcaRemoteWorkersForOwnerBoundary,
   isSessionTurnPendingCompletion,
+  onSilentStopSettled,
   isSessionInTurn,
   stopOrcaIdleWatcher,
   applySessionContextWindowBudgetChange,
@@ -1463,6 +1468,7 @@ import {
   getActiveDataOwnerPushStamp,
   isAppSessionBoundaryPending,
   onAppSessionInvalidated,
+  onAppSessionStable,
   ownerScopedUserDataPath,
   setAppSessionCommitBoundaryHook,
 } from './appSessionState.js';
@@ -2606,6 +2612,7 @@ async function attemptStartSchedulerOnce(): Promise<void> {
     await restoreUsageLimitWaits();
     await restoreNetworkRecoveryWaits();
     if (getGoalTeardownGeneration() !== goalGenBefore) return;
+    setLegacyLocalCheckSchedulerProvider(getSchedulerIfInitialized);
     const scheduler = await startScheduler({
       refreshSchedulePr,
       readPrMergedAt,
@@ -2623,7 +2630,7 @@ async function attemptStartSchedulerOnce(): Promise<void> {
         diagnoseScheduleHookPluginForActiveOwner(command, async (pluginId) =>
           (await getPluginMarketService().detail(pluginId, { usage: 'none' })).name || undefined),
       resolvePluginSkillProjection: getActiveOwnerPluginSkillProjection,
-      onWebhooksReady: reconcileLocalCheckAutomationAtStartup,
+      onWebhooksReady: retireLegacyLocalCheckAutomationAtStartup,
     });
     if (getGoalTeardownGeneration() !== goalGenBefore) {
       console.log(
@@ -7584,6 +7591,7 @@ const registerIpcHandlers = () => {
     } : undefined);
   });
 
+  const automationReadiness = registerMekaAutomationReadinessIpc(ipcMain);
   let makerIpcsRegistered = false;
   const registerMakerIpcsAfterSplash = async (): Promise<void> => {
     if (makerIpcsRegistered) return;
@@ -7890,19 +7898,23 @@ const registerIpcHandlers = () => {
         const title = row.title?.trim().slice(0, 200);
         return { psbSessionId, isLocalNative, ...(title ? { title } : {}) };
       }
-      const disposeCollabIpc = registerMekaPsbCollabIpc({
-        sharedTaskBridge,
-        ipc: ipcMain,
-        runWithEvent: (event, handler) => collabEvent.run(event, handler),
-        getMainWindow: () => mainWindowRef,
+      const psbAccess: MekaPsbModelAccessDeps = {
         getAuthState: authManager.getAuthState,
         getPsbOrigin: () => resolvePsbEndpoint().origin,
-        isOwnerTransitioning: () => isCollabScreenLocked() || isAppSessionBoundaryPending(),
+        isOwnerTransitioning: isAppSessionBoundaryPending,
         tokens: {
           getToken: input => getConnectionTokenProvider().getToken(input),
           invalidate: input => getConnectionTokenProvider().invalidate(input),
         },
         fetch: (url, init) => globalThis.fetch(url, init),
+      };
+      const disposeCollabIpc = registerMekaPsbCollabIpc({
+        ...psbAccess,
+        sharedTaskBridge,
+        ipc: ipcMain,
+        runWithEvent: (event, handler) => collabEvent.run(event, handler),
+        getMainWindow: () => mainWindowRef,
+        isOwnerTransitioning: () => isCollabScreenLocked() || isAppSessionBoundaryPending(),
         subscribeScopeChange(listener) {
           const offAuth = authManager.onAuthStateChange(listener);
           const offSession = onAppSessionInvalidated(listener);
@@ -7951,7 +7963,25 @@ const registerIpcHandlers = () => {
           if (mode === 'off' || mode === 'exclusive') disposeSharedMekaReviewServices({ sessionId });
         },
       });
+      const isAutoReviewScopeBlocked = () => isAppSessionBoundaryPending() || authManager.isPassiveSharedUserDataInstance()
+        || process.env.XDT_UI_MOCK === '1';
+      const subscribeAutoReviewScope = (listener: () => void) => {
+        const offAuth = authManager.onAuthStateChange(listener);
+        const offInvalidated = onAppSessionInvalidated(listener);
+        const offStable = onAppSessionStable(listener);
+        return () => { offAuth(); offInvalidated(); offStable(); };
+      };
+      const autoReviewPsbAccess = { ...psbAccess, isOwnerTransitioning: isAutoReviewScopeBlocked };
+      automationReadiness.start({
+        ...autoReviewPsbAccess,
+        subscribeScopeChange: subscribeAutoReviewScope,
+        evaluateAutoReviewReadiness,
+        subscribeRouteChanges: subscribeAutoReviewRouteChanges,
+      });
+      setMekaAutoReviewHostControl(automationReadiness);
       app.once('before-quit', () => {
+        setMekaAutoReviewHostControl(undefined);
+        automationReadiness.dispose();
         if (collabScreenTimer) {
           clearInterval(collabScreenTimer);
           app.removeListener('browser-window-focus', sampleCollabOnFocus);
@@ -7962,6 +7992,27 @@ const registerIpcHandlers = () => {
         disposeCollabIpc();
       });
       registerMakerTitleIpc({ isSessionTurnPendingCompletion });
+      const autoReviewRuntime = startMekaAutoReviewRuntime({
+        psbAccess: autoReviewPsbAccess,
+        readiness: automationReadiness,
+        maker: ipcMaker,
+        onSilentStopSettled,
+        isScopeBlocked: isAutoReviewScopeBlocked,
+        subscribeScopeChange: subscribeAutoReviewScope,
+        subscribeRouteChanges: subscribeAutoReviewRouteChanges,
+        resolveAutoReviewExecution,
+      });
+      setAutoReviewDiagnosticsSnapshotProvider(getMekaAutoReviewRuntimeSnapshot);
+      app.once('before-quit', event => {
+        const draining = autoReviewRuntime.hasActiveWork();
+        const stopped = autoReviewRuntime.stop();
+        if (!draining) return;
+        event.preventDefault();
+        let deadline: ReturnType<typeof setTimeout> | undefined;
+        const bounded = new Promise<void>(resolve => { deadline = setTimeout(resolve, 15_000); });
+        const resumeQuit = () => { clearTimeout(deadline); app.quit(); };
+        void Promise.race([stopped, bounded]).then(resumeQuit, resumeQuit);
+      });
       registerWorkingStatusIpc();
       setAuxiliaryModelHealthBroadcaster((channel, payload) => {
         for (const win of BrowserWindow.getAllWindows()) {

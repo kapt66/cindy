@@ -12,7 +12,6 @@ import Text from '@tiptap/extension-text';
 import { declaredSessionHeaderActions, diffInstalledGhostPermissionItems, getApprovedGhostHostUi, type InstalledGhost } from '../../../shared/ghost';
 import { NativePluginUiState } from '../../../main/mcp-apps/nativeState';
 import type { PluginUiStateChange } from '../../../shared/pluginUi';
-import { isMekaAssistantSession, type MekaAssistantSessionLike } from '../../../shared/mekaAssistantSession';
 import { getDraft, plainTextToTiptapDoc, saveDraft } from '@/lib/composerDraftStore';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { registerPluginUiDraftEditor, pluginUiDraftSnapshot, subscribePluginUiDraft, startPluginUiComposerAction, finishPluginUiComposerAction } from '../pluginUiContext';
@@ -108,44 +107,32 @@ it('filters session header contributions by approved context, including sticky d
   sticky.mockReturnValue('physical-device'); view.rerender(scene()); expect(titles()).toEqual([]);
 });
 
-it('only offers the local Meka workspace review on persisted Meka sessions', async () => {
+it('suppresses retired Meka Workspace header actions in every supported context', () => {
   const contribution = { id: 'review', title: 'Meka review', position: 'session.header', kind: 'button',
     tool: 'auto_review_open', contexts: ['local', 'psb-remote', 'shared-guest'] } satisfies GhostHostUiContribution;
-  const mcpApps = (title: string) => ({
-    ui: { resources: [], tools: { auto_review_open: { visibility: ['app'] } } },
-    host: { contributions: [{ ...contribution, title }] },
-  });
   const review: InstalledGhost = {
     enabled: true, dir: '/fixture', approval: { state: 'approved', revision: 'one' },
     manifest: { schemaVersion: 3, id: 'meka-workspace', name: 'Meka Workspace', kind: 'chip', entry: 'main.js', version: '1',
-      tools: [{ name: 'auto_review_open', description: 'Review' }], mcpApps: mcpApps('Meka review') },
+      tools: [{ name: 'auto_review_open', description: 'Review' }],
+      mcpApps: { ui: { resources: [], tools: { auto_review_open: { visibility: ['app'] } } },
+        host: { contributions: [contribution, { ...contribution, id: 'legacy-review', title: 'Alternate review' }] } } },
   };
-  const manual = { ...review, manifest: { ...review.manifest, id: 'meka-p4', name: 'Meka P4',
-    mcpApps: mcpApps('Manual review') } };
-  installed.ghosts = [review, manual].map(ghost => ({
+  const unrelated = { ...review, manifest: { ...review.manifest, id: 'meka-p4', name: 'Meka P4',
+    mcpApps: { ...review.manifest.mcpApps!, host: { contributions: [{ ...contribution, title: 'P4 review' }] } } } };
+  installed.ghosts = [review, unrelated].map(ghost => ({
     ...ghost, approvedSessionHeaderActions: declaredSessionHeaderActions(ghost.manifest).map(item => item.stamp),
   }));
-  const scene = (session: MekaAssistantSessionLike, peer?: string) => <PluginUiProvider><PluginUiSlot
-    position="session.header" sessionId="current" remoteHostId={session.remoteHostId}
-    deviceLinkDeviceId={peer} mekaReviewSessionEligible={isMekaAssistantSession(session)}
+  const scene = (remoteHostId?: string, deviceLinkDeviceId?: string) => <PluginUiProvider><PluginUiSlot
+    position="session.header" sessionId="current" remoteHostId={remoteHostId} deviceLinkDeviceId={deviceLinkDeviceId}
   /></PluginUiProvider>;
-  const view = render(scene({}));
-  const reviewButton = () => screen.queryByRole('button', { name: 'Meka review' });
-  expect(reviewButton()).toBeNull();
-  expect(screen.getByRole('button', { name: 'Manual review' })).toBeTruthy();
-  view.rerender(scene({ workspaceKind: 'meka', remoteHostId: 'psb:remote' }));
-  expect(reviewButton()).toBeNull();
-  expect(screen.getByRole('button', { name: 'Manual review' })).toBeTruthy();
-  view.rerender(scene({ workspaceKind: 'meka' }));
-  expect(reviewButton()).toBeTruthy();
-  view.rerender(scene({ mekaRole: 'lead' }));
-  expect(reviewButton()).toBeTruthy();
-  view.rerender(scene({ mekaProjectId: 'project', mekaRoleId: 'role' }));
-  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Meka review' })); });
-  expect(invoke).toHaveBeenCalledWith('current', expect.objectContaining({ op: 'plugin-action', id: 'review' }));
-  view.rerender(scene({ workspaceKind: 'meka' }, sharedTaskHostPeer('shared-task', 'device')));
-  expect(reviewButton()).toBeNull();
-  expect(screen.getByRole('button', { name: 'Manual review' })).toBeTruthy();
+  const view = render(scene());
+  for (const target of [scene(), scene('psb:remote'), scene(undefined, sharedTaskHostPeer('shared-task', 'device'))]) {
+    view.rerender(target);
+    expect(screen.queryByRole('button', { name: 'Meka review' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Alternate review' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'P4 review' })).toBeTruthy();
+  }
+  expect(invoke).not.toHaveBeenCalled();
 });
 
 it('closes a session header popover when its task changes', async () => {

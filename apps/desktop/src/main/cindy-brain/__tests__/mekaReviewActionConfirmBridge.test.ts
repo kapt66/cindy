@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 
-import type { MekaReviewActionConfirmOptions, MekaReviewActionConfirmRequest, MekaReviewMergePreview } from '../../../shared/meka-review-submit.js';
+import type { MekaReviewActionConfirmOptions, MekaReviewActionConfirmRequest, MekaReviewActionSubmissionReply,
+  MekaReviewMergePreview } from '../../../shared/meka-review-submit.js';
 import { MekaReviewActionConfirmBridge } from '../mekaReviewActionConfirmBridge.js';
 
 const person = { email: 'ada@example.test', name: 'Ada' };
@@ -36,6 +37,33 @@ function fixture(options = input) {
 }
 
 afterEach(() => vi.useRealTimers());
+
+it('rejects the current assignee and uses the original reassignment mode through the server acknowledgment', async () => {
+  const submitTarget = { runId: 'one', expectedRevision: 2 };
+  const options: MekaReviewActionConfirmOptions = {
+    reviewAction: 'assign_program_intervention', actionMode: 'reassign', reviewTitle: 'World update',
+    title: 'Reassign', description: 'Choose another assignee.', confirmLabel: 'Reassign', submitTarget,
+    assigneePicker: { required: true, preselectCurrent: false, currentEmail: ' ADA@example.test ' },
+    reason: { visible: true, required: false },
+  };
+  const { bridge, requestId, result, target } = fixture(options);
+  const pending = Promise.withResolvers<MekaReviewActionSubmissionReply>();
+  const send = vi.fn<Parameters<typeof bridge.submit>[2]>(() => pending.promise);
+  const reply = { requestId, cancelled: false, reason: ' On call ', assignee: { email: 'sam@example.test', name: 'Sam' } };
+  expect(target.open).toHaveBeenCalledExactlyOnceWith({ ...options, requestId });
+  await expect(bridge.submit(41, { ...reply, assignee: person }, send)).resolves.toEqual({ ok: false, reason: 'invalid' });
+  await expect(bridge.submit(41, { ...reply, actionMode: 'reassign' }, send)).resolves.toEqual({ ok: false, reason: 'invalid' });
+  expect(send).not.toHaveBeenCalled();
+  const submission = bridge.submit(41, reply, send);
+  expect(send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(submitTarget), options.reviewAction,
+    { cancelled: false, actionMode: 'reassign', assignee: reply.assignee, reason: 'On call' }, expect.any(AbortSignal), expect.any(Number));
+  expect(target.dismiss).not.toHaveBeenCalled();
+  const run = { id: 'one', revision: 3, pipelineStage: 'awaiting_program_intervention' };
+  pending.resolve({ ok: true, run });
+  await expect(submission).resolves.toEqual({ ok: true, run });
+  expect(target.dismiss).toHaveBeenCalledExactlyOnceWith({ requestId });
+  await expect(result).resolves.toEqual({ cancelled: false, assignee: reply.assignee, reason: 'On call', executed: true, run });
+});
 
 it('locks one request per window and binds the reply to the renderer and request ID', async () => {
   const { bridge, controller, result, requestId, target, unsubscribe } = fixture();

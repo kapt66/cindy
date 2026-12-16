@@ -26,6 +26,8 @@ describe('「远程工作区」入口位置', () => {
     expect(pluginSlot).toBeGreaterThan(gitBadge);
     expect(sessionHeaderSource).toContain('sessionId={session.id}');
     expect(sessionHeaderSource).toContain('remoteHostId={session.remoteHostId}');
+    expect(sessionHeaderSource).not.toContain('openMekaReviewDialog');
+    expect(sessionHeaderSource).not.toContain('onOpenMekaReviewDialog');
   });
 
   it('is no longer mounted in the window-corner ContentHeader trailing slot', () => {

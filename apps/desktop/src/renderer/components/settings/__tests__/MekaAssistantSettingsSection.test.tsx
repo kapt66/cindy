@@ -1,7 +1,13 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
+import { toast } from '@/lib/toast';
 import { MekaAssistantSettingsSection } from '../MekaAssistantSettingsSection';
+import {
+  DEFAULT_MEKA_AUTO_REVIEW_SETTINGS,
+  type MekaAutomationReadinessStatus,
+  type MekaAutoReviewSettings,
+} from '../../../../shared/meka-automation-readiness';
 
 vi.mock('react-i18next', () => {
   const t = (key: string) => key;
@@ -12,15 +18,17 @@ vi.mock('@/components/ui/confirm-dialog-provider', () => {
   return { useConfirmDialog: () => ({ confirm }) };
 });
 vi.mock('../MekaRouterConnectDialog', () => ({ MekaRouterConnectDialog: () => null }));
+vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn() } }));
 vi.mock('@/components/ui/select', () => ({
-  Select: ({ label, value, options, onValueChange, disabled }: {
+  Select: ({ label, value, options, onValueChange, disabled, 'data-setting-id': settingId }: {
     label: string;
     value: string;
     options: { value: string; label: string }[];
     onValueChange: (value: string) => void;
     disabled: boolean;
+    'data-setting-id'?: string;
   }) => (
-    <select aria-label={label} value={value} disabled={disabled} onChange={(event) => onValueChange(event.target.value)}>
+    <select aria-label={label} data-setting-id={settingId} value={value} disabled={disabled} onChange={(event) => onValueChange(event.target.value)}>
       {options.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
     </select>
   ),
@@ -28,10 +36,11 @@ vi.mock('@/components/ui/select', () => ({
 
 afterEach(() => {
   cleanup();
+  vi.clearAllMocks();
   vi.unstubAllGlobals();
 });
 
-function stubSettings(source: 'default' | 'config' | 'env') {
+function stubSettings(source: 'default' | 'config' | 'env', autoReview?: Window['electronAPI']['mekaSettings']['autoReview']) {
   const p4 = {
     remoteProjectBackend: source === 'default' ? 'mcpr' : 'psb', remoteProjectBackendSource: source, p4RootPath: null,
     localServerPath: '/saga2-server', revertP4AfterShelve: true, readOnlyBecauseFutureSchema: false, extraDirs: [], subfolders: [],
@@ -47,7 +56,7 @@ function stubSettings(source: 'default' | 'config' | 'env') {
     listInstances: vi.fn().mockResolvedValue([]),
   };
   const getP4 = vi.fn().mockResolvedValue(p4);
-  vi.stubGlobal('electronAPI', { mekaSettings: { getP4, setRemoteProjectBackend, setRevertP4AfterShelve, router } });
+  vi.stubGlobal('electronAPI', { mekaSettings: { getP4, setRemoteProjectBackend, setRevertP4AfterShelve, router, autoReview } });
   return { getP4, setRemoteProjectBackend, setRevertP4AfterShelve, router };
 }
 
@@ -78,6 +87,95 @@ it('shows the searchable review preference below the workspace paths and saves c
   fireEvent.click(toggle);
   await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('false'));
   expect(setRevertP4AfterShelve).toHaveBeenCalledExactlyOnceWith(false);
+});
+
+vi.mock('@/cindy-brain/PluginTaskPrefs', () => ({
+  PluginTaskPrefs: ({ ghostId, embeddedModel }: { ghostId: string; embeddedModel: { title: string; settingId: string } }) => (
+    <button type="button" data-setting-id={embeddedModel.settingId} data-ghost-id={ghostId}>{embeddedModel.title}</button>
+  ),
+}));
+
+it('uses the workspace model field and saves the remaining auto-review settings', async () => {
+  let status: MekaAutomationReadinessStatus = {
+    settings: { ...DEFAULT_MEKA_AUTO_REVIEW_SETTINGS },
+    lastReportedAt: 1,
+    lastSyncOk: true,
+    lastError: null,
+    availableEngines: ['claude-code', 'pi'],
+  };
+  const updateSettings = vi.fn(async (patch: Partial<MekaAutoReviewSettings>) => {
+    status = { ...status, settings: { ...status.settings, ...patch } };
+    if (patch.maxConcurrency) status = { ...status, lastSyncOk: false, lastError: 'timeout' };
+    return status;
+  });
+  stubSettings('config', { getStatus: async () => status, updateSettings });
+  render(<MekaAssistantSettingsSection />);
+  await screen.findByText('mekaAutoReview.off');
+  const enabled = screen.getByRole('switch', { name: 'mekaAutoReview.enable' });
+  expect(enabled.closest('#settings-search-target-meka-auto-review-enable')).not.toBeNull();
+  expect(enabled.getAttribute('data-setting-id')).toBe('mekaAutoReview.enable');
+  fireEvent.click(enabled);
+  await screen.findByText('mekaAutoReview.ready');
+  const model = screen.getByRole('button', { name: 'mekaAutoReview.model' });
+  expect(model.closest('#settings-search-target-meka-auto-review-model')).not.toBeNull();
+  expect(model.getAttribute('data-setting-id')).toBe('mekaAutoReview.model');
+  expect(model.getAttribute('data-ghost-id')).toBe('meka-workspace');
+  expect(screen.queryByRole('combobox', { name: 'mekaAutoReview.engine' })).toBeNull();
+  const concurrency = screen.getByRole<HTMLSelectElement>('combobox', { name: 'mekaAutoReview.concurrency' });
+  expect(concurrency.closest('#settings-search-target-meka-auto-review-concurrency')).not.toBeNull();
+  expect(concurrency.getAttribute('data-setting-id')).toBe('mekaAutoReview.concurrency');
+  expect(Array.from(concurrency.options, option => option.value)).toEqual(['1', '2', '3', '4']);
+  fireEvent.change(concurrency, { target: { value: '4' } });
+  await screen.findByText('mekaAutoReview.errors.timeout');
+  expect(updateSettings.mock.calls).toEqual([[{ enabled: true }], [{ maxConcurrency: 4 }]]);
+});
+
+it('shows the specific IPC error when auto-review settings fail to load', async () => {
+  const getStatus = vi.fn().mockRejectedValue(new Error('[INTERNAL] 读取配置文件时权限不足。'));
+  stubSettings('config', { getStatus, updateSettings: vi.fn() });
+  render(<MekaAssistantSettingsSection />);
+  const detail = await screen.findByText('读取配置文件时权限不足。');
+  expect(detail.closest('[role="status"]')?.textContent).toContain('mekaAutoReview.readFailed');
+  expect(screen.getByRole<HTMLButtonElement>('switch', { name: 'mekaAutoReview.enable' }).disabled).toBe(true);
+});
+
+it('shows auto-review save and heartbeat details and clears the save error after retry', async () => {
+  const status = {
+    settings: { ...DEFAULT_MEKA_AUTO_REVIEW_SETTINGS, enabled: true },
+    lastReportedAt: 1,
+    lastSyncOk: false,
+    lastError: 'serviceUnavailable' as const,
+    lastErrorDetail: 'PSB HTTP 502: Bad Gateway。',
+    availableEngines: ['claude-code'],
+  };
+  const updateSettings = vi.fn(async (patch: Partial<MekaAutoReviewSettings>) => ({
+    ...status, settings: { ...status.settings, ...patch },
+  })).mockRejectedValueOnce(new Error('磁盘空间不足。'));
+  stubSettings('config', { getStatus: async () => status, updateSettings });
+  render(<MekaAssistantSettingsSection />);
+  const heartbeat = await screen.findByText(status.lastErrorDetail);
+  expect(heartbeat.closest('[role="status"]')?.textContent).toContain('mekaAutoReview.errors.serviceUnavailable');
+  const concurrency = screen.getByRole('combobox', { name: 'mekaAutoReview.concurrency' });
+  fireEvent.change(concurrency, { target: { value: '4' } });
+  const saveError = await screen.findByText('磁盘空间不足。');
+  expect(saveError.closest('[role="status"]')?.textContent).toContain('mekaAutoReview.saveFailed');
+  fireEvent.change(concurrency, { target: { value: '4' } });
+  await screen.findByText(status.lastErrorDetail);
+  expect(screen.queryByText('磁盘空间不足。')).toBeNull();
+  expect(updateSettings).toHaveBeenCalledTimes(2);
+});
+
+it('shows specific backend and P4 preference save errors', async () => {
+  const { setRemoteProjectBackend, setRevertP4AfterShelve } = stubSettings('default');
+  setRemoteProjectBackend.mockRejectedValueOnce(new Error('[PERMISSION_DENIED] 当前账户不能切换后端。'));
+  setRevertP4AfterShelve.mockRejectedValueOnce(new Error('P4 settings file is locked.'));
+  render(<MekaAssistantSettingsSection />);
+  const backend = screen.getByRole<HTMLSelectElement>('combobox', { name: 'settings.meka.remoteBackend.title' });
+  await waitFor(() => expect(backend.disabled).toBe(false));
+  fireEvent.change(backend, { target: { value: 'psb' } });
+  await waitFor(() => expect(toast.error).toHaveBeenLastCalledWith('当前账户不能切换后端。'));
+  fireEvent.click(screen.getByRole('switch', { name: 'mekaReviewPreference.revert' }));
+  await waitFor(() => expect(toast.error).toHaveBeenLastCalledWith('P4 settings file is locked.'));
 });
 
 it('lists MCPRouter first as the default and can switch to PSB', async () => {

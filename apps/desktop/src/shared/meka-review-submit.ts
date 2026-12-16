@@ -121,6 +121,7 @@ export function cancelledMekaPersonPicker(): MekaPersonPickerResult {
 
 export const MEKA_REVIEW_CONFIRM_ACTIONS = [
   'cancel', 'escalate_to_program_intervention', 'force_merge', 'approve_high_risk', 'reject_high_risk', 'retry_merge',
+  'assign_local_check', 'assign_program_intervention', 'resume_local',
 ] as const;
 export const MEKA_REVIEW_CONFIRM_REASON_DEFAULT_LENGTH = 512;
 export const MEKA_REVIEW_CONFIRM_REASON_MAX_LENGTH = 512;
@@ -256,6 +257,7 @@ export interface MekaReviewMergeOptions {
 
 export interface MekaReviewActionConfirmOptions {
   reviewAction: typeof MEKA_REVIEW_CONFIRM_ACTIONS[number];
+  actionMode?: 'reassign';
   reviewTitle: string;
   jiraKey?: string;
   title: string;
@@ -273,6 +275,7 @@ export interface MekaReviewActionConfirmOptions {
     discipline?: 'program' | 'all';
     currentEmail?: string | null;
     currentName?: string | null;
+    preselectCurrent?: boolean;
   };
   affectedRuns?: Array<{ runId: string; jiraKey?: string; displayTitle: string; stageLabel: string; effectLabel?: string }>;
   affectedRunsHeading?: string;
@@ -287,6 +290,13 @@ export interface MekaReviewActionConfirmOptions {
 
 export interface MekaReviewActionConfirmRequest extends MekaReviewActionConfirmOptions {
   requestId: string;
+}
+
+export function canConfirmMekaReviewAssignee(picker: MekaReviewActionConfirmOptions['assigneePicker'],
+  assignee: MekaPickedPerson | null | undefined): boolean {
+  if (!picker) return true;
+  if (!assignee) return !picker.required;
+  return picker.preselectCurrent !== false || assignee.email.trim().toLowerCase() !== picker.currentEmail?.trim().toLowerCase();
 }
 
 export type MekaReviewActionConfirmDismissal = { requestId: string; timedOut?: true };
@@ -307,6 +317,8 @@ export type MekaReviewActionConfirmResult = { cancelled: true; timedOut?: true }
 };
 
 export type MekaReviewActionConfirmResponse = { requestId: string } & MekaReviewActionConfirmResult;
+export type MekaReviewActionSubmission = Extract<MekaReviewActionConfirmResult, { cancelled: false }> &
+  Pick<MekaReviewActionConfirmOptions, 'actionMode'>;
 export type MekaReviewActionRun = Record<string, unknown> & { id: string; revision: number; pipelineStage: string };
 export type MekaReviewActionSubmissionReply = { ok: true; run: MekaReviewActionRun; outcome?: 'reconciled_completed' } | {
   errorDetails?: StructuredSubmitError;
@@ -692,7 +704,9 @@ export interface MekaReviewUpdateTarget {
 export interface MekaReviewOpenRequestedPayload {
   updateTarget?: MekaReviewUpdateTarget;
   sessionId?: string | null;
-  source?: 'plugin_panel' | 'header' | string;
+  deviceId?: string | null;
+  resolveActiveSession?: boolean;
+  source?: string;
 }
 
 export interface MekaReviewDiagnosticsRequestedPayload {
@@ -795,10 +809,10 @@ export interface MekaReviewSubmitBridge {
   analyzeScope: (params: MekaReviewScopeAnalyzeRequest & { deviceId?: string | null }) => Promise<MekaReviewScopeAnalyzeResult>;
   cancel: (params: { requestId: string; deviceId?: string | null }) => Promise<{ cancelled: boolean }>;
   submitBatch: (params: MekaReviewSubmitBatchRequest & { deviceId?: string | null }) => Promise<MekaReviewSubmitBatchResponse>;
-  onOpenRequested: (callback: (payload: MekaReviewOpenRequestedPayload) => void) => () => void;
+  onOpenRequested: (callback: (payload: MekaReviewOpenRequestedPayload, ownerStamp?: unknown) => void) => () => void;
   diagnose?: (params?: MekaReviewDiagnosticsRequest) => Promise<MekaReviewDiagnosticsReport>;
   saveDiagnostics?: (params: MekaReviewSaveDiagnosticsRequest) => Promise<MekaReviewSaveDiagnosticsResponse>;
-  onDiagnosticsRequested?: (callback: (payload: MekaReviewDiagnosticsRequestedPayload) => void) => () => void;
+  onDiagnosticsRequested?: (callback: (payload: MekaReviewDiagnosticsRequestedPayload, ownerStamp?: unknown) => void) => () => void;
   onOwnerApprovalRequested?: (callback: (payload: MekaReviewOwnerApprovalRequest) => void) => () => void;
   onOwnerApprovalDismissed?: (callback: (payload: MekaReviewOwnerApprovalDismissed) => void) => () => void;
   respondOwnerApproval?: (decision: MekaReviewOwnerApprovalDecision) => Promise<{ accepted: boolean }>;
@@ -810,6 +824,9 @@ export const MEKA_REVIEW_TOAST_VARIANTS = ['info', 'success', 'warning', 'error'
 export type MekaReviewToast = { message: string; variant: typeof MEKA_REVIEW_TOAST_VARIANTS[number] };
 
 export type MekaReviewDesktopSubmitBridge = MekaReviewSubmitBridge & Required<Pick<MekaReviewSubmitBridge, DesktopReviewMethods>> & {
+  respondAutoReviewQuickSetup?: (response: import('./meka-automation-readiness.js').MekaAutoReviewQuickSetupResponse) => Promise<import('./meka-automation-readiness.js').MekaAutoReviewQuickSetupReply>;
+  onAutoReviewQuickSetupRequested?: (callback: (request: import('./meka-automation-readiness.js').MekaAutoReviewQuickSetupRequest, ownerStamp?: unknown) => void) => () => void;
+  onAutoReviewQuickSetupDismissed?: (callback: (dismissal: import('./meka-automation-readiness.js').MekaAutoReviewQuickSetupDismissal) => void) => () => void;
   unshelveReview: (request: MekaReviewUnshelveRequest) => Promise<MekaReviewUnshelveResult>;
   onToast?: (callback: (payload: MekaReviewToast, ownerStamp?: unknown) => void) => () => void;
   onPersonPickerRequested?: (callback: (request: MekaPersonPickerRequest, ownerStamp?: unknown) => void) => () => void;

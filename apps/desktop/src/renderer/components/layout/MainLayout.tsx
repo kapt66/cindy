@@ -12,7 +12,7 @@ import { installedGhostStoragePart, resolvePluginInstanceQuery } from '../../../
 import { pluginEngineSettingsPath } from '../../../shared/pluginEngines';
 import { drainPendingDeepLinks } from '@/lib/pendingDeepLinks';
 import { ChatInviteHost, reportMalformedChatInvite, requestChatInvite, requestPublicGroup } from '@/features/bots/ChatInviteHost';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useStableCallback } from '@/hooks/useStableCallback';
 import { buildSharedTaskInvitationLink, isSharedTaskPeer, sharedTaskHostPeer, type SharedTaskDetail } from '@cindy/device-link';
 import { JoinSharedTaskDialog } from '@/features/device-link/JoinSharedTaskDialog';
@@ -220,12 +220,13 @@ import { requestProviderShareJoin } from '@/features/provider-share/joinIntent';
 import { ProviderShareGlobalHost } from '@/features/provider-share/ProviderShareGlobalHost';
 import { RelayShareGlobalHost } from '@/features/relay-share/RelayShareGlobalHost';
 import { applyScreenshotComposeRequest } from '@/features/region-screenshot/screenshotTaskHandoff';
-import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { remoteProjectsStore, useRemoteProjectSessions, useStickyRemoteSessionDeviceId } from '@/features/device-link/remoteProjectsStore';
+import { sessionsStore } from '@/lib/sessionsStore';
+import { activeMekaReviewSessionId, deriveActiveMekaReviewSession, setActiveMekaReviewSession } from '@/features/meka-review/activeMekaReviewSession';
 import {
   isAgentIslandVisibleSessionOwnedByWorkdirBrowseRoute,
   isAgentIslandVisibleSessionOwnedByBotRoute,
   resolveAgentIslandVisibleSessionsFromPath,
-  resolveAgentIslandVisibleSessionIdFromPath,
 } from '@/lib/agentIslandVisibleSessionRoute';
 
 const SIDEBAR_RAIL_KEY = 'sidebar-rail';
@@ -757,13 +758,43 @@ export function MainLayout() {
     syncAgentIslandVisibleSession();
   }, [location.pathname, visibleSessions, syncAgentIslandVisibleSession]);
 
+  const reviewSessionId = isWaitingForSpareAssignment ? undefined : activeMekaReviewSessionId(location.pathname);
+  const reviewRemoteSessions = useRemoteProjectSessions();
+  const reviewStickyDeviceId = useStickyRemoteSessionDeviceId(reviewSessionId);
+  const reviewRequestedDeviceId = new URLSearchParams(location.search).get('device');
+  const reviewLocalSessionId = !reviewStickyDeviceId && (!reviewRequestedDeviceId || reviewRequestedDeviceId === 'local')
+    ? reviewSessionId : undefined;
+  const reviewLocalSession = useSyncExternalStore(sessionsStore.subscribe, () => reviewLocalSessionId
+    ? sessionsStore.getByFilter('active')?.find(row => row.id === reviewLocalSessionId) ?? sessionsStore.findById(reviewLocalSessionId)
+    : null);
   useEffect(() => {
-    if (isWaitingForSpareAssignment) return;
-    if (isAgentIslandVisibleSessionOwnedByBotRoute(location.pathname)) return;
-    window.electronAPI?.ghosts?.noteSessionFocused?.(
-      resolveAgentIslandVisibleSessionIdFromPath(location.pathname),
-    );
-  }, [isWaitingForSpareAssignment, location.pathname]);
+    if (!dataOwnerId || !reviewLocalSessionId || reviewLocalSession) return;
+    const owner = { dataOwnerId, generation: dataOwnerGeneration };
+    const isCurrent = () => isDataOwnerGenerationCurrent(owner);
+    if (!isCurrent()) return;
+    let disposed = false;
+    void sessionsStore.ensureByFilter('active', { isCurrent }).then(() => {
+      if (!disposed && isCurrent() && !sessionsStore.findById(reviewLocalSessionId)) {
+        return sessionsStore.ensureByFilter('all', { isCurrent });
+      }
+    }).catch(() => undefined);
+    return () => { disposed = true; };
+  }, [dataOwnerId, dataOwnerGeneration, dataOwnerRecoveryEpoch, reviewLocalSessionId, reviewLocalSession]);
+  useLayoutEffect(() => {
+    if (!dataOwnerId || !isDataOwnerGenerationCurrent({ dataOwnerId, generation: dataOwnerGeneration })) return;
+    setActiveMekaReviewSession(deriveActiveMekaReviewSession(
+      reviewSessionId, reviewRequestedDeviceId, reviewStickyDeviceId, reviewLocalSession, reviewRemoteSessions,
+    ));
+    return () => setActiveMekaReviewSession(null);
+  }, [dataOwnerId, dataOwnerGeneration, reviewSessionId, reviewRequestedDeviceId, reviewStickyDeviceId, reviewLocalSession, reviewRemoteSessions]);
+
+  useEffect(() => {
+    if (isWaitingForSpareAssignment || isAgentIslandVisibleSessionOwnedByBotRoute(location.pathname)) return;
+    const noteSessionFocused = () => window.electronAPI?.ghosts?.noteSessionFocused?.(reviewSessionId ?? null);
+    noteSessionFocused();
+    window.addEventListener('focus', noteSessionFocused);
+    return () => window.removeEventListener('focus', noteSessionFocused);
+  }, [isWaitingForSpareAssignment, location.pathname, location.search, reviewSessionId]);
 
   useEffect(() => {
     cleanupLegacyGlobalKeys();

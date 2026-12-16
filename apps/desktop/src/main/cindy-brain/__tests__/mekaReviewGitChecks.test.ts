@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { expect, it } from 'vitest';
 import { evaluateAutoFixGuards } from '../../meka-p4-host/p4Guards.js';
-import { captureGitRepair, diffAfterBytes, readMcprHeadFileSize } from '../mekaReviewGitChecks.js';
+import { captureGitRepair, diffAfterBytes } from '../mekaReviewGitChecks.js';
 
 const path = 'src/empty.txt';
 const file = { path, action: 'add', filetype: '', isBinary: false, isExclusiveLock: false };
@@ -21,9 +21,4 @@ it.each(['', 'text without final newline', 'text\n'])('turns an untracked file i
   expect(diffAfterBytes(path, result(captured.diffText), true)).toEqual(Buffer.from(content));
   expect(evaluateAutoFixGuards({ authorizedPaths: [path], currentFiles: [file], diffText: captured.diffText,
     requiredDiffPaths: content ? [path] : [] }).passed).toBe(true);
-});
-
-it('rejects binary metadata at a different remote commit', async () => {
-  await expect(readMcprHeadFileSize(async ({ route }) => ({ ok: true, route, contractVersion: 1,
-    output: { commitSha: 'other', entries: [{ path, type: 'file', size: 1 }] } }), 'instance', path, 'head')).rejects.toThrow('snapshot changed');
 });

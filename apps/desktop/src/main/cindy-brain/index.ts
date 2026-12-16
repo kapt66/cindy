@@ -135,13 +135,12 @@ import {
   readPluginModelRouteCatalog,
   getPluginModelPickerAgents,
   getPluginModelPickerPluginEngines,
-  isPluginModelPickerPluginEnginesConfigured,
   isPluginEngineModelRouteAvailable,
   isPluginModelPickerRouteAvailable,
   isPluginRouteHarnessInstalled,
   type RemotePluginRouteAgentStatus,
 } from './ghostModelPicker.js';
-import { pluginEngineHostProviderIdFromProviderId, pluginEngineKeyFromProviderId, type PluginEngineView } from '../../shared/pluginEngines.js';
+import type { PluginEngineView } from '../../shared/pluginEngines.js';
 import { createGhostNewTaskRouter } from './ghostNewTaskRouteCore.js';
 import { installGhostPageModelPicker } from './ghostPageModelPicker.js';
 import {
@@ -149,12 +148,7 @@ import {
   listDecisionPickerRemoteModels,
 } from '../cindy-evaluate/decisionPickerModels.js';
 import { getDesktopProviderService } from '../maker-host/createDesktopProviderService.js';
-import { hasModelGroup, readModelGroupsConfig } from '../model-groups/store.js';
-import { admitPluginEngineSwitchTarget } from '../maker-ipc/pluginEngineSessionAdmission.js';
-import { SessionModelUnavailableError } from '../maker-ipc/sessionExecutionSelection.js';
-import { resolveScheduledModelSelectionLive } from '../maker-host/model-route-guard-live.js';
-import { readRemotePluginEngines, readRemoteProviderRoute } from '../remote-agent/controller/deviceCatalog.desktop.js';
-import { RemoteProviderModelUnavailableError } from '../remote-agent/controller/deviceCatalog.js';
+import { readModelGroupsConfig } from '../model-groups/store.js';
 import { localRouteCandidatesInPickOrder } from '../utility-model/auxiliaryRouteRefs.js';
 import { PluginDownloadSlot } from './downloadSlot.js';
 import { createDownloader } from '../downloader/index.js';
@@ -187,8 +181,6 @@ import {
   onSubscribedEventPluginsChanged,
   onPluginEventSubscriptionsChanged,
   pluginEventSourceStatus,
-  onPluginEventStatusChanged,
-  onPluginScheduleDelivery,
   pluginEventSubscriptionsFor,
   setPluginRuntimeProbe,
   subscribedEventPluginIds,
@@ -426,6 +418,7 @@ import {
   getActiveAppSession,
   isAppSessionBoundaryPending,
   onAppSessionInvalidated,
+  onAppSessionStable,
   ownerScopedUserDataPath,
   type ActiveAppSession,
   type AppSessionMode,
@@ -543,7 +536,6 @@ import { handleGhostHarnessesRequest } from './runtime/ghostHarnessesEndpoint.js
 import { handleGhostEngineSettingsRequest } from './runtime/ghostEngineSettingsEndpoint.js';
 import {
   configurePluginHarnessRegistry,
-  isPluginHarnessRegistryConfigured,
   getPluginHarnessRegistry,
   hasRunningPluginEngineTurn,
   onPluginEngineTurnActivity,
@@ -592,17 +584,11 @@ import { getResolvedMainLocale, rawMainString, t } from '../i18n.desktop.js';
 import { refreshGhostLocalizationIfChanged } from './ghostLocalizationRefresh.js';
 import type { SupportedLocale } from '../../shared/locale.js';
 import { focusMainWindow, getDeepLinkMainWindow, openMainWindowPluginEngineSettings, openMainWindowSession, sendWindowDeepLink } from '../deepLink.js';
-import { redactMekaReviewDiagnosticText } from '../meka-psb/mekaReviewEventRing.js';
-import { MEKA_MANAGED_AUTOMATION_ACTIONS, type MekaLocalCheckExecutionRequest, type MekaManagedAutomationRequest } from '../../shared/meka-managed-automation.js';
-import { LOCAL_CHECK_EVENT, MekaManagedAutomationError, isManagedLocalCheckSchedule, mekaWorkspaceInstancePriority, readManagedAutomationRecord, recoverManagedEventSource, runMekaManagedAutomation, writeManagedAutomationRecord,
-  type MekaManagedAutomationDeps } from './mekaManagedAutomation.js';
-import { MekaLocalCheckExecutions } from './mekaLocalCheckExecutions.js';
-import { readMcprHeadFileSize } from './mekaReviewGitChecks.js';
-import { onAgentInputSessionStopped, stopAgentInputSession } from '../maker-ipc/agentInputStopEvents.js';
+import { createLegacyLocalCheckRetirement } from './retireLegacyLocalCheck.js';
 import { reconcileGhostSkillLinks, removeGhostSkillLinksForRoots, ghostSkillPluginRoot } from './skillSlot.js';
 import { diagnoseScheduleHookPlugin } from './scheduleHookPluginDiagnosis.js';
 import type { PluginSkillProjectionRemapTarget } from '../scheduler-host/hookCommandCore.js';
-import { pluginEventSourceId, type PreRunHookMissingPlugin, type Scheduler } from '@cindy/maker-scheduler';
+import type { PreRunHookMissingPlugin, Scheduler } from '@cindy/maker-scheduler';
 import {
   assertGhostSkillProjectionStableOwner,
   withSharedSkillRootsLock,
@@ -697,6 +683,7 @@ import { GhostAgentSlot, type GhostAgentTurnRunner } from './agentSlot.js';
 import { createGhostExecutorSlot, type GhostExecutorSlot } from './ghostExecutorSlot.js';
 import { GhostErrandSlot, type GhostErrandRunner } from './errandSlot.js';
 import { isPluginTaskDeviceIdentityReady, readPluginTaskConfig, writePluginTaskConfig, validatePluginTaskConfig, relocateGhostErrandPrefs } from './pluginTaskPrefsStore.js';
+import { isMekaAutoReviewModelPrefsId, MEKA_AUTO_REVIEW_MODEL_PREFS_ID } from '../../shared/meka-automation-readiness.js';
 import {
   createUtilityNodeWorkerProcess,
   GhostNodeRuntimeBroker,
@@ -727,6 +714,7 @@ import { dispatchMekaP4HostRequest, handleMekaP4ElectronRequest, isMekaNativeRev
 import type { MekaReviewOriginScope, MekaReviewPluginSnapshot } from './mekaP4Slot.js';
 import { MekaPersonPickerBridge } from './mekaPersonPickerBridge.js';
 import { MekaReviewActionConfirmBridge } from './mekaReviewActionConfirmBridge.js';
+import { MekaAutoReviewQuickSetupBridge } from './mekaAutoReviewQuickSetupBridge.js';
 import { cancelledMekaPersonPicker } from '../../shared/meka-review-submit.js';
 import { formatMekaReviewDiagnosticsForAgent, type MekaReviewDiagnosticsRequest, type MekaReviewDiagnosticsReport } from '../../shared/meka-review-diagnostics.js';
 import { authorizeSharedReviewRegistration, readSharedReviewCall } from '../mcp-apps/pluginPageCall.js';
@@ -3452,31 +3440,24 @@ function readMekaP4InstalledApproval(instance: string) {
   });
 }
 
-export async function readMekaWorkspaceReviewCapability(sessionId: string, isCurrent: () => boolean) {
-  if (!isCurrent()) return null;
-  const entries = getGhostManager().list().filter(ghost => ghost.enabled && ghost.manifest.mekaP4 === true);
-  for (const entry of entries) {
-    const instanceId = installedGhostStoragePart(entry);
-    const approval = readMekaP4InstalledApproval(instanceId);
-    if (approval?.id !== 'meka-workspace') continue;
-    const reply = await routeMekaP4PluginRequest(instanceId, {
-      type: 'host-request', kind: 'meka-p4', action: 'review_origin_capability', sessionId,
-    }, isCurrent, sessionId, true);
-    if (isCurrent() && reply?.ok && 'canStartReview' in reply.result && reply.result.canStartReview &&
-        readMekaP4InstalledApproval(instanceId)?.revision === approval.revision) {
-      return { sessionId, instanceId, approvalRevision: approval.revision };
-    }
-  }
-  return null;
-}
-
 const mekaPersonPicker = new MekaPersonPickerBridge();
 const mekaReviewActionConfirm = new MekaReviewActionConfirmBridge();
+const mekaAutoReviewQuickSetup = new MekaAutoReviewQuickSetupBridge();
 
 function desktopMekaReviewWindow(sessionId?: string | null) {
   const windows = mainShellWindows();
-  return windows.find(window => sessionId != null && ghostSessionFocusByWebContents.get(window.webContents.id) === sessionId)
-    ?? windows.find(window => window.isFocused()) ?? windows[0];
+  const exact = sessionId == null ? undefined
+    : windows.find(window => ghostSessionFocusByWebContents.get(window.webContents.id) === sessionId);
+  const focused = exact ?? windows.find(window => window.isFocused());
+  if (focused) return focused;
+  if (sessionId == null) {
+    for (const [contentsId, visibleSessionId] of [...ghostSessionFocusByWebContents].reverse()) {
+      if (!visibleSessionId) continue;
+      const recent = windows.find(window => window.webContents.id === contentsId);
+      if (recent) return recent;
+    }
+  }
+  return windows[0];
 }
 
 export function hasDesktopMekaReviewWindow(): boolean {
@@ -3552,252 +3533,34 @@ export function getMekaReviewFileDiffTarget(senderId: number, input: { requestId
   return mekaReviewActionConfirm.fileDiffTarget(senderId, input.requestId, input.runId, input.path);
 }
 
-function canManageLocalCheckAutomation(instance: string) {
-  const ghost = findGhostForInstanceId(instance);
-  return !!ghost?.enabled && installedGhostStoragePart(ghost) === instance &&
-    ghost.manifest.routineEvents?.events.some(({ type }) => type === LOCAL_CHECK_EVENT) === true;
+const retireLegacyLocalCheck = createLegacyLocalCheckRetirement();
+let legacyLocalCheckSchedulerProvider: (() => Scheduler | null) | undefined;
+
+export function setLegacyLocalCheckSchedulerProvider(getScheduler: () => Scheduler | null): void {
+  legacyLocalCheckSchedulerProvider = getScheduler;
 }
 
-function approvedLocalCheckPlugin(instance: string) {
-  const approval = readMekaP4InstalledApproval(instance);
-  return approval?.id === 'meka-workspace' && canManageLocalCheckAutomation(instance) &&
-    isGhostAvailableForActiveSession(instance) ? approval : null;
-}
-
-type LocalCheckAutomationRuntime = Pick<MekaManagedAutomationDeps,
-  'resolveDefault' | 'modelVerdict' | 'broadcast' | 'syncSubscriptions' | 'pendingEventCount'> & {
-  getScheduler(): Scheduler | null;
-  readyForReconcile?(): boolean;
-  getPreferredAgent(): string | undefined;
-};
-
-let localCheckAutomationRuntime: LocalCheckAutomationRuntime | undefined;
-let localCheckRetryTimer: ReturnType<typeof setTimeout> | undefined;
-const localCheckExecutions = new MekaLocalCheckExecutions((pluginId, execution) => {
+export function retireLegacyLocalCheckAutomationAtStartup(): void {
+  const scheduler = legacyLocalCheckSchedulerProvider?.();
+  const owner = getActiveAppSession();
+  if (!scheduler || !owner.dataOwnerId || isAppSessionBoundaryPending()) return;
+  const current = () => {
+    const latest = getActiveAppSession();
+    return latest.dataOwnerId === owner.dataOwnerId && latest.generation === owner.generation &&
+      getCurrentDbClientSnapshot()?.userId === owner.dataOwnerId &&
+      legacyLocalCheckSchedulerProvider?.() === scheduler && !isAppSessionBoundaryPending();
+  };
   try {
-    if (!isAppSessionBoundaryPending() && approvedLocalCheckPlugin(pluginId))
-      sendToGhostLogic(pluginId, { type: 'meka-local-check-execution', execution });
-  } catch { log.warn('Unable to send Meka local check execution state'); }
-}, error => redactMekaReviewDiagnosticText(error, undefined, 300));
-let localCheckScheduler: Scheduler | undefined;
-let unsubscribeLocalCheckScheduler: (() => void) | undefined;
-
-onAppSessionInvalidated(() => {
-  clearTimeout(localCheckRetryTimer);
-  localCheckRetryTimer = undefined;
-  unsubscribeLocalCheckScheduler?.();
-  unsubscribeLocalCheckScheduler = undefined;
-  localCheckScheduler = undefined;
-  localCheckExecutions.clear();
-});
-onAgentInputSessionStopped(sessionId => localCheckExecutions.onUserStop(sessionId));
-onPluginScheduleDelivery(delivery => {
-  const { scheduler, schedule } = delivery;
-  if (delivery.state === 'queued' ? delivery.event.type !== LOCAL_CHECK_EVENT :
-      !delivery.events.some(event => event.event === LOCAL_CHECK_EVENT)) return;
-  const owner = getActiveAppSession().dataOwnerId;
-  if (!owner || isAppSessionBoundaryPending() || getCurrentDbClientSnapshot()?.userId !== owner ||
-      localCheckAutomationRuntime?.getScheduler() !== scheduler) return;
-  const record = readManagedAutomationRecord(ownerScopedUserDataPath('meka-managed-automation', 'local_check.json'));
-  const plugin = record?.pluginId;
-  if (!plugin || !isManagedLocalCheckSchedule(schedule, record, plugin) || !approvedLocalCheckPlugin(plugin)) return;
-  if (localCheckScheduler !== scheduler) {
-    unsubscribeLocalCheckScheduler?.();
-    localCheckExecutions.clear();
-    localCheckScheduler = scheduler;
-    const scope = ghostOwnerScope.capture();
-    const onEvent: MekaLocalCheckExecutions['onSchedulerEvent'] = event => {
-      if (ghostOwnerScope.isStable(scope) && !isAppSessionBoundaryPending() && localCheckScheduler === scheduler &&
-          localCheckAutomationRuntime?.getScheduler() === scheduler) localCheckExecutions.onSchedulerEvent(event);
-    };
-    scheduler.on('session-bound', onEvent).on('completed', onEvent).on('failed', onEvent).on('deferred', onEvent).on('skipped', onEvent);
-    unsubscribeLocalCheckScheduler = () => {
-      scheduler.off('session-bound', onEvent).off('completed', onEvent).off('failed', onEvent).off('deferred', onEvent).off('skipped', onEvent);
-    };
-  }
-  if (delivery.state === 'queued') {
-    if (delivery.plugin === plugin && delivery.event.type === LOCAL_CHECK_EVENT)
-      localCheckExecutions.track(plugin, schedule.id, delivery.event.data);
-  } else {
-    for (const event of delivery.events) {
-      if (event.source === pluginEventSourceId(plugin) && event.event === LOCAL_CHECK_EVENT && event.fields)
-        localCheckExecutions.track(plugin, schedule.id, event.fields, delivery.run);
-    }
-  }
-});
-
-export function setLocalCheckAutomationRuntime(runtime: LocalCheckAutomationRuntime): void {
-  if (localCheckAutomationRuntime !== runtime) {
-    clearTimeout(localCheckRetryTimer);
-    localCheckRetryTimer = undefined;
-  }
-  localCheckAutomationRuntime = runtime;
-  reconcileLocalCheckAutomationAtStartup();
+    if (current()) void retireLegacyLocalCheck(scheduler, ownerScopedUserDataPath('meka-managed-automation', 'local_check.json'), current);
+  } catch {}
 }
 
-export function reconcileLocalCheckAutomationAtStartup(): void {
-  const runtime = localCheckAutomationRuntime;
-  if (!runtime?.getScheduler() || !runtime.readyForReconcile?.() || isAppSessionBoundaryPending()) return;
-  void runLocalCheckAutomation({ action: 'inspect_managed_automation', managedKey: 'local_check' },
-    () => localCheckAutomationRuntime === runtime).catch(() => {});
-}
+onAppSessionStable(retireLegacyLocalCheckAutomationAtStartup);
 
-function reconcileLocalCheckAutomation(instance: string): void {
-  const owner = ghostOwnerScope.capture();
-  const current = () => ghostOwnerScope.isStable(owner) && !isAppSessionBoundaryPending();
-  const reconcile = async () => {
-    if (!current() || preferredLocalCheckPlugin() !== instance) return;
-    await runLocalCheckAutomation({ action: 'inspect_managed_automation', managedKey: 'local_check' }, current, instance);
-    if (current() && approvedLocalCheckPlugin(instance)) sendToGhostLogic(instance, { type: 'meka-managed-automation-changed' });
-  };
-  setImmediate(() => { void reconcile().catch(() => {}); });
-}
+let mekaAutoReviewHostControl: MekaP4HostRouteDeps['autoReviewHostControl'];
 
-function preferredLocalCheckPlugin() {
-  const states = getGhostRuntimeStates();
-  return getGhostManager().list().map(ghost => {
-    const id = installedGhostStoragePart(ghost);
-    return { id, priority: mekaWorkspaceInstancePriority(ghost.manifest.id, pluginEventSourceStatus(id).state === 'listening', states[id]) };
-  }).toSorted((a, b) => b.priority - a.priority).find(({ id }) => approvedLocalCheckPlugin(id))?.id;
-}
-
-export async function runLocalCheckAutomation(request: MekaManagedAutomationRequest, authorized: () => boolean, instance?: string,
-  readOnly = false) {
-  const owner = ghostOwnerScope.capture();
-  const ownerScopeKey = activeOwnerScopeKey();
-  const account = getActiveAppSession();
-  const db = getCurrentDbClientSnapshot();
-  const runtime = localCheckAutomationRuntime;
-  const scheduler = runtime?.getScheduler();
-  const unavailable = () => new MekaManagedAutomationError('MANAGED_AUTOMATION_UNAVAILABLE');
-  if (!authorized() || !account.dataOwnerId || !runtime || !scheduler || db?.userId !== account.dataOwnerId || isAppSessionBoundaryPending()) throw unavailable();
-  const pluginId = instance ?? preferredLocalCheckPlugin();
-  const revision = pluginId && approvedLocalCheckPlugin(pluginId)?.revision;
-  const ghost = pluginId && findGhostForInstanceId(pluginId);
-  if (!pluginId || !revision || !ghost) throw unavailable();
-  const assertCurrent = () => {
-    if (!authorized() || isAppSessionBoundaryPending() || !ghostOwnerScope.isStable(owner) ||
-        getCurrentDbClientSnapshot() !== db || localCheckAutomationRuntime !== runtime || runtime.getScheduler() !== scheduler ||
-        approvedLocalCheckPlugin(pluginId)?.revision !== revision) throw unavailable();
-  };
-  const file = ownerScopedUserDataPath('meka-managed-automation', 'local_check.json');
-  return runMekaManagedAutomation({
-    ownerScopeKey, pluginId, ghostId: ghost.manifest.id, namespace: ghost.namespace,
-    namespacePending: !hasDeliveryNamespace(ghost), preferredAgent: runtime.getPreferredAgent(),
-    assertCurrent, scheduler,
-    readRecord: () => readManagedAutomationRecord(file),
-    writeRecord: record => { assertCurrent(); writeManagedAutomationRecord(file, record); },
-    readPluginModel: async () => { assertCurrent(); return readPluginTaskConfig(pluginId, { allowMigrate: false }); },
-    isDeviceIdentityReady: isPluginTaskDeviceIdentityReady,
-    hasModelGroup,
-    admitPluginEngine: async route => {
-      const { agentDeviceId, providerId } = route;
-      const key = pluginEngineKeyFromProviderId(providerId);
-      if (!key || (agentDeviceId && pluginEngineHostProviderIdFromProviderId(providerId)?.startsWith('byok-'))) return 'unavailable';
-      if (!agentDeviceId && (!isPluginHarnessRegistryConfigured() || !isPluginModelPickerPluginEnginesConfigured())) return 'pending';
-      const engines = agentDeviceId ? await readRemotePluginEngines(agentDeviceId, { live: true, preSend: assertCurrent })
-        : getPluginModelPickerPluginEngines();
-      assertCurrent();
-      if (engines.some(engine => engine.key === key && !engine.suspended && engine.availability.state === 'unknown')) return 'pending';
-      try {
-        admitPluginEngineSwitchTarget({ ...route, providerId }, engines, agentDeviceId ? undefined : readModelDisableOverrides());
-      } catch (error) {
-        if (error instanceof SessionModelUnavailableError) return 'unavailable';
-        throw error;
-      }
-    },
-    admitRemoteModel: async route => {
-      let provider;
-      try {
-        ({ provider } = await readRemoteProviderRoute(route, { live: true, preSend: assertCurrent }));
-      } catch (error) {
-        if (error instanceof RemoteProviderModelUnavailableError) return 'unavailable';
-        throw error;
-      }
-      assertCurrent();
-      try {
-        await resolveScheduledModelSelectionLive({ ...route,
-          effort: route.effort ?? null, fastMode: route.fastMode ?? false,
-        }, async () => [provider]);
-      } catch {
-        return 'unavailable';
-      }
-    },
-    resolveDefault: runtime.resolveDefault,
-    modelVerdict: runtime.modelVerdict,
-    syncSubscriptions: runtime.syncSubscriptions,
-    pendingEventCount: runtime.pendingEventCount,
-    eventSource: () => ({ ...pluginEventSourceStatus(pluginId),
-      subscribed: pluginEventSubscriptionsFor(pluginId).some(item => item.events?.includes(LOCAL_CHECK_EVENT)) }),
-    recoverEventSource: async () => {
-      assertCurrent();
-      await recoverManagedEventSource(() => pluginEventSourceStatus(pluginId).state === 'listening', onPluginEventStatusChanged, () => {
-        if (pluginEventSourceStatus(pluginId).state === 'stopped') spawnIfResident(ghost);
-        const message: GhostPipeRoutineSubscriptions = { type: 'routine-subscriptions', subscriptions: pluginEventSubscriptionsFor(pluginId) };
-        sendToGhostLogic(pluginId, message);
-      });
-    },
-    summarizeRunError: error => redactMekaReviewDiagnosticText(error, undefined, 300),
-    reportReconcileFailure: warning => log.warn('Meka 自动初检静默修复失败', warning),
-    setReconcileRetry: retryAt => {
-      clearTimeout(localCheckRetryTimer);
-      localCheckRetryTimer = undefined;
-      if (retryAt === null) return;
-      const current = () => !isAppSessionBoundaryPending() && ghostOwnerScope.isStable(owner) &&
-        getCurrentDbClientSnapshot() === db && localCheckAutomationRuntime === runtime && runtime.getScheduler() === scheduler;
-      localCheckRetryTimer = setTimeout(() => {
-        localCheckRetryTimer = undefined;
-        if (!current() || !approvedLocalCheckPlugin(pluginId)) return;
-        void runLocalCheckAutomation({ action: 'inspect_managed_automation', managedKey: 'local_check' }, current, pluginId)
-          .then(() => notifyMekaWorkspaceManagedAutomationChanged(current)).catch(() => {});
-      }, Math.max(0, retryAt - Date.now()));
-      localCheckRetryTimer.unref();
-    },
-    broadcast: runtime.broadcast,
-    openRuns: scheduleId => {
-      assertCurrent();
-      if (!sendWindowDeepLink(getDeepLinkMainWindow(), { type: 'schedule-history', scheduleId })) return false;
-      focusMainWindow();
-      return true;
-    },
-    openSettings: action => {
-      assertCurrent();
-      const window = getDeepLinkMainWindow();
-      const opened = action === 'open_plugin_settings'
-        ? sendWindowDeepLink(window, { type: 'installed-plugin', ghostId: pluginId })
-        : sendWindowDeepLink(window, { type: 'settings', tab: 'providers' });
-      if (opened) focusMainWindow();
-      return opened;
-    },
-  }, request, readOnly);
-}
-
-async function runLocalCheckExecutionRequest(pluginId: string, request: MekaLocalCheckExecutionRequest, current: () => boolean) {
-  const runtime = localCheckAutomationRuntime;
-  const revision = approvedLocalCheckPlugin(pluginId)?.revision;
-  const assertCurrent = () => {
-    if (!current() || !revision || isAppSessionBoundaryPending() || approvedLocalCheckPlugin(pluginId)?.revision !== revision) {
-      throw new MekaManagedAutomationError('PERMISSION_DENIED');
-    }
-  };
-  assertCurrent();
-  if ('sessionId' in request && !await createMekaReviewWorkspaceHost(current).session(request.sessionId)) {
-    throw new MekaManagedAutomationError('PERMISSION_DENIED');
-  }
-  return localCheckExecutions.request(pluginId, request, {
-    assertCurrent,
-    isRunActive: scheduleRunId => runtime?.getScheduler()?.getRuntimeSnapshot().inFlightRuns.some(run => run.runId === scheduleRunId) === true,
-    open: sessionId => {
-      if (!sendWindowDeepLink(getDeepLinkMainWindow(), { type: 'session', id: sessionId })) return false;
-      focusMainWindow();
-      return true;
-    },
-    stop: (sessionId, stillOwned) => {
-      const stopped = stopAgentInputSession(sessionId, stillOwned);
-      if (!stopped) throw new MekaManagedAutomationError('MANAGED_AUTOMATION_UNAVAILABLE');
-      return stopped;
-    },
-  });
+export function setMekaAutoReviewHostControl(control: MekaP4HostRouteDeps['autoReviewHostControl']): void {
+  mekaAutoReviewHostControl = control;
 }
 
 function routeMekaP4PluginRequest(id: string, payload: unknown, senderCurrent: () => boolean, authorizedReviewSessionId?: string,
@@ -3817,21 +3580,26 @@ function routeMekaP4PluginRequest(id: string, payload: unknown, senderCurrent: (
     fetch: globalThis.fetch,
   };
   const scope = readMekaPsbModelScope(psb);
-  const action = mekaObject(payload)?.action;
+  const request = mekaObject(payload);
+  const action = request?.action;
   const diagnostic = action === 'diagnose_review' || action === 'open_review_diagnostics' || action === 'diagnostics_snapshot_reply';
-  const managed = action === 'capabilities' || action === 'show_toast' || MEKA_MANAGED_AUTOMATION_ACTIONS.some(name => name === action);
+  const accountOnly = action === 'capabilities' || action === 'show_toast' || action === 'open_plugin_settings' ||
+    action === 'inspect_auto_review_readiness' || action === 'enable_auto_review' || action === 'configure_auto_review' || action === 'open_auto_review_settings' ||
+    action === 'open_model_settings' || action === 'inspect_managed_automation' || action === 'ensure_managed_automation' ||
+    action === 'toggle_managed_automation' || action === 'open_managed_automation_runs' || action === 'list_local_check_executions' ||
+    action === 'open_local_check_session' || action === 'stop_local_check_session' || action === 'local_check' || request?.source === 'local_fix';
   const current = () => {
     if (!ownerCurrent()) return false;
-    if (managed) return true;
+    if (accountOnly) return true;
     const latest = readMekaPsbModelScope(psb);
     if ('key' in scope) return 'key' in latest && latest.key === scope.key;
     return diagnostic && !('key' in latest);
   };
-  async function readPsb(route: string, signal: AbortSignal, body?: { deviceId: string; leaseToken: string }) {
+  async function readPsb(route: string, signal: AbortSignal) {
     if (!current() || !('key' in scope)) throw new Error('PSB account authorization unavailable');
     const url = new URL('/api/auto-review' + route, scope.origin);
     const response = await requestMekaPsbWithRefresh(psb, scope, url, AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
-      () => { if (!current()) throw new Error('PSB account changed'); }, body && JSON.stringify(body));
+      () => { if (!current()) throw new Error('PSB account changed'); });
     if (!response) throw new Error('PSB account authorization unavailable');
     if (mekaBearerHttpFailure(response, url)) {
       mekaCancelResponse(response);
@@ -3843,21 +3611,58 @@ function routeMekaP4PluginRequest(id: string, payload: unknown, senderCurrent: (
     return mekaObject(json?.data);
   }
   const openDialog = (channel: string, sessionId: string | null, updateTarget?: import('../../shared/meka-review-submit.js').MekaReviewUpdateTarget) => {
+    const ownerStamp = getGhostOwnerPushStamp();
     const target = desktopMekaReviewWindow(sessionId);
     if (!target || !current()) return false;
-    target.webContents.send(channel, { sessionId, source: 'plugin_panel', ...(updateTarget && { updateTarget }) });
+    sendGhostContentsPush(target.webContents, channel, {
+      sessionId, source: 'plugin_panel',
+      ...(channel === 'meka-review-submit:open-requested' && sessionId === null && { resolveActiveSession: true }),
+      ...(updateTarget && { updateTarget }),
+    }, ownerStamp);
     return true;
   };
   const collectDiagnostics = mekaReviewDiagnosticsCollector;
   return dispatchMekaP4HostRequest({
     ...createMekaReviewWorkspaceHost(current, db), authorizedReviewSessionId, nativeReviewCapability,
     approvedPlugin: instance => current() ? readMekaP4InstalledApproval(instance) : null,
-    canManageAutomation: instance => !authorizedReviewSessionId && canManageLocalCheckAutomation(instance),
-    consumeManagedAutomationGesture: instance => getGhostErrandSlot().consumeUserGesture(instance),
-    managedAutomation: (instance, request, current) => runLocalCheckAutomation(request, current, instance),
-    localCheckExecution: runLocalCheckExecutionRequest,
-    confirmLocalCheckExecution: (instance, reviewRunId, revision, sessionId) =>
-      current() && localCheckExecutions.confirm(instance, reviewRunId, revision, sessionId),
+    autoReviewHostControl: mekaAutoReviewHostControl,
+    consumeAutoReviewUserGesture: instance => getGhostErrandSlot().consumeUserGesture(instance),
+    openAutoReviewQuickSetup: (readiness, signal, enableAndSync) => {
+      const contents = desktopMekaReviewWindow(null)?.webContents;
+      if (!contents || contents.isDestroyed() || !current())
+        return Promise.resolve({ status: 'unavailable', readiness, reason: 'window-unavailable' });
+      const ownerStamp = getGhostOwnerPushStamp();
+      return mekaAutoReviewQuickSetup.request({
+        id: contents.id,
+        open: request => sendGhostContentsPush(contents, 'meka-review-submit:auto-review-setup-requested', request, ownerStamp),
+        dismiss: dismissal => {
+          if (!contents.isDestroyed()) contents.send('meka-review-submit:auto-review-setup-dismissed', dismissal);
+        },
+        onClosed: callback => {
+          const offWindow = watchGhostConfirmWindow(contents, callback);
+          const offAccount = onAppSessionInvalidated(callback);
+          return () => { offWindow(); offAccount(); };
+        },
+      }, readiness, signal, enableAndSync);
+    },
+    openAutoReviewSettings: focus => {
+      const deviceId = getDeviceId();
+      if (!deviceId || !current()) return false;
+      const opened = sendWindowDeepLink(getDeepLinkMainWindow(), { type: 'settings-navigation', target: {
+        tab: 'meka-assistant', section: focus === 'enable' ? 'mekaAutoReview.enable' : 'mekaAutoReview.model', deviceId,
+      } });
+      if (opened) focusMainWindow();
+      return opened;
+    },
+    openSettings: (instance, action) => {
+      if (!current() || !getGhostErrandSlot().consumeUserGesture(instance)) return false;
+      const window = getDeepLinkMainWindow();
+      const opened = action === 'open_plugin_settings'
+        ? sendWindowDeepLink(window, { type: 'installed-plugin', ghostId: instance })
+        : sendWindowDeepLink(window, { type: 'settings', tab: 'providers' });
+      if (opened) focusMainWindow();
+      return opened;
+    },
     showToast: toast => {
       const contents = desktopMekaReviewWindow(null)?.webContents;
       if (!contents || contents.isDestroyed() || !current()) return false;
@@ -3867,7 +3672,11 @@ function routeMekaP4PluginRequest(id: string, payload: unknown, senderCurrent: (
     callSession: getPluginTaskSourceSessionId,
     reviewCallSession: (instance, callId, revision) =>
       dispatcherSingleton?.pendingCallSessionIdFor(instance, callId, revision) ?? null,
-    focusedSession: () => ghostSessionFocusTracker.current(),
+    focusedSession: () => {
+      const focused = mainShellWindows().find(window => window.isFocused());
+      const sessionId = focused && ghostSessionFocusByWebContents.get(focused.webContents.id);
+      return sessionId === undefined ? ghostSessionFocusTracker.current() : sessionId;
+    },
     openReviewDialog: (sessionId, updateTarget) => openDialog('meka-review-submit:open-requested', sessionId, updateTarget),
     pickPerson: (input, signal) => {
       const contents = desktopMekaReviewWindow(input.sessionId)?.webContents;
@@ -3894,7 +3703,7 @@ function routeMekaP4PluginRequest(id: string, payload: unknown, senderCurrent: (
     },
     openReviewDiagnostics: sessionId => openDialog('meka-review-submit:diagnostics-requested', sessionId),
     diagnoseReview: collectDiagnostics && (async (input, snapshot) => {
-      const report = await collectDiagnostics(input, current, { pluginSnapshot: snapshot, pluginInstance: id });
+      const report = await collectDiagnostics(input, current, { pluginSnapshot: snapshot });
       const markdown = formatMekaReviewDiagnosticsForAgent(report);
       const sections = Object.fromEntries(Object.entries(report.sections).map(([name, section]) =>
         [name, { status: section.status, durationMs: section.durationMs }]));
@@ -3919,18 +3728,11 @@ function routeMekaP4PluginRequest(id: string, payload: unknown, senderCurrent: (
         return response;
       },
     }),
-    readMcprHeadFileSize: (...input) => readMcprHeadFileSize(request => getMekaRouterService().callPluginCapability(request), ...input),
     runs: async ({ sessionId, runId }, signal) => {
       const data = await readPsb(runId ? '/runs/' + encodeURIComponent(runId) : '/runs?' + new URLSearchParams({ sessionId: sessionId! }), signal);
       return (runId ? (data?.run ? [data.run] : []) : Array.isArray(data?.items) ? data.items : []) as MekaP4Run[];
     },
     policy: (key, signal) => readPsb('/policies/' + encodeURIComponent(key), signal),
-    verifyLocalFixLease: async (runId, deviceId, leaseToken, signal) => {
-      const response = await readPsb('/runs/' + encodeURIComponent(runId) + '/heartbeat', signal, { deviceId, leaseToken })
-        .catch(() => null);
-      const lease = mekaObject(response?.lease);
-      return lease?.deviceId === deviceId && lease?.leaseToken === leaseToken;
-    },
     psbWorkspaceVcs: input => requirePsbRemoteService().mekaWorkspaceVcs(input),
   }, id, payload);
 }
@@ -3938,7 +3740,7 @@ function routeMekaP4PluginRequest(id: string, payload: unknown, senderCurrent: (
 type MekaReviewDiagnosticsCollector = (
   input: MekaReviewDiagnosticsRequest,
   authorized: () => boolean,
-  options: { pluginSnapshot?: MekaReviewPluginSnapshot; pluginInstance?: string },
+  options: { pluginSnapshot?: MekaReviewPluginSnapshot },
 ) => Promise<MekaReviewDiagnosticsReport>;
 let mekaReviewDiagnosticsCollector: MekaReviewDiagnosticsCollector | undefined;
 
@@ -4082,24 +3884,13 @@ export function notifyMekaWorkspaceReviewSubmitted(isCurrent: () => boolean) {
     if (approved?.id !== 'meka-workspace' || !isGhostAvailableForActiveSession(instance)) continue;
     const notification = { type: 'meka-review-submitted' };
     if (sendToGhostLogic(instance, notification)) continue;
-    void getGhostRuntime().spawnForTool(ghost).then(result => {
-      if (result.ok && isCurrent() && isGhostAvailableForActiveSession(instance) &&
+    const runtime = getGhostRuntime();
+    void runtime.spawnForTool(ghost).then(async result => {
+      if (result.ok && isCurrent() && await runtime.waitUntilRunning(instance) && isCurrent() && isGhostAvailableForActiveSession(instance) &&
           readMekaP4InstalledApproval(instance)?.revision === approved.revision) {
         sendToGhostLogic(instance, notification);
       }
     }).catch(() => {});
-  }
-}
-
-export function notifyMekaWorkspaceManagedAutomationChanged(isCurrent: () => boolean): void {
-  if (!isCurrent()) return;
-  for (const ghost of getGhostManager().list()) {
-    if (!isCurrent()) return;
-    const instance = installedGhostStoragePart(ghost);
-    if (readMekaP4InstalledApproval(instance)?.id !== 'meka-workspace' || !isGhostAvailableForActiveSession(instance)) continue;
-    try {
-      sendToGhostLogic(instance, { type: 'meka-managed-automation-changed' });
-    } catch {}
   }
 }
 
@@ -5143,16 +4934,14 @@ function recordGhostWindowSessionFocus(sender: WebContents, input: unknown): str
   const sessionId = typeof input === 'string' && input.trim().length > 0 && input.trim().length <= 128
     ? input.trim()
     : null;
-  const previous = ghostSessionFocusByWebContents.get(sender.id);
-  if (previous !== sessionId) {
-    ghostSessionFocusByWebContents.set(sender.id, sessionId);
-    if (!ghostSessionFocusTrackedWebContents.has(sender.id)) {
-      ghostSessionFocusTrackedWebContents.add(sender.id);
-      sender.once('destroyed', () => {
-        ghostSessionFocusByWebContents.delete(sender.id);
-        ghostSessionFocusTrackedWebContents.delete(sender.id);
-      });
-    }
+  ghostSessionFocusByWebContents.delete(sender.id);
+  ghostSessionFocusByWebContents.set(sender.id, sessionId);
+  if (!ghostSessionFocusTrackedWebContents.has(sender.id)) {
+    ghostSessionFocusTrackedWebContents.add(sender.id);
+    sender.once('destroyed', () => {
+      ghostSessionFocusByWebContents.delete(sender.id);
+      ghostSessionFocusTrackedWebContents.delete(sender.id);
+    });
   }
   return sessionId;
 }
@@ -8317,7 +8106,7 @@ export function getGhostNetworkSlot(): GhostNetworkSlot {
         return routeMekaP4PluginRequest(instanceKey, {
           type: 'host-request', kind: 'meka-p4', action: 'review_origin_capability', sessionId, callId,
         }, current).then(reply => current() && reply?.ok === true &&
-          'canStartReview' in reply.result && reply.result.canStartReview);
+          !!reply.result && 'canStartReview' in reply.result && reply.result.canStartReview);
       },
       getCallSignal: (id, callId) => getGhostPipeDispatcher().getPendingCallSignal(id, callId) ?? undefined,
       resolveWebSocketAgent: createOutboundHttpAgent,
@@ -11456,8 +11245,14 @@ export function registerGhostIpc(
     }
   });
   const taskSettings = new MobileTaskSettings({
-      read: readPluginTaskConfig, write: writePluginTaskConfig, validate: validatePluginTaskConfig,
-      onModelWritten: reconcileLocalCheckAutomation,
+      read: readPluginTaskConfig, write: writePluginTaskConfig,
+      validate: (config, context) => validatePluginTaskConfig(config, undefined, context),
+      onWritten: (id) => {
+        sendGhostTrustedWindowPush('ghosts:errand-prefs-changed', { ghostId: id });
+        if (id !== MEKA_AUTO_REVIEW_MODEL_PREFS_ID && isMekaAutoReviewModelPrefsId(id)) {
+          sendGhostTrustedWindowPush('ghosts:errand-prefs-changed', { ghostId: MEKA_AUTO_REVIEW_MODEL_PREFS_ID });
+        }
+      },
       providers: () => getDesktopProviderService({ allowSideEffects: false }).listProviders({ allowSideEffects: false, snapshotOnly: true }),
       agents: async () => { const { getMakerIfReady } = await import('../maker-host/index.js'); return getMakerIfReady()?.listAvailableAgents() ?? []; },
       pluginEngines: getPluginModelPickerPluginEngines,
@@ -12679,6 +12474,11 @@ export function registerGhostIpc(
     assertTrustedAppRendererEvent(event);
     return { handled: !isAppSessionBoundaryPending() && mekaReviewActionConfirm.respond(event.sender.id, raw) };
   });
+  ipcMain.handle('meka-review-submit:auto-review-setup-respond', (event, raw: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    if (isAppSessionBoundaryPending()) return { closed: false };
+    return mekaAutoReviewQuickSetup.respond(event.sender.id, raw);
+  });
 
   ipcMain.handle('forge-oidc-install:resolve-confirm', async (event, raw: unknown) => {
     assertTrustedAppRendererEvent(event);
@@ -13117,15 +12917,22 @@ export function registerGhostIpc(
     if (config !== null && (typeof config !== 'object' || Array.isArray(config))) {
       throwIpcError('INVALID_PARAMS', 'config must be an object or null');
     }
-    try { await validatePluginTaskConfig(config); }
+    try { await validatePluginTaskConfig(config, undefined, { ghostId }); }
     catch (error) { throwIpcError('INVALID_PARAMS', error instanceof Error ? error.message : '任务配置不可用'); }
     const release = beginGhostMutation(owner);
     try {
+      if (ghostId === MEKA_AUTO_REVIEW_MODEL_PREFS_ID) {
+        const saved = writePluginTaskConfig(ghostId, config);
+        sendGhostTrustedWindowPush('ghosts:errand-prefs-changed', { ghostId });
+        return { config: saved };
+      }
       const ghost = findGhostForInstanceId(ghostId);
       if (!ghost) throwIpcError('NOT_FOUND', '插件实例已变化，请刷新后重试');
       const instance = installedGhostStoragePart(ghost);
       const saved = writePluginTaskConfig(instance, config);
-      if (ghost.manifest.mekaP4 === true) reconcileLocalCheckAutomation(instance);
+      if (isMekaAutoReviewModelPrefsId(instance)) {
+        sendGhostTrustedWindowPush('ghosts:errand-prefs-changed', { ghostId: MEKA_AUTO_REVIEW_MODEL_PREFS_ID });
+      }
       return { config: saved };
     }
     finally { release(); }

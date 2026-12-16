@@ -1730,6 +1730,22 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
               });
           }
           ctx.beforeDispatch();
+          const ingestHints = selections.flatMap(({ identity }) => {
+            const shelf = localReviews.get(identity)?.externalP4Review;
+            if (shelf) return [sendIngestHint({ targetType: 'local_p4', projectKey, reviewId: shelf.reviewId }, ctx.scope)];
+            const remote = remoteReviews.get(identity);
+            return remote ? [sendIngestHint({ targetType: 'mcpr_remote_git', projectKey, repoKey: remote.repoKey,
+              mrIid: remote.mergeRequestIid, mrUrl: remote.mergeRequestUrl }, ctx.scope)] : [];
+          });
+          if (ingestHints.length) {
+            const notificationContext = context();
+            void Promise.all(ingestHints).then(() => {
+              try {
+                notificationContext.beforeDispatch();
+                deps.notifySubmitted(notificationContext);
+              } catch {}
+            });
+          }
           const runs = await mapWithConcurrency(selections, 4, async ({ candidate, identity, selectedPaths, itemSummary, item, updateTarget }) => {
             const remote = remoteReviews.get(identity);
             const local = localReviews.get(identity);
@@ -1741,9 +1757,6 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
                 summary: candidate.targetType === 'psb_remote_git'
                   ? '此远程工作区的提审需要 MCPRouter 项目。'
                   : '发布结束前未收到上游评审回执，请核对 Swarm 或 GitLab 后再尝试。', recoveryStrategy: 'readonly_reconcile' }) : undefined);
-            if (shelf) void sendIngestHint({ targetType: 'local_p4', projectKey, reviewId: shelf.reviewId }, ctx.scope);
-            if (remote) void sendIngestHint({ targetType: 'mcpr_remote_git', projectKey, repoKey, mrIid: remote.mergeRequestIid,
-              mrUrl: remote.mergeRequestUrl }, ctx.scope);
             let localRevert: MekaReviewLocalRevertReceipt | undefined;
             if (shelf && revertP4AfterShelve) {
               const revert = local?.revertAfterShelve;
@@ -1791,9 +1804,6 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
               ...(localRevert ? { localRevert } : {}),
             } satisfies MekaReviewSubmitBatchRunReceipt;
           });
-          if (runs.some(run => run.publishStatus === 'created')) {
-            try { deps.notifySubmitted(ctx); } catch { }
-          }
           return { batchId, jiraKey, jiraTitle: visibleText(jiraTitle), reviewers: emails, autoMerge: Boolean(params.autoMerge),
             submitTitle: visibleText(submitTitle) ?? jiraKey, runs };
         };

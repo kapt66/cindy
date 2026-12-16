@@ -4,7 +4,7 @@ import type { Editor } from '@tiptap/core';
 import { useTranslation } from 'react-i18next';
 import { getPluginToolUi, isHostUiPosition, isInlineComposerAction, isDynamicComposerContribution, type GhostHostUiContribution, type GhostHostUiPosition } from '@cindy/plugin-protocol';
 import { getApprovedGhostHostUi, ghostInstallApprovalToken, GHOST_PIPE_CALL_MAX_TOTAL_MS, type InstalledGhost } from '../../shared/ghost';
-import { installedGhostStoragePart, isMekaWorkspaceGhostId } from '../../shared/pluginIdentity';
+import { installedGhostStoragePart, isRetiredMekaReviewHeader } from '../../shared/pluginIdentity';
 import { useInstalledGhosts, readInstalledGhostsSnapshot } from './useInstalledGhosts';
 import { usePluginUiControl, usePluginUiControlStates } from './pluginUiControls';
 import { PLUGIN_UI_INTEREST_LIMIT, type PluginUiControlItem, type PluginUiControlState } from '../../shared/pluginUi';
@@ -13,7 +13,6 @@ import { sidebarOwnerStorageKey } from '@/lib/sidebarOwnerStorage';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { isMekaReviewRemoteHostId } from '../../shared/meka-review-submit';
-import type { OpenMekaReviewDialogPayload } from '@/features/meka-review/openMekaReviewDialog';
 import type { GhostSessionHeaderContext } from '@cindy/plugin-protocol';
 import { Tip } from '@/components/ui/tooltip';
 import { Button } from '@/components/ui/button';
@@ -198,20 +197,12 @@ interface Target {
   remoteHostId?: string | null;
   deviceLinkDeviceId?: string | null;
   sessionId?: string | null;
-  mekaReviewSessionEligible?: boolean;
-  onOpenMekaReviewDialog?: (target: OpenMekaReviewDialogPayload) => void;
   clientId?: string;
   role?: 'user' | 'assistant';
   tool?: string;
   plugin?: string;
   context?: Record<string, unknown> | (() => Record<string, unknown>);
 }
-function isMekaWorkspaceReview(entry: PluginUiEntry): boolean {
-  const { position, id, kind, tool } = entry.contribution;
-  return isMekaWorkspaceGhostId(entry.ghost.manifest.id) && position === 'session.header' &&
-    id === 'review' && kind === 'button' && tool === 'auto_review_open';
-}
-
 function headerContext(target: Target, stickyDevice?: string): GhostSessionHeaderContext | null {
   if (target.remoteHostId != null && !isMekaReviewRemoteHostId(target.remoteHostId)) return null;
   const device = target.deviceLinkDeviceId || stickyDevice;
@@ -229,17 +220,14 @@ function useFilteredEntries(entries: readonly PluginUiEntry[], position: GhostHo
   const stickyDevice = getStickySessionDeviceId(target.sessionId);
   const context = position === 'session.header' ? headerContext(target, stickyDevice) : undefined;
   const disabled = !!target.disabled || context === null || (context === undefined && !!stickyDevice);
-  const mekaReviewEligible = !!target.sessionId && target.mekaReviewSessionEligible === true;
-  const nativeReview = Boolean(target.onOpenMekaReviewDialog);
   const { role, tool, plugin } = target;
   return useMemo(() => {
     if (!entries.length || disabled) return NO_ENTRIES;
-    let reviewShown = false;
     return entries.filter(entry => {
-      const { ghost, contribution: { contexts, match, tool } } = entry;
-      const mekaReview = isMekaWorkspaceReview(entry);
-      if (mekaReview && (nativeReview || reviewShown || !mekaReviewEligible || context !== 'local')) return false;
-      const matches = (!context || (Array.isArray(contexts) ? contexts.includes(context) : context === 'local')) &&
+      const { ghost, contribution } = entry;
+      if (isRetiredMekaReviewHeader(ghost.manifest.id, contribution)) return false;
+      const { contexts, match, tool } = contribution;
+      return (!context || (Array.isArray(contexts) ? contexts.includes(context) : context === 'local')) &&
         (!context || context === 'local' || !!tool && (() => {
           const exposure = getPluginToolUi(ghost.manifest)?.tools[tool];
           return !!exposure && (exposure.visibility === undefined || exposure.visibility.includes('app'));
@@ -247,10 +235,8 @@ function useFilteredEntries(entries: readonly PluginUiEntry[], position: GhostHo
         (!match?.roles || !!role && match.roles.includes(role)) &&
         (!match?.tools || !!tool && match.tools.includes(tool)) &&
         (!match?.plugins || !!plugin && match.plugins.includes(plugin));
-      if (mekaReview && matches) reviewShown = true;
-      return matches;
     });
-  }, [entries, disabled, context, mekaReviewEligible, nativeReview, role, tool, plugin]);
+  }, [entries, disabled, context, role, tool, plugin]);
 }
 
 export const usePluginUiMessageMenuEntries = (target: Target) => useEntries('message.menu', target);

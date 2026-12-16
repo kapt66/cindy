@@ -10,6 +10,7 @@ import type {
   MekaRouterTemplate,
   MekaRouterTool,
 } from '../../../shared/meka-router';
+import { redactSubmitErrorText } from '../../../shared/meka-submit-error';
 import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
 import { extractIpcError } from '@/utils/ipcError';
@@ -26,6 +27,7 @@ import {
 } from './mekaRouterSettingsModel';
 import { MekaRouterConnectDialog } from './MekaRouterConnectDialog';
 import { MekaWorkspacePathsSection } from './MekaWorkspacePathsSection';
+import { MekaAutoReviewSettingsSection } from './MekaAutoReviewSettingsSection';
 import { mekaAssistantSettings } from './MekaAssistantSettingsSection.settings-search';
 import { useSettingDefinition } from './useSettingDefinition';
 
@@ -95,6 +97,7 @@ export function MekaAssistantSettingsSection() {
   const { t } = useTranslation();
   const { backend, source, loaded: backendLoaded, readOnlyBecauseFutureSchema, setBackend } = useRemoteProjectBackend();
   const [savingBackend, setSavingBackend] = useState(false);
+  const remoteBackendSetting = useSettingDefinition(mekaAssistantSettings.remoteBackend);
   const { settings: p4Settings, setRevertP4AfterShelve } = useMekaP4Settings();
   const [savingReviewPreference, setSavingReviewPreference] = useState(false);
   const reviewPreference = useSettingDefinition(mekaAssistantSettings.reviewPreference);
@@ -175,8 +178,9 @@ export function MekaAssistantSettingsSection() {
     setSavingBackend(true);
     try {
       await setBackend(value);
-    } catch {
-      toast.error(t('settings.meka.remoteBackend.saveFailed'));
+    } catch (error) {
+      const detail = redactSubmitErrorText(extractIpcError(error)?.message || (error instanceof Error ? error.message : ''));
+      toast.error(detail || t('settings.meka.remoteBackend.saveFailed'));
     } finally {
       setSavingBackend(false);
     }
@@ -186,8 +190,9 @@ export function MekaAssistantSettingsSection() {
     setSavingReviewPreference(true);
     try {
       await setRevertP4AfterShelve(enabled);
-    } catch {
-      toast.error(t('mekaReviewPreference.saveFailed'));
+    } catch (error) {
+      const detail = redactSubmitErrorText(extractIpcError(error)?.message || (error instanceof Error ? error.message : ''));
+      toast.error(detail || t('mekaReviewPreference.saveFailed'));
     } finally {
       setSavingReviewPreference(false);
     }
@@ -294,11 +299,11 @@ export function MekaAssistantSettingsSection() {
 
   return (
     <div className="flex flex-col gap-5">
-      <div className={CARD_CLASS}>
+      <div {...remoteBackendSetting.anchorProps} className={CARD_CLASS}>
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h3 className="text-16 font-medium text-[var(--settings-section-title)]">
-              {t('settings.meka.remoteBackend.title')}
+              {remoteBackendSetting.title}
             </h3>
             {source === 'env' && (
               <p className="mt-1 text-13 text-[var(--settings-section-desc)]">
@@ -307,20 +312,19 @@ export function MekaAssistantSettingsSection() {
             )}
           </div>
           <Select
-            label={t('settings.meka.remoteBackend.title')}
+            {...remoteBackendSetting.controlProps}
+            label={remoteBackendSetting.title}
             value={backend}
             width="md"
-            options={[
-              { value: 'mcpr', label: t('settings.meka.remoteBackend.mcpr') },
-              { value: 'psb', label: t('settings.meka.remoteBackend.psb') },
-            ]}
+            options={remoteBackendSetting.options}
             disabled={!backendLoaded || source === 'env' || readOnlyBecauseFutureSchema ||
               savingBackend || submitting}
             onValueChange={changeBackend}
           />
         </div>
         {!showRouter && router?.configured && (
-          <button type="button" className={cn(BUTTON_CLASS, 'self-start')} disabled={submitting}
+          <button data-settings-search-action="Disconnect the configured MCPRouter account and clear its credentials"
+            type="button" className={cn(BUTTON_CLASS, 'self-start')} disabled={submitting}
             onClick={() => void disconnectRouter()}>
             {t('settings.meka.remoteBackend.disconnectLegacy')}
           </button>
@@ -345,6 +349,8 @@ export function MekaAssistantSettingsSection() {
           />
         </div>
       </section>
+
+      <MekaAutoReviewSettingsSection />
 
       {showRouter && <>
       <div id="settings-search-target-meka-assistant-router" className={CARD_CLASS}>

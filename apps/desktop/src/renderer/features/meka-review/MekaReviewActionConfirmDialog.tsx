@@ -12,7 +12,7 @@ import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import { extractIpcError } from '@/utils/ipcError';
 
-import { canConfirmMekaMergePreview, canDetachMekaMergePreview, MEKA_REVIEW_ACTION_BODY_MAX_BYTES, MEKA_REVIEW_CONFIRM_REASON_DEFAULT_LENGTH,
+import { canConfirmMekaMergePreview, canConfirmMekaReviewAssignee, canDetachMekaMergePreview, MEKA_REVIEW_ACTION_BODY_MAX_BYTES, MEKA_REVIEW_CONFIRM_REASON_DEFAULT_LENGTH,
   MEKA_REVIEW_MERGE_DESCRIPTION_MAX_LENGTH, safeMekaReviewJiraUrl, selectedMekaMergeRuns, type MekaPickedPerson, type MekaReviewActionConfirmRequest,
   type MekaReviewActionConfirmResult, type MekaReviewDesktopSubmitBridge, type MekaReviewMergeOptionsEditor,
   type MekaReviewFileDiffResponse, type MekaReviewMergePreview as Preview, type MekaReviewMergeOptions,
@@ -29,7 +29,11 @@ const toneStyles = {
   warning: { Icon: TriangleAlert, badge: 'bg-[var(--warning-bg-soft)] text-[var(--warning-fg)]' },
   danger: { Icon: CircleAlert, badge: 'bg-[color-mix(in_srgb,var(--text-danger)_10%,transparent)] text-[var(--text-danger)]' },
 };
-const warningButton = 'text-[var(--warning-fg)] [--button-face-bg:var(--warning-bg-soft)] [--button-face-border:var(--warning-bg-soft)] enabled:hover:[--button-face-bg:color-mix(in_srgb,var(--warning-fg)_18%,var(--surface-elevated))] enabled:active:[--button-face-bg:color-mix(in_srgb,var(--warning-fg)_24%,var(--surface-elevated))]';
+const warningButton = [
+  'text-[var(--warning-fg)] [--button-face-bg:var(--warning-bg-soft)] [--button-face-border:transparent]',
+  'enabled:[&:not([aria-disabled=true])]:hover:[--button-face-bg:color-mix(in_srgb,var(--warning-fg)_18%,var(--surface-elevated))] enabled:[&:not([aria-disabled=true])]:hover:[--button-face-border:transparent]',
+  'enabled:[&:not([aria-disabled=true])]:active:[--button-face-bg:color-mix(in_srgb,var(--warning-fg)_24%,var(--surface-elevated))] enabled:[&:not([aria-disabled=true])]:active:[--button-face-border:transparent]',
+].join(' ');
 
 interface MergeDraft {
   provider: 'p4' | 'gitlab';
@@ -170,7 +174,7 @@ export function MekaReviewActionConfirmDialog({ request, bridge, onFinish, onRel
   const { assigneePicker: picker, reason, mergePreviewTarget, mergeOptionsEditor: editor, tone = 'primary' } = request;
   const detachConfirm = mergePreviewTarget ? undefined : request.detachConfirm;
   const cancellingReview = request.reviewAction === 'cancel';
-  const [assignee, setAssignee] = useState<MekaPickedPerson | null>(() => picker?.currentEmail
+  const [assignee, setAssignee] = useState<MekaPickedPerson | null>(() => picker?.preselectCurrent !== false && picker?.currentEmail
     ? { email: picker.currentEmail, name: picker.currentName || picker.currentEmail } : null);
   const [note, setNote] = useState('');
   const [detach, setDetach] = useState(false);
@@ -194,6 +198,7 @@ export function MekaReviewActionConfirmDialog({ request, bridge, onFinish, onRel
   const requiredLabel = t('mekaReviewSubmit.actionRequired');
   const optionalLabel = t('mekaReviewSubmit.actionOptional');
   const assigneeLabel = picker?.label ?? t('mekaReviewSubmit.actionAssignee');
+  const pickerTitle = picker?.pickerTitle ?? t('mekaReviewSubmit.personPickerTitle', '选择成员');
   const maxLength = reason?.maxLength ?? MEKA_REVIEW_CONFIRM_REASON_DEFAULT_LENGTH;
   const { Icon, badge } = toneStyles[tone];
   const jiraKey = request.jiraKey?.trim();
@@ -205,7 +210,8 @@ export function MekaReviewActionConfirmDialog({ request, bridge, onFinish, onRel
   const trimmed = note.trim();
   const previewReady = preview && scope && currentTarget && !loading && !failure && (!detachSingle || detach) &&
     canConfirmMekaMergePreview(preview, currentTarget, scope);
-  const canConfirm = (!cancellingReview || direct) && !submitting && submissionErrorReason !== 'conflict' && !picking && !filesRun && (!picker?.required || assignee !== null) && (!reason?.required || !!trimmed)
+  const canConfirm = (!cancellingReview || direct) && !submitting && submissionErrorReason !== 'conflict' && !picking && !filesRun
+    && canConfirmMekaReviewAssignee(picker, assignee) && (!reason?.required || !!trimmed)
     && (!detachConfirm?.required || detach) && (!mergePreviewTarget || !!previewReady);
   const submissionMessage = (failure: NonNullable<typeof submissionError>) => formatMekaReviewDetail(failure.message ?? '') ||
     t(failure.reason === 'conflict' ? mergePreviewTarget ? 'mekaReviewSubmit.actionConflict' : 'mekaReviewSubmit.actionConflictReopen'
@@ -218,7 +224,8 @@ export function MekaReviewActionConfirmDialog({ request, bridge, onFinish, onRel
     if (!direct) return onFinish(result);
     if (inFlight.current) return;
     const { cancelled: _cancelled, ...fields } = result;
-    const body = { ...fields, action: request.reviewAction, expectedRevision: currentTarget?.expectedRevision ?? request.submitTarget?.expectedRevision };
+    const body = { ...fields, action: request.reviewAction, ...(request.actionMode && { mode: request.actionMode }),
+      expectedRevision: currentTarget?.expectedRevision ?? request.submitTarget?.expectedRevision };
     const rejectSubmission = (failure: Extract<MekaReviewActionSubmissionReply, { ok: false }>) => {
       setSubmissionError(failure);
       inFlight.current = false;
@@ -326,7 +333,9 @@ export function MekaReviewActionConfirmDialog({ request, bridge, onFinish, onRel
                   {assignee ? <>
                     <span className="block truncate text-13 font-medium">{assignee.name}</span>
                     <span className="block truncate text-12 text-[var(--text-secondary)]">{assignee.email}</span>
-                  </> : <span className="block truncate text-13 text-[var(--text-placeholder)]">{picker.placeholder ?? assigneeLabel}</span>}
+                  </> : <span className="block truncate text-13 text-[var(--text-placeholder)]">
+                    {picker.placeholder ?? (picker.preselectCurrent === false ? t('settings.auxiliaryModels.emptySlot') : assigneeLabel)}
+                  </span>}
                 </span>
                 <span className="flex shrink-0 items-center gap-1 text-12 text-[var(--text-secondary)]">
                   {assignee ? t('mekaReviewSubmit.actionChangeAssignee') : t('mekaReviewSubmit.actionChooseAssignee')}
@@ -401,11 +410,15 @@ export function MekaReviewActionConfirmDialog({ request, bridge, onFinish, onRel
       onCloseAutoFocus={event => { event.preventDefault(); filesOpener.current?.focus(); }} />}
     {picking && picker && <MekaProjectPersonPickerDialog bridge={bridge} sessionId={request.sessionId} mode="single"
       purpose={picker.discipline === 'all' ? 'local_check_assignee' : 'reviewers'}
-      title={picker.pickerTitle ?? t('mekaReviewSubmit.personPickerTitle', '选择成员')} confirmLabel={picker.pickerConfirmLabel}
+      title={pickerTitle} confirmLabel={picker.pickerConfirmLabel}
       currentEmail={picker.currentEmail} selectedEmails={assignee ? [assignee.email] : []}
       onClose={() => setPicking(false)}
       onCloseAutoFocus={event => { event.preventDefault(); pickerButton.current?.focus(); }}
       onConfirm={([person]) => {
+        if (person && !canConfirmMekaReviewAssignee(picker, person)) {
+          toast.warning([pickerTitle, t('mekaReviewSubmit.currentAssignee', '当前经办'), person.name || person.email].join(' · '));
+          return;
+        }
         if (person) setAssignee({ email: person.email, name: person.name || person.email });
         setPicking(false);
       }} />}

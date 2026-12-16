@@ -11,6 +11,7 @@ import { HostNetworkConnections } from './networkConnections.js';
 import { parseGithubSsoHeader } from '../git-context/githubSso.js';
 import { GHOST_SAVED_CREDENTIAL_MARKER } from '../../shared/pluginAccountReuse.js';
 import { isMekaPsbSupplyKeyUrl } from '../meka-psb/mekaPsbSupplyRoute.js';
+import { mekaOperationErrorDetail } from '../meka-psb/mekaAutoReviewPsbClient.js';
 
 import { sniffMediaMime, additionalMp3BytesNeeded } from '../cindy-media/sniffMediaMime.js';
 import { classifyFetchNetworkFailure, fetchTimeoutFailure } from './fetchFailure.js';
@@ -679,6 +680,8 @@ export class GhostNetworkSlot {
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return { ok: false, errorCode: 'NETWORK_INVALID_REQUEST', message: '网络请求格式不合法' };
     const p = payload as Record<string, unknown>;
     if (p.op !== 'open') return this.connections.handle(instanceKey, p);
+    let requestHeaders: Record<string, string> | undefined;
+    let credentialHeaders: readonly string[] = [];
     let reserved = false;
     const releaseReservation = () => {
       if (!reserved) return;
@@ -699,10 +702,20 @@ export class GhostNetworkSlot {
       }
       const parsed = parseRequestHeaders(p.headers);
       if ('error' in parsed) return { ok: false, errorCode: 'NETWORK_INVALID_REQUEST', message: parsed.error };
+      requestHeaders = parsed.headers;
+      credentialHeaders = (ghost.manifest.network.secrets ?? []).map(secret => secret.inject.header.toLowerCase());
       if (p.protocols !== undefined && (!Array.isArray(p.protocols) || p.protocols.length > 16 ||
           p.protocols.some(protocol => typeof protocol !== 'string' || !/^[!#$%&'*+.^_`|~A-Za-z0-9-]{1,128}$/.test(protocol)) || new Set(p.protocols).size !== p.protocols.length)) throw new Error('NETWORK_INVALID_REQUEST');
-      if ((this.inflight.get(instanceKey) ?? 0) + this.connections.count(instanceKey) >= GHOST_FETCH_INFLIGHT_LIMIT) throw new Error('NETWORK_CONNECTION_LIMIT');
-      this.inflight.set(instanceKey, (this.inflight.get(instanceKey) ?? 0) + 1);
+      const inflight = this.inflight.get(instanceKey) ?? 0;
+      const connections = this.connections.count(instanceKey);
+      if (inflight + connections >= GHOST_FETCH_INFLIGHT_LIMIT) {
+        this.deps.log?.warn('ghost network-request rejected: connection limit', {
+          ghostId: instanceKey, op: 'open', host: url.hostname, path: url.pathname,
+          inflight, connections, limit: GHOST_FETCH_INFLIGHT_LIMIT,
+        });
+        throw new Error('NETWORK_CONNECTION_LIMIT');
+      }
+      this.inflight.set(instanceKey, inflight + 1);
       reserved = true;
       const hostGuard = this.captureGuard(instanceKey);
       const credentialGuards: Array<() => void> = [];
@@ -718,8 +731,17 @@ export class GhostNetworkSlot {
         agent: () => this.deps.resolveWebSocketAgent?.(url.toString()) ?? Promise.resolve(undefined), assertCurrent,
       });
       return { ok: true, connectionId };
-    } catch {
-      return { ok: false, errorCode: 'NETWORK_CONNECTION_FAILED', message: '连接建立失败，请检查来源声明、连接状态与请求参数' };
+    } catch (error) {
+      const secrets = Object.entries(requestHeaders ?? {}).flatMap(([name, value]) => {
+        if (!credentialHeaders.includes(name.toLowerCase()) && !/authorization|cookie|token|key|secret|password/iu.test(name)) return [];
+        const parts = value.replace(/^(?:Bearer|Basic)\s+/iu, '').split(/;\s*/u);
+        return [value, ...parts, ...parts.map(part => part.split(/=(.*)/su)[1] ?? '')];
+      });
+      const detail = mekaOperationErrorDetail(error, secrets, 512);
+      if (error instanceof Error && (error.message === 'NETWORK_INVALID_REQUEST' || ('code' in error && error.code === 'ERR_INVALID_URL'))) {
+        return { ok: false, errorCode: 'NETWORK_INVALID_REQUEST', message: `WebSocket 请求参数不合法 · ${detail}` };
+      }
+      return { ok: false, errorCode: 'NETWORK_CONNECTION_FAILED', message: ['WebSocket 连接建立失败', detail].filter(Boolean).join(' · ') };
     } finally {
       releaseReservation();
     }
@@ -1087,7 +1109,12 @@ export class GhostNetworkSlot {
     const mcpAppsManual = nodeAuth ? null : this.selectMcpAppsManual(instanceKey, ghost, requestCallId, p.mcpAppsManual);
 
     const inflight = this.inflight.get(instanceKey) ?? 0;
-    if (inflight + this.connections.count(instanceKey) >= GHOST_FETCH_INFLIGHT_LIMIT) {
+    const connections = this.connections.count(instanceKey);
+    if (inflight + connections >= GHOST_FETCH_INFLIGHT_LIMIT) {
+      this.deps.log?.warn('ghost fetch-request rejected: inflight limit', {
+        ghostId: instanceKey, callId, method, host: url.hostname, path: url.pathname,
+        inflight, connections, limit: GHOST_FETCH_INFLIGHT_LIMIT,
+      });
       return { ok: false, message: `同时进行的网络请求已达上限(${GHOST_FETCH_INFLIGHT_LIMIT}),请等在途请求返回` };
     }
 
@@ -1102,6 +1129,14 @@ export class GhostNetworkSlot {
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     timer.unref?.();
     let holdingMediaGate = false;
+    const mediaGateBusy = (stage: 'upload' | 'directory-upload' | 'file' | 'media' | 'text'): boolean => {
+      if (this.mediaReadsInflight < MEDIA_READ_GLOBAL_LIMIT) return false;
+      this.deps.log?.warn('ghost fetch-request rejected: media read limit', {
+        ghostId: instanceKey, callId, method, host: url.hostname, path: url.pathname,
+        stage, inflight: this.mediaReadsInflight, limit: MEDIA_READ_GLOBAL_LIMIT,
+      });
+      return true;
+    };
     const progress = this.deps.createTransferProgress?.(instanceKey, requestCallId);
     const hasTransfer = !!upload || asMode === 'library';
     const guardedFetchReleases: Array<() => Promise<void>> = [];
@@ -1126,7 +1161,7 @@ export class GhostNetworkSlot {
       });
 
       if (upload) {
-        if (this.mediaReadsInflight >= MEDIA_READ_GLOBAL_LIMIT) {
+        if (mediaGateBusy('upload')) {
           return { ok: false, message: '媒体通道正忙(全局同时只处理一单),请稍后重试' };
         }
         this.mediaReadsInflight += 1;
@@ -1141,7 +1176,7 @@ export class GhostNetworkSlot {
       }
 
       if (uploadDir) {
-        if (this.mediaReadsInflight >= MEDIA_READ_GLOBAL_LIMIT) {
+        if (mediaGateBusy('directory-upload')) {
           return { ok: false, message: '媒体通道正忙(全局同时只处理一单),请稍后重试' };
         }
         this.mediaReadsInflight += 1;
@@ -1455,7 +1490,7 @@ export class GhostNetworkSlot {
         if (Number.isFinite(declaredLength) && declaredLength > GHOST_FETCH_FILE_MAX_BYTES) {
           return { ok: false, message: `文件过大(声明 ${declaredLength} 字节,上限 ${GHOST_FETCH_FILE_MAX_BYTES})` };
         }
-        if (this.mediaReadsInflight >= MEDIA_READ_GLOBAL_LIMIT) {
+        if (mediaGateBusy('file')) {
           return { ok: false, message: '媒体通道正忙(全局同时只取一单),请稍后重试' };
         }
         this.mediaReadsInflight += 1;
@@ -1516,7 +1551,7 @@ export class GhostNetworkSlot {
             declaredMime,
             () => {
               if (holdingMediaGate) return true;
-              if (this.mediaReadsInflight >= MEDIA_READ_GLOBAL_LIMIT) return false;
+              if (mediaGateBusy('media')) return false;
               this.mediaReadsInflight += 1;
               holdingMediaGate = true;
               return true;
@@ -1591,7 +1626,7 @@ export class GhostNetworkSlot {
         thresholdBytes: LARGE_TEXT_GATE_BYTES,
         tryAcquire: () => {
           if (holdingMediaGate) return true;
-          if (this.mediaReadsInflight >= MEDIA_READ_GLOBAL_LIMIT) return false;
+          if (mediaGateBusy('text')) return false;
           this.mediaReadsInflight += 1;
           holdingMediaGate = true;
           return true;
@@ -1805,9 +1840,10 @@ export class GhostNetworkSlot {
       } | null;
       try {
         resolution = manager.resolve(instanceKey);
-      } catch {
-        this.deps.log?.warn('ghost Connection audience resolver unavailable', { ghostId: instanceKey});
-        return { error: 'Cindy 企业身份暂时不可用，请稍后重试或反馈' };
+      } catch (error) {
+        const detail = mekaOperationErrorDetail(error, [], 512);
+        this.deps.log?.warn('ghost Connection audience resolver unavailable', { ghostId: instanceKey, error: detail });
+        return { error: ['Cindy 企业身份暂时不可用', detail].filter(Boolean).join(' · ') };
       }
       if (!resolution) {
         this.deps.log?.warn('ghost Connection audience resolution returned no result', { ghostId: instanceKey,
@@ -1837,11 +1873,12 @@ export class GhostNetworkSlot {
           } : undefined,
         };
       } catch (error) {
+        const detail = mekaOperationErrorDetail(error, [], 512);
         this.deps.log?.warn('ghost Connection token issuance failed', { ghostId: instanceKey,
           host: hostname,
-          error: error instanceof Error ? error.message : String(error),
+          error: detail,
         });
-        return { error: '暂时无法获取 Cindy 企业身份，请检查网络后重试' };
+        return { error: ['暂时无法获取 Cindy 企业身份', detail].filter(Boolean).join(' · ') };
       }
     }
     if (secret.source === 'oauth') {
@@ -1852,7 +1889,9 @@ export class GhostNetworkSlot {
       if (!mgr) {
         return { error: 'OAuth 凭证通道未就绪(主机未接线),请升级应用或反馈' };
       }
-      const result = await mgr.getFreshAccessToken(instanceKey, secret.key, secret.oauth, authAccount);
+      const result = await mgr.getFreshAccessToken(instanceKey, secret.key, secret.oauth, authAccount).catch(error => ({
+        ok: false as const, error: 'NETWORK' as const, detail: mekaOperationErrorDetail(error, [], 512),
+      }));
       if (!result.ok) {
         switch (result.error) {
           case 'NO_CLIENT_CONFIG':
@@ -1864,9 +1903,9 @@ export class GhostNetworkSlot {
           case 'BROKER_FORBIDDEN':
             return { error: `凭证「${secret.label}」当前身份无权使用授权 broker` };
           case 'NETWORK':
-            return { error: `凭证「${secret.label}」刷新令牌时网络失败,请稍后重试` };
+            return { error: [`凭证「${secret.label}」刷新令牌时网络失败 (NETWORK)`, mekaOperationErrorDetail(result.detail, [], 512)].filter(Boolean).join(' · ') };
           default:
-            return { error: `凭证「${secret.label}」刷新令牌失败${result.detail ? `:${result.detail}` : ''},请稍后重试` };
+            return { error: [`凭证「${secret.label}」刷新令牌失败 (${result.error})`, mekaOperationErrorDetail(result.detail, [], 512)].filter(Boolean).join(' · ') };
         }
       }
       return { value: result.accessToken, oauthAccountId: result.accountId,

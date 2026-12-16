@@ -29,6 +29,7 @@ import { MekaReviewSubmitDialogHost } from '../MekaReviewSubmitDialogHost';
 import { MekaReviewSubmitReceiptView } from '../MekaReviewSubmitReceiptView';
 import { TASK_TIMEOUT_MS } from '../asyncTasks';
 import { openMekaReviewDialog } from '../openMekaReviewDialog';
+import { setActiveMekaReviewSession } from '../activeMekaReviewSession';
 import {
   readReviewSubmitSessionDraft, REVIEW_SUBMIT_SESSION_DRAFT_KEY, saveReviewSubmitSessionDraft,
   __testing as draftTesting,
@@ -63,9 +64,10 @@ vi.mock('@/lib/toast', () => ({ toast: { success: vi.fn(), warning: vi.fn(), err
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     t: (key: string, fallback?: string | Record<string, unknown>, values?: Record<string, unknown>) => {
-      const logCopy = key.startsWith('mekaReviewSubmit.approvalLogs')
+      const localized = key.startsWith('mekaReviewSubmit.approvalLogs') ||
+        key === 'mekaReviewSubmit.needActiveReviewSession' || key === 'mekaReviewSubmit.unsupportedReviewSession'
         ? zh.mekaReviewSubmit[key.split('.')[1] as keyof typeof zh.mekaReviewSubmit] : undefined;
-      const template = typeof fallback === 'string' ? fallback : logCopy ?? key;
+      const template = typeof fallback === 'string' ? fallback : localized ?? key;
       const variables = typeof fallback === 'object' ? fallback : values;
       return template.replace(/\{\{(\w+)\}\}/g, (_, name: string) => String(variables?.[name] ?? ''));
     },
@@ -163,6 +165,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  setActiveMekaReviewSession(null);
   dataOwnerTesting.reset();
 });
 
@@ -247,16 +250,23 @@ describe('scoped review updates', () => {
     runId: 'scoped-run', expectedRevision: 2, jiraKey: jira.key, jiraTitle: jira.summary,
     repoKey: local.repoKey, targetKey: local.targetKey, targetType: 'local_p4', clNumber: 42,
     failureSummary: '修复权限检查', authorizedPaths: ['auth/login.ts'], reviewers: [{ email: 'lin@example.com', name: '林岚' }],
-    localCheckAssignee: { email: 'assignee@example.com', name: '初检经办人' },
+    localCheckAssignee: { email: 'assignee@example.com', name: '审查经办人' },
   };
   const review: MekaReviewOpenTarget = { runId: updateTarget.runId, revision: 7, pipelineStage: 'local_check_failed',
     targetType: 'local_p4', repoKey: local.repoKey, updatedAt: 100, authorizedPaths: ['auth/login.ts'], changelist: 42 };
   const scopedRepo = { ...local, openReviews: [{ ...review, runId: 'another-run' }, review] };
 
   function renderUpdate(deviceId?: string) {
+    setDataOwnerGeneration('review-account');
     const user = userEvent.setup();
     render(<MekaReviewSubmitDialogHost />);
-    act(() => openMekaReviewDialog({ sessionId: 'session-1', deviceId, updateTarget }));
+    const receive = bridge.onOpenRequested.mock.lastCall![0];
+    if (deviceId) {
+      act(() => receive({ sessionId: 'session-1', source: 'plugin_panel', deviceId, updateTarget }));
+    } else {
+      setActiveMekaReviewSession({ sessionId: 'session-1', deviceId: null, status: 'active', readOnly: false, remoteHostId: null });
+      act(() => receive({ sessionId: null, resolveActiveSession: true, source: 'plugin_panel', updateTarget }));
+    }
     return user;
   }
 
@@ -281,11 +291,11 @@ describe('scoped review updates', () => {
     expect(screen.queryByText('App')).toBeNull();
     expect(bridge.listAddableRepos).not.toHaveBeenCalled();
     const hint = screen.getByRole('textbox', { name: 'AI 分析提示' });
-    expect(hint).toHaveProperty('value', '修复本次初检指出的问题：修复权限检查');
+    expect(hint).toHaveProperty('value', '修复本次审查指出的问题：修复权限检查');
     await user.type(hint, '，增加回归用例');
     await user.click(screen.getByRole('button', { name: /AI 自动分析关联文件/ }));
     expect(bridge.analyzeScope).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      priorAuthorizedPaths: ['auth/login.ts'], analysisHint: '修复本次初检指出的问题：修复权限检查，增加回归用例',
+      priorAuthorizedPaths: ['auth/login.ts'], analysisHint: '修复本次审查指出的问题：修复权限检查，增加回归用例',
       candidates: [scopedRepo], jira: expect.objectContaining({ key: jira.key }),
     }));
     await user.click(screen.getByRole('button', { name: '选择文件' }));
@@ -323,7 +333,7 @@ describe('scoped review updates', () => {
       sessionId: 'session-1', updateTarget: { ...updateTarget, expectedRevision: 3, failureSummary: '修复回归用例' },
     }));
     expect(screen.getByText('修复回归用例')).toBeTruthy();
-    expect(screen.getByRole('textbox', { name: 'AI 分析提示' })).toHaveProperty('value', '修复本次初检指出的问题：修复回归用例');
+    expect(screen.getByRole('textbox', { name: 'AI 分析提示' })).toHaveProperty('value', '修复本次审查指出的问题：修复回归用例');
     expect(hint.isConnected).toBe(false);
   });
 
@@ -516,12 +526,13 @@ describe('MekaReviewSubmitDialog', () => {
   });
 
   it.each([
-    ['published', '已发布'], ['submitted', '正在收集改动'], ['pending_local_check', '本地初检 · 待检查'],
-    ['local_checking', '本地初检'], ['local_fixing', '本地修复'], ['local_check_failed', '本地初检 · 未通过'],
-    ['local_check_passed', '本地初检 · 已通过'], ['waiting_related_submissions', '等待合并'],
-    ['remote_reviewing', '云端评审'], ['merge_reviewing', '云端评审'],
-    ['merge_review_failed', '云端评审 · 未通过'], ['merge_review_passed', '云端评审 · 已通过'],
-    ['program_intervention', '待程序终审'], ['auto_submitting', '正在入库'], ['merge_failed', '合并 · 失败'],
+    ['published', '已发布'], ['submitted', '正在收集改动'], ['pending_local_check', 'AI 自动审查 · 待检查'],
+    ['local_checking', 'AI 自动审查'], ['local_fixing', 'AI 自动修改'], ['local_check_failed', 'AI 自动审查 · 未通过'],
+    ['local_check_passed', 'AI 自动审查 · 已通过'], ['waiting_related_submissions', '等待合并'],
+    ['remote_reviewing', '合并审查'], ['merge_reviewing', '合并审查'],
+    ['merge_review_failed', '合并审查 · 未通过'], ['merge_review_passed', '合并审查 · 已通过'],
+    ['program_intervention', '待人工介入'], ['waiting_human_approval', '待人工介入'],
+    ['auto_submitting', '正在入库'], ['merge_failed', '合并 · 失败'],
     ['completed', '已完成'], ['cancelled', '已取消'], ['failed', '未通过'], ['unknown-stage', '等待状态更新'],
   ])('renders the localized submission status for %s', (pipelineStage, label) => {
     render(<MekaReviewSubmitReceiptView receipt={{
@@ -1358,7 +1369,7 @@ describe('MekaReviewSubmitDialog', () => {
     expect(completedP4.getByText('已完成')).toBeTruthy();
     expect(completedP4.queryByText(/Cindy 正在创建 CL/)).toBeNull();
     const git = within(screen.getByRole('heading', { name: 'App' }).closest('li')!);
-    for (const label of ['Git', '云端评审', '已关联原单', '3 个文件', '检查登录', '移除旧逻辑', 'git.example.com/app',
+    for (const label of ['Git', '合并审查', '已关联原单', '3 个文件', '检查登录', '移除旧逻辑', 'git.example.com/app',
       'feature/login → develop', '!52', 'abc12345']) expect(git.getByText(label)).toBeTruthy();
     expect(screen.getByText('CL #6612134')).toBeTruthy();
     expect(screen.getByText('Swarm #123')).toBeTruthy();
@@ -2555,6 +2566,7 @@ describe('MekaReviewSubmitDialog', () => {
   });
 
   it('waits for exclusive submission approval, keeps diagnostics available and allows cancellation', async () => {
+    setDataOwnerGeneration('review-account');
     const deviceId = sharedTaskHostPeer('task-1', 'host-device');
     bridge.availability.mockResolvedValue({ available: true, collabAccessMode: 'exclusive',
       addRepoRequiresApproval: true, submitRequiresApproval: true });
@@ -2564,7 +2576,8 @@ describe('MekaReviewSubmitDialog', () => {
     bridge.submitBatch.mockReturnValueOnce(new Promise(() => undefined));
     const user = userEvent.setup();
     render(<MekaReviewSubmitDialogHost />);
-    act(() => openMekaReviewDialog({ sessionId: 'session-1', deviceId }));
+    setActiveMekaReviewSession({ sessionId: 'session-1', deviceId, status: 'active', readOnly: false, remoteHostId: null });
+    act(() => bridge.onOpenRequested.mock.lastCall![0]({ sessionId: null, resolveActiveSession: true, source: 'plugin_panel' }));
     await screen.findByText('GameDepot');
     await selectJira(user);
     await selectReviewer(user);
@@ -2649,7 +2662,25 @@ describe('MekaReviewSubmitDialog', () => {
     for (const subscribe of subscriptions) expect(subscribe.mock.results[0].value).toHaveBeenCalledOnce();
   });
 
+  it.each([
+    ['[DEVICE_LINK_TIMEOUT] 审批结果未得到远程设备确认。', '审批结果未得到远程设备确认。'],
+    ['HTTP 503 · token=fixture-value · Transport unavailable.', 'HTTP 503 · token=[redacted] · Transport unavailable.'],
+  ])('shows the specific owner approval response failure (%s)', async (error, message) => {
+    bridge.respondOwnerApproval.mockRejectedValueOnce(new Error(error));
+    render(<MekaReviewSubmitDialogHost />);
+    const receive = bridge.onOwnerApprovalRequested.mock.lastCall![0];
+    act(() => receive({
+      requesterName: '林岚', sessionId: 'session-1', approvalId: 'req-failure', action: 'submit-batch',
+      summary: 'SAGA2-101', expiresAtMs: Date.now() + 60_000,
+    }));
+    const dialog = await screen.findByRole('alertdialog');
+    await userEvent.setup().click(within(dialog).getByRole('button', { name: '允许' }));
+    expect(toast.error).toHaveBeenCalledExactlyOnceWith(message);
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+  });
+
   it('uses one global dialog for both the renderer event and the plugin panel event', async () => {
+    setDataOwnerGeneration('review-account');
     const { unmount } = render(<MekaReviewSubmitDialogHost />);
     const user = userEvent.setup();
     act(() => openMekaReviewDialog({ sessionId: 'session-1', deviceId: 'shared-device' }));
@@ -2665,6 +2696,66 @@ describe('MekaReviewSubmitDialog', () => {
     const stop = bridge.onOpenRequested.mock.results.at(-1)?.value;
     unmount();
     expect(stop).toHaveBeenCalledOnce();
+  });
+
+  it.each([null, 'psb:workspace', 'mcpr:project'])('opens a panel request for the active task on %s', async remoteHostId => {
+    setDataOwnerGeneration('review-account');
+    setActiveMekaReviewSession({ sessionId: 'current', deviceId: null, status: 'active', readOnly: false, remoteHostId });
+    render(<MekaReviewSubmitDialogHost />);
+    act(() => bridge.onOpenRequested.mock.lastCall![0]({ sessionId: 'ignored', resolveActiveSession: true, source: 'plugin_panel' }));
+    await screen.findByText('GameDepot');
+    expect(bridge.listCandidates).toHaveBeenLastCalledWith(expect.objectContaining({ sessionId: 'current', requestId: expect.any(String) }));
+  });
+
+  it('discards queued review and diagnostics pushes after the account changes', async () => {
+    const oldOwner = { dataOwnerId: 'previous-account', ownerGeneration: 4 };
+    const newOwner = { dataOwnerId: 'current-account', ownerGeneration: 5 };
+    setDataOwnerGeneration(oldOwner.dataOwnerId, oldOwner.ownerGeneration);
+    setActiveMekaReviewSession({ sessionId: 'previous-task', deviceId: null, status: 'active', readOnly: false, remoteHostId: null });
+    render(<MekaReviewSubmitDialogHost />);
+    const open = bridge.onOpenRequested.mock.lastCall![0];
+    const diagnose = bridge.onDiagnosticsRequested.mock.lastCall![0];
+    const panelRequest = { source: 'plugin_panel', sessionId: null, resolveActiveSession: true };
+
+    act(() => setDataOwnerGeneration(newOwner.dataOwnerId, newOwner.ownerGeneration));
+    setActiveMekaReviewSession({ sessionId: 'current-task', deviceId: null, status: 'active', readOnly: false, remoteHostId: null });
+    act(() => {
+      open({ ...panelRequest, updateTarget: { runId: 'previous-run', repoKey: local.repoKey,
+        jiraKey: jira.key, targetType: 'local_p4' } }, oldOwner);
+      diagnose({ sessionId: 'previous-task' }, oldOwner);
+    });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(bridge.availability).not.toHaveBeenCalled();
+    expect(bridge.diagnose).not.toHaveBeenCalled();
+
+    act(() => open(panelRequest, newOwner));
+    expect(await screen.findByRole('dialog', { name: '提审' })).toBeTruthy();
+    await waitFor(() => expect(bridge.listCandidates).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'current-task' })));
+
+    act(() => diagnose({ sessionId: 'current-task' }, newOwner));
+    expect(await screen.findByRole('dialog', { name: '提审诊断' })).toBeTruthy();
+    expect(bridge.diagnose).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'current-task' }));
+    act(() => setDataOwnerGeneration(null, 6));
+    act(() => {
+      open(panelRequest);
+      diagnose({ sessionId: 'current-task' });
+    });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(bridge.diagnose).toHaveBeenCalledOnce();
+    expect(toast.warning).not.toHaveBeenCalled();
+  });
+
+  it('shows local guidance for an empty page and an unsupported device mirror', () => {
+    setDataOwnerGeneration('review-account');
+    render(<MekaReviewSubmitDialogHost />);
+    const receive = bridge.onOpenRequested.mock.lastCall![0];
+    act(() => receive({ source: 'plugin_panel' }));
+    expect(toast.warning).toHaveBeenLastCalledWith(zh.mekaReviewSubmit.needActiveReviewSession);
+    setActiveMekaReviewSession({ sessionId: 'mirror', deviceId: 'other-device', status: 'active', readOnly: false, remoteHostId: null });
+    act(() => receive({ sessionId: null, resolveActiveSession: true, source: 'plugin_panel' }));
+    expect(toast.warning).toHaveBeenLastCalledWith(zh.mekaReviewSubmit.unsupportedReviewSession);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(bridge.availability).not.toHaveBeenCalled();
   });
 
   it.each([[true, '允许本次发送'], [false, '拒绝']] as const)('shows the scope of log sharing and responds with %s', async (approved, label) => {
@@ -2701,6 +2792,7 @@ describe('MekaReviewSubmitDialog', () => {
   });
 
   it('replaces the standalone diagnostics request for each board event', async () => {
+    setDataOwnerGeneration('review-account');
     const { unmount } = render(<MekaReviewSubmitDialogHost />);
     const handler = bridge.onDiagnosticsRequested.mock.lastCall![0];
     await act(async () => handler({ sessionId: 'board-1', source: 'plugin_panel' }));
@@ -2719,6 +2811,7 @@ describe('MekaReviewSubmitDialog', () => {
   });
 
   it('closes standalone diagnostics when the board opens a different submission', async () => {
+    setDataOwnerGeneration('review-account');
     render(<MekaReviewSubmitDialogHost />);
     await act(async () => bridge.onDiagnosticsRequested.mock.lastCall![0]({ sessionId: 'session-1', source: 'plugin_panel' }));
     expect(screen.getByRole('dialog', { name: '提审诊断' })).toBeTruthy();

@@ -15,7 +15,7 @@ import { MCPR_CAPABILITY_CONTRACT_VERSION, type McprCallRequest } from '../../..
 import { SHARED_MEKA_REVIEW_PROXY_OP } from '../../mcp-apps/sharedMekaReview.js';
 import { listMekaReviewEvents } from '../mekaReviewEventRing.js';
 import type { MekaVcsMcpPorts } from '../../mcp-integrations/mekaVcsMcpCore.js';
-import { createReviewService, invokeMekaReviewService, registerMekaReviewSubmitIpc } from '../mekaReviewSubmitIpc.js';
+import { createReviewService, invokeMekaReviewService, registerMekaReviewSubmitIpc, setAutoReviewDiagnosticsSnapshotProvider } from '../mekaReviewSubmitIpc.js';
 
 const mocks = vi.hoisted(() => ({
   handlers: new Map<string, (event: IpcMainInvokeEvent, raw: unknown) => Promise<unknown>>(),
@@ -27,8 +27,8 @@ const mocks = vi.hoisted(() => ({
   runtimeStates: vi.fn(), eventSource: vi.fn(),
   querySessions: vi.fn(), sessionSummary: vi.fn(), explicit: vi.fn(), utility: vi.fn(), ownerSnapshot: vi.fn(),
   requestApproval: vi.fn(), respondApproval: vi.fn(), unshelveP4: vi.fn(),
-  confirmGit: vi.fn(), pickInfo: vi.fn(),
-  runLocalCheckAutomation: vi.fn(), notifyAutomationChanged: vi.fn(), gitlabHosts: vi.fn(), gitlabToken: vi.fn(), mcprStatus: vi.fn(),
+  confirmGit: vi.fn(), pickInfo: vi.fn(), notifySubmitted: vi.fn(),
+  gitlabHosts: vi.fn(), gitlabToken: vi.fn(), mcprStatus: vi.fn(),
   reviewWarn: vi.fn(), connectionToken: vi.fn(), invalidateConnectionToken: vi.fn(),
   setNativePorts: vi.fn<(ports: MekaVcsMcpPorts | null) => void>(),
   invalidators: new Set<() => void>(),
@@ -57,14 +57,11 @@ vi.mock('../../cindy-brain/index.js', () => ({
   getGhostRuntimeStates: mocks.runtimeStates, getConnectionTokenProvider: () => ({
     getToken: mocks.connectionToken, invalidate: mocks.invalidateConnectionToken,
   }),
-  notifyMekaWorkspaceReviewSubmitted: vi.fn(), readMekaWorkspaceReviewCapability: mocks.capability,
+  notifyMekaWorkspaceReviewSubmitted: mocks.notifySubmitted, readMekaWorkspaceReviewCapability: mocks.capability,
   requestDesktopMekaReviewActionConfirm: mocks.confirmGit,
   hasDesktopMekaReviewWindow: () => true, pickDesktopMekaReviewInfo: mocks.pickInfo,
-  notifyMekaWorkspaceManagedAutomationChanged: mocks.notifyAutomationChanged,
   requestMekaWorkspaceDiagnosticsSnapshot: mocks.requestSnapshot,
   setMekaReviewDiagnosticsCollector: mocks.setDiagnosticsCollector,
-  runLocalCheckAutomation: mocks.runLocalCheckAutomation,
-  setLocalCheckAutomationRuntime: vi.fn(),
   listMekaGitlabCredentialHosts: mocks.gitlabHosts,
   resolveMekaGitlabToken: mocks.gitlabToken,
 }));
@@ -628,8 +625,13 @@ it.for(['publish', 'unopened', 'non-program', 'subdirectory'] as const)('uses pr
     files: [{ path: changedPath, action: 'edit', isBinary: false }] }] });
   mocks.readReviewUsers.mockResolvedValue([]);
   mocks.readUnopenedAdds.mockResolvedValue(['new.ts']);
-  mocks.publishP4.mockResolvedValue({ status: 'created', externalP4Review: { changelist: 42, reviewId: '35' } });
-  const fetch = vi.fn(async (url: URL) => Response.json({ data: url.pathname.endsWith('/people') ? { items: [reviewer, designer] }
+  const ingestAck = Promise.withResolvers<Response>();
+  const cleanupAck = Promise.withResolvers<{ status: 'reverted'; revertedCount: number }>();
+  const revertAfterShelve = vi.fn(() => cleanupAck.promise);
+  mocks.publishP4.mockResolvedValue({ status: 'created', externalP4Review: { changelist: 42, reviewId: '35' },
+    ...(scenario === 'publish' && { revertAfterShelve }) });
+  const fetch = vi.fn(async (url: URL) => scenario === 'publish' && url.pathname.endsWith('/ingest-hint') ? ingestAck.promise
+    : Response.json({ data: url.pathname.endsWith('/people') ? { items: [reviewer, designer] }
     : url.pathname.endsWith('/jira/issues') ? { projectKey: 'SAGA', items: [{ key: 'SAGA-101', summary: 'Game update', status: 'Open' }] }
       : { projectKey: 'SAGA', jiraKey: 'SAGA-101', batchId: 'batch-1', candidates: [candidate] } }));
   vi.stubGlobal('fetch', fetch);
@@ -651,6 +653,14 @@ it.for(['publish', 'unopened', 'non-program', 'subdirectory'] as const)('uses pr
     } });
     expect(mocks.publishP4).not.toHaveBeenCalled();
   } else {
+    if (scenario === 'publish') {
+      await vi.waitFor(() => expect(revertAfterShelve).toHaveBeenCalledOnce());
+      expect(mocks.notifySubmitted).not.toHaveBeenCalled();
+      ingestAck.resolve(Response.json({ data: { runId: 'run-1' } }));
+      await vi.waitFor(() => expect(mocks.notifySubmitted).toHaveBeenCalledOnce());
+      expect(mocks.notifySubmitted.mock.lastCall?.[0]()).toBe(true);
+      cleanupAck.resolve({ status: 'reverted', revertedCount: 1 });
+    }
     await expect(request).resolves.toMatchObject({ publishStatus: 'created', reviewId: '35' });
     expect(beginPublication).toHaveBeenCalledBefore(mocks.publishP4);
     expect(mocks.scan).toHaveBeenCalledOnce();
@@ -1296,51 +1306,42 @@ it('registers trusted diagnostics, validates run identifiers, and collects with 
     environment: { status: 'ok', data: { psb: { reachable: true } } },
   } });
   expect(mocks.requestSnapshot).toHaveBeenCalledOnce();
-  expect(mocks.notifyAutomationChanged).not.toHaveBeenCalled();
 });
 
-it('executes repair before reinspection only from local diagnostics and probes GitLab at its configured host', async () => {
+it('reads auto-review status without accepting legacy diagnostic writes and probes the configured GitLab host', async () => {
   const command = { action: 'ensure_managed_automation', managedKey: 'local_check' };
-  await expect(invoke('diagnose', { sessionId: 'shared-session', deviceId, managedAutomation: command }))
-    .rejects.toMatchObject({ code: 'MEKA_REVIEW_INVALID_INPUT' });
-  expect(mocks.runLocalCheckAutomation).not.toHaveBeenCalled();
-  mocks.runLocalCheckAutomation.mockResolvedValue({ status: 'healthy', scheduleId: 'schedule-1', name: 'Local check',
-    presetVersion: 1, expectedPresetVersion: 1, issues: [], model: null,
-    eventSource: { plugin: 'meka-workspace', state: 'listening', subscribed: true }, recentRuns: [], consecutiveFailures: 0 });
-  mocks.gitlabHosts.mockReturnValue(['gitlab.example.test', 'other.example.test/redirect']);
-  mocks.gitlabToken.mockReturnValue('gitlab-fixture-credential');
-  mocks.mcprStatus.mockResolvedValue({ remote: 'authenticated' });
-  const fetch = vi.fn(async (url: URL, _options?: RequestInit) => url.pathname === '/api/v4/user'
-    ? new Response(null, { status: 401 }) : Response.json({ version: 'fixture' }));
-  vi.stubGlobal('fetch', fetch);
-  const report = await invoke('diagnose', { managedAutomation: command });
-  expect(report).toMatchObject({ sections: {
-    managedAutomation: { data: { status: 'healthy' } }, mcprAndGit: { data: { mcpr: 'authenticated', gitlab: 'auth_required' } },
-  } });
-  expect(mocks.runLocalCheckAutomation).toHaveBeenNthCalledWith(1, command, expect.any(Function));
-  expect(mocks.runLocalCheckAutomation).toHaveBeenNthCalledWith(2,
-    { action: 'inspect_managed_automation', managedKey: 'local_check' }, expect.any(Function), undefined, false);
-  expect(mocks.notifyAutomationChanged).toHaveBeenCalledExactlyOnceWith(expect.any(Function));
-  expect(mocks.notifyAutomationChanged.mock.invocationCallOrder[0]).toBeLessThan(mocks.runLocalCheckAutomation.mock.invocationCallOrder[1]);
-  expect(mocks.gitlabToken).toHaveBeenCalledExactlyOnceWith('gitlab.example.test');
-  expect(fetch.mock.calls.filter(([url]) => url.pathname === '/api/v4/user')).toEqual([[
-    new URL('https://gitlab.example.test/api/v4/user'), expect.objectContaining({ redirect: 'manual', credentials: 'omit' }),
-  ]]);
-  expect(JSON.stringify(report)).not.toContain('gitlab-fixture-credential');
-});
-
-it.each([
-  [{ action: 'toggle_managed_automation', enabled: false }, true, true],
-  [{ action: 'open_managed_automation_runs' }, true, false],
-  [{ action: 'open_plugin_settings' }, true, false],
-  [{ action: 'open_model_settings' }, true, false],
-  [{ action: 'toggle_managed_automation', enabled: true }, false, false],
-] as const)('notifies the workspace only after a completed automation write (%s)', async (command, succeeds, notifies) => {
-  if (!succeeds) mocks.runLocalCheckAutomation.mockRejectedValueOnce(new Error('failed'));
-  const report = await invoke('diagnose', { managedAutomation: { managedKey: 'local_check', ...command } });
-  expect(mocks.notifyAutomationChanged).toHaveBeenCalledTimes(Number(notifies));
-  expect(mocks.runLocalCheckAutomation).toHaveBeenNthCalledWith(1, { managedKey: 'local_check', ...command }, expect.any(Function));
-  if (!succeeds) expect(report).toMatchObject({ managedAutomationError: 'MANAGED_AUTOMATION_UNAVAILABLE' });
+  for (const target of [{}, { sessionId: 'shared-session', deviceId }]) {
+    await expect(invoke('diagnose', { ...target, managedAutomation: command }))
+      .rejects.toMatchObject({ code: 'MEKA_REVIEW_INVALID_INPUT' });
+  }
+  const snapshot = {
+    enabled: true, running: true, ready: true, reason: null, preferredEngine: 'pi' as const,
+    modelLabel: 'Review model', activeSlots: 1, maxConcurrency: 3, lastReportedAt: 100,
+    lastSyncOk: true, lastError: null, lastErrorDetail: null,
+  };
+  const getSnapshot = vi.fn(() => snapshot);
+  setAutoReviewDiagnosticsSnapshotProvider(getSnapshot);
+  try {
+    mocks.gitlabHosts.mockReturnValue(['gitlab.example.test', 'other.example.test/redirect']);
+    mocks.gitlabToken.mockReturnValue('gitlab-fixture-credential');
+    mocks.mcprStatus.mockResolvedValue({ remote: 'authenticated' });
+    const fetch = vi.fn(async (url: URL, _options?: RequestInit) => url.pathname === '/api/v4/user'
+      ? new Response(null, { status: 401 }) : Response.json({ version: 'fixture' }));
+    vi.stubGlobal('fetch', fetch);
+    const report = await invoke('diagnose', {});
+    expect(report).toMatchObject({ sections: {
+      autoReviewAutomation: { status: 'ok', data: snapshot },
+      mcprAndGit: { data: { mcpr: 'authenticated', gitlab: 'auth_required' } },
+    } });
+    expect(getSnapshot).toHaveBeenCalledOnce();
+    expect(mocks.gitlabToken).toHaveBeenCalledExactlyOnceWith('gitlab.example.test');
+    expect(fetch.mock.calls.filter(([url]) => url.pathname === '/api/v4/user')).toEqual([[
+      new URL('https://gitlab.example.test/api/v4/user'), expect.objectContaining({ redirect: 'manual', credentials: 'omit' }),
+    ]]);
+    expect(JSON.stringify(report)).not.toContain('gitlab-fixture-credential');
+  } finally {
+    setAutoReviewDiagnosticsSnapshotProvider(undefined);
+  }
 });
 
 it('uses the bound remote project for diagnostics and skips the local CLI', async () => {
@@ -1405,8 +1406,7 @@ it('collects shared diagnostics in exclusive mode without approval and rejects r
   expect(mocks.requestApproval).not.toHaveBeenCalled();
   expect(hostReport).toMatchObject({ scope: 'shared_guest', sections: { hostLogs: { status: 'skipped', data: null } } });
   expect(mocks.requestSnapshot).not.toHaveBeenCalled();
-  expect(mocks.runLocalCheckAutomation).toHaveBeenCalledWith({ action: 'inspect_managed_automation', managedKey: 'local_check' },
-    expect.any(Function), undefined, true);
+  expect(hostReport).not.toHaveProperty('sections.autoReviewAutomation');
   mocks.remoteInvoke.mockResolvedValueOnce({ ok: true, result: hostReport });
   const result = await invoke('diagnose', { sessionId: 'shared-session', deviceId, runId: 'unrelated-run' });
   expect(mocks.remoteInvoke).toHaveBeenCalledExactlyOnceWith(deviceId, MCP_APPS_INVOKE, ['shared-session', {

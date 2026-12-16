@@ -4,13 +4,13 @@ import path from 'node:path';
 import { getActiveAppSession } from '../appSessionState.js';
 import { mapWithConcurrency } from '../git-review/cappedDiff.js';
 import {
-  bindWorkspace, createP4AtomicRunner, evaluateAutoFixGuards, normalizeP4ReviewFileAction, pathListed, P4WriteRejected, relativeFile, withinSwarmStateDeadline, workspaceDirectory,
-  type P4CliProfile, type P4ReviewBinding, type LocalCheckInput, type LocalPolicy, type ProjectCheckers, type ExecP4, type SwarmReviewState,
+  bindWorkspace, createP4AtomicRunner, normalizeP4ReviewFileAction, pathListed, P4WriteRejected, relativeFile, withinSwarmStateDeadline, workspaceDirectory,
+  type P4CliProfile, type P4ReviewBinding, type ExecP4, type SwarmReviewState,
 } from '../meka-p4-host/index.js';
-import { assertLocalFixDigests, handleMekaP4HostRequest, LocalFixRejected, reviewUpdateSource, type MekaP4CandidateChanges, type MekaP4CandidateWorkspaces, type MekaP4CheckBinding } from './mekaP4Slot.js';
-import { captureGitRepair, checkLocalGit, checkRemoteGit, psbGitFileEvidence, remoteBinaryFile } from './mekaReviewGitChecks.js';
+import { handleMekaP4HostRequest, type MekaP4CandidateChanges, type MekaP4CandidateWorkspaces, type MekaP4CheckBinding } from './mekaP4Slot.js';
 import type { PsbRemoteService } from '../remote-workspace/index.js';
 import { parsePluginInstanceId } from '../../shared/pluginIdentity.js';
+import type { MekaAutoReviewEnableResult, MekaAutoReviewPanelReadiness } from '../../shared/meka-automation-readiness.js';
 import { verifyInstalledMarketManifest, type InstalledMarketManifestIdentity } from '../plugin-market/installedManifestIdentity.js';
 import type { MarketInstallationLookup } from './connectionAudienceResolver.js';
 import type { GhostInstallReceipt } from './ghostInstallReceipt.js';
@@ -29,8 +29,9 @@ import { isMekaAssistantSession, type MekaAssistantSessionLike } from '../../sha
 import { p4ScanDiagnostic, p4ScanDiagnosticCode, P4CliDiagnostic, type P4DiagnosticCode, type P4ScanOptions, type P4ScanResult } from '../meka-p4-host/p4AtomicRunner.js';
 import { assertMcprRepushSelection, readMcprMergeRequestUrl, type McprReviewProvider } from '../meka-psb/mcprReviewProvider.js';
 import { recordMekaReviewEvent } from '../meka-psb/mekaReviewEventRing.js';
+import { mekaOperationErrorDetail } from '../meka-psb/mekaAutoReviewPsbClient.js';
 import type { MekaP4SlotDeps, MekaReviewOriginScope } from './mekaP4Slot.js';
-import { MekaManagedAutomationError } from './mekaManagedAutomation.js';
+import { PsbClientError } from '../remote-workspace/psbClient.js';
 
 export function approvedMekaP4Source(input: {
   instance: string; receipt: GhostInstallReceipt; installed: InstalledMarketManifestIdentity;
@@ -109,7 +110,19 @@ export async function resolveMekaReviewOriginScope(remoteHostId: string | null |
   if (!remoteHostId?.startsWith('psb:')) return { kind: 'local_session' };
   const psbSessionId = parsePsbRemoteHostId(remoteHostId);
   if (psbSessionId && /^[^\s\p{Cc}]+$/u.test(psbSessionId) && sessionStatus) {
-    const binding = await Promise.resolve().then(() => sessionStatus(psbSessionId)).catch(() => null);
+    let binding: Awaited<ReturnType<ReadPsbSessionStatus>>;
+    try {
+      binding = await sessionStatus(psbSessionId);
+    } catch (error) {
+      const upstreamCode = error instanceof PsbClientError ? error.detailsCode ?? error.failure.code : undefined;
+      const detail = mekaOperationErrorDetail(error instanceof PsbClientError
+        ? { code: error.failure.code, cause: { code: error.detailsCode }, message: error.message, status: error.status }
+        : error);
+      const summary = ['无法读取 PSB 会话状态', detail].filter(Boolean).join(' · ');
+      const code = 'MEKA_REVIEW_UNAVAILABLE';
+      const details = toStructuredSubmitError(error, { code, layer: 'psb', stage: 'discover', summary, cause: { upstreamCode } });
+      throw Object.assign(createIpcError(code, summary), { details: { ...details, code, summary } });
+    }
     if (binding?.session?.id === psbSessionId && typeof binding.session.workspaceId === 'string') {
       const remoteProjectId = readPsbSessionProjectId(binding.session);
       if (remoteProjectId) return { kind: 'remote_project', psbSessionId, remoteProjectId };
@@ -164,18 +177,20 @@ type Policy = {
 export interface MekaP4HostRouteDeps {
   current(): boolean;
   approvedPlugin(instance: string): { id: string; revision: string } | null;
-  canManageAutomation?(instance: string): boolean;
   showToast?: MekaP4SlotDeps['showToast'];
-  consumeManagedAutomationGesture?(instance: string): boolean;
-  managedAutomation?(instance: string, request: Parameters<NonNullable<MekaP4SlotDeps['managedAutomation']>>[0],
-    current: () => boolean): ReturnType<NonNullable<MekaP4SlotDeps['managedAutomation']>>;
-  localCheckExecution?(instance: string, request: Parameters<NonNullable<MekaP4SlotDeps['localCheckExecution']>>[0],
-    current: () => boolean): ReturnType<NonNullable<MekaP4SlotDeps['localCheckExecution']>>;
-  confirmLocalCheckExecution?(instance: string, reviewRunId: string, revision: number, sessionId?: string): boolean;
+  openSettings?(instance: string, action: 'open_plugin_settings' | 'open_model_settings'): boolean;
+  autoReviewHostControl?: {
+    inspectReadiness(isCurrent: () => boolean, signal: AbortSignal): ReturnType<NonNullable<MekaP4SlotDeps['inspectAutoReviewReadiness']>>;
+    enableAndSync(isCurrent: () => boolean, signal: AbortSignal): ReturnType<NonNullable<MekaP4SlotDeps['enableAutoReview']>>;
+  };
+  openAutoReviewSettings?: MekaP4SlotDeps['openAutoReviewSettings'];
+  openAutoReviewQuickSetup?(readiness: MekaAutoReviewPanelReadiness, signal: AbortSignal,
+    enableAndSync: (signal: AbortSignal) => Promise<MekaAutoReviewEnableResult | null>): Promise<MekaAutoReviewEnableResult>;
+  consumeAutoReviewUserGesture?(instance: string): boolean;
   callSession(instance: string, callId: string): string | undefined;
   reviewCallSession?(instance: string, callId: string, approvalRevision: string): string | null;
   focusedSession(): string | null;
-  openReviewDialog?(sessionId: string, updateTarget?: MekaReviewUpdateTarget): boolean;
+  openReviewDialog?(sessionId: string | null, updateTarget?: MekaReviewUpdateTarget): boolean;
   pickPerson?(input: MekaPersonPickerOptions, signal: AbortSignal): Promise<MekaPersonPickerResult>;
   confirmReviewAction?(input: MekaReviewActionConfirmOptions, signal: AbortSignal): Promise<MekaReviewActionConfirmResult>;
   diagnoseReview?: MekaP4SlotDeps['diagnoseReview'];
@@ -190,10 +205,8 @@ export interface MekaP4HostRouteDeps {
   orcaCandidateMembers(originSessionId: string, workSessionId?: string): Promise<OrcaCandidateMember[]>;
   runs(input: { sessionId?: string; runId?: string }, signal: AbortSignal): Promise<MekaP4Run[]>;
   policy(projectKey: string, signal: AbortSignal): Promise<unknown>;
-  verifyLocalFixLease?(runId: string, deviceId: string, leaseToken: string, signal: AbortSignal): Promise<boolean>;
   psbWorkspaceVcs?: PsbRemoteService['mekaWorkspaceVcs'];
   mcprReviewProvider?(beforeDispatch: (writing: boolean) => Promise<void>): McprReviewProvider;
-  readMcprHeadFileSize?(instanceId: string, path: string, headSha: string, submodulePath?: string): Promise<number>;
   journalDirectory: string;
   cli?: P4CliProfile | (() => Promise<P4CliProfile | undefined>);
   execP4?: ExecP4;
@@ -201,41 +214,25 @@ export interface MekaP4HostRouteDeps {
 const KEPT_STAGES = new Set(['local_cleaning', 'paused_cleanup_blocked']);
 const PREPARE_STAGES = new Set(['collecting', 'organizing_cl', 'local_checking', 'remote_fixing']);
 const CHECK_STAGES = new Set(['organizing_cl', 'pending_local_check', 'local_checking', 'local_fixing', 'local_check_failed', 'remote_fixing', 'remote_reviewing', 'gate_checking']);
-const MCPR_REPUSH_STAGES = new Set(['pending_local_check', 'local_checking', 'local_fixing', 'remote_reviewing', 'gate_checking', 'remote_fixing', 'waiting_human_approval', 'paused_remote_manual']);
+const MCPR_REPUSH_STAGES = new Set(['pending_local_check', 'local_checking', 'remote_reviewing', 'gate_checking', 'remote_fixing', 'waiting_human_approval', 'paused_remote_manual']);
 const activeMcprRepushes = new Set<string>();
 const TERMINAL_STAGES = new Set(['completed', 'cancelled', 'failed']);
 const knownCheckers = new Set(['path', 'name', 'size', 'protected_paths']);
 function list(value: unknown): value is string[] {
   return Array.isArray(value) && value.length <= 128 && value.every(x => typeof x === 'string' && x.length <= 512);
 }
-function projectPolicy(raw: unknown, revision: number): { policy: LocalPolicy; checkers: ProjectCheckers; protectedPaths: string[]; risk: string[] } {
+function projectPolicy(raw: unknown, revision: number) {
   const p = raw as Policy;
   const local = p?.localChecks;
   if (p?.policyRevision !== revision || !local || !list(local.allowedPathPrefixes) || !list(local.namePatterns) ||
     !list(local.protectedPaths) || !list(local.checkerIds) || !list(p.risk?.pathPrefixes) ||
     !Number.isSafeInteger(local.maxFileBytes) || local.maxFileBytes < 1) throw new Error('Unsupported PSB project policy');
-  const policy: LocalPolicy = {
-    policyRevision: String(revision),
-    maxFileBytes: local.maxFileBytes,
+  if (local.checkerIds.some(id => !knownCheckers.has(id))) throw new Error('PSB supplied an unapproved checker');
+  return {
+    allowedPathPrefixes: local.allowedPathPrefixes.map(relativeFile),
     protectedPaths: local.protectedPaths.map(relativeFile),
-    ...(local.allowedPathPrefixes.length ? { allowedPathPrefixes: local.allowedPathPrefixes.map(relativeFile) } : {}),
-    checkerIds: [...new Set(local.checkerIds)],
+    risk: p.risk.pathPrefixes.map(relativeFile),
   };
-  if (policy.checkerIds!.some(id => !knownCheckers.has(id))) throw new Error('PSB supplied an unapproved checker');
-  const names = local.namePatterns.map(pattern => {
-    if (pattern.length > 256 || /[(){}|]|\\[1-9]/.test(pattern) || (pattern.match(/[*+]/g)?.length ?? 0) > 1) {
-      throw new Error('Unsupported PSB file name pattern');
-    }
-    return new RegExp(pattern, 'u');
-  });
-  const checkers: ProjectCheckers = new Map([
-    ['path', async () => []], ['size', async () => []], ['protected_paths', async () => []],
-    ['name', async (input: Readonly<LocalCheckInput>) => input.files.filter(f => names.some(rule => !rule.test(f.path))).map(f => ({
-      file: f.path, rule: 'name', severity: 'error', message: 'File name violates the PSB policy', autoFixable: false,
-    }))],
-  ]);
-  if (names.length && !policy.checkerIds!.includes('name')) policy.checkerIds!.push('name');
-  return { policy, checkers, protectedPaths: policy.protectedPaths!, risk: p.risk.pathPrefixes.map(relativeFile) };
 }
 function reviewKey(run: Pick<MekaP4Run, 'id' | 'sessionId' | 'projectKey'>, previousCl?: number) {
   const key: (string | number)[] = [run.id, run.sessionId, run.projectKey];
@@ -370,7 +367,11 @@ export async function collectCandidateWorkspaces(deps: CandidateDeps, originSess
       if (!includePsbProjects) continue;
       const directId = parsePsbProjectHostId(session.remoteHostId);
       const scope = !directId && parsePsbRemoteHostId(session.remoteHostId)
-        ? await resolveMekaReviewOriginScope(session.remoteHostId, deps.psbSessionStatus).catch(() => null) : null;
+        ? await resolveMekaReviewOriginScope(session.remoteHostId, deps.psbSessionStatus).catch(error => {
+          recordMekaReviewEvent({ ts: new Date().toISOString(), source: 'meka-p4', action: 'resolve-candidate-origin',
+            ok: false, message: mekaOperationErrorDetail(error) });
+          return null;
+        }) : null;
       assertCurrent();
       if (directId) mergeCandidate(projects, directId, { ...source, remoteProjectId: directId });
       else if (scope?.kind === 'remote_project') {
@@ -715,6 +716,23 @@ export async function dispatchMekaP4HostRequest(deps: MekaP4HostRouteDeps, insta
   const controller = new AbortController();
   const signal = controller.signal;
   const candidateCurrent = () => !signal.aborted && current();
+  const panelAutomation = approved.id === 'meka-workspace' && !deps.authorizedReviewSessionId && !deps.nativeReviewCapability;
+  const autoReviewHostControl = panelAutomation ? deps.autoReviewHostControl : undefined;
+  const openQuickSetup = autoReviewHostControl && deps.openAutoReviewQuickSetup;
+  const inspectAutoReviewReadiness = autoReviewHostControl && (async () => {
+    const result = candidateCurrent() ? await autoReviewHostControl.inspectReadiness(candidateCurrent, signal) : null;
+    return candidateCurrent() ? result : null;
+  });
+  const enableAutoReview = autoReviewHostControl && (async (setupSignal = signal) => {
+    const setupCurrent = () => !setupSignal.aborted && candidateCurrent();
+    const result = setupCurrent() ? await autoReviewHostControl.enableAndSync(setupCurrent, setupSignal) : null;
+    return setupCurrent() ? result : null;
+  });
+  const openAutoReviewQuickSetup = openQuickSetup && enableAutoReview && (async (readiness: MekaAutoReviewPanelReadiness) => {
+    if (!candidateCurrent()) return null;
+    const result = await openQuickSetup(readiness, signal, enableAutoReview);
+    return result.status === 'cancelled' || candidateCurrent() ? result : null;
+  });
   const deviceId = deps.deviceId();
   const email = deps.reviewAccountEmail?.()?.trim().toLowerCase();
   const runCurrent = () => candidateCurrent() && !!deviceId && deps.deviceId() === deviceId &&
@@ -727,18 +745,12 @@ export async function dispatchMekaP4HostRequest(deps: MekaP4HostRouteDeps, insta
     const expectedEmail = localExecutor
       ? (run.localCheckAssignee === undefined ? run.ownerEmail : run.localCheckAssignee?.email)
       : run.ownerEmail;
-    const remoteExecutor = localExecutor && (targetType === 'psb_remote_git' || targetType === 'mcpr_remote_git');
     if (run.id !== runId || run.targetType !== targetType || TERMINAL_STAGES.has(run.pipelineStage) ||
         !Number.isSafeInteger(run.revision) || run.revision < 1 ||
         expectedEmail?.trim().toLowerCase() !== email ||
-        (!remoteExecutor && run.sourceDeviceId != null && run.sourceDeviceId !== deviceId) ||
+        (run.sourceDeviceId != null && run.sourceDeviceId !== deviceId) ||
         (run.activeLease && (run.activeLease.deviceId !== deviceId || run.activeLease.ownerEmail?.toLowerCase() !== email))) return null;
     return run;
-  };
-  const assertRepairLease = async (run: MekaP4Run, leaseToken: string | undefined) => {
-    if (run.pipelineStage !== 'local_fixing' || (run.localRound ?? 0) < 1 || (run.localRound ?? 0) >= 3 ||
-        !run.activeLease || !leaseToken || !await deps.verifyLocalFixLease?.(run.id, deviceId, leaseToken, signal) || !runCurrent())
-      throw createIpcError('MEKA_REVIEW_UNAVAILABLE', 'The PSB local-fix lease is missing, expired, or bound to a different run');
   };
   const readRunWorkspace = async (run: MekaP4Run) => {
     if (!runCurrent() || !path.isAbsolute(run.targetKey)) return null;
@@ -795,32 +807,29 @@ export async function dispatchMekaP4HostRequest(deps: MekaP4HostRouteDeps, insta
       durationMs: Math.round(performance.now() - started), ok, errorCode, message,
       timedOut: errorCode === 'P4_TIMEOUT' || errorCode === 'MEKA_REVIEW_TIMEOUT' });
   };
-  let managedFailureRecorded = false;
   try {
   const result = await handleMekaP4HostRequest({
     execP4: deps.execP4,
     showToast: approved.id === 'meka-workspace' && deps.showToast && !deps.authorizedReviewSessionId && !deps.nativeReviewCapability
       ? toast => candidateCurrent() && deps.showToast!(toast) : undefined,
-    recordManagedAutomationFailure: message => {
-      managedFailureRecorded = true;
-      record(false, 'MEKA_REVIEW_UNAVAILABLE', message);
-    },
-    managedAutomation: approved.id === 'meka-workspace' && deps.managedAutomation && deps.canManageAutomation?.(instance)
-      ? async action => {
-          if (!candidateCurrent() || !deps.canManageAutomation?.(instance) ||
-            (action.action !== 'inspect_managed_automation' && !deps.consumeManagedAutomationGesture?.(instance))) {
-            throw new MekaManagedAutomationError('PERMISSION_DENIED');
-          }
-          return deps.managedAutomation!(instance, action, candidateCurrent);
-        } : undefined,
-    localCheckExecution: approved.id === 'meka-workspace' && deps.localCheckExecution && deps.canManageAutomation?.(instance)
-      ? async input => {
-          if (!candidateCurrent() || !deps.canManageAutomation?.(instance) ||
-              (input.action !== 'list_local_check_executions' && !deps.consumeManagedAutomationGesture?.(instance))) {
-            throw new MekaManagedAutomationError('PERMISSION_DENIED');
-          }
-          return deps.localCheckExecution!(instance, input, candidateCurrent);
-        } : undefined,
+    legacyLocalCheckCompatibility: approved.id === 'meka-workspace' && !deps.authorizedReviewSessionId && !deps.nativeReviewCapability,
+    openSettings: approved.id === 'meka-workspace' && deps.openSettings && !deps.authorizedReviewSessionId && !deps.nativeReviewCapability
+      ? action => candidateCurrent() && deps.openSettings!(instance, action) : undefined,
+    inspectAutoReviewReadiness,
+    enableAutoReview,
+    openAutoReviewQuickSetup,
+    configureAutoReview: inspectAutoReviewReadiness && enableAutoReview && openAutoReviewQuickSetup ? async () => {
+      const readiness = await inspectAutoReviewReadiness();
+      if (!readiness) return null;
+      if (!readiness.available) return { status: 'unavailable', readiness, reason: readiness.reason, lastErrorDetail: readiness.lastErrorDetail };
+      if (!readiness.routeReady) return openAutoReviewQuickSetup(readiness);
+      const result = await enableAutoReview();
+      return result?.status === 'model_unavailable' ? openAutoReviewQuickSetup(result.readiness) : result;
+    } : undefined,
+    openAutoReviewSettings: panelAutomation && deps.openAutoReviewSettings
+      ? focus => candidateCurrent() && deps.openAutoReviewSettings!(focus) : undefined,
+    consumeAutoReviewUserGesture: panelAutomation && deps.consumeAutoReviewUserGesture
+      ? () => candidateCurrent() && deps.consumeAutoReviewUserGesture!(instance) : undefined,
     diagnoseReview: approved.id === 'meka-workspace' && deps.diagnoseReview ? async (input, snapshot) => {
       const sessionId = targetDiagnosticsSession(input.sessionId);
       if (sessionId === undefined) return null;
@@ -834,9 +843,13 @@ export async function dispatchMekaP4HostRequest(deps: MekaP4HostRouteDeps, insta
     acceptDiagnosticsSnapshot: approved.id === 'meka-workspace' ? (requestId, snapshot) =>
       candidateCurrent() && deps.acceptDiagnosticsSnapshot?.(requestId, snapshot) === true : undefined,
     openReviewDialog: approved.id === 'meka-workspace' ? async (requestedSessionId, updateTarget) => {
-      const sessionId = requestedSessionId ?? deps.authorizedReviewSessionId ?? deps.focusedSession();
+      const target = updateTarget ? [updateTarget] as const : [] as const;
+      const sessionId = requestedSessionId ?? deps.authorizedReviewSessionId;
+      if (!sessionId && !deps.nativeReviewCapability) {
+        return candidateCurrent() && deps.openReviewDialog?.(null, ...target) === true;
+      }
       return !!sessionId && await readReviewOrigin(sessionId, undefined, true) !== null &&
-        reviewScopeCurrent(sessionId) && deps.openReviewDialog?.(sessionId, ...(updateTarget ? [updateTarget] as const : [])) === true;
+        reviewScopeCurrent(sessionId) && deps.openReviewDialog?.(sessionId, ...target) === true;
     } : undefined,
     pickPerson: approved.id === 'meka-workspace' && deps.pickPerson ? async input => {
       const sessionId = targetDiagnosticsSession(input.sessionId);
@@ -877,7 +890,7 @@ export async function dispatchMekaP4HostRequest(deps: MekaP4HostRouteDeps, insta
       if (!reviewScopeCurrent(focusedId) || !session) return { sessionId: null };
       const isPsbRemote = Boolean(parsePsbRemoteHostId(session.remoteHostId)?.trim());
       const isNativeRemote = isPsbRemote || Boolean(mcprReviewInstanceId(session.remoteHostId));
-      if (isNativeRemote ? !deps.openReviewDialog || !isMekaNativeReviewOrigin(session) : !isMekaP4ReviewOrigin(session)) {
+      if (!isMekaNativeReviewOrigin(session) || (isNativeRemote && !deps.openReviewDialog)) {
         return { sessionId: null };
       }
       return {
@@ -891,100 +904,11 @@ export async function dispatchMekaP4HostRequest(deps: MekaP4HostRouteDeps, insta
       const session = await readReviewOrigin(sessionId, callId);
       return session ? { sessionId, ...(!session.remoteHostId && session.workingDir ? { workingDir: session.workingDir } : {}) } : null;
     } : undefined,
-    checkGitReview: approved.id === 'meka-workspace' ? async input => {
-      const kind = input.targetType;
-      if (!input.runId || !kind || kind === 'local_p4') return null;
-      const run = await readRun(input.runId, kind, true);
-      if (!run || !CHECK_STAGES.has(run.pipelineStage)) return null;
-      const callSession = input.callId ? deps.callSession(instance, input.callId) : undefined;
-      if (input.callId && callSession !== run.sessionId) return null;
-      eventSessionId = run.sessionId;
-      eventReviewRunId = run.id;
-      const authorizedPaths = scopeOf(run);
-      if (!authorizedPaths.length) return null;
-      if (input.leaseToken && !input.callId && run.pipelineStage === 'local_checking') {
-        deps.confirmLocalCheckExecution?.(instance, run.id, run.revision, input.originSessionId);
-      }
-      const { policy, checkers } = projectPolicy(await deps.policy(run.projectKey, signal), run.policyRevision);
-      const assertAuthorizationCurrent = () => {
-        if (!runCurrent()) throw new Error('Review authorization expired');
-      };
-      const assertCurrent = async () => {
-        const latest = await readRun(run.id, kind, true);
-        if (!latest || !sameScope(run, latest) || latest.headSha !== run.headSha ||
-          JSON.stringify(latest.externalReview) !== JSON.stringify(run.externalReview) ||
-          latest.remoteProjectId !== run.remoteProjectId || latest.repositoryId !== run.repositoryId ||
-          latest.workspaceId !== run.workspaceId || latest.submodulePath !== run.submodulePath ||
-          JSON.stringify(latest.snapshot) !== JSON.stringify(run.snapshot))
-          throw new Error('Review authorization expired');
-      };
-      if (kind === 'local_git') {
-        const workspace = await readRunWorkspace(run);
-        if (!workspace || (input.directory && directoryKey(input.directory) !== directoryKey(workspace.root))) return null;
-        const result = await checkLocalGit({ directory: workspace.root, authorizedPaths, policy, checkers, isCurrent: runCurrent, signal });
-        await assertCurrent();
-        const fresh = await readRunWorkspace(run);
-        return fresh?.root === workspace.root ? result : null;
-      }
-      if (kind === 'mcpr_remote_git') {
-        const remoteProjectId = run.remoteProjectId;
-        const head = run.externalReview?.commitSha ?? run.headSha;
-        if (!deps.mcprReviewProvider || !remoteProjectId || !head || !run.snapshot?.files?.length) return null;
-        const provider = deps.mcprReviewProvider(async writing => {
-          if (writing || !runCurrent()) throw new Error('Review authorization expired');
-        });
-        const files = run.snapshot.files.map(file => ({ ...file, action: file.action ?? 'edit', filetype: '', isBinary: file.binary }));
-        const snapshotFiles = new Map(run.snapshot.files.map(file => [file.path, file]));
-        await assertCurrent();
-        const result = await checkRemoteGit({ targetType: kind, files, authorizedPaths, policy, checkers, assertCurrent: assertAuthorizationCurrent, read: async file => {
-          if (file.action === 'delete') return null;
-          if (file.isBinary) {
-            const size = snapshotFiles.get(file.path)?.size ?? await deps.readMcprHeadFileSize?.(remoteProjectId, file.path, head, run.submodulePath);
-            return remoteBinaryFile(size);
-          }
-          if (!provider.readHeadFile) throw new Error('MCPRouter did not provide snapshot file contents');
-          return provider.readHeadFile(remoteProjectId, file.path, head, run.submodulePath);
-        } });
-        await assertCurrent();
-        return result;
-      }
-      const vcs = deps.psbWorkspaceVcs;
-      const workspaceId = run.workspaceId ?? run.targetKey;
-      const repositoryId = run.repositoryId;
-      if (!vcs || !repositoryId || !workspaceId || !runCurrent()) return null;
-      const snapshot = await vcs({ workspaceId, repositoryId, action: 'readRepository' });
-      if (snapshot.kind !== 'repository' || snapshot.snapshot.truncated ||
-        snapshot.snapshot.total !== snapshot.snapshot.changes.length) throw new Error('Incomplete PSB Git change inventory');
-      const files = snapshot.snapshot.changes.flatMap(file => {
-        const action = ['delete', 'deleted'].includes(file.action) ? 'delete' : ['untracked', 'add'].includes(file.action) ? 'add' : 'edit';
-        const rows = [{ ...file, action, filetype: '' }];
-        return file.previousPath ? [...rows, { path: file.previousPath, action: 'delete', filetype: '' }] : rows;
-      });
-      const snapshotFiles = new Map(run.snapshot?.files?.map(file => [file.path, file]));
-      await assertCurrent();
-      const result = await checkRemoteGit({ targetType: kind, files, authorizedPaths, policy, checkers, assertCurrent: assertAuthorizationCurrent, read: async file => {
-        if (file.action === 'delete') return null;
-        const response = await vcs({ workspaceId, repositoryId, action: 'readFileDiff', path: file.path });
-        if (response.kind !== 'fileDiff' || response.diff.path !== file.path || response.diff.truncated) throw new Error('Incomplete PSB Git file evidence');
-        const evidence = snapshotFiles.get(file.path);
-        const digest = evidence?.digest ?? (run.fileDigests && Object.hasOwn(run.fileDigests, file.path) ? run.fileDigests[file.path] : undefined);
-        return psbGitFileEvidence(file, { ...response.diff, diff: response.diff.text }, evidence?.size, digest);
-      } });
-      await assertCurrent();
-      const fresh = await vcs({ workspaceId, repositoryId, action: 'readRepository' });
-      assertAuthorizationCurrent();
-      if (fresh.kind !== 'repository' || fresh.snapshot.truncated || fresh.snapshot.total !== fresh.snapshot.changes.length ||
-        JSON.stringify(fresh.snapshot.changes) !== JSON.stringify(snapshot.snapshot.changes))
-        throw new Error('PSB Git change inventory changed during local checks');
-      return result;
-    } : undefined,
     repushMcprReview: approved.id === 'meka-workspace' && deps.mcprReviewProvider ? async input => {
-      const localFix = input.source === 'local_fix';
-      const run = await readRun(input.runId, 'mcpr_remote_git', localFix);
+      const run = await readRun(input.runId, 'mcpr_remote_git');
       if (!run || run.revision !== input.expectedRevision) return null;
       const scope = mcprRepushScope(run);
-      if (!scope || (run.pipelineStage === 'local_fixing' && !localFix)) return null;
-      if (localFix) await assertRepairLease(run, input.leaseToken);
+      if (!scope) return null;
       eventSessionId = run.sessionId;
       const key = JSON.stringify([email, run.id]);
       if (activeMcprRepushes.has(key)) throw createIpcError('MEKA_REVIEW_UNAVAILABLE', '该合并请求正在重推，请稍后查看结果。');
@@ -997,26 +921,16 @@ export async function dispatchMekaP4HostRequest(deps: MekaP4HostRouteDeps, insta
         const pinnedInstance = run.remoteProjectId ?? sessionInstance;
         if (run.remoteProjectId && (!/^[A-Za-z0-9._-]{1,128}$/u.test(run.remoteProjectId) ||
           (sessionInstance && sessionInstance !== run.remoteProjectId))) return null;
-        let verifyRepair: (() => Promise<void>) | undefined;
-        let repairRejection: LocalFixRejected | undefined;
         const provider = deps.mcprReviewProvider!(async writing => {
           signal.throwIfAborted();
           if (!runCurrent()) throw new Error('Review authorization expired');
           if (!writing) return;
-          const latest = await readRun(run.id, 'mcpr_remote_git', localFix);
+          const latest = await readRun(run.id, 'mcpr_remote_git');
           const fresh = await deps.session(run.sessionId);
           if (!latest || !sameScope(run, latest) || JSON.stringify(mcprRepushScope(latest)) !== JSON.stringify(scope) ||
             latest.remoteProjectId !== run.remoteProjectId || latest.submodulePath !== run.submodulePath || latest.rootCheckout !== run.rootCheckout ||
             fresh?.status !== 'active' || fresh.remoteHostId !== session.remoteHostId || fresh.executionDeviceId || fresh.deviceLinkDeviceId || !runCurrent()) {
             throw new Error('Review authorization expired');
-          }
-          if (localFix) {
-            await assertRepairLease(latest, input.leaseToken);
-            if (!verifyRepair) throw new Error('Missing local-fix evidence');
-            await verifyRepair().catch(error => {
-              if (error instanceof LocalFixRejected) repairRejection = error;
-              throw error;
-            });
           }
         });
         const roots = pinnedInstance ? [pinnedInstance] : run.rootCheckout !== false ? (await provider.listAddableRoots())
@@ -1033,41 +947,13 @@ export async function dispatchMekaP4HostRequest(deps: MekaP4HostRouteDeps, insta
         if (matches.length !== 1 || !runCurrent()) throw createIpcError('MEKA_REVIEW_UNAVAILABLE', '无法确认原合并请求对应的仓库和源分支。');
         const [candidate] = matches;
         const { submodulePath } = candidate;
-        const authorized = new Set(scope.selectedPaths);
-        const selectedPaths = localFix ? Object.keys(input.expectedDigests!).sort() : scope.selectedPaths;
-        if (localFix && selectedPaths.some(file => !authorized.has(file)))
-          throw new LocalFixRejected('LOCAL_FIX_SCOPE_VIOLATION', 'Git repair evidence exceeds the authorized selection');
+        const selectedPaths = scope.selectedPaths;
         try { assertMcprRepushSelection(candidate, selectedPaths); }
         catch (error) { throw createIpcError('MEKA_REVIEW_UNAVAILABLE', error instanceof Error ? error.message : '无法验证本次重推的选中文件。'); }
-        if (localFix) {
-          const configured = projectPolicy(await deps.policy(run.projectKey, signal), run.policyRevision);
-          verifyRepair = async () => {
-            const fresh = (await provider.scanProjectRepos(remoteProjectId, { requireExactScope: true })).candidates
-              .find(row => row.targetKey === candidate.targetKey && row.repoKey === scope.repoKey);
-            if (!fresh || fresh.truncated || fresh.workspaceBusy || fresh.vcsState !== 'ready' ||
-              fresh.changedFiles.some(file => !authorized.has(file.path) || (file.movedFile && !authorized.has(file.movedFile))))
-              throw new LocalFixRejected('LOCAL_FIX_SCOPE_VIOLATION', 'Git repair changes exceed the authorized selection');
-            try { assertMcprRepushSelection(fresh, selectedPaths); }
-            catch { throw new LocalFixRejected('LOCAL_FIX_DIGEST_DRIFT', 'Git repair files changed before push'); }
-            const files = fresh.changedFiles.map(file => ({ ...file, filetype: '', isBinary: file.binary === true, isExclusiveLock: false }));
-            const read = provider.readFullFileDiff;
-            if (!read) throw new LocalFixRejected('LOCAL_FIX_DIGEST_DRIFT', 'MCPRouter did not provide full Git repair evidence');
-            const captured = await captureGitRepair(files, file => read(remoteProjectId, file.path, submodulePath))
-              .catch(() => { throw new LocalFixRejected('LOCAL_FIX_DIGEST_DRIFT', 'Could not verify complete Git repair digests'); });
-            assertLocalFixDigests(input.expectedDigests!, captured.fileDigests);
-            const guards = evaluateAutoFixGuards({ authorizedPaths: scope.selectedPaths, currentFiles: files, diffText: captured.diffText,
-              requiredDiffPaths: files.map(file => file.path).filter(file => !captured.emptyAddPaths.has(file)),
-              policy: { protectedPaths: configured.protectedPaths, highRiskPaths: configured.risk } });
-            if (!guards.passed) throw new LocalFixRejected('LOCAL_FIX_SCOPE_VIOLATION', 'Host auto-fix guards did not pass');
-          };
-          await verifyRepair();
-        }
         const receipts = await provider.publishReview([{ remoteProjectId, submodulePath,
           submoduleTargetBranch: submodulePath ? scope.targetBranch : undefined, selectedPaths,
           title: run.submitTitle?.trim() || run.jiraKey, commitMessage: input.message, description: input.description ?? run.description ?? undefined,
-          existingBranch: scope.sourceBranch, expectedMergeRequestUrl: scope.mergeRequestUrl,
-          ...(localFix ? { expectedAppendSha: scope.previousSha, requireExpectedAppendSha: true } : {}) }]).catch(error => {
-            if (repairRejection) throw repairRejection;
+          existingBranch: scope.sourceBranch, expectedMergeRequestUrl: scope.mergeRequestUrl }]).catch(error => {
             throw createIpcError('MEKA_REVIEW_UNAVAILABLE', error instanceof Error ? error.message : '无法重推原 GitLab 合并请求。');
           });
         if (!runCurrent()) return null;
@@ -1080,7 +966,7 @@ export async function dispatchMekaP4HostRequest(deps: MekaP4HostRouteDeps, insta
         }
         const { mergeRequestIid, mergeRequestUrl, sourceBranch, targetBranch, commitSha, snapshot } = receipt;
         const externalReview = { mergeRequestIid, mergeRequestUrl, sourceBranch, targetBranch, commitSha };
-        return { externalReview, ...(snapshot ? { snapshot } : {}), ...reviewUpdateSource(input) };
+        return { externalReview, ...(snapshot ? { snapshot } : {}), ...(input.source === 'manual' && { source: 'manual' as const }) };
       } finally {
         activeMcprRepushes.delete(key);
       }
@@ -1099,9 +985,7 @@ export async function dispatchMekaP4HostRequest(deps: MekaP4HostRouteDeps, insta
         : null;
     } : undefined,
     authorize: async (_instance, callId, input) => {
-      const localFix = 'source' in input && input.source === 'local_fix';
-      const localExecutor = localFix || input.action === 'local_check' || input.action === 'evaluate_guards';
-      if (localFix && approved.id !== 'meka-workspace') return null;
+      const localExecutor = input.action === 'evaluate_guards';
       const callSession = callId ? deps.callSession(instance, callId) : undefined;
       if (callId && !callSession) return null;
       const focused = deps.focusedSession();
@@ -1128,15 +1012,13 @@ export async function dispatchMekaP4HostRequest(deps: MekaP4HostRouteDeps, insta
         sessionId = run.sessionId;
       }
       if (!sessionId || !isCurrent()) return null;
-      if (localFix && run) await assertRepairLease(run, input.leaseToken);
       const pinnedSession = sessionId;
       let session: Session | null = null;
       let workspace: Awaited<ReturnType<typeof readRunWorkspace>> = null;
       let root: string;
       if (boundRun && run) {
         workspace = await readRunWorkspace(run);
-        if (!workspace || (input.directory === undefined ? input.action !== 'local_check' :
-          !path.isAbsolute(input.directory) || directoryKey(input.directory) !== directoryKey(workspace.root))) return null;
+        if (!workspace || !path.isAbsolute(input.directory) || directoryKey(input.directory) !== directoryKey(workspace.root)) return null;
         root = workspace.root;
       } else {
         session = await deps.session(pinnedSession);
@@ -1151,9 +1033,6 @@ export async function dispatchMekaP4HostRequest(deps: MekaP4HostRouteDeps, insta
       eventReviewRunId = run?.id;
       const pinned = run;
       const authoritativePaths = run && (boundRun || input.action !== 'inspect_workspace') ? scopeOf(run) : [];
-      if (boundRun && run && input.action === 'local_check' && input.leaseToken && !callId && run.pipelineStage === 'local_checking') {
-        deps.confirmLocalCheckExecution?.(instance, run.id, run.revision, input.originSessionId);
-      }
       const revalidate = async () => {
         if (boundRun && pinned && workspace) {
           const latest = await readRun(boundRun, 'local_p4', localExecutor);
@@ -1183,10 +1062,7 @@ export async function dispatchMekaP4HostRequest(deps: MekaP4HostRouteDeps, insta
         return inspectPaths.every(name => allowed.has(name)) ? { ...auth, inspectPaths } : null;
       }
       if (!run || !pinned || !Number.isSafeInteger(run.revision)) return null;
-      const revalidateWrite = localFix ? async () => {
-        await revalidate();
-        await assertRepairLease(pinned, input.leaseToken);
-      } : boundRun ? undefined : async () => {
+      const revalidateWrite = boundRun ? undefined : async () => {
         const rows = await deps.runs({ runId: pinned.id }, signal);
         if (!isCurrent() || rows.length !== 1 || !sameScope(pinned, rows[0])) throw new P4WriteRejected('PSB review state or authorized scope changed');
       };
@@ -1194,7 +1070,6 @@ export async function dispatchMekaP4HostRequest(deps: MekaP4HostRouteDeps, insta
       const initialReviewId = await resolveRunReviewKey(deps.journalDirectory, roots, reviewKey(pinned), root);
       const binding = (previousCl?: number): P4ReviewBinding => ({
         id: previousCl === undefined ? initialReviewId : reviewKey(pinned, previousCl), journalDirectory: deps.journalDirectory, runRevision: pinned.revision,
-        ...(localFix && { preventRepairAfterRevert: true }),
       });
       let review = binding();
       const runnerFor = (review: P4ReviewBinding) => createP4AtomicRunner({ ...auth, execP4: deps.execP4, review, revalidateWrite });
@@ -1206,7 +1081,7 @@ export async function dispatchMekaP4HostRequest(deps: MekaP4HostRouteDeps, insta
       const recoverBoundCl = input.action === 'prepare_cl' && input.reuseChangelist !== undefined &&
         generation.changelist === undefined && !generation.pending && input.reuseChangelist === run.clNumber;
       if (!isCurrent() || run.clNumber != null && generation.changelist !== run.clNumber && !recoverBoundCl) return null;
-      if ((localFix || input.action === 'evaluate_guards') && generation.postShelveRevert) {
+      if (input.action === 'evaluate_guards' && generation.postShelveRevert) {
         throw new Error('Restore the shelved changes in your workspace and update the review before attempting a repair');
       }
       const checksFor = async (review: P4ReviewBinding, baseline: NonNullable<typeof generation.baseline>, changelist: number): Promise<MekaP4CheckBinding> => {
@@ -1214,16 +1089,12 @@ export async function dispatchMekaP4HostRequest(deps: MekaP4HostRouteDeps, insta
         const runner = runnerFor(review);
         return {
           baseline, authorizedPaths: authoritativePaths.length ? authoritativePaths : baseline.authorizedPaths,
-          policy: configured.policy, projectCheckers: configured.checkers,
           guardPolicy: { protectedPaths: configured.protectedPaths, highRiskPaths: configured.risk },
-          requireAutoFixGuards: localFix || !['organizing_cl', 'local_checking'].includes(pinned.pipelineStage) || (pinned.localRound ?? 0) > 0,
-          captureChanges: () => runner.captureReviewChanges({ directory: root }, baseline, [changelist], localFix),
+          captureChanges: () => runner.captureReviewChanges({ directory: root }, baseline, [changelist]),
         };
       };
       if (input.action === 'prepare_cl') {
-        if (run.jiraKey !== input.jiraKey || (!localFix && !PREPARE_STAGES.has(run.pipelineStage)) || run.submittedChangelist) return null;
-        if (localFix && (!generation.changelist || input.reuseChangelist !== generation.changelist ||
-          !generation.baseline || !authoritativePaths.length)) return null;
+        if (run.jiraKey !== input.jiraKey || !PREPARE_STAGES.has(run.pipelineStage) || run.submittedChangelist) return null;
         const allowedReopen = new Set(reopenScopeOf(run));
         if (input.allowReopenFromChangelists?.some(cl => !allowedReopen.has(cl))) return null;
         const paths = input.paths.map(relativeFile);
@@ -1231,37 +1102,21 @@ export async function dispatchMekaP4HostRequest(deps: MekaP4HostRouteDeps, insta
           (boundRun && new Set(paths).size !== authoritativePaths.length) : run.scopeLocked || run.clNumber != null) return null;
         if (!authoritativePaths.length) {
           if (!['collecting', 'organizing_cl'].includes(run.pipelineStage)) return null;
-          const { policy } = projectPolicy(await deps.policy(run.projectKey, signal), run.policyRevision);
-          if (paths.some(name => policy.allowedPathPrefixes && !pathListed(name, policy.allowedPathPrefixes) || pathListed(name, policy.protectedPaths))) return null;
+          const { allowedPathPrefixes, protectedPaths } = projectPolicy(await deps.policy(run.projectKey, signal), run.policyRevision);
+          if (paths.some(name => (allowedPathPrefixes.length > 0 && !pathListed(name, allowedPathPrefixes)) || pathListed(name, protectedPaths))) return null;
         }
         if (input.reuseChangelist !== undefined && input.reuseChangelist !== (run.clNumber ?? generation.changelist)) return null;
         if (recoverBoundCl) review.authorizedReuseChangelist = input.reuseChangelist;
         if (generation.shelf) {
           if (generation.pending || !generation.changelist || run.clNumber !== generation.changelist ||
               !generation.baseline || paths.length !== authoritativePaths.length ||
-              (!localFix && !['local_checking', 'remote_fixing'].includes(run.pipelineStage)) ||
+              !['local_checking', 'remote_fixing'].includes(run.pipelineStage) ||
               (generation.shelf.runRevision !== undefined && generation.shelf.runRevision >= run.revision)) return null;
           if (input.reuseChangelist === undefined) review = { ...binding(generation.changelist), previousBaseline: generation.baseline };
         }
-        return { ...auth, review, revalidateWrite,
-          checks: localFix ? await checksFor(review, generation.baseline!, generation.changelist!) : undefined };
+        return { ...auth, review, revalidateWrite };
       }
       const { baseline, changelist } = generation;
-      if (input.action === 'local_check' && generation.shelf && changelist && CHECK_STAGES.has(run.pipelineStage)) {
-        const shelf = generation.shelf;
-        if (run.fileDigests && !matchesCleanupDigests(shelf.digests, run.fileDigests)) {
-          throw new Error('The verified Perforce shelf does not match the review files');
-        }
-        const configured = projectPolicy(await deps.policy(pinned.projectKey, signal), pinned.policyRevision);
-        const authorizedPaths = authoritativePaths.length ? authoritativePaths : baseline?.authorizedPaths;
-        if (!isCurrent() || !authorizedPaths?.length) return null;
-        const runner = runnerFor(review);
-        return { ...auth, review, shelfCheck: {
-          policyRevision: configured.policy.policyRevision,
-          run: () => runner.checkReviewShelf({ directory: root, changelist, shelfRevision: shelf.version,
-            policy: configured.policy, authorizedPaths, projectCheckers: configured.checkers }),
-        } };
-      }
       if (!baseline || !changelist) return null;
       if (input.action === 'cleanup_after_submit') {
         if (!KEPT_STAGES.has(run.pipelineStage) || run.submittedChangelist !== input.submittedChangelist || run.clNumber !== input.changelist) return null;
@@ -1275,13 +1130,13 @@ export async function dispatchMekaP4HostRequest(deps: MekaP4HostRouteDeps, insta
       if (!CHECK_STAGES.has(run.pipelineStage)) return null;
       if (input.action === 'shelve_for_review') {
         const reviewId = run.reviewId || run.previousReviewId || generation.swarmReviewId;
-        if ((localFix ? run.pipelineStage !== 'local_fixing' : !['pending_local_check', 'local_checking'].includes(run.pipelineStage)) ||
+        if (!['pending_local_check', 'local_checking'].includes(run.pipelineStage) ||
             run.submittedChangelist || run.clNumber !== input.changelist ||
             (input.existingReviewId !== undefined && input.existingReviewId !== String(reviewId)) ||
             !authoritativePaths.length || baseline.authorizedPaths.some(name => !authoritativePaths.includes(name)) ||
             (boundRun && baseline.authorizedPaths.length !== authoritativePaths.length)) return null;
         if (reviewId != null) review.authorizedSwarmReviewId = String(reviewId);
-        if (!localFix && input.ensureSwarmReview === true) return { ...auth, review, revalidateWrite };
+        if (input.ensureSwarmReview === true) return { ...auth, review, revalidateWrite };
       }
       const checks = await checksFor(review, baseline, changelist);
       if (!isCurrent()) return null;
@@ -1294,20 +1149,19 @@ export async function dispatchMekaP4HostRequest(deps: MekaP4HostRouteDeps, insta
     return { ok: false as const, code: 'CANCELLED', message: 'Workspace authorization expired' };
   }
   if (result.ok) {
-    const timedOut = 'timedOut' in result.result && result.result.timedOut === true;
+    const timedOut = !!result.result && 'timedOut' in result.result && result.result.timedOut === true;
     record(!timedOut, timedOut ? 'MEKA_REVIEW_TIMEOUT' : undefined);
-  } else if (managedFailureRecorded) {
-    return result;
   } else if ('code' in result) {
     record(false, 'details' in result ? (result.details as { code?: string } | undefined)?.code ?? result.code : result.code, result.message);
-  } else record(false, result.error?.code, result.error?.message);
+  } else if (typeof result.error === 'string') record(false, result.error, result.message);
+  else record(false, result.error?.code, result.error?.message);
   return result;
   } catch (error) {
     if (signal.aborted || !current()) {
       record(false, 'CANCELLED');
       return { ok: false as const, code: 'CANCELLED', message: 'Workspace authorization expired' };
     }
-    record(false, 'P4_FAILED');
+    record(false, 'P4_FAILED', mekaOperationErrorDetail(error));
     throw error;
   } finally { clearInterval(timer); }
 }

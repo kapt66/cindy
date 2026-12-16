@@ -202,6 +202,38 @@ it('submits the confirmed operation with the workspace audience and retries only
 });
 
 it.each([
+  ['assign_local_check', '  On call  ', 'On call'],
+  ['assign_program_intervention', '  ', undefined],
+] as const)('posts the reassignment mode and optional reason for %s', async (action, reason, expectedReason) => {
+  const { deps, fetch, controller } = fixture();
+  const run = { id: input.runId, revision: 3, pipelineStage: 'awaiting_program_intervention' };
+  const assignee = { email: 'sam@example.test', name: 'Sam' };
+  fetch.mockResolvedValueOnce(Response.json({ data: { run } }));
+  await expect(submitMekaReviewAction(deps, { runId: input.runId, expectedRevision: 2 }, action,
+    { cancelled: false, actionMode: 'reassign', assignee, reason }, controller.signal, Date.now() + 10_000)).resolves.toEqual({ ok: true, run });
+  expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toEqual({ action, expectedRevision: 2, mode: 'reassign', assignee,
+    ...(expectedReason && { reason: expectedReason }) });
+});
+
+it.each([
+  [undefined, undefined],
+  ['  \t', undefined],
+  ['  Checks are ready  ', 'Checks are ready'],
+] as const)('posts resume_local with the optional reason %j', async (reason, expectedReason) => {
+  const { deps, fetch, controller } = fixture();
+  const run = { id: input.runId, revision: 3, pipelineStage: 'pending_local_check' };
+  fetch.mockResolvedValueOnce(Response.json({ data: { run } }));
+  await expect(submitMekaReviewAction(deps, { runId: run.id, expectedRevision: 2 }, 'resume_local',
+    { cancelled: false, ...(reason !== undefined && { reason }) }, controller.signal, Date.now() + 10_000))
+    .resolves.toEqual({ ok: true, run });
+  const [url, request] = fetch.mock.calls[0];
+  expect(String(url)).toBe(origin + '/api/auto-review/runs/review%3Aone/actions');
+  expect(request?.method).toBe('POST');
+  expect(JSON.parse(String(request?.body))).toEqual({ action: 'resume_local', expectedRevision: 2,
+    ...(expectedReason && { reason: expectedReason }) });
+});
+
+it.each([
   ['cancel', true],
   ['cancel', undefined],
   ['force_merge', true],

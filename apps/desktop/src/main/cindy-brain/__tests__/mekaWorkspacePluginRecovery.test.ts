@@ -1,203 +1,175 @@
 import { webcrypto } from 'node:crypto';
-import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
-import os from 'node:os';
-import path from 'node:path';
+import { readFile } from 'node:fs/promises';
 import { runInNewContext } from 'node:vm';
 import { expect, it, vi } from 'vitest';
 import { createGhostPageBridge } from '../../../shared/ghostPageBridge.js';
-import { dispatchMekaP4HostRequest, handleMekaP4ElectronRequest, mekaReviewStartSession,
-  type MekaP4HostRouteDeps, type MekaP4Run } from '../mekaP4HostRoute.js';
+import { dispatchMekaP4HostRequest, handleMekaP4ElectronRequest, type MekaP4HostRouteDeps } from '../mekaP4HostRoute.js';
 
 const pluginSource = process.env.MEKA_WORKSPACE_PLUGIN_SOURCE;
+const testOrigin = 'https://mekabot-test.meka.pawdy.fun';
+const productionOrigin = 'https://mekabot.meka.pawdy.fun';
+const email = 'reviewer@fixture.invalid';
+const sessionId = 'review-session';
+const instance = 'approved-workspace';
+const run = { id: 'persisted-run', revision: 1, pipelineStage: 'collecting', targetType: 'local_p4', sessionId, ownerEmail: email };
 
-it.skipIf(!pluginSource).each(['poll', 'restart', 'shard changed', 'account changed', 'live form', 'expired form', 'form account changed'])(
-  'runs the actual plugin through the Electron Host contract (%s)', async scenario => {
-  const source = await readFile(pluginSource!, 'utf8');
-  const directory = await realpath(await mkdtemp(path.join(os.tmpdir(), 'meka-workspace-recovery-')));
-  try {
-    let focused = 'meka';
-    let run: (MekaP4Run & { sourceDeviceId: string }) | undefined;
-    let kv = {};
+type PanelRequest = { kind: 'req'; op: string; reqId: string; payload?: object };
+type PanelReply = { kind: 'res'; reqId: string; ok: boolean; data?: unknown };
+type HostMessage = { type: string; tool?: string; callId?: string; args?: object };
+
+function fixture() {
+  let focused = sessionId;
+  let origin = testOrigin;
+  let account = email;
+  let rows = [run];
+  let kv = {};
+  const openReviewDialog = vi.fn(() => true);
+  const session = vi.fn(async (id: string) => id === sessionId
+    ? { workingDir: process.cwd(), status: 'active', workspaceKind: 'meka' }
+    : null);
+  const deps: MekaP4HostRouteDeps = {
+    current: () => true,
+    approvedPlugin: () => ({ id: 'meka-workspace', revision: 'current-install' }),
+    callSession: () => undefined,
+    focusedSession: () => focused,
+    session,
+    deviceId: () => 'fixture-device',
+    reviewAccountEmail: () => account,
+    orcaCandidateMembers: async () => [],
+    runs: async () => [],
+    policy: async () => ({}),
+    journalDirectory: process.cwd(),
+    openReviewDialog,
+  };
+  const bridge = createGhostPageBridge({
+    ping: async () => ({ ok: true, id: instance }),
+    send: async payload => handleMekaP4ElectronRequest({ id: 7, isDestroyed: () => false }, instance, payload,
+      id => id === 7 ? instance : undefined,
+      (key, request, current) => dispatchMekaP4HostRequest({ ...deps, current }, key, request)),
+  }).api;
+  const psb = vi.fn(async ({ url, method }: { url: string; method: string }) => {
+    const address = new URL(url);
+    if (method !== 'GET' || address.origin !== origin) throw new Error('Unexpected PSB request ' + method + ' ' + url);
+    const data = address.pathname === '/api/auto-review/dashboard' ? { items: rows.map(row => ({ run: row })) }
+      : address.pathname === '/api/auto-review/workflow-spec' ? { versions: { v2: { phases: [{ id: 'submitted', label: 'Submitted' }] } } }
+        : null;
+    if (!data) throw new Error('Unexpected PSB route ' + address.pathname);
+    return { ok: true, status: 200, body: JSON.stringify({ data }) };
+  });
+  const request = vi.fn(async (input: { kind: string; action?: string; sessionId?: string }) => {
+    if (input.kind === 'app-context') return { ok: true, context: { psbBaseUrl: origin, deviceId: 'fixture-device', user: { email: account } } };
+    return bridge.request(input);
+  });
+  const assertReadOnly = () => {
+    expect(psb.mock.calls.every(([call]) => call.method === 'GET' &&
+      ['/api/auto-review/dashboard', '/api/auto-review/workflow-spec'].includes(new URL(call.url).pathname))).toBe(true);
+    expect(request.mock.calls.every(([input]) => input.kind === 'app-context' ||
+      ['capabilities', 'open_review_dialog'].includes(input.action ?? ''))).toBe(true);
+  };
+
+  function boot(source: string) {
+    let onRequest!: (message: { data: PanelRequest }) => Promise<void>;
+    let onHostMessage!: (message: HostMessage) => Promise<void>;
+    let poll: { callback: () => Promise<void>; delay: number };
+    const ready = Promise.withResolvers<void>();
+    const replies = new Map<string, PanelReply>();
+    const toolResult = vi.fn();
     let seq = 0;
-    const writes: string[] = [];
-    const requests: Array<{ kind: string; action?: string; callId?: string }> = [];
-    const queued: unknown[] = [];
-    const formOpened = vi.fn();
-    const instance = 'approved-workspace';
-    const endpoint = 'https://mekabot-test.meka.pawdy.fun';
-    let hostOrigin = endpoint;
-    const ownerEmail = 'reviewer@fixture.invalid';
-    let account = ownerEmail;
-    let liveCall = true;
-    const callId = 'real-host-call';
-    const reviewPolicy = { policyRevision: 1, localChecks: { protectedPaths: [] } };
-    const sourceDeviceId = 'fixture-device';
-    const deps: MekaP4HostRouteDeps = {
-      current: () => true,
-      approvedPlugin: () => ({ id: 'meka-workspace', revision: 'current-install' }),
-      callSession: () => undefined,
-      reviewCallSession: (key, id, revision) => key === instance && id === callId && revision === 'current-install' &&
-        liveCall && account === ownerEmail ? 'meka' : null,
-      focusedSession: () => focused,
-      session: async id => ['meka', 'ordinary'].includes(id)
-        ? { workingDir: directory, status: 'active', workspaceKind: id === 'meka' ? 'meka' : 'ordinary' }
-        : null,
-      deviceId: () => sourceDeviceId,
-      reviewAccountEmail: () => account,
-      orcaCandidateMembers: async () => [],
-      runs: async ({ runId }) => run && run.id === runId ? [run] : [],
-      policy: async () => reviewPolicy,
-      journalDirectory: directory,
-    };
-    const bridge = createGhostPageBridge({
-      ping: async () => ({ ok: true, id: instance }),
-      send: async payload => handleMekaP4ElectronRequest({ id: 7, isDestroyed: () => false }, instance, payload,
-        id => id === 7 ? instance : undefined,
-        (key, request, current) => dispatchMekaP4HostRequest({ ...deps, current }, key, request)),
-    }).api;
-    const envelope = (data: unknown) => ({ ok: true, status: 200, body: JSON.stringify({ data }) });
-    function boot() {
-      let onRequest!: (event: { data: unknown }) => Promise<void>;
-      let onTool!: (message: object) => Promise<void>;
-      let poll: (() => Promise<void>) | undefined;
-      const messages: Array<{ reqId?: string; ok?: boolean; data?: Record<string, unknown> }> = [];
-      const toolReplies: Array<{ type: string }> = [];
-      runInNewContext(source, {
-        crypto: webcrypto, TextEncoder,
-        fetch: async (url: string, options?: { body: string }) => {
-          expect(url).toBe('/kv');
-          if (options) kv = JSON.parse(options.body);
-          return { ok: true, json: async () => structuredClone(kv) };
-        },
-        setTimeout: (callback: () => Promise<void>) => { poll = callback; },
-        setInterval: () => 1, clearInterval: () => {},
-        BroadcastChannel: class {
-          set onmessage(handler: typeof onRequest) { onRequest = handler; }
-          postMessage(message: typeof messages[number]) { messages.push(message); }
-        },
-        cindy: {
-          request: async (request: typeof requests[number]) => {
-            if (request.kind === 'app-context') return { ok: true, context: { psbBaseUrl: hostOrigin, user: { email: account } } };
-            requests.push(request);
-            const reply = await bridge.request(request);
-            if (request.action === 'review_run_binding') {
-              if (scenario === 'shard changed') hostOrigin = 'https://mekabot.meka.pawdy.fun';
-              if (scenario === 'account changed') account = 'different@fixture.invalid';
-            }
-            return reply;
-          },
-          fetch: async ({ url, method, body, callId: requestCallId }: {
-            url: string; method: string; body?: string; callId?: string;
-          }) => {
-            const pathname = new URL(url).pathname;
-            const route = pathname.replace('/api/auto-review', '');
-            const input = body ? JSON.parse(body) : {};
-            if (method !== 'GET') writes.push(route);
-            if (route === '/dashboard') return envelope({ items: run ? [{ run }] : [] });
-            const startSession = mekaReviewStartSession(pathname, method, body);
-            if (startSession) {
-              expect(startSession).toBe('meka');
-              if (scenario.includes('form')) expect(requestCallId).toBe(callId);
-              expect(await bridge.request({ kind: 'meka-p4', action: 'review_origin_capability',
-                sessionId: startSession, ...(requestCallId ? { callId: requestCallId } : {}) }))
-                .toMatchObject({ ok: true, result: { canStartReview: true } });
-              run = { ...input, id: 'persisted-run', revision: 1, policyRevision: 1,
-                pipelineStage: 'collecting', sourceDeviceId, ownerEmail, authorizedPaths: [] };
-              return envelope({ run });
-            }
-            if (route === '/runs/persisted-run/claim') {
-              expect(input).toMatchObject({ deviceId: sourceDeviceId, expectedRevision: run?.revision });
-              return envelope({ run, lease: { leaseToken: 'fixture-lease' } });
-            }
-            if (route === '/runs/persisted-run') return envelope({ run });
-            if (route === '/policies/PSBQA') return envelope(reviewPolicy);
-            if (route === '/runs/persisted-run/progress' && run) {
-              expect(input).toMatchObject({ pipelineStage: 'organizing_cl', expectedRevision: run.revision,
-                leaseToken: 'fixture-lease' });
-              run = { ...run, revision: run.revision + 1, pipelineStage: input.pipelineStage };
-              return envelope({ run });
-            }
-            if (route === '/runs/persisted-run/release') return envelope({ released: true });
-            throw new Error('Unexpected PSB fixture route ' + route);
-          },
-          onHostMessage: (handler: typeof onTool) => { onTool = handler; },
-          send: async (reply: typeof toolReplies[number]) => { toolReplies.push(reply); },
-          form: async () => {
-            formOpened();
-            if (scenario === 'expired form') liveCall = false;
-            if (scenario === 'form account changed') account = 'different@fixture.invalid';
-            return { ok: true, outcome: 'submit', values: { jiraKey: 'PSBQA-1' } };
-          },
-          targets: {
-            send: async (request: unknown) => {
-              queued.push(request);
-              return { accepted: true, taskId: 'meka' };
-            },
-          },
-        },
-      });
-      return {
-        request: async (op: string, payload?: object) => {
-          const reqId = 'panel-' + ++seq;
-          await onRequest({ data: { kind: 'req', op, payload, reqId } });
-          return messages.find(message => message.reqId === reqId);
-        },
-        poll: async () => {
-          await vi.waitFor(() => expect(poll).toBeTypeOf('function'));
-          await poll!();
-        },
-        tool: async () => {
-          await onTool({ type: 'tool-call', tool: 'auto_review_open', callId,
-            args: { session_context: { session_id: 'meka' }, callId: 'forged' } });
-          return toolReplies.find(reply => reply.type === 'tool-result');
-        },
-        ready: () => vi.waitFor(() => expect(poll).toBeTypeOf('function')),
-      };
-    }
-    let brain = boot();
-    const settings = (await brain.request('get_settings'))?.data;
-    if (scenario.includes('form')) {
-      focused = 'ordinary';
-      const reply = await brain.tool();
-      expect(formOpened).toHaveBeenCalledOnce();
-      expect(requests.filter(request => request.action === 'review_origin_capability')).toEqual(
-        Array(scenario === 'live form' ? 4 : 2).fill(expect.objectContaining({ callId })));
-      if (scenario === 'live form') {
-        expect(reply).toMatchObject({ ok: true, result: { runId: 'persisted-run' } });
-        expect(writes).toEqual(['/runs']);
-      } else {
-        expect(reply).toMatchObject({ ok: false, errorCode: 'REVIEW_ORIGIN_DENIED' });
-        expect(writes).toEqual([]);
-      }
-      return;
-    }
-    const submit = (sessionId: string) => brain.request('start_submit', {
-      sessionId, jiraKey: 'PSBQA-1', expectedEndpoint: settings?.endpoint,
-      expectedSettingsGeneration: settings?.settingsGeneration,
+    runInNewContext(source, {
+      crypto: webcrypto, TextEncoder,
+      fetch: async (url: string, options?: { body: string }) => {
+        expect(url).toBe('/kv');
+        if (options) kv = JSON.parse(options.body);
+        return { ok: true, json: async () => structuredClone(kv) };
+      },
+      setTimeout: (callback: () => Promise<void>, delay: number) => { poll = { callback, delay }; ready.resolve(); return 1; },
+      clearTimeout: () => {},
+      BroadcastChannel: class {
+        set onmessage(handler: typeof onRequest) { onRequest = handler; }
+        postMessage(message: PanelReply) { if (message.kind === 'res') replies.set(message.reqId, message); }
+      },
+      cindy: {
+        request, fetch: psb,
+        onHostMessage: (handler: typeof onHostMessage) => { onHostMessage = handler; },
+        send: async (reply: unknown) => { toolResult(reply); },
+      },
     });
-    expect(await submit('meka')).toMatchObject({ ok: true, data: { runId: 'persisted-run' } });
-    focused = 'ordinary';
-    expect(await submit('ordinary')).toMatchObject({ ok: false, errorCode: 'REVIEW_ORIGIN_DENIED' });
-    expect(writes).toEqual(['/runs']);
-    if (scenario === 'restart') {
-      brain = boot();
-      await brain.ready();
-    } else {
-      await brain.poll();
-    }
-    if (scenario.endsWith('changed')) {
-      expect(run).toMatchObject({ pipelineStage: 'collecting', revision: 1 });
-      expect(queued).toEqual([]);
-      expect(writes).toEqual(['/runs']);
-      expect(requests).toContainEqual(expect.objectContaining({ action: 'review_run_binding', runId: 'persisted-run' }));
-      return;
-    }
-    expect(run).toMatchObject({ pipelineStage: 'organizing_cl', revision: 2 });
-    expect(queued).toEqual([expect.objectContaining({ target: { kind: 'task', id: 'meka' },
-      requestKey: 'auto-repair:persisted-run:r1' })]);
-    expect(requests).toContainEqual(expect.objectContaining({ action: 'review_run_binding', runId: 'persisted-run' }));
-    expect(writes).toEqual(['/runs', '/runs/persisted-run/claim', '/runs/persisted-run/progress', '/runs/persisted-run/release']);
-  } finally {
-    await rm(directory, { recursive: true, force: true });
+    return {
+      ready: ready.promise,
+      notify: (type: string) => onHostMessage({ type }),
+      poll: () => poll.callback(),
+      nextPollDelay: () => poll.delay,
+      async panel(op: string, payload?: object) {
+        const reqId = 'panel-' + ++seq;
+        await onRequest({ data: { kind: 'req', op, payload, reqId } });
+        return replies.get(reqId);
+      },
+      async tool() {
+        await onHostMessage({ type: 'tool-call', tool: 'auto_review_open', callId: 'open-review',
+          args: { session_context: { session_id: sessionId } } });
+        return toolResult.mock.lastCall?.[0];
+      },
+    };
   }
+
+  return { boot, openReviewDialog, request, session, assertReadOnly,
+    focus: (value: string) => { focused = value; }, update: (revision: number) => { rows = [{ ...run, revision }]; },
+    switchScope: (nextOrigin: string, nextEmail: string) => {
+      origin = nextOrigin; account = nextEmail; rows = [{ ...run, id: 'current-run', ownerEmail: account }];
+    },
+  };
+}
+
+it.skipIf(!pluginSource)('opens the native review dialog from the panel and validates an explicit session from the tool', async () => {
+  const f = fixture();
+  const brain = f.boot(await readFile(pluginSource!, 'utf8'));
+  await brain.ready;
+  expect(await brain.panel('get_state')).toMatchObject({ ok: true, data: { endpoint: testOrigin, runs: [{ runId: run.id, revision: 1 }] } });
+  expect(await brain.panel('open_review_dialog')).toMatchObject({ ok: true, data: { opened: true } });
+  expect(f.openReviewDialog).toHaveBeenNthCalledWith(1, null);
+  expect(f.session).not.toHaveBeenCalled();
+  expect(await brain.tool()).toMatchObject({ type: 'tool-result', callId: 'open-review', ok: true, result: { opened: true } });
+  expect(f.openReviewDialog).toHaveBeenNthCalledWith(2, sessionId);
+  f.focus('another-session');
+  expect(await brain.tool()).toMatchObject({ ok: false, errorCode: 'PERMISSION_DENIED' });
+  expect(f.openReviewDialog).toHaveBeenCalledTimes(2);
+  expect(f.request).toHaveBeenCalledWith({ kind: 'meka-p4', action: 'open_review_dialog' });
+  expect(f.request).toHaveBeenCalledWith({ kind: 'meka-p4', action: 'open_review_dialog', sessionId });
+  f.assertReadOnly();
+});
+
+it.skipIf(!pluginSource)('wakes the read-only board after a submission and reloads the server state after restart', async () => {
+  const f = fixture();
+  const source = await readFile(pluginSource!, 'utf8');
+  const brain = f.boot(source);
+  await brain.ready;
+  f.update(2);
+  await brain.notify('meka-review-submitted');
+  expect(brain.nextPollDelay()).toBe(0);
+  await brain.poll();
+  expect(await brain.panel('get_state')).toMatchObject({ ok: true, data: { runs: [{ runId: run.id, revision: 2 }] } });
+  f.update(3);
+  const restarted = f.boot(source);
+  await restarted.ready;
+  expect(await restarted.panel('get_state')).toMatchObject({ ok: true, data: { runs: [{ runId: run.id, revision: 3 }] } });
+  expect(f.openReviewDialog).not.toHaveBeenCalled();
+  f.assertReadOnly();
+});
+
+it.skipIf(!pluginSource).each([
+  [testOrigin, 'another@fixture.invalid'],
+  [productionOrigin, email],
+])('clears the board and reloads it on a scope change to %s for %s', async (origin, account) => {
+  const f = fixture();
+  const brain = f.boot(await readFile(pluginSource!, 'utf8'));
+  await brain.ready;
+  expect(await brain.panel('get_state')).toMatchObject({ ok: true, data: { settingsGeneration: 1, runs: [{ runId: run.id }] } });
+  f.switchScope(origin, account);
+  await brain.notify('host-context-changed');
+  expect(await brain.panel('get_state')).toMatchObject({ ok: true, data: { endpoint: origin, settingsGeneration: 2, runs: [] } });
+  await brain.poll();
+  expect(await brain.panel('get_state')).toMatchObject({ ok: true, data: {
+    endpoint: origin, currentUser: { email: account }, runs: [{ runId: 'current-run' }],
+  } });
+  f.assertReadOnly();
 });

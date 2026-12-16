@@ -2,17 +2,22 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type JSX } f
 import { useTranslation } from 'react-i18next';
 
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
-import { isDataOwnerPushCurrent, isDataOwnerPushStampCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { getDataOwnerGeneration, isDataOwnerPushCurrent, isDataOwnerPushStampCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { useStableCallback } from '@/hooks/useStableCallback';
 import { toast } from '@/lib/toast';
+import { extractIpcError } from '@/utils/ipcError';
 
 import type { MekaPersonPickerRequest, MekaPickedPerson, MekaPersonPickerResponse, MekaReviewActionConfirmRequest,
   MekaReviewActionConfirmResult, MekaReviewDesktopSubmitBridge, MekaReviewOwnerApprovalRequest } from '../../../shared/meka-review-submit';
+import type { MekaAutoReviewQuickSetupRequest } from '../../../shared/meka-automation-readiness';
+import { redactSubmitErrorText } from '../../../shared/meka-submit-error';
+import { MekaAutoReviewQuickSetupDialog } from './MekaAutoReviewQuickSetupDialog';
 import { MekaReviewConfirmDialog } from './MekaReviewConfirmDialog';
 import { MekaReviewActionConfirmDialog } from './MekaReviewActionConfirmDialog';
 import { MekaReviewDiagnosticsDialog, type MekaReviewDiagnosticsNavigation, type MekaReviewDiagnosticsRecoveryVisit } from './MekaReviewDiagnosticsDialog';
 import { MekaProjectPersonPickerDialog } from './MekaReviewReviewerPickerDialog';
 import { MekaReviewSubmitDialog } from './MekaReviewSubmitDialog';
+import { getActiveMekaReviewSession, resolveActiveMekaReviewTarget } from './activeMekaReviewSession';
 import { subscribeOpenMekaReviewDiagnostics, subscribeOpenMekaReviewDialog,
   type OpenMekaReviewDiagnosticsPayload, type OpenMekaReviewDialogPayload } from './openMekaReviewDialog';
 
@@ -41,8 +46,11 @@ function OwnerApprovalDialog({ request, onDismiss }: { request: MekaReviewOwnerA
       if (!send || !(await send({ approvalId: request.approvalId, approved })).accepted) {
         if (active.current) toast.warning(t('mekaReviewSubmit.approvalResponseFailed', '无法发送审批结果'));
       }
-    } catch {
-      if (active.current) toast.error(t('mekaReviewSubmit.approvalResponseFailed', '无法发送审批结果'));
+    } catch (error) {
+      if (active.current) {
+        const detail = redactSubmitErrorText(extractIpcError(error)?.message || (error instanceof Error ? error.message : ''));
+        toast.error(detail || t('mekaReviewSubmit.approvalResponseFailed', '无法发送审批结果'));
+      }
     } finally {
       if (active.current) onDismiss(request.approvalId);
     }
@@ -184,6 +192,34 @@ export function MekaReviewSubmitDialogHost({ navigation }: { navigation?: MekaRe
     return () => { offRequested?.(); offDismissed?.(); offOwner(); cancel(); };
   }, [bridge, dismissActionConfirm, finishActionConfirm, notifyActionConfirmExpired]);
 
+  const pendingQuickSetup = useRef<string | null>(null);
+  const [quickSetup, setQuickSetup] = useState<MekaAutoReviewQuickSetupRequest | null>(null);
+  const dismissQuickSetup = useCallback((requestId: string) => {
+    if (pendingQuickSetup.current !== requestId) return;
+    pendingQuickSetup.current = null;
+    setQuickSetup(null);
+  }, []);
+  useLayoutEffect(() => {
+    const cancelRequest = (requestId: string) => {
+      void bridge?.respondAutoReviewQuickSetup?.({ requestId, action: 'cancel' }).catch(() => undefined);
+    };
+    const offRequested = bridge?.onAutoReviewQuickSetupRequested?.((request, ownerStamp) => {
+      if (!isDataOwnerPushStampCurrent(ownerStamp) || !getDataOwnerGeneration().dataOwnerId) {
+        cancelRequest(request.requestId);
+        return;
+      }
+      pendingQuickSetup.current = request.requestId;
+      setQuickSetup(request);
+    });
+    const offDismissed = bridge?.onAutoReviewQuickSetupDismissed?.(({ requestId }) => dismissQuickSetup(requestId));
+    const cancel = () => {
+      const requestId = pendingQuickSetup.current;
+      if (requestId) { dismissQuickSetup(requestId); cancelRequest(requestId); }
+    };
+    const offOwner = subscribeDataOwnerGeneration(cancel);
+    return () => { offRequested?.(); offDismissed?.(); offOwner(); cancel(); };
+  }, [bridge, dismissQuickSetup]);
+
   const [approval, setApproval] = useState<MekaReviewOwnerApprovalRequest | null>(null);
   const dismissApproval = useCallback((approvalId: string) => {
     setApproval((current) => current?.approvalId === approvalId ? null : current);
@@ -206,17 +242,32 @@ export function MekaReviewSubmitDialogHost({ navigation }: { navigation?: MekaRe
         setRecoveryVisit(null);
         setDiagnosticsTarget(null);
         setTarget({ ...payload, sessionId: id });
-      } else toast.warning(t('mekaReviewSubmit.needEligibleSession', '请先切换到可提审的 Meka 任务'));
+      } else toast.warning(t('mekaReviewSubmit.needActiveReviewSession'));
     };
     const offLocal = subscribeOpenMekaReviewDialog(open);
-    const offIpc = window.electronAPI?.mekaReviewSubmit?.onOpenRequested((payload) => {
-      if (payload.source !== 'mcp') open({ ...payload, sessionId: payload.sessionId ?? null });
+    const offIpc = window.electronAPI?.mekaReviewSubmit?.onOpenRequested((payload, ownerStamp) => {
+      if (!isDataOwnerPushCurrent(ownerStamp) || !getDataOwnerGeneration().dataOwnerId) return;
+      if (payload.source === 'mcp') return;
+      const { sessionId, deviceId, updateTarget, resolveActiveSession } = payload;
+      if (sessionId && !resolveActiveSession) {
+        open({ sessionId, deviceId, updateTarget });
+        return;
+      }
+      const resolved = resolveActiveMekaReviewTarget(getActiveMekaReviewSession());
+      if (resolved.ok) {
+        open({ ...resolved.payload, updateTarget });
+      } else {
+        toast.warning(resolved.reason === 'no_active_session'
+          ? t('mekaReviewSubmit.needActiveReviewSession')
+          : t('mekaReviewSubmit.unsupportedReviewSession'));
+      }
     });
     const offLocalDiagnostics = subscribeOpenMekaReviewDiagnostics(payload => {
       setTarget(null);
       openDiagnostics(payload, false);
     });
-    const offDiagnostics = window.electronAPI?.mekaReviewSubmit?.onDiagnosticsRequested?.(({ sessionId, deviceId }) => {
+    const offDiagnostics = window.electronAPI?.mekaReviewSubmit?.onDiagnosticsRequested?.(({ sessionId, deviceId }, ownerStamp) => {
+      if (!isDataOwnerPushCurrent(ownerStamp) || !getDataOwnerGeneration().dataOwnerId) return;
       setTarget(null);
       openDiagnostics({ sessionId: sessionId ?? null, deviceId }, false);
     });
@@ -275,6 +326,8 @@ export function MekaReviewSubmitDialogHost({ navigation }: { navigation?: MekaRe
       }}
     />}
     {approval && <OwnerApprovalDialog key={approval.approvalId} request={approval} onDismiss={dismissApproval} />}
+    {quickSetup && bridge?.respondAutoReviewQuickSetup && <MekaAutoReviewQuickSetupDialog key={quickSetup.requestId}
+      request={quickSetup} respond={bridge.respondAutoReviewQuickSetup} onClose={dismissQuickSetup} />}
     {bridge && personPicker && (personPicker.reviewInfo
       ? <MekaReviewConfirmDialog key={personPicker.requestId} info={personPicker.reviewInfo} requestId={personPicker.requestId}
         sessionId={personPicker.sessionId} bridge={bridge} onRespond={respondReviewConfirmation} onCancel={() => finishPersonPicker(personPicker.requestId)} />

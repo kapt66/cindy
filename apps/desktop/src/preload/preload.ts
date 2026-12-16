@@ -1,5 +1,6 @@
 import { unwrapSubmitIpcResult } from '../shared/meka-submit-error';
 import { MEKA_COLLAB_IPC, type MekaCollabInvoke, type MekaCollabSessionUpdatedEvent } from '../shared/mekaCollabIpc';
+import { MEKA_AUTOMATION_READINESS_IPC, type MekaAutomationReadinessBridge, type MekaAutoReviewSettings } from '../shared/meka-automation-readiness';
 import { SESSION_DISCUSSION_IPC, isCollabAccessMode, type SessionDiscussionMode, type SessionDiscussionPost } from '../shared/sessionDiscussionMode';
 import { HOST_CLIENT_MODE_ARGUMENT } from '../shared/windowSlashCommands';
 import { parseSettingsNavigationTarget, type SettingsNavigationTarget } from '@cindy/maker-shared/settings-navigation';
@@ -4619,6 +4620,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
 
   mekaSettings: {
+    autoReview: {
+      getStatus: () => ipcRenderer.invoke(MEKA_AUTOMATION_READINESS_IPC.getStatus),
+      updateSettings: (patch: Partial<MekaAutoReviewSettings>) =>
+        ipcRenderer.invoke(MEKA_AUTOMATION_READINESS_IPC.updateSettings, patch),
+    } satisfies MekaAutomationReadinessBridge,
     getP4: (): Promise<import('../shared/meka-settings').MekaP4Settings> =>
       ipcRenderer.invoke('meka-settings:get-p4'),
     setP4Root: (directoryPath: string): Promise<import('../shared/meka-settings').MekaP4Settings> =>
@@ -4701,6 +4707,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     respondOwnerApproval: (decision) => invokeMekaReview('meka-review-submit:owner-approval-respond', decision),
     respondPersonPicker: (response) => invokeMekaReview('meka-review-submit:person-picker-respond', response),
     respondReviewActionConfirm: (response) => invokeMekaReview('meka-review-submit:action-confirm-respond', response),
+    respondAutoReviewQuickSetup: (response) => invokeMekaReview('meka-review-submit:auto-review-setup-respond', response),
     fetchMergePreview: (request) => invokeMekaReview('meka-review-submit:fetch-merge-preview', request),
     submitReviewAction: (request) => invokeMekaReview('meka-review-submit:submit-review-action', request),
     fetchFileDiff: (request) => invokeMekaReview('meka-review-submit:fetch-file-diff', request),
@@ -4713,6 +4720,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
       const receive = (_event: Electron.IpcRendererEvent, payload: Parameters<typeof callback>[0]) => callback(payload);
       ipcRenderer.on('meka-review-submit:action-confirm-dismissed', receive);
       return () => { ipcRenderer.removeListener('meka-review-submit:action-confirm-dismissed', receive); };
+    },
+    onAutoReviewQuickSetupRequested: (callback) => {
+      const receive = (_event: Electron.IpcRendererEvent, request: Parameters<typeof callback>[0], ownerStamp?: unknown) => callback(request, ownerStamp);
+      ipcRenderer.on('meka-review-submit:auto-review-setup-requested', receive);
+      return () => { ipcRenderer.removeListener('meka-review-submit:auto-review-setup-requested', receive); };
+    },
+    onAutoReviewQuickSetupDismissed: (callback) => {
+      const receive = (_event: Electron.IpcRendererEvent, dismissal: Parameters<typeof callback>[0]) => callback(dismissal);
+      ipcRenderer.on('meka-review-submit:auto-review-setup-dismissed', receive);
+      return () => { ipcRenderer.removeListener('meka-review-submit:auto-review-setup-dismissed', receive); };
     },
     onToast: (callback) => {
       const receive = (_event: Electron.IpcRendererEvent, payload: MekaReviewToast, ownerStamp?: unknown) => callback(payload, ownerStamp);
@@ -4740,12 +4757,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
       return () => { ipcRenderer.removeListener('meka-review-submit:owner-approval-dismissed', receive); };
     },
     onDiagnosticsRequested: (callback) => {
-      const receive = (_event: Electron.IpcRendererEvent, payload: MekaReviewDiagnosticsRequestedPayload) => callback(payload);
+      const receive = (_event: Electron.IpcRendererEvent, payload: MekaReviewDiagnosticsRequestedPayload, ownerStamp?: unknown) => callback(payload, ownerStamp);
       ipcRenderer.on('meka-review-submit:diagnostics-requested', receive);
       return () => { ipcRenderer.removeListener('meka-review-submit:diagnostics-requested', receive); };
     },
     onOpenRequested: (callback) => {
-      const receive = (_event: Electron.IpcRendererEvent, payload: MekaReviewOpenRequestedPayload) => callback(payload);
+      const receive = (_event: Electron.IpcRendererEvent, payload: MekaReviewOpenRequestedPayload, ownerStamp?: unknown) => callback(payload, ownerStamp);
       ipcRenderer.on('meka-review-submit:open-requested', receive);
       return () => { ipcRenderer.removeListener('meka-review-submit:open-requested', receive); };
     },

@@ -14,6 +14,64 @@ function binding(extra: Partial<MekaP4Authorization> = {}) {
 }
 const inspect = () => ({ action: 'inspect_workspace', directory, callId: 'call' });
 describe('Meka P4 host capability', () => {
+  it('routes configuration to the native setup and advertises the existing settings action', async () => {
+    const configureAutoReview = vi.fn(async () => ({ status: 'cancelled' as const }));
+    const consumeAutoReviewUserGesture = vi.fn(() => true);
+    const deps = { authorize: vi.fn(), configureAutoReview, consumeAutoReviewUserGesture, openAutoReviewSettings: () => true };
+    await expect(handleMekaP4HostRequest(deps, 'meka-workspace', { action: 'capabilities' })).resolves.toEqual({
+      ok: true, result: { actions: ['configure_auto_review', 'open_auto_review_settings'] },
+    });
+    await expect(handleMekaP4HostRequest(deps, 'meka-workspace', { action: 'configure_auto_review', callId: 'tool' }))
+      .resolves.toMatchObject({ code: 'PERMISSION_DENIED' });
+    expect(consumeAutoReviewUserGesture).not.toHaveBeenCalled();
+    await expect(handleMekaP4HostRequest(deps, 'meka-workspace', { action: 'configure_auto_review' }))
+      .resolves.toEqual({ ok: true, result: { status: 'cancelled' } });
+    expect(consumeAutoReviewUserGesture).toHaveBeenCalledBefore(configureAutoReview);
+    expect(consumeAutoReviewUserGesture).toHaveBeenCalledOnce();
+  });
+
+  it.each(['assign_local_check', 'assign_program_intervention'])('forwards %s through native action confirmation', async reviewAction => {
+    const confirmReviewAction = vi.fn().mockResolvedValue({ cancelled: true });
+    const deps = { authorize: vi.fn(), confirmReviewAction };
+    const options = { reviewAction, actionMode: 'reassign', reviewTitle: 'Review', title: 'Reassign',
+      description: 'Choose a new assignee.', confirmLabel: 'Reassign', submitTarget: { runId: 'review:1', expectedRevision: 2 },
+      assigneePicker: { required: true, preselectCurrent: false, currentEmail: 'current@example.test' } };
+    const request = { action: 'confirm_review_action', ...options };
+    await expect(handleMekaP4HostRequest(deps, 'meka-workspace', { ...request, actionMode: 'assign' }))
+      .resolves.toMatchObject({ code: 'INVALID_REQUEST' });
+    await expect(handleMekaP4HostRequest(deps, 'meka-workspace', { ...request,
+      assigneePicker: { ...options.assigneePicker, preselectCurrent: 'false' } }))
+      .resolves.toMatchObject({ code: 'INVALID_REQUEST' });
+    await expect(handleMekaP4HostRequest(deps, 'meka-workspace', request)).resolves.toEqual({ ok: true, result: { cancelled: true } });
+    expect(confirmReviewAction).toHaveBeenCalledExactlyOnceWith(options);
+  });
+
+  it.each([undefined, { visible: true, required: false }])('routes resume_local through native confirmation with reason options %j', async reason => {
+    const run = { id: 'review:1', revision: 3, pipelineStage: 'pending_local_check' };
+    const result = { cancelled: false, executed: true, run };
+    const confirmReviewAction = vi.fn().mockResolvedValue(result);
+    const options = { reviewAction: 'resume_local', reviewTitle: 'Review', title: 'Resume review',
+      description: 'Resume automated review.', confirmLabel: 'Resume review', tone: 'primary',
+      submitTarget: { runId: run.id, expectedRevision: 2 }, ...(reason && { reason }) };
+    const deps = { authorize: vi.fn(), confirmReviewAction };
+    await expect(handleMekaP4HostRequest(deps, 'meka-workspace', { action: 'confirm_review_action', ...options }))
+      .resolves.toEqual({ ok: true, result });
+    expect(confirmReviewAction).toHaveBeenCalledExactlyOnceWith(options);
+  });
+
+  it('still opens the standalone person picker for an installed plugin using the original request', async () => {
+    const person = { email: 'reviewer@example.test', name: 'Reviewer' };
+    const result = { cancelled: false, person, people: [person] };
+    const pickPerson = vi.fn().mockResolvedValue(result);
+    const confirmReviewAction = vi.fn();
+    const options = { mode: 'single', title: 'Choose an assignee', currentEmail: person.email, discipline: 'all' };
+    const request = { action: 'pick_person', ...options };
+    await expect(handleMekaP4HostRequest({ authorize: vi.fn(), pickPerson, confirmReviewAction }, 'meka-workspace', request))
+      .resolves.toEqual({ ok: true, result });
+    expect(pickPerson).toHaveBeenCalledExactlyOnceWith(options);
+    expect(confirmReviewAction).not.toHaveBeenCalled();
+  });
+
   it('opens the review dialog only through the host-authorized session action', async () => {
     const authorize = vi.fn();
     const request = { action: 'open_review_dialog', sessionId: 'session' };
@@ -193,7 +251,7 @@ describe('Meka P4 host capability', () => {
     { action: 'prepare_cl', jiraKey: 'SAGA-101', description: 'Repair', paths: ['a.ts'] },
     { action: 'shelve_for_review', changelist: 1 },
     { action: 'repush_mcpr_review', expectedRevision: 1 },
-  ])('rejects repair credentials on $action without local_fix', async request => {
+  ])('rejects repair credentials on $action on manual updates', async request => {
     const deps = { authorize: vi.fn(), repushMcprReview: vi.fn() };
     const workspace = request.action === 'repush_mcpr_review' ? {} : { directory };
     for (const source of [undefined, 'manual']) {
@@ -209,56 +267,38 @@ describe('Meka P4 host capability', () => {
   const file = { path: 'a.ts', filetype: 'text', action: 'edit', isBinary: false, isExclusiveLock: false };
   async function checkFixture() {
     await writeFile(path.join(directory, 'a.ts'), 'after');
-    const checker = vi.fn(async () => []);
     const checks: MekaP4CheckBinding = {
       baseline: { files: [file], fileDigests: { 'a.ts': hash('before') } },
-      policy: { policyRevision: 'v1', checkerIds: ['required'] },
-      projectCheckers: new Map([['required', checker]]),
       captureChanges: async () => ({ files: [file], fileDigests: { 'a.ts': hash('after') }, diffText: '' }),
     };
-    return { authorize: async () => binding({ checks }), checks, checker };
+    return { authorize: async () => binding({ checks }), checks };
   }
-  it('requires host-bound evidence and runs required checks even when plugin omits files and checker IDs', async () => {
-    expect(await handleMekaP4HostRequest({ authorize: async () => binding() }, 'ghost', { action: 'local_check', directory })).toMatchObject({ code: 'P4_FAILED' });
-    const deps = await checkFixture();
-    expect(await handleMekaP4HostRequest(deps, 'ghost', { action: 'local_check', directory, files: [], policy: { policyRevision: 'v1', checkerIds: [] } }))
-      .toMatchObject({ ok: true, result: { passed: true, checkRevision: 'v1' } });
-    expect(deps.checker).toHaveBeenCalledWith(expect.objectContaining({ files: [file], policy: expect.objectContaining({ checkerIds: ['required'] }) }));
-  });
-  it.each(['subset', 'drift', 'foreign evidence', 'foreign workspace change'] as const)(
-    'checks local repair evidence and the full workspace inventory for %s', async scenario => {
-      const deps = await checkFixture();
-      const other = { ...file, path: 'b.ts' };
-      const foreign = { ...file, path: 'outside.ts' };
-      const changed = scenario === 'foreign workspace change';
-      await writeFile(path.join(directory, 'b.ts'), 'untouched');
-      if (changed) await writeFile(path.join(directory, 'outside.ts'), 'outside');
-      const authorizedPaths = ['a.ts', 'b.ts'];
-      const captureChanges = vi.fn(async () => ({
-        files: [file, other, ...(changed ? [foreign] : [])],
-        fileDigests: { 'a.ts': hash('after'), 'b.ts': hash('untouched'), ...(changed && { 'outside.ts': hash('outside') }) },
-        diffText: 'diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-before\n+after\n',
-      }));
-      const checks = { ...deps.checks, authorizedPaths, captureChanges, baseline: {
-        files: [file, other], fileDigests: { 'a.ts': hash('before'), 'b.ts': hash('untouched') },
-      } };
-      const execP4 = vi.fn<ExecP4>(async () => { throw new Error('Reached the authorized workspace command'); });
-      const authorize = async () => binding({ checks, review: { id: 'repair', journalDirectory: path.join(tmp, 'journal') } });
-      const expectedDigests = scenario === 'foreign evidence' ? { 'outside.ts': hash('after') }
-        : { 'a.ts': hash(scenario === 'drift' ? 'before' : 'after') };
-      const result = await handleMekaP4HostRequest({ authorize, execP4 }, 'meka-workspace', {
-        action: 'prepare_cl', directory, runId: 'run', jiraKey: 'SAGA-101', description: 'Repair',
-        paths: authorizedPaths, source: 'local_fix', leaseToken: 'fixture-token', expectedDigests,
-      });
-      if (scenario === 'subset') {
-        expect(result).toMatchObject({ ok: false, code: 'P4_FAILED', message: 'Reached the authorized workspace command' });
-        expect(execP4).toHaveBeenCalledOnce();
-      } else {
-        expect(result).toMatchObject({ ok: false,
-          code: scenario === 'drift' ? 'LOCAL_FIX_DIGEST_DRIFT' : 'LOCAL_FIX_SCOPE_VIOLATION' });
-        expect(execP4).not.toHaveBeenCalled();
-      }
+  it('returns the retirement response without invoking workspace authorization', async () => {
+    const authorize = vi.fn(async () => binding());
+    await expect(handleMekaP4HostRequest({ authorize, legacyLocalCheckCompatibility: true }, 'ghost',
+      { action: 'local_check', directory, files: [], policy: { policyRevision: 'v1', checkerIds: [] } })).resolves.toEqual({
+      ok: false, error: 'LEGACY_LOCAL_CHECK_RETIRED', message: expect.stringContaining('AI 自动审查'),
     });
+    expect(authorize).not.toHaveBeenCalled();
+  });
+  it.each([
+    { action: 'prepare_cl', jiraKey: 'SAGA-101', description: 'Repair', paths: ['a.ts'] },
+    { action: 'shelve_for_review', changelist: 1, ensureSwarmReview: true },
+    { action: 'repush_mcpr_review', expectedRevision: 2 },
+  ])('retires $action when sent by an old repair agent', async request => {
+    const authorize = vi.fn(async () => binding());
+    const repushMcprReview = vi.fn();
+    const execP4 = vi.fn();
+    await expect(handleMekaP4HostRequest({ authorize, repushMcprReview, execP4, legacyLocalCheckCompatibility: true },
+      'meka-workspace', { ...(request.action !== 'repush_mcpr_review' && { directory }), runId: 'run',
+        source: 'local_fix', leaseToken: 'fixture-token',
+        expectedDigests: { 'a.ts': hash('after') }, ...request })).resolves.toMatchObject({
+      ok: false, error: 'LEGACY_LOCAL_CHECK_RETIRED',
+    });
+    expect(authorize).not.toHaveBeenCalled();
+    expect(repushMcprReview).not.toHaveBeenCalled();
+    expect(execP4).not.toHaveBeenCalled();
+  });
   it('blocks absent required diff even if the plugin supplies a fabricated passing diff', async () => {
     const deps = await checkFixture();
     expect(await handleMekaP4HostRequest(deps, 'ghost', { action: 'evaluate_guards', directory,
@@ -282,9 +322,8 @@ describe('Meka P4 host capability', () => {
     ];
     for (const evidence of evidenceCases) {
       deps.checks.captureChanges = async () => evidence;
-      expect(await handleMekaP4HostRequest(deps, 'ghost', { action: 'local_check', directory })).toMatchObject({ code: 'P4_FAILED' });
+      expect(await handleMekaP4HostRequest(deps, 'ghost', { action: 'evaluate_guards', directory })).toMatchObject({ code: 'P4_FAILED' });
     }
-    expect(deps.checker).not.toHaveBeenCalled();
   });
   it('fails closed for a host diff whose hunk is truncated', async () => {
     const deps = await checkFixture();
@@ -293,14 +332,11 @@ describe('Meka P4 host capability', () => {
     expect(await handleMekaP4HostRequest(deps, 'ghost', { action: 'evaluate_guards', directory }))
       .toMatchObject({ ok: true, result: { passed: false, blockedFiles: ['a.ts'] } });
   });
-  it('enforces host checks at the shelf entry, even when the plugin skips local_check', async () => {
+  it('enforces the workspace guards before shelving without Swarm publication', async () => {
     const deps = await checkFixture();
     const execP4 = vi.fn();
-    deps.checks.projectCheckers = new Map([['required', async () => [
-      { file: 'a.ts', rule: 'required', severity: 'error', message: 'blocked by mandatory check', autoFixable: false },
-    ]]]);
     expect(await handleMekaP4HostRequest({ ...deps, execP4 }, 'ghost', { action: 'shelve_for_review', directory, changelist: 1 }))
-      .toMatchObject({ ok: true, result: { status: 'blocked', blocker: 'Host project checks did not pass' } });
+      .toMatchObject({ ok: true, result: { status: 'blocked', blocker: 'Host review guards did not pass' } });
     expect(execP4).not.toHaveBeenCalled();
   });
 });

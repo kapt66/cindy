@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { createIpcError, isIpcError } from '../../shared/ipc-errors.js';
 import { MEKA_REVIEW_ACTION_BODY_MAX_BYTES, MEKA_REVIEW_MERGE_ACTIONS, MEKA_REVIEW_MERGE_DESCRIPTION_MAX_LENGTH, MEKA_REVIEW_MERGE_FIX_STATUS_MAX_LENGTH,
   MEKA_REVIEW_MERGE_JOB_MAX_LENGTH, MEKA_REVIEW_MERGE_JOBS_MAX_COUNT, MEKA_REVIEW_MERGE_RUN_MAX_COUNT, safeMekaReviewJiraUrl,
-  type MekaReviewActionConfirmOptions, type MekaReviewActionConfirmResult, type MekaReviewActionSubmissionReply,
+  type MekaReviewActionConfirmOptions, type MekaReviewActionSubmission, type MekaReviewActionSubmissionReply,
   type MekaReviewFileDiffResponse, type MekaReviewMergeAction, type MekaReviewMergePreview, type MekaReviewMergePreviewTarget } from '../../shared/meka-review-submit.js';
 import { createMekaTraceId, mekaBearerHttpFailure, mekaCancelResponse, mekaReadJson,
   readMekaPsbModelScope, requestMekaPsbWithRefresh, type MekaPsbModelAccessDeps } from './mekaPsbModelAccess.js';
@@ -140,7 +140,7 @@ const upstreamCloseResultSchema = z.object({ status: label, errorMessage: z.unkn
 
 export async function submitMekaReviewAction(deps: MekaPsbModelAccessDeps,
   target: MekaReviewMergePreviewTarget, action: MekaReviewActionConfirmOptions['reviewAction'],
-  confirmation: Extract<MekaReviewActionConfirmResult, { cancelled: false }>,
+  confirmation: MekaReviewActionSubmission,
   cancelSignal: AbortSignal, deadlineAt: number): Promise<MekaReviewActionSubmissionReply> {
   const scope = readMekaPsbModelScope(deps);
   if (!('key' in scope) || (target.psbOrigin !== undefined && target.psbOrigin !== scope.origin)) return { ok: false, reason: 'forbidden' };
@@ -149,8 +149,9 @@ export async function submitMekaReviewAction(deps: MekaPsbModelAccessDeps,
   const parsedRunId = mergeRunIdSchema.safeParse(target.runId);
   if (!parsedRunId.success) return { ok: false, reason: 'invalid' };
   const signal = AbortSignal.any([cancelSignal, AbortSignal.timeout(Math.max(1, Math.min(20_000, deadlineAt - Date.now())))]);
-  const { reason, assignee, scope: mergeScope, confirmDetachGroup, mergeOptions, expectedRevisions, perRunMergeOptions } = confirmation;
-  const body = JSON.stringify({ action, expectedRevision: target.expectedRevision, reason, assignee: assignee ?? undefined,
+  const { actionMode: mode, assignee, scope: mergeScope, confirmDetachGroup, mergeOptions, expectedRevisions, perRunMergeOptions } = confirmation;
+  const reason = confirmation.reason?.trim();
+  const body = JSON.stringify({ action, expectedRevision: target.expectedRevision, ...(mode && { mode }), ...(reason && { reason }), assignee: assignee ?? undefined,
     scope: mergeScope, confirmDetachGroup, mergeOptions, expectedRevisions, perRunMergeOptions,
     ...(action === 'cancel' && { closeUpstreamReview: true }) });
   if (Buffer.byteLength(body) > MEKA_REVIEW_ACTION_BODY_MAX_BYTES) return { ok: false, reason: 'too_large' };

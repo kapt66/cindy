@@ -234,6 +234,26 @@ describe('saved credential Host injection', () => {
 });
 
 describe('host network connections', () => {
+  it('preserves the handshake status and redacts the injected authorization value', async () => {
+    const open = vi.spyOn(HostNetworkConnections.prototype, 'openWebSocket').mockRejectedValueOnce(
+      new Error('NETWORK_WEBSOCKET_FAILED', { cause: new Error('HTTP 401 handshake ended secret-xyz') }),
+    );
+    const { slot } = makeSlot({
+      getGhost: () => fakeGhost({ network: { hosts: ['wss://example.test'], secrets: [{ key: 'identity', label: 'Identity',
+        inject: { header: 'Authorization', format: 'Bearer {value}', hosts: ['wss://example.test'] } }] } }),
+      readSecret: () => 'secret-xyz',
+    });
+    try {
+      const reply = await slot.handleNetworkRequest('web-search', { op: 'open', url: 'wss://example.test/socket',
+        headers: { 'X-Ver': '1', 'Accept-Language': 'en' } });
+      expect(open.mock.calls[0][1].headers).toMatchObject({ Authorization: 'Bearer secret-xyz', 'X-Ver': '1' });
+      expect(reply).toMatchObject({ ok: false, errorCode: 'NETWORK_CONNECTION_FAILED',
+        message: expect.stringContaining('HTTP 401 handshake ended [redacted]') });
+    } finally {
+      open.mockRestore();
+    }
+  });
+
   async function holdThreeHttp(overrides: Partial<NetworkSlotDeps> = {}) {
     let finish!: (response: Response) => void;
     const response = new Promise<Response>(resolve => { finish = resolve; });
@@ -1895,7 +1915,10 @@ describe('networkSlot · 在途并发闸', () => {
   it(`同意识在途请求达 ${GHOST_FETCH_INFLIGHT_LIMIT} 单即拒,返回后名额释放`, async () => {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => (release = resolve));
+    const warn = vi.fn();
     const { slot } = makeSlot({
+      getGhost: () => fakeGhost({ network: { hosts: ['api.search.brave.com', 'wss://api.search.brave.com'] } }),
+      log: { info: vi.fn(), warn },
       fetchImpl: async () => {
         await gate;
         return fakeResponse();
@@ -1904,11 +1927,39 @@ describe('networkSlot · 在途并发闸', () => {
     const pending = Array.from({ length: GHOST_FETCH_INFLIGHT_LIMIT }, () =>
       slot.handleFetchRequest('web-search', { url: BRAVE_URL }),
     );
-    const overflow = await slot.handleFetchRequest('web-search', { url: BRAVE_URL });
-    expect(overflow.ok).toBe(false);
-    if (!overflow.ok) expect(overflow.message).toContain('上限');
-
-    release();
+    try {
+      const overflow = await slot.handleFetchRequest('web-search', {
+        url: 'https://api.search.brave.com/res/v1/web/search?q=fixture-query#fixture-fragment',
+        callId: 'overflow-call',
+        headers: { 'X-Api-Key': 'fixture-credential' },
+      });
+      expect(overflow).toEqual({
+        ok: false,
+        message: `同时进行的网络请求已达上限(${GHOST_FETCH_INFLIGHT_LIMIT}),请等在途请求返回`,
+      });
+      expect(await slot.handleNetworkRequest('web-search', {
+        op: 'open',
+        url: 'wss://api.search.brave.com/socket?token=fixture-query',
+        headers: { Authorization: 'Bearer fixture-credential' },
+      })).toEqual({
+        ok: false,
+        errorCode: 'NETWORK_CONNECTION_FAILED',
+        message: 'WebSocket 连接建立失败 · NETWORK_CONNECTION_LIMIT',
+      });
+      expect(warn.mock.calls).toEqual([
+        ['ghost fetch-request rejected: inflight limit', {
+          ghostId: 'web-search', callId: 'overflow-call', method: 'GET', host: 'api.search.brave.com',
+          path: '/res/v1/web/search', inflight: GHOST_FETCH_INFLIGHT_LIMIT, connections: 0,
+          limit: GHOST_FETCH_INFLIGHT_LIMIT,
+        }],
+        ['ghost network-request rejected: connection limit', {
+          ghostId: 'web-search', op: 'open', host: 'api.search.brave.com', path: '/socket',
+          inflight: GHOST_FETCH_INFLIGHT_LIMIT, connections: 0, limit: GHOST_FETCH_INFLIGHT_LIMIT,
+        }],
+      ]);
+    } finally {
+      release();
+    }
     const results = await Promise.all(pending);
     expect(results.every((r) => r.ok)).toBe(true);
     expect((await slot.handleFetchRequest('web-search', { url: BRAVE_URL })).ok).toBe(true);
@@ -2707,7 +2758,9 @@ describe('networkSlot · 上传通道(upload,字节不进沙箱)', () => {
   it('全局媒体闸:上传在途时第二单上传被拒;结束后释放', async () => {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => (release = resolve));
+    const warn = vi.fn();
     const { slot } = makeSlot({
+      log: { info: vi.fn(), warn },
       readGhostMedia: fakeMediaStore(),
       fetchImpl: (async () => {
         await gate;
@@ -2718,13 +2771,20 @@ describe('networkSlot · 上传通道(upload,字节不进沙箱)', () => {
       url: UPLOAD_URL, method: 'POST', upload: { hashes: [HASH_A] },
     });
     for (let i = 0; i < 10; i++) await Promise.resolve();
-    const r2 = await slot.handleFetchRequest('web-search', {
-      url: UPLOAD_URL, method: 'POST', upload: { hashes: [HASH_B] },
-    });
-    expect(r2.ok).toBe(false);
-    if (!r2.ok) expect(r2.message).toContain('正忙');
-
-    release();
+    try {
+      const r2 = await slot.handleFetchRequest('web-search', {
+        url: `${UPLOAD_URL}?fixture=private`, method: 'POST', callId: 'busy-upload',
+        headers: { 'X-Api-Key': 'fixture-credential' }, upload: { hashes: [HASH_B] },
+      });
+      expect(r2).toEqual({ ok: false, message: '媒体通道正忙(全局同时只处理一单),请稍后重试' });
+      expect(warn).toHaveBeenCalledExactlyOnceWith('ghost fetch-request rejected: media read limit', {
+        ghostId: 'web-search', callId: 'busy-upload', method: 'POST',
+        host: new URL(UPLOAD_URL).hostname, path: new URL(UPLOAD_URL).pathname,
+        stage: 'upload', inflight: 1, limit: 1,
+      });
+    } finally {
+      release();
+    }
     expect((await p1).ok).toBe(true);
     const r3 = await slot.handleFetchRequest('web-search', {
       url: UPLOAD_URL, method: 'POST', upload: { hashes: [HASH_A] },
@@ -3294,6 +3354,26 @@ describe('networkSlot · Meka PSB 测试主机覆盖', () => {
     expect(
       (fetchImpl.mock.calls[0]![1].headers as Record<string, string>).Authorization,
     ).toBe('Bearer header.payload.signature');
+  });
+
+  it('returns the enterprise credential error code without disclosing the credential', async () => {
+    const log = { info: vi.fn(), warn: vi.fn() };
+    const { slot, fetchImpl } = makeSlot({
+      getGhost: () => fakeGhost({ network: {
+        hosts: [PSB_HOST], secrets: [{ key: 'identity', label: 'Identity', source: 'oidc-token',
+          inject: { header: 'Authorization', format: 'Bearer {value}', hosts: [PSB_HOST] } }],
+      } }),
+      connectionTokens: {
+        resolve: () => ({ membershipId: 'member-1', audience: 'org:meka-submit', allowedHosts: [PSB_HOST] }),
+        getToken: async () => { throw Object.assign(new Error('Connection issuer failed with Bearer fixture-credential'), { code: 'EAI_AGAIN' }); },
+        invalidate: vi.fn(),
+      },
+      log,
+    });
+    const result = await slot.handleFetchRequest('meka', { url: `https://${PSB_HOST}/api/v1/whoami` });
+    expect(result).toMatchObject({ ok: false, message: expect.stringContaining('EAI_AGAIN') });
+    expect(JSON.stringify([result, log.warn.mock.calls])).not.toContain('fixture-credential');
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
 
   it('重定向回到正式 PSB 主机时同样改道（同一开关、同一逐字匹配）', async () => {

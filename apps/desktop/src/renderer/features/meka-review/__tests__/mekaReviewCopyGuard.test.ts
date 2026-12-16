@@ -2,7 +2,7 @@ import { expect, it } from 'vitest';
 import { inferBottlenecks } from '../../../../main/meka-psb/mekaReviewDiagnosticsService';
 import { SUPPORTED_LOCALES } from '../../../../shared/locale';
 import type { MekaReviewDiagnosticsReport, MekaReviewDiagnosticSection } from '../../../../shared/meka-review-diagnostics';
-import type { MekaManagedAutomationHealth } from '../../../../shared/meka-managed-automation';
+import type { MekaAutoReviewDiagnosticStatus } from '../../../../shared/meka-review-diagnostics';
 import { formatMekaReviewDetail } from '../errorFormatting';
 
 const productNames = /\b(?:Cindy|PSB|Meka|Jira|Perforce|P4|P4V|CL|Git|MR|Swarm(?: Review)?|GitLab|GitHub|AI|Ctrl\+C|Esc)\b/gu;
@@ -14,7 +14,11 @@ const commons = import.meta.glob<{
   mekaReviewSubmit: Record<string, string>;
   remoteWorkspace: { admin: { emptyNoWorkspaceTitle: string; emptyNoWorkspaceHint: string } };
 }>('../../../i18n/locales/*/common.json', { eager: true, import: 'default' });
-const modelCopyKeys = ['diagAutomationModelSourcePlugin', 'diagAutomationModelSourceDefault', 'diagAutomationModelSettings', 'diagPluginSettings'];
+const automationCopyKeys = [
+  'diagAutoReviewTitle', 'diagAutoReviewSettings', 'diagAutoReviewEnabled', 'diagAutoReviewReadiness',
+  'diagAutoReviewActiveTasks', 'diagAutoReviewLastSync', 'diagAutoReviewError', 'diagAutoReviewAccountUnavailable', 'diagAutoReviewStopped',
+  'diagPluginSettings',
+];
 const reviewCopyKeys = [
   'receiptAttached', 'p4RevertOption', 'p4RevertRemoteOption', 'p4RevertApprovalOn',
   'p4RevertApprovalOff', 'p4RevertWarning', 'p4RevertDone', 'receiptP4Queued',
@@ -31,7 +35,7 @@ const reviewCopyKeys = [
   'receiptReturnToEdit', 'fileSelectionLimit', 'p4RevertAfterConfirmation', 'registeredShelfBlocked',
   'noRepos', 'noReposAddGuidance', 'sharedCollaborationClosed', 'sharedOwnerOffline', 'sharedReviewUnsupported',
   'confirmReviewTitle', 'confirmReviewFileCount', 'confirmReviewAllFiles', 'confirmReviewRemovePerson', 'confirmReviewFailed',
-  ...modelCopyKeys,
+  ...automationCopyKeys,
 ];
 const staleReviewTerms = /\b(?:Resolve|Shelv(?:e|ed|ing)|Markdown|JSON|P4 CLI|Host[- ](?:Protokolle|logs?))\b|宿主|ホスト/iu;
 
@@ -51,7 +55,7 @@ it.each(SUPPORTED_LOCALES)('keeps the updated review labels and their placeholde
     expect(value, key).toMatch(/\S/u);
     expect(variables(value), key).toEqual(variables(english.mekaReviewSubmit[key]));
     if (locale !== 'en') expect(value, key).not.toMatch(staleReviewTerms);
-    if (locale !== 'en' && modelCopyKeys.includes(key)) expect(value, key).not.toBe(english.mekaReviewSubmit[key]);
+    if (locale !== 'en' && automationCopyKeys.includes(key)) expect(value, key).not.toBe(english.mekaReviewSubmit[key]);
   }
   const scopeLabel = translated.mekaReviewSubmit.remoteProjectScope;
   expect(scopeLabel).not.toMatch(englishJargon);
@@ -61,24 +65,16 @@ it.each(SUPPORTED_LOCALES)('keeps the updated review labels and their placeholde
   }
 });
 
-it.each(SUPPORTED_LOCALES)('translates both review shortcuts in %s', locale => {
-  const copy = commons[`../../../i18n/locales/${locale}/common.json`];
-  expect(copy?.mekaReviewSubmit.reviewBoard).toMatch(/\S/u);
-  expect(copy?.mekaReviewSubmit.manualSubmit).toMatch(/\S/u);
-  expect(copy?.mekaReviewSubmit.manualSubmit).not.toBe(copy?.mekaReviewSubmit.title);
-  if (locale !== 'en') {
-    const english = commons['../../../i18n/locales/en/common.json'];
-    expect(copy?.mekaReviewSubmit.manualSubmit).not.toBe(english.mekaReviewSubmit.manualSubmit);
+it.each(SUPPORTED_LOCALES)('translates the board and active task guidance in %s', locale => {
+  const copy = commons[`../../../i18n/locales/${locale}/common.json`].mekaReviewSubmit;
+  const english = commons['../../../i18n/locales/en/common.json'].mekaReviewSubmit;
+  expect(copy).not.toHaveProperty('manualSubmit');
+  for (const key of ['reviewBoard', 'needActiveReviewSession', 'unsupportedReviewSession']) {
+    expect(copy[key], key).toMatch(/\S/u);
+    expect(copy[key], key).not.toMatch(codeIdentifiers);
+    if (locale !== 'en') expect(copy[key]).not.toBe(english[key]);
   }
-});
-
-it.each([
-  ['zh-CN', '提审看板', '手动提交'],
-  ['zh-TW', '提審看板', '手動提交'],
-  ['en', 'Review Board', 'Manual Submit'],
-])('keeps the review shortcuts distinct in %s', (locale, reviewBoard, manualSubmit) => {
-  expect(commons[`../../../i18n/locales/${locale}/common.json`].mekaReviewSubmit)
-    .toMatchObject({ reviewBoard, manualSubmit });
+  expect(copy.needActiveReviewSession).not.toBe(copy.unsupportedReviewSession);
 });
 
 function checkCopy(label: string, text: string, locale: 'zh-CN' | 'en') {
@@ -115,12 +111,10 @@ const base: Sections = {
   environment: section({}), sessionAndRepos: section({}), p4Cli: section({}), recentEvents: section([]),
   hostLogs: { status: 'skipped', data: null, durationMs: 0 }, pluginRuntime: section({}), psbRuns: section({}),
 };
-const automation: MekaManagedAutomationHealth = {
-  status: 'healthy', scheduleId: 'schedule', name: '自动初检', presetVersion: 1, expectedPresetVersion: 1, issues: [],
-  model: null, eventSource: { plugin: 'workspace', state: 'listening', subscribed: true }, consecutiveFailures: 0, recentRuns: [],
+const automation: MekaAutoReviewDiagnosticStatus = {
+  enabled: true, running: true, ready: true, reason: null, preferredEngine: 'codex', modelLabel: null,
+  activeSlots: 0, maxConcurrency: 2, lastReportedAt: null, lastSyncOk: true, lastError: null, lastErrorDetail: null,
 };
-const automationFinding = (status: MekaManagedAutomationHealth['status'], issues: MekaManagedAutomationHealth['issues'] = []) =>
-  section({ ...automation, status, issues });
 const cases: Array<[string, Partial<Sections>]> = [
   ['PSB_AUTH_REQUIRED', { environment: section({ loggedIn: false }) }],
   ['PSB_UNREACHABLE', { environment: section({ psbReachable: false }) }],
@@ -128,10 +122,9 @@ const cases: Array<[string, Partial<Sections>]> = [
   ['SESSION_NOT_ELIGIBLE', { sessionAndRepos: section({ eligible: false }) }],
   ['PLUGIN_DUPLICATE_INSTALL', { pluginRuntime: section({ duplicateInstall: true }) }],
   ['PLUGIN_NOT_READY', { pluginRuntime: section({ ready: false }) }],
-  ['AUTOMATION_MISSING', { managedAutomation: automationFinding('missing') }],
-  ['AUTOMATION_DISABLED', { managedAutomation: automationFinding('disabled') }],
-  ...(['MODEL_UNAVAILABLE', 'TRIGGER_MISMATCH', 'PRESET_OUTDATED', 'EVENT_SOURCE_ERROR', 'RECENT_RUN_FAILURES'] as const)
-    .map((issue): [string, Partial<Sections>] => [issue, { managedAutomation: automationFinding('unhealthy', [issue]) }]),
+  ['AUTO_REVIEW_DISABLED', { autoReviewAutomation: section({ ...automation, enabled: false }) }],
+  ['AUTO_REVIEW_NOT_READY', { autoReviewAutomation: section({ ...automation, ready: false }) }],
+  ['AUTO_REVIEW_SYNC_FAILED', { autoReviewAutomation: section({ ...automation, lastError: 'rateLimited', lastSyncOk: false }) }],
   ['MCPR_OFFLINE', { mcprAndGit: section({ mcpr: 'unavailable', gitlab: 'unverified' }) }],
   ['MCPR_AUTH_REQUIRED', { mcprAndGit: section({ mcpr: 'expired', gitlab: 'unverified' }) }],
   ['GITLAB_AUTH_REQUIRED', { mcprAndGit: section({ mcpr: 'authenticated', gitlab: 'auth_required' }) }],

@@ -4565,51 +4565,27 @@ PSB 工作区 → Codex → Cindy Meka 型号 → 发送」，确认真实 Conne
 **与上游的关系**：刻意新增（Meka 私有安全边界）。上游没有 PSB transport 与 Meka 托管来源；
 上游同步时按本项验收，不得让远端／共享输入重新可达，也不得把该守卫扩大到其它 PSB 会话。
 
-### WL-36 Meka 托管本地初检自动化（2026-12-13）
+### WL-38 会话页头的工作区与提审入口（2026-12-14）
 
-**宿主契约**。已批准且声明 `local_check.pending` 的 `meka-workspace` 可调用
-`cindy.request({ kind: 'meka-p4', action: 'capabilities' })`，读取 `result.actions` 核验支持情况。
-以下动作均需 `managedKey: 'local_check'`，成功回包为 `{ ok: true, result }`。
+- **保护的不变量**。账号已就绪、会话可操作且未在编辑标题时，页头为本机管理的会话提供工作区管理入口。存在获批的 Meka 工作区面板时，本机用户和共享访客可从页头打开提审看板。两个入口均可在可操作的归档会话中显示。普通设备镜像隐藏这两个入口。旧版 Meka 工作区插件声明的提审按钮由客户端和宿主共同屏蔽。可操作会话的更多菜单保留提审诊断。
 
-| 动作 | 可选或额外参数 | `result` |
-|---|---|---|
-| `inspect_managed_automation` | `callId?` | 健康快照，包含 `status`、`scheduleId`、`name`、预设版本、`issues`、`model`、`eventSource`、最近三次运行及其中连续失败数 |
-| `ensure_managed_automation` | `syncDefaultModel?: boolean` | 创建、认领或修复后的健康快照 |
-| `toggle_managed_automation` | 必填 `enabled: boolean` | 暂停或恢复后的健康快照 |
-| `open_managed_automation_runs` | 无 | `{ opened: true, scheduleId }`，主窗口在自动化页定位该任务 |
-| `list_local_check_executions` | 无 | `{ executions }`，当前账号和安装实例的活动及近期初检执行状态 |
-| `open_local_check_session` | `sessionId` | `{ opened: true, sessionId }`，打开托管初检对话 |
-| `stop_local_check_session` | `reviewRunId`、`sessionId` | `{ stopped: true, stopKind: 'manual_stop' }`，请求停止该托管对话 |
+用户从提审看板发起提审时，客户端解析当前主窗口显示的活跃会话，并打开统一的提审弹窗。本机、PSB、MCPR 和 Orca 会话复用弹窗内的扫描及诊断。共享访客通过现有协作权限和房主审批协助提交。归档、只读、普通设备镜像或未打开任务时，客户端显示对应的引导提示。
 
-**写入边界**。创建、切换、打开及停止动作拒绝 `callId`，并消费本机该插件面板的一次可信点击。主进程核验当前账号、安装回执和真实
-`installedGhostStoragePart`，按账号与托管键串行写入。配置保存 schedule ID、安装实例、预设版本和提示词摘要，
-沿用调度器存储。使用单一、精确匹配旧自动化时认领。已记录的旧实例可重绑，变为其他事件的任务受保护。
-创建采用本机事件触发、对话型 AI 任务、每次新会话、无事务时静默的版本 1 预设。保留健康模型，显式同步或模型失效时解析并校验默认路由。
-纯事件预设及原生草稿使用合法占位 `cronExpr: '0 9 * * *'`，由 `manual: true` 关闭定时触发，`recurring: true` 保持事件可重复触发。
-插件面板的广播重试复用原请求 ID，插件逻辑层复用同一 Promise。宿主的可信点击仍只消费一次。
-无可用模型返回 `NO_AVAILABLE_MODEL`，匹配多个旧任务返回 `MANAGED_AUTOMATION_AMBIGUOUS`。
+- **代码锚点**。页头入口见 `apps/desktop/src/renderer/features/cc-agent/SessionContentHeader.tsx`、`apps/desktop/src/renderer/cindy-brain/SharedMekaReviewButton.tsx` 和 `apps/desktop/src/renderer/features/remote-workspace/admin/RemoteWorkspaceAdminButton.tsx`。原生提审来源与目录校验见 `apps/desktop/src/main/cindy-brain/mekaP4HostRoute.ts` 的 `isMekaNativeReviewOrigin` 和 `collectCandidateWorkspaces`。
+- **授权边界**。原生提审接受本机活跃会话及支持的 PSB、MCPR 活跃会话，拒绝归档、设备互联镜像、异机执行和普通 SSH 来源。Agent 的 P4 调用仍由 `isMekaP4ReviewOrigin` 核验 Meka 会话身份。本地提审目录来自会话绑定及同队本机 Orca 成员。无工作目录会话的原生提审不扫描本地目录，用户可从账号已授权项目添加远程仓库。
+- **自动化门禁**。回归用例覆盖当前窗口会话选择、设备归属、共享审批、旧页头按钮屏蔽和显式补交目标。主进程用例同时覆盖普通目录、纯聊天、无 Meka 项目绑定的 Jira 查询和远程仓库提审，以及越界扫描拒绝。远端写入通过测试替身验证。
+- **实机验证**。在两个主窗口分别打开任务与设置页，从提审看板发起提审，核对弹窗或提示出现在当前窗口。再从共享任务客端发起提审，核对审批请求送达房主。
 
-**实时初检状态**。从已登记的本机托管任务接收 `local_check.pending`，按提审 ID 和触发版本关联调度记录与对话。
-通过 `meka-local-check-execution` 推送排队、启动、执行、手动停止、失败及完成，失败原因脱敏后发送。
-快照只读请求拒绝 `callId`，无需点击。打开和停止验证本账号的绑定，停止还要求对应调度仍在运行。
-重启或账号切换清空内存状态，由插件与 PSB 同步流程状态。
+### WL-39 Meka 托管本地初检退役与存量插件兼容桩（2026-12-16 更新）
 
-**P4 初检**。存在已核验的 Shelf 时，按该版本的文件清单和摘要检查。内容读取使用同一 Shelf 文件版本，删除项按不存在处理。
-工作区已还原或内容与 Shelf 不一致时，宿主回传 `autoFixEligible: false`。诊断区分初检执行失败、质量检查未通过和手动暂停。
+- **保护的不变量**。当前账号的旧本地初检定时任务在启动或切号后静默移除，旧版插件仍可读取已停用状态和空执行列表。旧初检动作停止宣告，旧写请求返回退役提示。提审、设置、诊断与 P4 合入后的收尾仍可使用。
+- **代码锚点**。`retireLegacyLocalCheck.ts` 按旧记录、专有事件或名称识别任务，移除任务后清理退役记录。`mekaP4Slot.ts` 和 `mekaP4HostRoute.ts` 保留旧请求解析。
+- **自动化门禁**。退役用例覆盖无旧数据、重复启动、失败重试和账号失效。宿主用例核对旧请求响应和现役动作授权。
+- **实机验证**。在含旧初检任务的测试账号启动客户端并切换账号，核对旧任务消失。使用存量插件打开提审与诊断并核对退役提示。
 
-**全局反馈**。`capabilities` 也为获批的本机 Meka 工作区面板列出 `show_toast`。请求提供
-`message`（非空，最多 200 字符）与 `variant: 'info' | 'success' | 'warning' | 'error'`，成功返回
-`{ ok: true, result: { shown: true } }`。拒绝带 `callId` 的请求。消息通过带当前账号标记的窗口推送进入全局 Toast。
+### WL-40 Meka 提审动作原生确认（2026-12-13 登记）
 
-**诊断与验证**。本机报告包含自动化健康和 MCPR / GitLab 探针。GitLab 只用已配置主机的对应凭证验证，
-未配置或无法探测时记为未验证。共享访客不采集这两项。本机原生诊断中的修复操作执行后自动重新采集。
-定向用例覆盖健康四态、并发创建、认领、模型同步、插件实例漂移、切换、权限限制及诊断复检。
-真实调度器用例覆盖纯事件任务的创建、检查、停启及修复，并断言无计划定时执行。
-真实 PSB / MCPR / GitLab 与 Desktop 实机验证待联调。
-
-### WL-37 Meka 提审动作原生确认（2026-12-13）
-
-获批的本机 `meka-workspace` 面板从 `meka-p4` 的 `capabilities.result.actions` 检查
+**保护的不变量**。获批的本机 `meka-workspace` 面板从 `meka-p4` 的 `capabilities.result.actions` 检查
 `confirm_review_action`。请求省略 `submitTarget` 时只收集用户决定，由插件向 PSB 提交。
 允许的 `reviewAction` 为 `cancel`、`escalate_to_program_intervention`、`force_merge`、
 `approve_high_risk`、`reject_high_risk`、`retry_merge`。请求必须提供 `reviewTitle`、`title`、`description`、`confirmLabel`。
@@ -4646,20 +4622,25 @@ PSB 工作区 → Codex → Cindy Meka 型号 → 发送」，确认真实 Conne
 
 合并预览提供当前提审的有效 HTTPS Jira 地址时，确认窗可用系统浏览器打开原始需求。旧响应省略地址时仍可确认合并。
 
-定向测试覆盖六种动作、权限、必填项、选人、合并选项、取消及回收。验证真实提交时使用测试提审单，并核对确认后由 PSB 执行相应动作。
+**代码锚点**。宿主请求与确认见 `mekaP4Slot.ts`、`mekaP4HostRoute.ts`、`mekaReviewActionConfirmBridge.ts` 和 `mekaReviewSubmitIpc.ts`。
 
-### 定向更新与恢复 P4 搁置改动
+**自动化门禁**。定向测试覆盖六种动作、权限、必填项、选人、合并选项、取消及回收。
+
+**实机验证**。使用测试提审单，核对确认后由 PSB 执行相应动作。
+
+#### 定向更新与恢复 P4 搁置改动
 
 `open_review_dialog` 可携带 `updateTarget`。宿主核验发起插件和会话，再把原提审身份与文件范围透传给提审窗。旧调用仍可省略该字段。范围分析将 `priorAuthorizedPaths` 作为参考，模型只能选择本轮已核验的候选改动。
 
 `meka-review-submit:unshelve-review` 从 PSB 读取原提审，核验会话、账号、工作区、变更单和授权路径。共享请求复用设备互联并逐次要求房主批准。写入前核验当前 P4 用户和客户端、检查文件打开和锁定情况、预览未打开的磁盘改动，并运行 P4 恢复预检。实际恢复只操作已核验的搁置文件，保留远端搁置且禁用强制覆盖。宿主复查原变更单已打开相应文件后清除本地还原标记。
 
-### WL-38 会话页头的工作区与提审入口（2026-12-14）
+### WL-41 Meka 客户端内建 AI 自动审查调度与方式 B 回写（2026-12-16 登记）
 
-账号已就绪、会话可操作且未在编辑标题时，页头依据会话和设备归属确定入口。普通目录、纯聊天、Meka 会话及远程会话均无需等待提审可用性探测。工作区管理允许归档会话打开面板。提审看板在存在获批的 Meka 工作区插件面板时独立于会话状态显示。发起提审仅在活跃会话显示。
-
-共享访客的活跃会话显示提审入口。权限关闭、房主离线或会话类型不支持共享提审时，弹窗说明原因并提供重试和诊断。工作区管理和提审看板隐藏于共享访客及异机设备操控会话。异机设备操控会话也隐藏发起提审。可操作会话的更多菜单保留提审诊断。
-
-- **代码锚点**。页头入口见 `apps/desktop/src/renderer/features/cc-agent/SessionContentHeader.tsx`、`apps/desktop/src/renderer/cindy-brain/SharedMekaReviewButton.tsx` 和 `apps/desktop/src/renderer/features/remote-workspace/admin/RemoteWorkspaceAdminButton.tsx`。原生提审来源与目录校验见 `apps/desktop/src/main/cindy-brain/mekaP4HostRoute.ts` 的 `isMekaNativeReviewOrigin` 和 `collectCandidateWorkspaces`。
-- **授权边界**。原生提审接受本机活跃会话及支持的 PSB、MCPR 活跃会话，拒绝归档、设备互联镜像、异机执行和普通 SSH 来源。Agent 的 P4 调用仍由 `isMekaP4ReviewOrigin` 核验 Meka 会话身份。本地提审目录来自会话绑定及同队本机 Orca 成员。无工作目录会话的原生提审不扫描本地目录，用户可从账号已授权项目添加远程仓库。
-- **回归覆盖**。主进程用例覆盖普通目录、纯聊天、无 Meka 项目绑定的 Jira 查询和远程仓库提审，以及越界扫描和无效会话拒绝。远端写入通过测试替身验证。
+- **保护的不变量**。本机账号和设备必须具备有效的审查配置及工作区权限才接收任务。回写令牌绑定原提审、版本及授权改动范围。复查通过后向现有评审写入并回报结果。退出或切换账号回收在途审查。
+- 经批准的 Meka 工作区面板能查询本机就绪状态。配置、开启和打开设置需要面板点击。模型就绪时直接开启，缺少可用模型时在看板原地打开配置弹窗，复用本机设置中的模型选择。开启以 PSB 心跳回执确认，窗口关闭、切换账号及超时会撤销弹窗请求。聊天提审确认上游回执后发出 PSB 收录提示，收录请求结束即唤醒当前账号的看板，与本地收尾独立。
+- **代码锚点**。调度和工作区回写见 `mekaAutoReviewRuntime.ts`、`mekaAutoReviewScheduler.ts` 与 `mekaAutoReviewPsbClient.ts`。诊断快照见 `mekaReviewDiagnosticsService.ts`。
+- 面板权限和就绪校验见 `mekaP4Slot.ts`、`mekaP4HostRoute.ts` 和 `mekaAutomationReadinessIpc.ts`，窗口确认见 `mekaAutoReviewQuickSetupBridge.ts` 和 `MekaAutoReviewQuickSetupDialog.tsx`。提审收录和看板通知共用 `mekaReviewSubmitService.ts` 的成功出口。
+- **自动化门禁**。调度和回写用例覆盖账号隔离、并发、权限失效与成功回写。客户端诊断用例核对选用模型、运行状态、同步和经脱敏的错误明细。
+- 面板用例核对单次手势、就绪时直接开启、缺配置时原地弹窗及现有插件兼容。弹窗用例覆盖嵌套选模、同步失败重试、超时、窗口及账号隔离。心跳用例覆盖 PSB 回执和过期设置，提审用例验证看板唤醒无需等待本地收尾。
+- **实机验证**。使用已有测试提审，核对当前账号的审查设备、诊断中的运行状态、复查通过后的原评审及结果回报。
+- 在看板打开时通过聊天创建或更新提审，核对列表刷新。用就绪及未就绪的配置分别核对直接开启和弹窗选模，验证 PSB 确认后回到当前看板。

@@ -41,6 +41,7 @@ function setup(overrides: Partial<MekaReviewActionConfirmRequest> = {}, fetchMer
 afterEach(() => {
   cleanup();
   localStorage.clear();
+  vi.mocked(toast.warning).mockClear();
   vi.unstubAllGlobals();
   __testing.reset();
 });
@@ -128,9 +129,30 @@ it('shows the selected review and related impact, and requires both a reason and
   expect(onFinish).toHaveBeenCalledExactlyOnceWith({ cancelled: false, reason: '已核对', confirmDetachGroup: true });
 });
 
+it.each([
+  ['', undefined],
+  ['   ', undefined],
+  ['  检查已就绪  ', '检查已就绪'],
+] as const)('submits resume_local with optional reason %j and without a person picker', async (note, reason) => {
+  const run = { id: 'run-1', revision: 2, pipelineStage: 'pending_local_check' };
+  const submit = vi.fn<NonNullable<MekaReviewDesktopSubmitBridge['submitReviewAction']>>().mockResolvedValue({ ok: true, run });
+  const { bridge, onFinish } = setup({ reviewAction: 'resume_local', tone: 'primary', title: '恢复自动审查', confirmLabel: '恢复审查',
+    reason: { visible: true, required: false }, submitTarget: { runId: run.id, expectedRevision: 1 } }, undefined, undefined, submit);
+  const user = userEvent.setup();
+  const button = screen.getByRole('button', { name: '恢复审查' });
+  expect(button.className).toContain('[--button-face-bg:var(--accent-cta-bg-pure)]');
+  expect(screen.queryByText('mekaReviewSubmit.actionAssignee')).toBeNull();
+  expect(button).toHaveProperty('disabled', false);
+  if (note) await user.type(screen.getByRole('textbox'), note);
+  await user.click(button);
+  expect(submit).toHaveBeenCalledExactlyOnceWith({ requestId: request.requestId, cancelled: false, ...(reason && { reason }) });
+  expect(bridge.listReviewers).not.toHaveBeenCalled();
+  expect(onFinish).not.toHaveBeenCalled();
+});
+
 it.each([['program', undefined], ['all', 'local_check_assignee']] as const)('reuses the single picker for %s and leaves the reason optional', async (discipline, purpose) => {
   const { bridge, onFinish } = setup({
-    title: '申请紧急介入', confirmLabel: '申请介入', reviewAction: 'escalate_to_program_intervention',
+    title: '申请介入', confirmLabel: '申请介入', reviewAction: 'escalate_to_program_intervention',
     assigneePicker: { required: true, discipline, placeholder: '未选择', pickerTitle: '选择经办人', pickerConfirmLabel: '选中此人' },
     reason: { visible: true, required: false },
   });
@@ -144,6 +166,59 @@ it.each([['program', undefined], ['all', 'local_check_assignee']] as const)('reu
   expect(screen.getByRole('button', { name: /Ada.*ada@example.test/ })).toBeDefined();
   await user.click(screen.getByRole('button', { name: '申请介入' }));
   expect(onFinish).toHaveBeenCalledExactlyOnceWith({ cancelled: false, assignee: { name: ada.name, email: ada.email } });
+});
+
+it('starts a reassignment without an assignee and rejects the original assignee before submitting', async () => {
+  const submit = vi.fn<NonNullable<MekaReviewDesktopSubmitBridge['submitReviewAction']>>()
+    .mockResolvedValue({ ok: true, run: { id: 'run-1', revision: 2, pipelineStage: 'awaiting_program_intervention' } });
+  const { bridge, onFinish } = setup({
+    title: '转派', confirmLabel: '确认转派', tone: 'primary', reviewAction: 'assign_program_intervention', actionMode: 'reassign',
+    submitTarget: { runId: 'run-1', expectedRevision: 1 },
+    assigneePicker: { required: true, currentEmail: ' ADA@EXAMPLE.TEST ', currentName: 'Ada', preselectCurrent: false },
+    reason: { visible: true, required: false },
+  }, undefined, undefined, submit);
+  const sam = { ...ada, id: 'member-2', name: 'Sam', email: 'sam@example.test' };
+  bridge.listReviewers.mockResolvedValueOnce({ items: [ada, sam] });
+  const user = userEvent.setup();
+  const confirm = screen.getByRole('button', { name: '确认转派' });
+  expect(screen.queryByText(ada.name)).toBeNull();
+  expect(confirm).toHaveProperty('disabled', true);
+  await user.click(screen.getByRole('button', { name: /settings\.auxiliaryModels\.emptySlot/ }));
+  const picker = within(await screen.findByRole('dialog', { name: '选择成员' }));
+  const current = await picker.findByRole('button', { name: /Ada.*当前经办/ });
+  expect(current.getAttribute('aria-pressed')).toBe('false');
+  await user.click(current);
+  await user.click(picker.getByRole('button', { name: '确定' }));
+  expect(screen.getByRole('dialog', { name: '选择成员' })).toBeTruthy();
+  expect(confirm).toHaveProperty('disabled', true);
+  expect(toast.warning).toHaveBeenLastCalledWith('选择成员 · 当前经办 · Ada');
+  expect(submit).not.toHaveBeenCalled();
+  await user.click(picker.getByRole('button', { name: /Sam/ }));
+  await user.click(picker.getByRole('button', { name: '确定' }));
+  expect(screen.getByRole('button', { name: /Sam.*sam@example.test/ })).toBeTruthy();
+  await user.click(confirm);
+  expect(submit).toHaveBeenCalledExactlyOnceWith({ requestId: request.requestId, cancelled: false,
+    assignee: { email: sam.email, name: sam.name } });
+  expect(screen.getByRole('button', { name: 'mekaReviewSubmit.actionSubmitting' })).toHaveProperty('disabled', true);
+  expect(onFinish).not.toHaveBeenCalled();
+});
+
+it('keeps the current person preselected when the picker options omit preselectCurrent', async () => {
+  const { onFinish } = setup({ reviewAction: 'escalate_to_program_intervention',
+    assigneePicker: { required: true, currentEmail: ada.email, currentName: ada.name } });
+  expect(screen.getByRole('button', { name: /Ada.*ada@example.test/ })).toBeTruthy();
+  await userEvent.click(screen.getByRole('button', { name: request.confirmLabel }));
+  expect(onFinish).toHaveBeenCalledExactlyOnceWith({ cancelled: false, assignee: { email: ada.email, name: ada.name } });
+});
+
+it.each([
+  ['assign_local_check', 'primary', 'lucide-clipboard-check', 'accent-cta-bg-pure'],
+  ['escalate_to_program_intervention', 'warning', 'lucide-triangle-alert', 'warning-bg-soft'],
+] as const)('uses the %s confirmation with its corresponding icon and button color', (reviewAction, tone, icon, color) => {
+  setup({ reviewAction, tone });
+  const dialog = screen.getByRole('dialog');
+  expect(dialog.querySelector('header .' + icon)).toBeTruthy();
+  expect(within(dialog).getByRole('button', { name: request.confirmLabel }).className).toContain('[--button-face-bg:var(--' + color + ')]');
 });
 
 it('shows only the cleanup and description P4 controls and leaves job metadata to the server', async () => {

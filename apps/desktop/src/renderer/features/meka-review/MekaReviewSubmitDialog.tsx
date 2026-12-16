@@ -405,7 +405,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
   const collabEmails = useCollabReviewerEmails(sessionId);
   const [sessionDraft, setSessionDraft] = useState<ReviewSubmitSessionDraft>(() => updateTarget ? {
     jira: { key: updateTarget.jiraKey, summary: updateTarget.jiraTitle ?? '', status: '' },
-    analysisHint: (failureSummary ? t('mekaReviewSubmit.updateAnalysisHint', '修复本次初检指出的问题：{{summary}}', { summary: failureSummary }) : '')
+    analysisHint: (failureSummary ? t('mekaReviewSubmit.updateAnalysisHint', '修复本次审查指出的问题：{{summary}}', { summary: failureSummary }) : '')
       .slice(0, MEKA_REVIEW_ANALYSIS_HINT_MAX_LENGTH),
     reviewers: scopedReviewerSelection(updateTarget.reviewers),
   } : (draftScope ? readReviewSubmitSessionDraft(draftScope) : undefined) ?? { analysisHint: '' });
@@ -1323,12 +1323,12 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, updateTarget, onClose
             {failureSummary && <div className="rounded-lg bg-[var(--warning-bg-soft)] px-3 py-2 text-12 text-[var(--warning-fg)]">
               {failureSummary.length > 180 ? <details className="group">
                 <summary className="cursor-pointer">
-                  <span className="font-medium">{t('mekaReviewSubmit.updateFailureSummary', '待修复初检问题')}</span>
+                  <span className="font-medium">{t('mekaReviewSubmit.updateFailureSummary', '待修复的审查问题')}</span>
                   <span className="line-clamp-2 break-words group-open:hidden">{failureSummary}</span>
                 </summary>
                 <p className="whitespace-pre-wrap break-words">{failureSummary}</p>
               </details> : <>
-                <p className="font-medium">{t('mekaReviewSubmit.updateFailureSummary', '待修复初检问题')}</p>
+                <p className="font-medium">{t('mekaReviewSubmit.updateFailureSummary', '待修复的审查问题')}</p>
                 <p className="whitespace-pre-wrap break-words">{failureSummary}</p>
               </>}
             </div>}

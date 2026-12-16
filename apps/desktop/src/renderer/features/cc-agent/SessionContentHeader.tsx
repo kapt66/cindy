@@ -5,7 +5,6 @@ import { SessionDeviceIndicator } from './SessionDeviceIndicator';
 import { SessionTaskMenu } from './sidebar/SessionTaskMenu';
 import { PluginUiSlot } from '@/cindy-brain/PluginUiContributions';
 import { MekaReviewHeaderButton } from '@/cindy-brain/SharedMekaReviewButton';
-import { openMekaReviewDialog } from '@/features/meka-review/openMekaReviewDialog';
 import { useRegisterSessionCollabTarget } from '@/features/session-collab/sessionCollab';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -900,7 +899,7 @@ export function SessionContentHeader({
           <RemoteWorkspaceAdminButton sessionId={session.id} session={session} />
         )}
         {!isEditing && !readOnly && (!sessionDeviceId || session.deviceLinkDeviceId) && (
-          <MekaReviewHeaderButton session={session} onOpen={openMekaReviewDialog} />
+          <MekaReviewHeaderButton session={session} />
         )}
       </span>
 
@@ -911,7 +910,6 @@ export function SessionContentHeader({
           sessionId={session.id}
           remoteHostId={session.remoteHostId}
           deviceLinkDeviceId={session.deviceLinkDeviceId}
-          onOpenMekaReviewDialog={openMekaReviewDialog}
         />
       </span>
 

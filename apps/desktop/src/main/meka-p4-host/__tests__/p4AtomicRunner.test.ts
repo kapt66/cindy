@@ -435,31 +435,6 @@ describe('restore review shelf', () => {
 });
 
 describe('post-shelf local revert', () => {
-  it.each([false, true])('checks shelf bytes even if deleted files reappear or the entire workspace was reverted (%s)', async reverted => {
-    const names = ['edit.txt', 'add.txt', 'deleted.meta', 'from.txt', 'to.txt'];
-    const f = await fixture(names);
-    await setRevertActions(f, { 'edit.txt': 'edit', 'add.txt': 'add', 'deleted.meta': 'delete', 'from.txt': 'move/delete', 'to.txt': 'move/add' });
-    const shelfContents = { 'edit.txt': '<<<<<<< branch\nconflict\n', 'add.txt': Buffer.from([0xff]), 'to.txt': 'a'.repeat(40) };
-    for (const [name, bytes] of Object.entries(shelfContents)) {
-      await writeFile(path.join(directory, name), bytes);
-      f.base.set('//depot/' + name + '@=31', bytes);
-    }
-    const input = await prepareRevert(f);
-    if (reverted) await expect(f.runner.revertAfterShelve(input)).resolves.toMatchObject({ status: 'reverted', revertedCount: 5 });
-    else await writeFile(path.join(directory, 'deleted.meta'), 'asset metadata recreated in the editor');
-    f.calls.length = 0;
-    const check = () => f.runner.checkReviewShelf({ ...input, policy: { policyRevision: '1', maxFileBytes: 30 },
-      projectCheckers: new Map(), authorizedPaths: names });
-    await expect(check()).resolves.toMatchObject({ passed: false, autoFixEligible: false, issues: [
-      { file: 'add.txt', rule: 'encoding' }, { file: 'edit.txt', rule: 'conflict-marker' }, { file: 'to.txt', rule: 'size' },
-    ] });
-    expect(f.calls.filter(args => args[0] === 'print').map(args => args.at(-1)).sort()).toEqual([
-      '//depot/add.txt@=31', '//depot/edit.txt@=31', '//depot/to.txt@=31',
-    ]);
-    f.base.set('//depot/edit.txt@=31', 'unverified replacement');
-    await expect(check()).rejects.toThrow('Shelf bytes differ: edit.txt');
-  });
-
   it('batches a large shelf into bounded writes', async () => {
     const names = Array.from({ length: 20 }, (_, index) => 'file-' + index + '.txt');
     const f = await fixture(names);

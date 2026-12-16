@@ -120,7 +120,9 @@ const mobileGuardInclude = [
   'src/__tests__/statusBarVcMigration.test.ts',
 ];
 const desktopGuardInclude = [
+  'src/main/cindy-brain/__tests__/mekaAutoReviewModuleBoundaries.guard.test.ts',
   'src/main/cindy-brain/__tests__/pluginStorageLock.guard.test.ts',
+  'src/main/discussion/__tests__/discussionDesktopWiring.test.ts',
   'src/main/file-browser/__tests__/fileBrowserClientMode.guard.test.ts',
   'src/renderer/features/cc-agent/__tests__/sessionSlashDispatch.guard.test.ts',
   'src/main/maker-host/__tests__/hostDesktopSourceContracts.guard.test.ts',
