@@ -498,7 +498,10 @@ import { getCollaborationStartErrorMessage, hasWorkerProjectFields } from './col
 import { canShowCollabToggleForSession } from './lib/collaborationEligibility';
 import { isMekaAssistantSession } from '../../../shared/mekaAssistantSession';
 import { useMekaModelAllowlist } from '@/lib/useMekaModelAllowlist';
-import { usePsbRemoteSessionStatus } from '@/features/remote-workspace/stream/usePsbRemoteSessionStatus';
+import {
+  shouldPollPsbRemoteSessionStatus,
+  usePsbRemoteSessionStatus,
+} from '@/features/remote-workspace/stream/usePsbRemoteSessionStatus';
 import { usePsbSessionRebind } from '@/features/remote-workspace/stream/psbSessionRebind';
 import { RemoteSessionRebindNotice } from '@/features/remote-workspace/stream/RemoteSessionRebindNotice';
 import { remoteWorkspacePsbSessionId } from '@/features/remote-workspace/sidebar/isRemoteWorkspaceSession';
@@ -2234,7 +2237,9 @@ function CCAgentSessionContent({
   );
   const psbRebind = usePsbSessionRebind(sessionId, session?.remoteHostId);
   const psbSessionId = remoteWorkspacePsbSessionId(psbRebind.remoteHostId);
-  const psbRemoteStatus = usePsbRemoteSessionStatus(psbSessionId, { enabled: !readOnly });
+  const psbRemoteStatus = usePsbRemoteSessionStatus(psbSessionId, {
+    enabled: shouldPollPsbRemoteSessionStatus(session, { readOnly, psbSessionId }),
+  });
   const mekaPsbSnapshot = psbRemoteStatus.snapshot;
   const mekaPsbOccupancy = mekaPsbSnapshot?.workspace.occupancy;
   const mekaPsbSelectionAllowed = !readOnly && psbSessionId !== null && psbRemoteStatus.inputAllowed &&

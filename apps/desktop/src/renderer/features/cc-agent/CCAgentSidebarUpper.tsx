@@ -236,7 +236,7 @@ import { patchDraft as patchNewMakerDraft } from '@/state/newMakerDraft';
 import { NEW_MAKER_DRAFT_KEY } from './newMakerDraftKeys';
 import type { MekaProject } from '../../../shared/meka-projects';
 import { isMekaAssistantSession } from '../../../shared/mekaAssistantSession';
-import { isRemoteWorkspaceSession } from '@/features/remote-workspace/sidebar/isRemoteWorkspaceSession';
+import { isRemoteWorkspaceSidebarSession } from '@/features/remote-workspace/sidebar/isRemoteWorkspaceSession';
 import type { RemoteWorkspacePickerCreated } from '@/features/remote-workspace/dialog/RemoteWorkspacePickerDialog';
 import { hasSettledOnlineDeviceSection } from './lib/mainListModel';
 import { sidebarPriorityContext, useRemoteSidebarWaitingRows } from './lib/sidebarPriorityContext';
@@ -1784,21 +1784,21 @@ function ExpandedView({
   const nonMekaSidebarSessions = useMemo(
     () =>
       sidebarSessions.filter(
-        (session) => !isMekaAssistantSession(session) && !isRemoteWorkspaceSession(session),
+        (session) => !isMekaAssistantSession(session) && !isRemoteWorkspaceSidebarSession(session),
       ),
     [sidebarSessions],
   );
   const nonMekaActivitySessions = useMemo(
     () =>
       activityFilteredSessions.filter(
-        (session) => !isMekaAssistantSession(session) && !isRemoteWorkspaceSession(session),
+        (session) => !isMekaAssistantSession(session) && !isRemoteWorkspaceSidebarSession(session),
       ),
     [activityFilteredSessions],
   );
   const nonMekaStatusIndependentSessions = useMemo(
     () =>
       statusIndependentSidebarSessions.filter(
-        (session) => !isMekaAssistantSession(session) && !isRemoteWorkspaceSession(session),
+        (session) => !isMekaAssistantSession(session) && !isRemoteWorkspaceSidebarSession(session),
       ),
     [statusIndependentSidebarSessions],
   );
@@ -1875,7 +1875,7 @@ function ExpandedView({
         : [...sessions, ...remoteProjectSessions].filter(
             s => isTaskListSession(s) && matchesSidebarSessionStatus(s, filter.status, effectiveIncludeArchived),
           )
-      ).filter(session => !isMekaAssistantSession(session) && !isRemoteWorkspaceSession(session)),
+      ).filter(session => !isMekaAssistantSession(session) && !isRemoteWorkspaceSidebarSession(session)),
     [taskListMode, projectAliasMembers, sessions, remoteProjectSessions, filter.status, effectiveIncludeArchived],
   );
   const projectUniverse = useProjectGroups(
@@ -2129,7 +2129,7 @@ function ExpandedView({
   }, [activityFilteredSessions, vendorPredicate]);
 
   const visibleRemoteWorkspaceSessions = useMemo(() => {
-    const remoteSessions = activityFilteredSessions.filter(isRemoteWorkspaceSession);
+    const remoteSessions = activityFilteredSessions.filter(isRemoteWorkspaceSidebarSession);
     return vendorPredicate ? remoteSessions.filter(vendorPredicate) : remoteSessions;
   }, [activityFilteredSessions, vendorPredicate]);
 

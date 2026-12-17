@@ -61,6 +61,12 @@ import {
   recentUnreadRunIds,
   unreadTerminalRunWhere,
 } from './scheduleUnread.js';
+import {
+  MEKA_AUTO_REVIEW_READONLY_SCHEDULE_MESSAGE,
+  MEKA_AUTO_REVIEW_SCHEDULE_ID,
+  MEKA_AUTO_REVIEW_TRIGGER_SOURCE,
+  isMekaAutoReviewManagedScheduleId,
+} from '../../shared/meka-automation-readiness.js';
 
 export type SchedulerDrizzleDb = BetterSQLite3Database<typeof schema>;
 
@@ -604,6 +610,12 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
   }
 
   async update(id: string, patch: Partial<Schedule>, expected?: Schedule, mode?: 'replan' | 'pr-follow-expiry'): Promise<Schedule | null> {
+    if (
+      isMekaAutoReviewManagedScheduleId(id)
+      && (patch.manual === false || patch.recurring === true || (patch.nextFireAt !== undefined && patch.nextFireAt !== null))
+    ) {
+      throw new Error(MEKA_AUTO_REVIEW_READONLY_SCHEDULE_MESSAGE);
+    }
     const db = this.getDb();
     const changesScheduling = ['status', 'recurring', 'manual', 'cronExpr', 'timezone',
       'intervalMs', 'expireAt', 'lastFiredAt', 'nextFireAt',
@@ -751,6 +763,8 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
       JOIN sessions t ON t.id = r.session_id
       WHERE r.session_id = ${sessionId}
         AND r.status = 'interrupted' AND r.error_msg = 'app restarted'
+        AND r.trigger_source IS NOT ${MEKA_AUTO_REVIEW_TRIGGER_SOURCE}
+        AND s.id != ${MEKA_AUTO_REVIEW_SCHEDULE_ID}
         AND s.status = 'active' AND s.source != 'bot'
         AND COALESCE(s.execution_mode, 'agent') = 'agent'
         AND COALESCE(s.job_type, 'prompt') = 'prompt'
@@ -1792,9 +1806,11 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
       excludeRunIds && excludeRunIds.length > 0
         ? [notInArray(scheduleRuns.id, [...excludeRunIds])]
         : [];
+    const nonMekaAutoReviewCond = sql`${scheduleRuns.triggerSource} IS NOT ${MEKA_AUTO_REVIEW_TRIGGER_SOURCE}`;
     const staleRunningCond = () =>
       and(
         eq(scheduleRuns.status, 'running'),
+        nonMekaAutoReviewCond,
         or(
           and(
             isNotNull(scheduleRuns.heartbeatAt),
@@ -1815,6 +1831,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
         .where(
           and(
             eq(scheduleRuns.status, 'running'),
+            nonMekaAutoReviewCond,
             isNotNull(scheduleRuns.heartbeatAt),
             sql`${scheduleRuns.heartbeatAt} < ${staleBefore}`,
             ...excludedRunCondition,
@@ -1826,6 +1843,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
         .where(
           and(
             eq(scheduleRuns.status, 'running'),
+            nonMekaAutoReviewCond,
             isNull(scheduleRuns.heartbeatAt),
             sql`${scheduleRuns.firedAt} < ${legacyStaleBefore}`,
             ...excludedRunCondition,

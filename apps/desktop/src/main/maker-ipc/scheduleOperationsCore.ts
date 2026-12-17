@@ -4,6 +4,10 @@ import type { DrizzleScheduleStorage } from '../scheduler-host/storage.js';
 import { requireObject, requireString, throwIpcError } from '../utils/ipcValidate.js';
 import { MAKER_INVOKE } from './channels.js';
 import {
+  MEKA_AUTO_REVIEW_READONLY_SCHEDULE_MESSAGE,
+  isMekaAutoReviewManagedScheduleId,
+} from '../../shared/meka-automation-readiness.js';
+import {
   cindyGroupDeliveryPreview, confirmCindyGroupDelivery, projectCindyGroupDeliveryTargets, type GroupServiceGetter,
 } from '../scheduler-host/cindyGroupDelivery.js';
 import type { BotGroupSummary } from '../../shared/botGroupChat.js';
@@ -191,6 +195,20 @@ export function createScheduleOperations(options: ScheduleOperationEvents & Sche
       requireObject(patch, 'patch');
       const expected = expectedRaw === undefined ? undefined : requireObject(expectedRaw, 'expected') as unknown as Schedule;
       const normalizedPatch = { ...patch as Record<string, unknown> };
+      if (
+        isMekaAutoReviewManagedScheduleId(scheduleId)
+        && (
+          normalizedPatch.manual === false
+          || normalizedPatch.recurring === true
+          || (normalizedPatch.nextFireAt !== undefined && normalizedPatch.nextFireAt !== null)
+          || normalizedPatch.cronExpr !== undefined
+          || normalizedPatch.intervalMs !== undefined
+          || normalizedPatch.prTrigger !== undefined
+          || normalizedPatch.webhookTrigger !== undefined
+        )
+      ) {
+        throw new Error(MEKA_AUTO_REVIEW_READONLY_SCHEDULE_MESSAGE);
+      }
       for (const key of ['modelAgentDeviceId', 'modelAgentKind', 'model', 'providerId', 'effort', 'modelGroup']) {
         if (normalizedPatch[key] === null) normalizedPatch[key] = undefined;
       }
@@ -242,6 +260,9 @@ export function createScheduleOperations(options: ScheduleOperationEvents & Sche
 
     [MAKER_INVOKE.SCHEDULE_RUN_NOW]: async (id: unknown, optionsRaw?: unknown) => {
       const scheduleId = requireString(id, 'id');
+      if (isMekaAutoReviewManagedScheduleId(scheduleId)) {
+        throw new Error(MEKA_AUTO_REVIEW_READONLY_SCHEDULE_MESSAGE);
+      }
       const options = optionsRaw && typeof optionsRaw === 'object' && !Array.isArray(optionsRaw)
         ? optionsRaw as { expectedSchedule?: Schedule } : undefined;
       return withScheduler(({ scheduler }) => scheduler.runNow(scheduleId,

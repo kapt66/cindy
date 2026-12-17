@@ -1,14 +1,30 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
+import { isAutomationGeneratedSession } from '@/features/cc-agent/lib/scheduledSessionGrouping';
+import type { Session } from '@/lib/ccAgent.types';
 import {
   psbSessionInputAllowed,
   psbSessionNeedsRebind,
   type PsbRemoteSession,
   type PsbRemoteWorkspace,
 } from '../../../../shared/psb-remote-workspace';
+import { remoteWorkspacePsbSessionId } from '../sidebar/isRemoteWorkspaceSession';
 import { tryGetPsbRemoteBridge } from '../bridge';
 
 export const PSB_SESSION_STATUS_REFRESH_MS = 30_000;
+
+export function shouldPollPsbRemoteSessionStatus(
+  session: Pick<Session, 'source' | 'title' | 'remoteHostId'> | null | undefined,
+  options: { readonly readOnly?: boolean; readonly psbSessionId?: string | null } = {},
+): boolean {
+  if (options.readOnly) return false;
+  const psbSessionId = options.psbSessionId !== undefined
+    ? options.psbSessionId
+    : remoteWorkspacePsbSessionId(session);
+  if (!psbSessionId) return false;
+  if (session && isAutomationGeneratedSession(session as Session)) return false;
+  return true;
+}
 
 export interface PsbRemoteSessionSnapshot {
   readonly session: PsbRemoteSession;

@@ -17,7 +17,7 @@ import { SectionCollapse } from '../../cc-agent/sidebar/SectionCollapse';
 import { SessionEntryList } from '../../cc-agent/sidebar/SessionEntryList';
 import type { SessionClickHandler } from '../../cc-agent/sidebar/SessionItem';
 import type { RemoteWorkspacePickerCreated } from '../dialog/RemoteWorkspacePickerDialog';
-import { isRemoteWorkspaceSession } from './isRemoteWorkspaceSession';
+import { isRemoteWorkspaceSidebarSession } from './isRemoteWorkspaceSession';
 import { retainRemoteWorkspaceStatus } from './remoteWorkspaceStatusStore';
 import { useRemoteWorkspaceListSnapshot } from './useRemoteWorkspaceSidebar';
 
@@ -74,7 +74,7 @@ export function RemoteWorkspaceSection({
   useEffect(() => retainRemoteWorkspaceStatus(), []);
 
   const workspaceSessions = useMemo(() => {
-    const psbSessions = sessions.filter(isRemoteWorkspaceSession);
+    const psbSessions = sessions.filter(isRemoteWorkspaceSidebarSession);
     return psbSessions.slice().sort((a, b) => {
       const pinRank = Number(b.pinnedAt != null) - Number(a.pinnedAt != null);
       return pinRank || sessionActivityMs(b) - sessionActivityMs(a) || a.id.localeCompare(b.id);

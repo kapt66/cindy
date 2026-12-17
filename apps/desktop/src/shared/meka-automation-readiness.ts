@@ -4,8 +4,15 @@ import { isMekaWorkspaceGhostId, parsePluginInstanceId } from './pluginIdentity.
 export const MEKA_AUTO_REVIEW_ENGINES = ['claude-code', 'codex', 'pi', 'acp'] as const;
 export const MEKA_AUTO_REVIEW_CONCURRENCY = [1, 2, 3, 4] as const;
 export const MEKA_AUTO_REVIEW_MODEL_PREFS_ID = 'meka-workspace';
+export const MEKA_AUTO_REVIEW_SCHEDULE_ID = 'meka-auto-review';
+export const MEKA_AUTO_REVIEW_TRIGGER_SOURCE = 'meka-auto-review';
+export const MEKA_AUTO_REVIEW_READONLY_SCHEDULE_MESSAGE = 'Meka AI 自动审查由提审工作区自动触发，不支持在此手动运行或改为定时任务。';
 export type MekaAutoReviewEngine = typeof MEKA_AUTO_REVIEW_ENGINES[number];
 export type MekaAutoReviewModelSelection = Omit<PluginTaskPreferences['config'], 'permissionMode'>;
+
+export function isMekaAutoReviewManagedScheduleId(scheduleId: string | null | undefined): boolean {
+  return scheduleId === MEKA_AUTO_REVIEW_SCHEDULE_ID;
+}
 
 export function isMekaAutoReviewModelPrefsId(id: string): boolean {
   return isMekaWorkspaceGhostId(id) || isMekaWorkspaceGhostId(parsePluginInstanceId(id)?.ghostId);
@@ -48,6 +55,25 @@ export interface MekaAutomationReadinessStatus {
 export type MekaAutoReviewSettingsFocus = 'enable' | 'model';
 export type MekaAutoReviewSchedulerState = 'disabled' | 'idle' | 'running' | 'error';
 
+export interface MekaAutoReviewRunSessionEntry {
+  readonly sessionId: string;
+  readonly phase: 'review' | 'fix';
+  readonly round: number;
+  readonly title: string;
+  readonly engine: string;
+  readonly status: 'running' | 'completed' | 'failed';
+  readonly startedAt: number;
+  readonly lastActiveAt: number;
+  readonly subAction: string;
+}
+
+export type MekaAutoReviewSessionsByRunId = Record<string, {
+  latest: MekaAutoReviewRunSessionEntry;
+  history: MekaAutoReviewRunSessionEntry[];
+}>;
+
+export type MekaAutoReviewSessionOpenResult = 'opened' | 'not_found' | 'permission_denied';
+
 export interface MekaAutoReviewPanelReadiness {
   available: boolean;
   enabled: boolean;
@@ -59,6 +85,7 @@ export interface MekaAutoReviewPanelReadiness {
   readonly activeSlots?: number;
   readonly maxConcurrency?: number;
   readonly lastSchedulerError?: string | null;
+  readonly sessionsByRunId?: MekaAutoReviewSessionsByRunId;
 }
 
 type PanelEnableReadiness = { readiness: MekaAutoReviewPanelReadiness; reason?: string; lastErrorDetail?: string };

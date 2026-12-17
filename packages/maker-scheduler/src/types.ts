@@ -350,7 +350,7 @@ export interface ScheduleRun {
   costAttribution?: 'exact' | 'direct' | 'mixed' | 'zero' | 'unavailable' | 'legacy';
   resultText?: string;
   preRunHookResult?: PreRunHookRunResult;
-  triggerSource?: 'webhook' | 'pr-status' | 'pr-check';
+  triggerSource?: 'webhook' | 'pr-status' | 'pr-check' | 'meka-auto-review';
   readAt?: number;
   heartbeatAt?: number;
 }

@@ -2,10 +2,8 @@ import type { ProjectKeyComparisonScope } from '../../../../shared/projectKeys';
 import { teammateFolderName, teammateFolderOfProjectPath } from '@cindy/maker-shared/teammate-project';
 
 import type { Session } from '@/lib/ccAgent.types';
-import {
-  isMekaAssistantSession,
-  isRemoteWorkspaceSession,
-} from '../../../../shared/mekaAssistantSession';
+import { isMekaAssistantSession } from '../../../../shared/mekaAssistantSession';
+import { isRemoteWorkspaceSidebarSession } from '@/features/remote-workspace/sidebar/isRemoteWorkspaceSession';
 
 import {
   projectIdentityKeyForSession,
@@ -167,7 +165,7 @@ export function sidebarSessionsWithHiddenProjectsAsDialogues(
       session,
       hiddenProjectComparisonKeys,
       localPlatform,
-    ) && !isMekaAssistantSession(session) && !isRemoteWorkspaceSession(session)
+    ) && !isMekaAssistantSession(session) && !isRemoteWorkspaceSidebarSession(session)
       ? { ...session, workspaceKind: 'dialogue',
           ...(session.companion ? { companion: { ...session.companion, taskProjectDir: undefined } } : {}) }
       : session,

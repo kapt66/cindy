@@ -8,7 +8,10 @@ import type {
   PsbRemoteWorkspace,
   PsbSessionsReboundEvent,
 } from '../../../../../shared/psb-remote-workspace';
-import { usePsbRemoteSessionStatus } from '../usePsbRemoteSessionStatus';
+import {
+  shouldPollPsbRemoteSessionStatus,
+  usePsbRemoteSessionStatus,
+} from '../usePsbRemoteSessionStatus';
 import { usePsbSessionRebind } from '../psbSessionRebind';
 
 function session(patch: Partial<PsbRemoteSession> = {}): PsbRemoteSession {
@@ -156,4 +159,49 @@ it('ignores a rebound push for another local task', () => {
   });
   expect(result.current.remoteHostId).toBe('psb:psb-old');
   expect(result.current.noticeVisible).toBe(false);
+});
+
+it('disables psb-remote:session-status polling for headless automation PSB sessions while keeping normal remote workspace sessions active', async () => {
+  const sessionStatus = vi.fn(async () => ({
+    session: session(),
+    workspace: workspace(),
+  }));
+  installBridge({ sessionStatus });
+
+  const headlessAutomation = {
+    source: 'scheduler' as const,
+    title: 'AI 首审 · DEMO-54',
+    remoteHostId: 'psb:psb-auto',
+  };
+  const normalRemote = {
+    source: 'desktop' as const,
+    title: 'Checkout',
+    remoteHostId: 'psb:psb-user',
+  };
+
+  expect(shouldPollPsbRemoteSessionStatus(headlessAutomation, { readOnly: false })).toBe(false);
+  expect(shouldPollPsbRemoteSessionStatus(normalRemote, { readOnly: false })).toBe(true);
+  expect(shouldPollPsbRemoteSessionStatus(normalRemote, { readOnly: true })).toBe(false);
+
+  renderHook(() =>
+    usePsbRemoteSessionStatus('psb-auto', {
+      enabled: shouldPollPsbRemoteSessionStatus(headlessAutomation, {
+        readOnly: false,
+        psbSessionId: 'psb-auto',
+      }),
+    }),
+  );
+  await act(async () => {});
+  expect(sessionStatus).not.toHaveBeenCalled();
+
+  renderHook(() =>
+    usePsbRemoteSessionStatus('psb-user', {
+      enabled: shouldPollPsbRemoteSessionStatus(normalRemote, {
+        readOnly: false,
+        psbSessionId: 'psb-user',
+      }),
+    }),
+  );
+  await act(async () => {});
+  expect(sessionStatus).toHaveBeenCalledTimes(1);
 });

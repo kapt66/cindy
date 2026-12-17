@@ -28,6 +28,7 @@ import {
 import { useAutomationGroupCollapsed } from '../hooks/useAutomationGroupCollapsed';
 import { formatSidebarFutureTime, formatSidebarTime } from '../lib/formatSidebarTime';
 import { scheduleFocusPath } from '@/features/scheduler/lib/scheduleSessionBinding';
+import { isMekaAutoReviewManagedScheduleId } from '../../../../shared/meka-automation-readiness';
 import { BotFollowMark, useSessionFollowers } from '@/features/bots/BotFollowMark';
 import { SessionItem } from './SessionItem';
 import type { SessionClickHandler, SessionClickModifiers } from './SessionItem';
@@ -202,9 +203,16 @@ export const AutomationSessionGroupItem = withSidebarNavigation<AutomationSessio
     const canMarkRead = collapsedAttention.tone != null;
     const isRemoteGroup = !!group.deviceLinkDeviceId;
     const teammateRoutine = group.teammateRoutine;
+    const scheduleId = group.scheduleId;
+    const isManagedReadOnly = isMekaAutoReviewManagedScheduleId(scheduleId);
+    const canArchiveGroupSessions = !isRemoteGroup && !teammateRoutine;
+    const hasArchivableSessions =
+      canArchiveGroupSessions && group.sessions.some((session) => session.status === 'active');
     const hasMoreMenuItems = teammateRoutine
       ? canMarkRead
-      : !isRemoteGroup || canMarkRead || group.scheduleStatus !== 'expired';
+      : isManagedReadOnly
+        ? canMarkRead || canArchiveGroupSessions
+        : !isRemoteGroup || canMarkRead || group.scheduleStatus !== 'expired';
     const headerSessionId = resolveCollapsedGroupHeaderSessionId({
       collapsed,
       latestSessionId,
@@ -233,11 +241,7 @@ export const AutomationSessionGroupItem = withSidebarNavigation<AutomationSessio
     const latestLiveActivity = latestSession?.deviceLinkDeviceId
       ? latestRemoteActivity
       : latestLocalActivity;
-    const scheduleId = group.scheduleId;
-    const canArchiveGroupSessions = !isRemoteGroup && !teammateRoutine;
-    const hasArchivableSessions =
-      canArchiveGroupSessions && group.sessions.some((session) => session.status === 'active');
-    const hasHoverActions = !!scheduleId || (!!teammateRoutine && hasMoreMenuItems) || hasArchivableSessions;
+    const hasHoverActions = (!!scheduleId && !isManagedReadOnly) || (isManagedReadOnly && hasMoreMenuItems) || (!!teammateRoutine && hasMoreMenuItems) || hasArchivableSessions;
     const isScheduleStopped =
       group.scheduleStatus === 'paused' || group.scheduleStatus === 'expired';
     const hasVisibleChildren = visibleSessions.length > 0;
@@ -695,7 +699,7 @@ export const AutomationSessionGroupItem = withSidebarNavigation<AutomationSessio
                           : 'pointer-events-none opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within/slot:pointer-events-auto group-focus-within/slot:opacity-100',
                       )}
                     >
-                      {scheduleId && (
+                      {scheduleId && !isManagedReadOnly && (
                         <Tip text={t('ccAgent.sidebar.automationGroup.menu.runNow')} side="bottom">
                           <button
                             type="button"
@@ -759,7 +763,7 @@ export const AutomationSessionGroupItem = withSidebarNavigation<AutomationSessio
                                       {t('ccAgent.sidebar.automationGroup.menu.markAllAsRead')}
                                     </DropdownMenuItem>
                                   )}
-                                  {scheduleId && !isRemoteGroup && (
+                                  {scheduleId && !isRemoteGroup && !isManagedReadOnly && (
                                     <DropdownMenuItem
                                       onSelect={() => onScheduleAction(group, 'edit')}
                                       className={MENU_ITEM_CLASS}
@@ -767,7 +771,7 @@ export const AutomationSessionGroupItem = withSidebarNavigation<AutomationSessio
                                       {t('ccAgent.sidebar.automationGroup.menu.edit')}
                                     </DropdownMenuItem>
                                   )}
-                                  {scheduleId && group.scheduleStatus !== 'expired' && (
+                                  {scheduleId && group.scheduleStatus !== 'expired' && !isManagedReadOnly && (
                                     <DropdownMenuItem
                                       onSelect={() => onScheduleAction(group, 'toggle-pause')}
                                       className={MENU_ITEM_CLASS}
@@ -789,7 +793,7 @@ export const AutomationSessionGroupItem = withSidebarNavigation<AutomationSessio
                                       </DropdownMenuItem>
                                     </>
                                   )}
-                                  {scheduleId && !isRemoteGroup && (
+                                  {scheduleId && !isRemoteGroup && !isManagedReadOnly && (
                                     <DropdownMenuItem
                                       onSelect={() => onScheduleAction(group, 'delete')}
                                       disabled={

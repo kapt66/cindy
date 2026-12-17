@@ -24,6 +24,10 @@ import { setSilencedRunProbe } from './silent-output';
 import { deliverForcedFailureNotification, deliverScheduleRunNotification } from './forcedFailureRun';
 import { screenScheduleRun } from '../cindy-brain/scheduleControlPointGate.js';
 import { withScheduleLock } from './scheduleLock';
+import {
+  MEKA_AUTO_REVIEW_READONLY_SCHEDULE_MESSAGE,
+  isMekaAutoReviewManagedScheduleId,
+} from '../../shared/meka-automation-readiness.js';
 import { endMergedPrFollow } from './prFollowEnd';
 import { runSchedulerStartup } from './scheduler-startup-lifecycle';
 
@@ -164,6 +168,9 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
     const baseRunner: ScheduleRunner = {
       fire: (schedule, ctx) =>
         withScheduleLock(schedule.id, ctx.signal, async () => {
+          if (isMekaAutoReviewManagedScheduleId(schedule.id)) {
+            throw new Error(MEKA_AUTO_REVIEW_READONLY_SCHEDULE_MESSAGE);
+          }
           ctx.assertFireContext?.();
           runtime.assertScheduleAvailable?.(schedule);
           const trigger = schedule.prTrigger;

@@ -2,6 +2,7 @@ import { GithubAppCard } from '@/features/cc-agent/GithubAppCard';
 import { schedulePrTriggers, isGithubPrTriggerUrl } from '@cindy/maker-scheduler/pr-trigger';
 import { Button } from '@/components/ui/button';
 import { shouldShowOpenPathError } from '../../../../shared/openPathResult';
+import { isMekaAutoReviewManagedScheduleId } from '../../../../shared/meka-automation-readiness';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -601,92 +602,94 @@ export function RunHistoryPane({
               </p>
             )}
           </div>
-          <div className="flex shrink-0 items-center gap-1.5">
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              compact
-              onClick={() => void onRunNow(s)}
-              disabled={busy || runNowBusy || actionsDisabledByOffline}
-              title={
-                actionsDisabledByOffline
-                  ? t('scheduler.devicePicker.offlineActionHint')
-                  : t('scheduler.button.runNow')
-              }
-              className="gap-1.5 rounded-full"
-            >
-              <Play size={12} strokeWidth={2.25} aria-hidden />
-              <span>{t('scheduler.button.runNow')}</span>
-            </Button>
-            <button
-              type="button"
-              onClick={() => onEdit(s)}
-              disabled={busy || actionsDisabledByOffline}
-              title={
-                actionsDisabledByOffline
-                  ? t('scheduler.devicePicker.offlineActionHint')
-                  : t('scheduler.button.edit')
-              }
-              className={cn(
-                'inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-12 font-medium transition-colors',
-                'text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--msg-assistant-text)]',
-                'disabled:pointer-events-none disabled:opacity-45',
-              )}
-            >
-              <Pencil size={12} strokeWidth={2} aria-hidden />
-              <span>{t('scheduler.button.edit')}</span>
-            </button>
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <button
-                  type="button"
-                  disabled={busy}
-                  aria-label={t('scheduler.detail.moreActionsAria')}
-                  className={cn(
-                    'inline-flex size-8 items-center justify-center rounded-lg text-[var(--text-secondary)] transition-colors',
-                    'hover:bg-[var(--surface-hover)] hover:text-[var(--msg-assistant-text)]',
-                    'data-[state=open]:bg-[var(--surface-hover)] data-[state=open]:text-[var(--msg-assistant-text)]',
-                    'disabled:pointer-events-none disabled:opacity-45',
-                  )}
-                >
-                  <MoreHorizontal size={15} strokeWidth={2} aria-hidden />
-                </button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" sideOffset={6} className="min-w-[180px]">
-                <DropdownMenuItem
-                  disabled={isExpired || actionsDisabledByOffline}
-                  onSelect={() => void wrap(s.id, () => onTogglePause(s))}
-                >
-                  {isPaused ? (
-                    <Play size={13} strokeWidth={2} className="mr-2" aria-hidden />
-                  ) : (
-                    <Pause size={13} strokeWidth={2} className="mr-2" aria-hidden />
-                  )}
-                  {isPaused ? t('scheduler.button.enable') : t('scheduler.button.disable')}
-                </DropdownMenuItem>
-                {onDuplicate && (
-                  <DropdownMenuItem onSelect={() => void onDuplicate(s)}>
-                    <Copy size={13} strokeWidth={2} className="mr-2" aria-hidden />
-                    {t('scheduler.cell.menu.duplicate')}
+          {!isMekaAutoReviewManagedScheduleId(s.id) && (
+            <div className="flex shrink-0 items-center gap-1.5">
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                compact
+                onClick={() => void onRunNow(s)}
+                disabled={busy || runNowBusy || actionsDisabledByOffline}
+                title={
+                  actionsDisabledByOffline
+                    ? t('scheduler.devicePicker.offlineActionHint')
+                    : t('scheduler.button.runNow')
+                }
+                className="gap-1.5 rounded-full"
+              >
+                <Play size={12} strokeWidth={2.25} aria-hidden />
+                <span>{t('scheduler.button.runNow')}</span>
+              </Button>
+              <button
+                type="button"
+                onClick={() => onEdit(s)}
+                disabled={busy || actionsDisabledByOffline}
+                title={
+                  actionsDisabledByOffline
+                    ? t('scheduler.devicePicker.offlineActionHint')
+                    : t('scheduler.button.edit')
+                }
+                className={cn(
+                  'inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-12 font-medium transition-colors',
+                  'text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--msg-assistant-text)]',
+                  'disabled:pointer-events-none disabled:opacity-45',
+                )}
+              >
+                <Pencil size={12} strokeWidth={2} aria-hidden />
+                <span>{t('scheduler.button.edit')}</span>
+              </button>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    aria-label={t('scheduler.detail.moreActionsAria')}
+                    className={cn(
+                      'inline-flex size-8 items-center justify-center rounded-lg text-[var(--text-secondary)] transition-colors',
+                      'hover:bg-[var(--surface-hover)] hover:text-[var(--msg-assistant-text)]',
+                      'data-[state=open]:bg-[var(--surface-hover)] data-[state=open]:text-[var(--msg-assistant-text)]',
+                      'disabled:pointer-events-none disabled:opacity-45',
+                    )}
+                  >
+                    <MoreHorizontal size={15} strokeWidth={2} aria-hidden />
+                  </button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" sideOffset={6} className="min-w-[180px]">
+                  <DropdownMenuItem
+                    disabled={isExpired || actionsDisabledByOffline}
+                    onSelect={() => void wrap(s.id, () => onTogglePause(s))}
+                  >
+                    {isPaused ? (
+                      <Play size={13} strokeWidth={2} className="mr-2" aria-hidden />
+                    ) : (
+                      <Pause size={13} strokeWidth={2} className="mr-2" aria-hidden />
+                    )}
+                    {isPaused ? t('scheduler.button.enable') : t('scheduler.button.disable')}
                   </DropdownMenuItem>
-                )}
-                {!isProjectSchedule && (
-                  <>
-                    <DropdownMenuSeparator />
-                    <DropdownMenuItem
-                      variant="danger"
-                      disabled={actionsDisabledByOffline}
-                      onSelect={() => void wrap(s.id, () => onDelete(s))}
-                    >
-                      <Trash2 size={13} strokeWidth={2} className="mr-2" aria-hidden />
-                      {t('scheduler.button.delete')}
+                  {onDuplicate && (
+                    <DropdownMenuItem onSelect={() => void onDuplicate(s)}>
+                      <Copy size={13} strokeWidth={2} className="mr-2" aria-hidden />
+                      {t('scheduler.cell.menu.duplicate')}
                     </DropdownMenuItem>
-                  </>
-                )}
-              </DropdownMenuContent>
-            </DropdownMenu>
-          </div>
+                  )}
+                  {!isProjectSchedule && (
+                    <>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem
+                        variant="danger"
+                        disabled={actionsDisabledByOffline}
+                        onSelect={() => void wrap(s.id, () => onDelete(s))}
+                      >
+                        <Trash2 size={13} strokeWidth={2} className="mr-2" aria-hidden />
+                        {t('scheduler.button.delete')}
+                      </DropdownMenuItem>
+                    </>
+                  )}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </div>
+          )}
         </div>
 
         {hasBrief && (

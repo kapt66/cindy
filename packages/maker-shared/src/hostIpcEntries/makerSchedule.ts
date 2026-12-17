@@ -113,7 +113,7 @@ const RUN = {
     estimatedValueMoney: OPTIONAL_OPAQUE,
     estimatedValueAmounts: { type: 'array', items: OPAQUE_OBJECT, optional: true },
     preRunHookResult: OPTIONAL_OPAQUE,
-    triggerSource: { type: 'string', enum: ['webhook', 'pr-status', 'pr-check'], optional: true },
+    triggerSource: { type: 'string', enum: ['webhook', 'pr-status', 'pr-check', 'meka-auto-review'], optional: true },
     readAt: { type: 'number', optional: true },
     heartbeatAt: { type: 'number', optional: true },
     feishuNeedsConfirmation: { type: 'boolean', optional: true },

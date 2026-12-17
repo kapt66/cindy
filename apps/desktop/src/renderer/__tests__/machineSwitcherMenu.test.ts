@@ -262,7 +262,7 @@ describe('远程机器切换入口并入 SidebarTopNav(置顶段上方,固定不
     expect(pinnedProjectsBlock).not.toContain('filter.projectsAsSet');
     expect(pinnedProjectsBlock).not.toContain('allowedProjects');
     expect(sidebarUpperSource).toMatch(
-      /const nonMekaSidebarSessions = useMemo\(\s*\(\) =>\s*sidebarSessions\.filter\([\s\S]*?isMekaAssistantSession\(session\) && !isRemoteWorkspaceSession\(session\)/,
+      /const nonMekaSidebarSessions = useMemo\(\s*\(\) =>\s*sidebarSessions\.filter\([\s\S]*?isMekaAssistantSession\(session\) && !isRemoteWorkspaceSidebarSession\(session\)/,
     );
     expect(sidebarUpperSource).toMatch(
       /const pinnedSourceSessions = taskListMode === 'inbox' \? nonMekaStatusIndependentSessions : nonMekaSidebarSessions;/,

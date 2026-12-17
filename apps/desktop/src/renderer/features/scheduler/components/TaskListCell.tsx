@@ -27,6 +27,7 @@ import {
 import { formatLastRun, formatNextRun } from '../lib/formatters';
 import { deferralReasonKey } from '../lib/deferralReason';
 import { Badge } from '@/components/ui/badge';
+import { isMekaAutoReviewManagedScheduleId } from '../../../../shared/meka-automation-readiness';
 
 interface Props {
   schedule: Schedule;
@@ -72,18 +73,21 @@ export function TaskListCell({
   const isPausedSch = s.status === 'paused';
   const isExpiredSch = s.status === 'expired';
   const isProjectSchedule = s.source === 'project';
-  const canRename = !!onRename && !isProjectSchedule;
-  const canDelete = !!onDelete && !isProjectSchedule;
-  const canPromote = !!onPromoteToProject && !isProjectSchedule;
-  const canEditProject = !!onEditProjectSchedule && isProjectSchedule;
-  const canCloneToUser = !!onCloneToUser && isProjectSchedule;
-  const canRemoveProject = !!onRemoveProjectSchedule && isProjectSchedule;
-  const canDuplicate = !!onDuplicate;
+  const isManagedReadOnly = isMekaAutoReviewManagedScheduleId(s.id);
+  const canRunNow = !!onRunNow && !isManagedReadOnly;
+  const canTogglePause = !!onTogglePause && !isManagedReadOnly;
+  const canRename = !!onRename && !isProjectSchedule && !isManagedReadOnly;
+  const canDelete = !!onDelete && !isProjectSchedule && !isManagedReadOnly;
+  const canPromote = !!onPromoteToProject && !isProjectSchedule && !isManagedReadOnly;
+  const canEditProject = !!onEditProjectSchedule && isProjectSchedule && !isManagedReadOnly;
+  const canCloneToUser = !!onCloneToUser && isProjectSchedule && !isManagedReadOnly;
+  const canRemoveProject = !!onRemoveProjectSchedule && isProjectSchedule && !isManagedReadOnly;
+  const canDuplicate = !!onDuplicate && !isManagedReadOnly;
   const hasUnreadRuns = unreadCount > 0;
   const handleContextMenu = useCallback(
     (e: React.MouseEvent) => {
       if (
-        !onTogglePause &&
+        !canTogglePause &&
         !canDuplicate &&
         !canDelete &&
         !canRename &&
@@ -98,7 +102,7 @@ export function TaskListCell({
       setMenuPos({ x: e.clientX, y: e.clientY });
     },
     [
-      onTogglePause,
+      canTogglePause,
       canDuplicate,
       canDelete,
       canRename,
@@ -228,7 +232,7 @@ export function TaskListCell({
           : 'hover:bg-[var(--surface-hover)] dark:hover:bg-[var(--settings-btn-secondary-hover-bg)]',
       )}
     >
-      {onRunNow && !isEditing && (
+      {canRunNow && !isEditing && (
         <button
           type="button"
           onClick={(e) => void handleRunNowClick(e)}
@@ -253,7 +257,7 @@ export function TaskListCell({
       <div
         className={cn(
           'flex min-w-0 items-center gap-2',
-          onRunNow && !hasMetaRow && 'pr-5',
+          canRunNow && !hasMetaRow && 'pr-5',
         )}
       >
         {isEditing ? (
@@ -356,7 +360,7 @@ export function TaskListCell({
               {t('scheduler.cell.menu.rename')}
             </DropdownMenuItem>
           )}
-          {onTogglePause && (
+          {canTogglePause && onTogglePause && (
             <DropdownMenuItem
               onSelect={() => void onTogglePause(s)}
               disabled={isExpiredSch}

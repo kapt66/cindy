@@ -13,6 +13,10 @@ import {
   scheduleToUserCreateInput,
 } from './lib/scheduleFormLogic';
 import { makeFormFromSchedule } from './hooks/useScheduleForm';
+import {
+  MEKA_AUTO_REVIEW_READONLY_SCHEDULE_MESSAGE,
+  isMekaAutoReviewManagedScheduleId,
+} from '../../../shared/meka-automation-readiness';
 import { isUnknownRunNowOutcome } from './lib/runNowOutcome';
 import { cn } from '@/lib/utils';
 import { WINDOW_DRAG_STYLE, WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
@@ -334,6 +338,10 @@ export function SchedulerPage() {
 
   const openEditDialog = useCallback(
     async (item: ScopedSchedule) => {
+      if (isMekaAutoReviewManagedScheduleId(item.schedule.id)) {
+        toast.info(MEKA_AUTO_REVIEW_READONLY_SCHEDULE_MESSAGE);
+        return;
+      }
       if (!item.deviceOnline) {
         toast.info(t('scheduler.devicePicker.offlineActionHint'));
         return;
@@ -713,6 +721,10 @@ export function SchedulerPage() {
 
   const handleRunNow = useCallback(
     async (item: ScopedSchedule) => {
+      if (isMekaAutoReviewManagedScheduleId(item.schedule.id)) {
+        toast.info(MEKA_AUTO_REVIEW_READONLY_SCHEDULE_MESSAGE);
+        return;
+      }
       if (!item.deviceOnline) {
         toast.info(t('scheduler.devicePicker.offlineActionHint'));
         return;

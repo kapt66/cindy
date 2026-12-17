@@ -8,7 +8,10 @@ import { toast } from '@/lib/toast';
 import type { MekaProject } from '../../../../../shared/meka-projects';
 import type { PsbRemoteWorkspace } from '../../../../../shared/psb-remote-workspace';
 import type { UseSidebarFilterReturn } from '../../../cc-agent/hooks/useSidebarFilter';
+import { buildMainListEntries } from '../../../cc-agent/lib/mainListModel';
+import { groupSessions } from '../../../cc-agent/lib/projectGrouping';
 import { MekaAssistantSection } from '../../../cc-agent/sidebar/sections/MekaAssistantSection';
+import { isRemoteWorkspaceSession, isRemoteWorkspaceSidebarSession } from '../isRemoteWorkspaceSession';
 import { RemoteWorkspaceSection } from '../RemoteWorkspaceSection';
 import {
   RemoteWorkspaceOpenButton,
@@ -239,6 +242,70 @@ describe('远程工作区侧栏节点', () => {
     expect(
       screen.getByRole('button', { name: 'remoteWorkspace.sidebar.newSession' }),
     ).not.toBeNull();
+  });
+
+  it('自动化生成的 psb: 会话归入底部自动化分组而不进远程工作区，普通 psb: 会话照常进远程工作区', async () => {
+    installBridge([fakeWorkspace()]);
+    const desktopPsb = session('psb-desktop', {
+      title: '用户远程工作区任务',
+      source: 'desktop',
+      remoteHostId: 'psb:psb-session-desktop',
+      workingDir: '/psb-remote/checkout',
+    });
+    const autoReviewPsb = session('psb-auto-review', {
+      title: 'AI 首审 · DEMO-51',
+      source: 'scheduler',
+      remoteHostId: 'psb:psb-session-auto',
+      workingDir: '/psb-remote/auto-review-tmp',
+    });
+    expect(isRemoteWorkspaceSession(desktopPsb)).toBe(true);
+    expect(isRemoteWorkspaceSession(autoReviewPsb)).toBe(true);
+    expect(isRemoteWorkspaceSidebarSession(desktopPsb)).toBe(true);
+    expect(isRemoteWorkspaceSidebarSession(autoReviewPsb)).toBe(false);
+
+    const allSessions = [desktopPsb, autoReviewPsb];
+    const { container } = renderSection(allSessions);
+    await waitFor(() => {
+      expect(container.querySelector('[data-session-id="psb-desktop"]')).not.toBeNull();
+    });
+    expect(container.querySelectorAll('[data-session-id]')).toHaveLength(1);
+    expect(container.querySelector('[data-session-id="psb-auto-review"]')).toBeNull();
+
+    const nonRemoteSidebarSessions = allSessions.filter((item) => !isRemoteWorkspaceSidebarSession(item));
+    const grouped = groupSessions(nonRemoteSidebarSessions);
+    const entries = buildMainListEntries({
+      projects: grouped.projects,
+      dialogues: grouped.dialogues,
+      unclassified: grouped.unclassified,
+      groupBy: 'project',
+      groupDialogue: false,
+      groupAutomation: true,
+      sortBy: 'recency',
+      projectOrder: 'activity',
+      manualProjectOrder: [],
+      notifications: NO_EVENTS,
+      scheduleSessionIndex: new Map([
+        [
+          autoReviewPsb.id,
+          {
+            scheduleId: 'meka-auto-review',
+            scheduleName: 'Meka AI 自动审查',
+            scheduleStatus: 'active',
+            scheduleSource: 'user',
+            unreadRunIds: [],
+            hasUnreadRun: false,
+            unreadFailedRunIds: [],
+            hasUnreadFailedRun: false,
+          },
+        ],
+      ]),
+    });
+    const automationEntry = entries.find((entry) => entry.kind === 'automations-group');
+    expect(automationEntry?.kind).toBe('automations-group');
+    expect(automationEntry && automationEntry.kind === 'automations-group' ? automationEntry.sessions.map((item) => item.id) : []).toEqual([
+      'psb-auto-review',
+    ]);
+    expect(entries.some((entry) => entry.kind === 'project')).toBe(false);
   });
 
   it('一条会话都没有时显示空态提示', async () => {

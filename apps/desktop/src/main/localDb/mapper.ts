@@ -1101,7 +1101,13 @@ export function scheduleRunToCamel(row: ScheduleRunRow): ScheduleRun {
     costAttribution: row.costAttribution,
     resultText: row.resultText ?? undefined,
     preRunHookResult: parsePreRunHookResult(row.preRunHookResult),
-    triggerSource: row.triggerSource === 'webhook' || row.triggerSource === 'pr-status' || row.triggerSource === 'pr-check' ? row.triggerSource : undefined,
+    triggerSource:
+      row.triggerSource === 'webhook'
+      || row.triggerSource === 'pr-status'
+      || row.triggerSource === 'pr-check'
+      || row.triggerSource === 'meka-auto-review'
+        ? row.triggerSource
+        : undefined,
     readAt: row.readAt ?? undefined,
     heartbeatAt: row.heartbeatAt ?? undefined,
   };

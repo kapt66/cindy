@@ -72,6 +72,34 @@ describe('TaskListCell 立即运行按钮', () => {
     fireEvent.click(btn);
     expect(onRunNow).not.toHaveBeenCalled();
   });
+
+  it('只读系统条目 meka-auto-review 隐藏立即运行按钮但保留点击选中查看历史', () => {
+    const onSelect = vi.fn();
+    const onRunNow = vi.fn();
+    const managedSchedule: Schedule = {
+      ...schedule,
+      id: 'meka-auto-review',
+      name: 'Meka AI 自动审查',
+      manual: true,
+      recurring: false,
+    };
+    render(
+      createElement(TaskListCell, {
+        schedule: managedSchedule,
+        selected: false,
+        onSelect,
+        onRunNow,
+        onTogglePause: vi.fn(),
+        onRename: vi.fn(),
+        onDelete: vi.fn(),
+      }),
+    );
+
+    expect(screen.queryByRole('button', { name: 'scheduler.button.runNow' })).toBeNull();
+    fireEvent.click(screen.getByText('Meka AI 自动审查'));
+    expect(onSelect).toHaveBeenCalledWith(managedSchedule);
+    expect(onRunNow).not.toHaveBeenCalled();
+  });
 });
 
 describe('TaskListCell 并发等待提示', () => {
