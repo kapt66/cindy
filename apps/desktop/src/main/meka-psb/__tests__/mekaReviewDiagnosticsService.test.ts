@@ -377,6 +377,21 @@ describe('Meka review diagnostics', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it('preserves all three PSB risk levels and explains the submitter confirmation for medium risk', async () => {
+    const runs = [
+      { runId: 'medium', riskLevel: 'medium', pipelineStage: 'waiting_human_approval' },
+      { runId: 'low', riskLevel: 'low', pipelineStage: 'auto_merging' },
+      { runId: 'high', riskLevel: 'high', pipelineStage: 'program_intervention' },
+    ];
+    const report = await collectMekaReviewDiagnostics({}, { psbRuns: () => ({ runs }), recentEvents: () => [] });
+    expect(report.sections.psbRuns.data?.runs).toEqual(runs);
+    expect(report.bottlenecks).toContainEqual(expect.objectContaining({
+      code: 'RUN_AWAITING_SUBMITTER_CONFIRMATION', title: '中风险提审单等待提交人确认合并',
+    }));
+    expect(report.bottlenecks.some(item => item.code === 'RUN_AWAITING_MANUAL_REVIEW')).toBe(false);
+    expect(formatMekaReviewDiagnosticsForAgent(report)).toContain('"riskLevel": "medium"');
+  });
+
   it('shows the PSB origin without credentials in the rendered diagnostics', async () => {
     const report = await collectMekaReviewDiagnostics({}, {
       environment: () => ({ psb: { host: 'https://secret-user:secret-pass@mekabot-test.meka.pawdy.fun?token=secret-token' } }),

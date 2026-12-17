@@ -486,6 +486,9 @@ export function inferBottlenecks(input: Sections | Pick<MekaReviewDiagnosticsRep
     run.pipelineStage === 'waiting_human_approval')) {
     add('info', 'RUN_AWAITING_MANUAL_REVIEW', '低风险提审单等待人工终审', '该单未启用自动合并。', '由有权限的评审人在提审单完成终审。');
   }
+  if (activeRuns.some(run => run.riskLevel === 'medium' && run.pipelineStage === 'waiting_human_approval')) {
+    add('info', 'RUN_AWAITING_SUBMITTER_CONFIRMATION', '中风险提审单等待提交人确认合并', 'AI 审查已通过，PSB 正在等待提交人确认。', '由提交人在提审单查看审查结果并确认合并。');
+  }
   if (!findings.length) {
     const incomplete = Object.values(sections).some(section => section && ['error', 'timeout', 'partial', 'unavailable'].includes(section.status));
     add('info', incomplete ? 'DIAGNOSTICS_PARTIAL' : 'NO_KNOWN_BOTTLENECK', '暂未发现明确的阻塞原因',

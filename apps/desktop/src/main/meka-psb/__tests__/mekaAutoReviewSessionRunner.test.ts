@@ -61,6 +61,141 @@ const DONE: AgentEvent = { type: 'done', data: {}, source: 'codex' };
 afterEach(() => vi.useRealTimers());
 
 describe('runMekaAutoReviewSession', () => {
+  it.each([true, false])('gives the selected remote device eight seconds to reconnect, recovered=%s', async recovered => {
+    vi.useFakeTimers();
+    const { deps, input, session, emit } = setup();
+    let online = true;
+    input.checkReported.mockResolvedValue(false);
+    const result = runMekaAutoReviewSession({
+      ...deps,
+      resolveExecution: () => ({ model: 'fixture-model', providerId: 'acp-plugin:fixture:acp', agentDeviceId: 'peer' }),
+      isRemoteDeviceOnline: () => online,
+    }, { ...input, engine: 'acp', timeoutMs: 60_000 });
+    await vi.advanceTimersByTimeAsync(0);
+    online = false;
+    await vi.advanceTimersByTimeAsync(8_999);
+    expect(session.abort).not.toHaveBeenCalled();
+    online = recovered;
+    await vi.advanceTimersByTimeAsync(1);
+    if (recovered) {
+      emit(DONE);
+      await expect(result).resolves.toMatchObject({ exitKind: 'completed' });
+      expect(session.abort).not.toHaveBeenCalled();
+    } else {
+      await expect(result).resolves.toMatchObject({ exitKind: 'crashed', failureCode: 'remote_device_offline',
+        errorMessage: expect.stringContaining('恢复在线后自动继续') });
+      expect(session.abort).toHaveBeenCalledOnce();
+    }
+  });
+
+  it.each([
+    { phase: 'review', round: 0, jiraKey: 'SAGA-30', submissionTitle: '  【V0.2】【程序】技能编辑器\r\n 修改 FunAudio.cs  ',
+      title: 'Meka自动化审查(1)：SAGA-30 【V0.2】【程序】技能编辑器 修改 FunAudio.cs' },
+    { phase: 'review', round: 0, jiraKey: 'DEMO-51', submissionTitle: '  demo-51 修复技能编辑器\r\n 修改 FunAudio.cs  ',
+      title: 'Meka自动化审查(1)：demo-51 修复技能编辑器 修改 FunAudio.cs' },
+    { phase: 'review', round: 1, jiraKey: 'SAGA-3', submissionTitle: 'SAGA-30 修复技能编辑器',
+      title: 'Meka自动化审查(1)：SAGA-3 SAGA-30 修复技能编辑器' },
+    { phase: 'fix', round: 1, jiraKey: 'DEMO-51', submissionTitle: 'DEMO-51 修复技能编辑器\u2028修改 FunAudio.cs',
+      title: 'Meka自动化修改(1)：DEMO-51 修复技能编辑器 修改 FunAudio.cs' },
+    { phase: 'review', round: 2, jiraKey: 'DEMO-51', submissionTitle: '  \n', title: 'Meka自动化审查(2)：DEMO-51' },
+    { phase: 'review', round: undefined, jiraKey: undefined, submissionTitle: '  独立标题  ', title: 'Meka自动化审查(1)：独立标题' },
+    { phase: 'review', round: undefined, jiraKey: undefined, submissionTitle: undefined, title: 'Meka自动化审查(1)：run-1' },
+  ] as const)('registers $title and publishes live activity before the session ends', async ({ title, ...stage }) => {
+    const { deps, input, session, emit } = setup();
+    const registerAutoReviewSession = vi.fn(async () => {});
+    const onSessionCreated = vi.fn();
+    const onLiveActivity = vi.fn();
+    const activity = [
+      ['tool_use', { name: 'meka_p4', input: { subcommand: 'describe', changelist: '6661984' } }, 'P4 检查：describe 6661984'],
+      ['tool_result', {}, '已收到 P4 检查：describe 6661984 结果，继续分析'],
+      ['thinking', {}, '分析代码与规则中'],
+      ['text', {}, '整理审查结论中'],
+    ] as const;
+    session.send.mockImplementationOnce(async () => {
+      expect(registerAutoReviewSession).toHaveBeenCalledBefore(onSessionCreated);
+      expect(onSessionCreated).toHaveBeenCalledBefore(session.send);
+      expect(onLiveActivity).toHaveBeenCalledWith({ subAction: '等待模型输出', lastActiveAt: expect.any(Number) });
+      for (const [type, data, subAction] of activity) {
+        const lastActiveAt = Date.now();
+        emit({ type, data });
+        expect(onLiveActivity).toHaveBeenLastCalledWith({ subAction, lastActiveAt: expect.any(Number) });
+        expect(onLiveActivity.mock.lastCall?.[0].lastActiveAt).toBeGreaterThanOrEqual(lastActiveAt);
+      }
+      emit(DONE);
+      return { accepted: true };
+    });
+    await expect(runMekaAutoReviewSession({ ...deps, registerAutoReviewSession }, {
+      ...input, ...stage, onSessionCreated, onLiveActivity,
+    })).resolves.toMatchObject({ exitKind: 'completed' });
+    const meta = { sessionId: session.id, phase: stage.phase, round: stage.round === 2 ? 2 : 1, title, engine: 'codex', startedAt: expect.any(Number) };
+    expect(registerAutoReviewSession).toHaveBeenCalledExactlyOnceWith(session, meta, expect.any(AbortSignal), { turnPrompt: input.turnPrompt });
+    expect(session.send).toHaveBeenCalledExactlyOnceWith(input.turnPrompt, { signal: expect.any(AbortSignal) });
+    expect(onSessionCreated).toHaveBeenCalledExactlyOnceWith(meta);
+    expect(deps.maker.createSession).toHaveBeenCalledWith(expect.objectContaining({
+      title, vendorOptions: { mekaMcpProviderIds: ['meka-submit'], source: 'scheduler' },
+    }), expect.any(AbortSignal));
+    expect(onLiveActivity).toHaveBeenCalledTimes(activity.length + 2);
+  });
+
+  it('summarizes the concrete tool steps and only emits bounded, sanitized details', async () => {
+    const { deps, input, session, emit } = setup();
+    const activities: string[] = [];
+    const use = (toolName: string, toolArgs: unknown) => emit({ type: 'tool_use', data: { toolName, input: toolArgs } });
+    const bearer = 'fixture-bearer-value';
+    const token = 'fixture-token-value';
+    const password = 'fixture-password-value';
+    const env = 'fixture-long-environment-value';
+    session.send.mockImplementationOnce(async () => {
+      emit({ type: 'tool_result_full', data: {} });
+      use('mcp__files__Read', JSON.stringify({ file_path: 'C:\\private\\src\\FunAudio.cs' }));
+      emit({ type: 'thinking', data: {} });
+      emit({ type: 'tool_result_full', data: { content: bearer } });
+      use('mcp_files_Edit', { path: '/review/private/FunAudio.cs' });
+      use('Write', { path: '/review/private/FunAudio.cs', content: token });
+      use('Grep', { pattern: 'FunAudio\n  Perspective' });
+      use('mcp__cindy_exec__Bash', { command: 'p4 describe 6661984', description: ' 检查编译\n状态 ' });
+      use('Bash', { command: 'VERY_LONG_ENVIRONMENT_NAME="' + env + '" p4 describe 6661984 && echo ' + input.mcpServer.bearerToken });
+      use('meka_exec', {
+        description: 'Authorization: Bearer ' + bearer,
+        argv: ['curl', '--token', token, '--password=' + password, 'https://user:' + password + '@example.test/path'],
+        env: { PASSWORD: password },
+      });
+      use('Bash', { command: 'git status', description: 'git --token=' + token });
+      use('Bash', { command: 'pnpm typecheck', description: 'password = ' + password });
+      use('Bash', { command: 'npm run build', description: 'https://user:' + password + '@example.test' });
+      use('Bash', { command: 'git diff', description: 'VERY_LONG_ENVIRONMENT_NAME="' + env + '"' });
+      use('Bash', { command: 'bash -lc "p4 describe 6661984"', description: '密码：' + password });
+      emit({ type: 'tool_call' as AgentEvent['type'], data: {
+        toolName: 'Bash', input: { command: 'git log', description: '$env:LONG_NAME = ' + env },
+      } });
+      use('meka_p4_exec', { args: ['describe'], changelist: 6661984 });
+      use('mcp__meka_submit__meka_git_exec', { action: 'read', subcommand: 'diff', file_path: '/review/FunAudio.cs' });
+      use('unity_inspect', '{"broken json"');
+      use('meka_unity', { mode: 'inspect', action: 'status' });
+      use('meka_review_lookup', { mode: 'status' });
+      use('mcp__cindy_exec__inspect_files', { path: 'C:\\private\\notes.md' });
+      use('Grep', { pattern: '长'.repeat(256) });
+      emit({ type: 'tool_result', data: {} });
+      emit(DONE);
+      return { accepted: true };
+    });
+    await expect(runMekaAutoReviewSession(deps, { ...input, onLiveActivity: ({ subAction }) => activities.push(subAction) }))
+      .resolves.toMatchObject({ exitKind: 'completed' });
+    expect(activities.slice(1, -3)).toEqual([
+      '分析工具结果', '读取 FunAudio.cs', '分析代码与规则中', '已收到 读取 FunAudio.cs 结果，继续分析',
+      '编辑 FunAudio.cs', '写入 FunAudio.cs', '搜索 FunAudio Perspective', '执行：检查编译 状态',
+      '执行命令：p4 describe 6661984', '执行命令：curl', '执行命令：git status', '执行命令：pnpm typecheck',
+      '执行命令：npm run build', '执行命令：git diff', '执行命令：p4 describe 6661984', '执行命令：git log',
+      'P4 检查：describe 6661984', 'Git 检查：diff FunAudio.cs',
+      'Unity 检查：unity_inspect', 'Unity 检查：status', '查询提审：status', '调用 inspect_files notes.md',
+    ]);
+    expect(activities.at(-1)).toMatch(/^已收到 搜索 长+ 结果，继续分析$/u);
+    expect(activities.every(item => item.length <= 80 && !/[\r\n]/u.test(item))).toBe(true);
+    for (const secret of [bearer, token, password, env, input.mcpServer.bearerToken, 'private']) {
+      expect(activities.join('\n')).not.toContain(secret);
+    }
+  });
+
   it('binds the leased PSB workspace during startup and revokes the binding when the review ends', async () => {
     const { deps, input, session, emit } = setup();
     let boundSignal: AbortSignal | undefined;
@@ -101,7 +236,8 @@ describe('runMekaAutoReviewSession', () => {
     const [options, signal] = deps.maker.createSession.mock.calls[0]!;
     expect(options).toMatchObject({
       id: session.id, agentKind: engine, remoteHostId: input.psbRemoteHostId, workingDir: input.workingDir,
-      workspaceKind: 'project', userPrompt: input.systemPrompt, model: 'fixture-model',
+      workspaceKind: 'project', permissionMode: 'bypassPermissions', userPrompt: input.systemPrompt, model: 'fixture-model',
+      vendorOptions: { mekaMcpProviderIds: ['meka-submit'] },
       providerId: engine === 'acp' ? 'acp-plugin:fixture:acp' : 'openai',
       mcpServers: [{ name: 'meka_auto_report', type: 'http', url, headers: { Authorization: `Bearer ${input.mcpServer.bearerToken}` } }],
       trustedPsbMcpOrigin: origin,
@@ -252,5 +388,74 @@ describe('runMekaAutoReviewSession', () => {
       errorMessage: 'send failed [redacted]\nCould not verify PSB report: PSB unavailable',
     });
     expect(deps.maker.closeSession).toHaveBeenCalledExactlyOnceWith(session.id);
+  });
+
+  it('passes only turnPrompt to registration and finalizes schedule run outcomes across success, failed, and aborted', async () => {
+    vi.useFakeTimers();
+    const { deps, input, session, emit } = setup();
+    const touchHeartbeat = vi.fn(async () => {});
+    const finishRun = vi.fn(async () => {});
+    const registerAutoReviewSession = vi.fn(async (_session: unknown, _meta: unknown, _signal: AbortSignal, _context: { readonly turnPrompt: string }) => ({
+      scheduleRunId: 'sched-run-1', touchHeartbeat, finishRun,
+    }));
+    session.send.mockImplementationOnce(async (sentPrompt) => {
+      expect(sentPrompt).toBe('Inspect CL 1001 carefully.');
+      expect(registerAutoReviewSession).toHaveBeenCalledExactlyOnceWith(
+        session,
+        expect.objectContaining({ sessionId: session.id, engine: 'codex' }),
+        expect.any(AbortSignal),
+        { turnPrompt: 'Inspect CL 1001 carefully.' },
+      );
+      const passedPrompt = registerAutoReviewSession.mock.calls[0]?.[3]?.turnPrompt;
+      expect(passedPrompt).not.toContain(input.systemPrompt);
+      await vi.advanceTimersByTimeAsync(15_000);
+      emit({ type: 'text', data: { text: `Found issue with ${input.mcpServer.bearerToken}`, isFinal: true } });
+      emit(DONE);
+      return { accepted: true };
+    });
+    await expect(runMekaAutoReviewSession(
+      { ...deps, registerAutoReviewSession },
+      { ...input, jiraKey: 'DEMO-99', turnPrompt: 'Inspect CL 1001 carefully.', timeoutMs: 60_000 },
+    )).resolves.toMatchObject({ exitKind: 'completed', reportedToPsb: true });
+    expect(touchHeartbeat).toHaveBeenCalledOnce();
+    expect(finishRun).toHaveBeenCalledExactlyOnceWith({
+      status: 'success',
+      finishedAt: expect.any(Number),
+      resultText: 'Found issue with [redacted]',
+    });
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(touchHeartbeat).toHaveBeenCalledOnce();
+
+    const failedCase = setup();
+    const finishFailed = vi.fn(async () => {});
+    const registerFailed = vi.fn(async () => ({ scheduleRunId: 'sched-run-2', finishRun: finishFailed }));
+    failedCase.input.checkReported.mockResolvedValueOnce(false);
+    failedCase.session.send.mockRejectedValueOnce(new Error(`boom ${failedCase.input.mcpServer.bearerToken}`));
+    await expect(runMekaAutoReviewSession({ ...failedCase.deps, registerAutoReviewSession: registerFailed }, failedCase.input))
+      .resolves.toMatchObject({ exitKind: 'crashed', reportedToPsb: false });
+    expect(finishFailed).toHaveBeenCalledExactlyOnceWith({
+      status: 'failed',
+      finishedAt: expect.any(Number),
+      errorMsg: 'boom [redacted]',
+    });
+
+    const abortedCase = setup();
+    const finishAborted = vi.fn(async () => {});
+    const registerAborted = vi.fn(async () => ({ scheduleRunId: 'sched-run-3', finishRun: finishAborted }));
+    const abort = new AbortController();
+    abortedCase.input.checkReported.mockResolvedValueOnce(false);
+    abortedCase.session.send.mockImplementationOnce(async () => {
+      abort.abort();
+      return { accepted: false, reason: 'cancelled-before-dispatch' };
+    });
+    await expect(runMekaAutoReviewSession(
+      { ...abortedCase.deps, registerAutoReviewSession: registerAborted },
+      { ...abortedCase.input, signal: abort.signal },
+    )).resolves.toMatchObject({ exitKind: 'aborted', reportedToPsb: false });
+    expect(finishAborted).toHaveBeenCalledExactlyOnceWith({
+      status: 'aborted',
+      finishedAt: expect.any(Number),
+      errorMsg: '自动审查会话已取消。',
+    });
   });
 });
