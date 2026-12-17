@@ -3,8 +3,9 @@ import { z } from 'zod';
 import {
   DEFAULT_MEKA_AUTO_REVIEW_SETTINGS,
   MEKA_AUTOMATION_READINESS_IPC,
-  MEKA_AUTO_REVIEW_CONCURRENCY,
   MEKA_AUTO_REVIEW_ENGINES,
+  MEKA_AUTO_REVIEW_MAX_CONCURRENCY,
+  MEKA_AUTO_REVIEW_MIN_CONCURRENCY,
   MEKA_AUTO_REVIEW_MODEL_PREFS_ID,
   type MekaAutomationReadinessStatus,
   type MekaAutoReviewEnableResult,
@@ -25,7 +26,7 @@ import { startMekaAutomationReadinessService } from './mekaAutomationReadinessSe
 const settingsSchema = z.object({
   enabled: z.boolean(),
   preferredEngine: z.enum(MEKA_AUTO_REVIEW_ENGINES).optional(),
-  maxConcurrency: z.number().int().min(MEKA_AUTO_REVIEW_CONCURRENCY[0]).max(MEKA_AUTO_REVIEW_CONCURRENCY[3]),
+  maxConcurrency: z.number().int().min(MEKA_AUTO_REVIEW_MIN_CONCURRENCY).max(MEKA_AUTO_REVIEW_MAX_CONCURRENCY),
 });
 const patchSchema = settingsSchema.omit({ preferredEngine: true }).partial().strict();
 type StoredSettings = z.infer<typeof settingsSchema>;

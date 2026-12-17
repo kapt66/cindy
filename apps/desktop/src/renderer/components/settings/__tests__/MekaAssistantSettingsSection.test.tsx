@@ -124,10 +124,11 @@ it('uses the workspace model field and saves the remaining auto-review settings'
   const concurrency = screen.getByRole<HTMLSelectElement>('combobox', { name: 'mekaAutoReview.concurrency' });
   expect(concurrency.closest('#settings-search-target-meka-auto-review-concurrency')).not.toBeNull();
   expect(concurrency.getAttribute('data-setting-id')).toBe('mekaAutoReview.concurrency');
-  expect(Array.from(concurrency.options, option => option.value)).toEqual(['1', '2', '3', '4']);
-  fireEvent.change(concurrency, { target: { value: '4' } });
+  expect(concurrency.value).toBe('5');
+  expect(Array.from(concurrency.options, option => option.value)).toEqual(['1', '2', '3', '4', '5', '6', '7', '8']);
+  fireEvent.change(concurrency, { target: { value: '8' } });
   await screen.findByText('mekaAutoReview.errors.timeout');
-  expect(updateSettings.mock.calls).toEqual([[{ enabled: true }], [{ maxConcurrency: 4 }]]);
+  expect(updateSettings.mock.calls).toEqual([[{ enabled: true }], [{ maxConcurrency: 8 }]]);
 });
 
 it('shows the specific IPC error when auto-review settings fail to load', async () => {

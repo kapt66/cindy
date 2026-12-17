@@ -2,7 +2,9 @@ import type { PluginTaskPreferences } from '@cindy/device-link';
 import { isMekaWorkspaceGhostId, parsePluginInstanceId } from './pluginIdentity.js';
 
 export const MEKA_AUTO_REVIEW_ENGINES = ['claude-code', 'codex', 'pi', 'acp'] as const;
-export const MEKA_AUTO_REVIEW_CONCURRENCY = [1, 2, 3, 4] as const;
+export const MEKA_AUTO_REVIEW_CONCURRENCY = [1, 2, 3, 4, 5, 6, 7, 8] as const;
+export const MEKA_AUTO_REVIEW_MIN_CONCURRENCY = MEKA_AUTO_REVIEW_CONCURRENCY[0];
+export const MEKA_AUTO_REVIEW_MAX_CONCURRENCY = MEKA_AUTO_REVIEW_CONCURRENCY[MEKA_AUTO_REVIEW_CONCURRENCY.length - 1];
 export const MEKA_AUTO_REVIEW_MODEL_PREFS_ID = 'meka-workspace';
 export const MEKA_AUTO_REVIEW_SCHEDULE_ID = 'meka-auto-review';
 export const MEKA_AUTO_REVIEW_TRIGGER_SOURCE = 'meka-auto-review';
@@ -28,7 +30,7 @@ export interface MekaAutoReviewSettings {
 export const DEFAULT_MEKA_AUTO_REVIEW_SETTINGS: Readonly<MekaAutoReviewSettings> = Object.freeze({
   enabled: false,
   preferredEngine: 'claude-code',
-  maxConcurrency: 2,
+  maxConcurrency: 5,
 });
 
 export interface MekaAutomationReadinessHeartbeat {
