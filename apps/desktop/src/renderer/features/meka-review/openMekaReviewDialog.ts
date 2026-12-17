@@ -1,9 +1,6 @@
-import type { MekaReviewUpdateTarget } from '../../../shared/meka-review-submit';
-
 export interface OpenMekaReviewDialogPayload {
   sessionId: string | null;
   deviceId?: string | null;
-  updateTarget?: MekaReviewUpdateTarget;
 }
 
 export interface OpenMekaReviewDiagnosticsPayload extends OpenMekaReviewDialogPayload {

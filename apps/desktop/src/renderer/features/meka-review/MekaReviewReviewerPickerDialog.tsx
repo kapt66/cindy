@@ -25,7 +25,8 @@ interface PersonPickerProps extends Omit<MekaReviewPickerProps, 'bridge' | 'onCl
   confirmLabel?: string;
   emptyLabel?: string;
   currentEmail?: string | null;
-  selectedEmails?: string[];
+  selectedEmails?: readonly string[];
+  maxSelection?: number;
   summary?: string;
   jiraKey?: string;
   onReselectJira?: (people: MekaReviewReviewerOption[]) => void;
@@ -41,7 +42,7 @@ export function reviewerEmail(person: MekaReviewReviewerOption): string {
 export function MekaPersonPickerDialog({
   people, tasks, onRetry, collabEmails, reviewers = [], onConfirm, onClose, onCloseAutoFocus,
   mode = 'multiple', title, searchPlaceholder, confirmLabel, emptyLabel, currentEmail, selectedEmails,
-  summary, jiraKey, onReselectJira, requireSelection,
+  summary, jiraKey, onReselectJira, requireSelection, maxSelection = REVIEWERS_MAX,
 }: PersonPickerProps) {
   const { t } = useTranslation();
   const [query, setQuery] = useState('');
@@ -123,7 +124,7 @@ export function MekaPersonPickerDialog({
                         <Checkbox
                           aria-label={person.name || person.email}
                           checked={checked}
-                          disabled={!checked && selected.length >= REVIEWERS_MAX}
+                          disabled={!checked && selected.length >= maxSelection}
                           onChange={() => setDraft(checked
                             ? selected.filter((item) => reviewerEmail(item) !== email)
                             : [...selected, person])}
@@ -142,7 +143,7 @@ export function MekaPersonPickerDialog({
                 {t('mekaReviewSubmit.clear', '清空')}
               </Button>
               <span className="text-12 tabular-nums text-[var(--text-secondary)]" aria-live="polite">
-                {selected.length} / {REVIEWERS_MAX}
+                {selected.length} / {maxSelection}
               </span>
             </div>}
             <Dialog.Close asChild>

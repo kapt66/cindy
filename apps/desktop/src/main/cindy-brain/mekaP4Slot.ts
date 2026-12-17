@@ -3,10 +3,11 @@ import path from 'node:path';
 import { z } from 'zod';
 import type { GhostPsbWorkspaceBinding } from '@cindy/plugin-protocol';
 import { MEKA_REVIEW_CONFIRM_ACTIONS, MEKA_REVIEW_CONFIRM_REASON_MAX_LENGTH, MEKA_REVIEW_MERGE_ACTIONS, MEKA_REVIEW_TOAST_VARIANTS,
-  type MekaPersonPickerOptions, type MekaPersonPickerResult, type MekaReviewActionConfirmOptions,
-  type MekaReviewActionConfirmResult, type MekaReviewChangedFile, type MekaReviewToast, type MekaReviewUpdateTarget } from '../../shared/meka-review-submit.js';
+  MEKA_PERSON_PICKER_PREFILL_MAX, type MekaPersonPickerOptions, type MekaPersonPickerResult, type MekaReviewActionConfirmOptions,
+  type MekaReviewActionConfirmResult, type MekaReviewChangedFile, type MekaReviewJiraContextOptions, type MekaReviewJiraContextResult,
+  type MekaReviewToast } from '../../shared/meka-review-submit.js';
 import type { MekaReviewDiagnosticsReport, MekaReviewDiagnosticsRequest } from '../../shared/meka-review-diagnostics.js';
-import type { MekaAutoReviewEnableResult, MekaAutoReviewPanelReadiness, MekaAutoReviewSettingsFocus } from '../../shared/meka-automation-readiness.js';
+import type { MekaAutoReviewEnableResult, MekaAutoReviewPanelReadiness, MekaAutoReviewSessionOpenResult, MekaAutoReviewSettingsFocus } from '../../shared/meka-automation-readiness.js';
 import { mekaReviewMergeOptionsEditorSchema, mekaReviewMergePreviewTargetSchema, mekaReviewSubmitTargetSchema } from './mekaReviewActionConfirmBridge.js';
 import { isIpcError, type MekaReviewErrorCode } from '../../shared/ipc-errors.js';
 import type { McprReviewSnapshot } from '../meka-psb/mcprReviewProvider.js';
@@ -40,11 +41,12 @@ export interface MekaP4CheckBinding {
 export interface MekaP4SlotDeps {
   legacyLocalCheckCompatibility?: boolean;
   openSettings?(action: 'open_plugin_settings' | 'open_model_settings'): boolean;
-  inspectAutoReviewReadiness?(): Promise<MekaAutoReviewPanelReadiness | null>;
+  inspectAutoReviewReadiness?(nudge?: boolean): Promise<MekaAutoReviewPanelReadiness | null>;
   enableAutoReview?(): Promise<MekaAutoReviewEnableResult | null>;
   configureAutoReview?(): Promise<MekaAutoReviewEnableResult | null>;
   openAutoReviewQuickSetup?(readiness: MekaAutoReviewPanelReadiness): Promise<MekaAutoReviewEnableResult | null>;
   openAutoReviewSettings?(focus: MekaAutoReviewSettingsFocus): boolean;
+  openAutoReviewSession?(sessionId: string): Promise<MekaAutoReviewSessionOpenResult>;
   consumeAutoReviewUserGesture?(): boolean;
   showToast?(toast: MekaReviewToast): boolean;
   authorize(ghostId: string, callId: string | undefined, request: MekaP4WorkspaceRequest): Promise<MekaP4Authorization | null>;
@@ -58,9 +60,10 @@ export interface MekaP4SlotDeps {
   } | null>;
   collectCandidateWorkspaces?(sessionId: string): Promise<MekaP4CandidateWorkspaces | null>;
   scanCandidateChanges?(sessionId: string, directories: string[]): Promise<MekaP4CandidateChanges | null>;
-  openReviewDialog?(sessionId?: string, updateTarget?: MekaReviewUpdateTarget): Promise<boolean>;
+  openReviewDialog?(sessionId?: string): Promise<boolean>;
   pickPerson?(input: MekaPersonPickerOptions): Promise<MekaPersonPickerResult | null>;
   confirmReviewAction?(input: MekaReviewActionConfirmOptions): Promise<MekaReviewActionConfirmResult | null>;
+  selectJiraReviewContext?(input: MekaReviewJiraContextOptions): Promise<MekaReviewJiraContextResult>;
   diagnoseReview?(input: MekaReviewDiagnosticsRequest, pluginSnapshot?: MekaReviewPluginSnapshot): Promise<MekaReviewAgentDiagnostics | null>;
   openReviewDiagnostics?(sessionId?: string): Promise<boolean>;
   acceptDiagnosticsSnapshot?(requestId: string, snapshot: MekaReviewPluginSnapshot): boolean;
@@ -136,18 +139,7 @@ const dialogLabel = z.string().trim().min(1).max(160).regex(/^[^\p{Cc}]+$/u);
 const pickerLabel = dialogLabel.optional();
 const reviewTitle = z.string().trim().min(1).max(512);
 const diagnosticText = z.string().max(512).nullish();
-const updateLabel = (length: number) => z.string().trim().min(1).max(length).regex(/^[^\p{Cc}\p{Cf}]+$/u);
-const updatePerson = z.strictObject({ email: z.email().max(254), name: updateLabel(256).optional() });
 const reviewTargetType = z.enum(['local_p4', 'psb_remote_git', 'mcpr_remote_git']);
-const updateTargetSchema = z.strictObject({
-  runId: z.string().regex(/^[A-Za-z0-9_:-]{1,128}$/u),
-  expectedRevision: z.int().positive().optional(), jiraKey: z.string().max(80).regex(/^[A-Z][A-Z0-9_]*-[1-9]\d*$/u),
-  jiraTitle: updateLabel(512).optional(), repoKey: updateLabel(512), targetKey: updateLabel(4096).optional(),
-  targetType: reviewTargetType, clNumber: z.int().positive().optional(), reviewRef: updateLabel(256).optional(),
-  failureSummary: z.string().max(4000).regex(/^[^\p{Cc}\p{Cf}\r\n\t]*(?:[\r\n\t][^\p{Cc}\p{Cf}\r\n\t]*)*$/u).optional(),
-  authorizedPaths: z.array(file).max(4096).optional(), reviewers: z.array(updatePerson).max(20).optional(),
-  localCheckAssignee: updatePerson.nullable().optional(), workspaceReverted: z.boolean().optional(),
-});
 const pluginSnapshot = z.object({
   collectedAt: diagnosticText, pluginVersion: diagnosticText, endpoint: diagnosticText,
   polling: z.object({ active: z.boolean().optional(), lastTickAt: diagnosticText, lastError: diagnosticText,
@@ -176,10 +168,14 @@ const requestSchema = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('open_managed_automation_runs'), managedKey: z.literal('local_check'), callId }),
   z.strictObject({ action: z.literal('open_plugin_settings'), managedKey: z.literal('local_check').optional(), callId }),
   z.strictObject({ action: z.literal('open_model_settings'), managedKey: z.literal('local_check').optional(), callId }),
-  z.strictObject({ action: z.literal('inspect_auto_review_readiness'), callId }),
+  z.strictObject({ action: z.literal('inspect_auto_review_readiness'), nudge: z.literal(true).optional(), callId }),
   z.strictObject({ action: z.literal('enable_auto_review'), callId }),
   z.strictObject({ action: z.literal('configure_auto_review'), callId }),
+  z.strictObject({ action: z.literal('select_jira_review_context'), runId, claimIfUnassigned: z.boolean().optional(),
+    resumeIfPaused: z.boolean().optional(), expectedRevision: z.int().positive().optional(), titleHint: reviewTitle.optional(),
+    jiraKeyHint: z.string().max(80).regex(/^[A-Z][A-Z0-9_]*-[1-9]\d*$/iu).optional() }),
   z.strictObject({ action: z.literal('open_auto_review_settings'), focus: z.enum(['enable', 'model']), callId }),
+  z.strictObject({ action: z.literal('open_auto_review_session'), sessionId }),
   z.strictObject({ action: z.literal('list_local_check_executions'), managedKey: z.literal('local_check'), callId }),
   z.strictObject({ action: z.literal('open_local_check_session'), managedKey: z.literal('local_check'), sessionId, callId }),
   z.strictObject({ action: z.literal('stop_local_check_session'), managedKey: z.literal('local_check'), reviewRunId: runId, sessionId, callId }),
@@ -190,9 +186,11 @@ const requestSchema = z.discriminatedUnion('action', [
     message: z.string().trim().min(1).max(4096).optional(), description: z.string().max(1000).optional() }),
   z.strictObject({ action: z.literal('session_binding'), sessionId, callId }),
   z.strictObject({ action: z.literal('collect_candidate_workspaces'), sessionId }),
-  z.strictObject({ action: z.literal('open_review_dialog'), sessionId: sessionId.optional(), updateTarget: updateTargetSchema.optional() }),
+  z.strictObject({ action: z.literal('open_review_dialog'), sessionId: sessionId.optional() }),
   z.strictObject({ action: z.literal('pick_person'), mode: z.enum(['single', 'multiple']).optional(),
     title: pickerLabel, searchPlaceholder: pickerLabel, confirmLabel: pickerLabel,
+    selectedEmails: z.array(z.string().trim().toLowerCase()).transform(emails => [...new Set(emails.filter(Boolean))])
+      .pipe(z.array(z.email().max(254)).max(MEKA_PERSON_PICKER_PREFILL_MAX)).optional(),
     currentEmail: z.email().max(254).nullish(), sessionId: sessionId.optional(), discipline: z.enum(['program', 'all']).optional() }),
   z.strictObject({ action: z.literal('confirm_review_action'), reviewAction: z.enum(MEKA_REVIEW_CONFIRM_ACTIONS),
     actionMode: z.literal('reassign').optional(),
@@ -210,7 +208,8 @@ const requestSchema = z.discriminatedUnion('action', [
       effectLabel: pickerLabel })).max(256).optional(),
     affectedRunsHeading: pickerLabel,
     detachConfirm: z.strictObject({ required: z.boolean(), label: z.string().trim().min(1).max(512) }).optional(),
-    upstreamCloseOption: z.strictObject({ defaultChecked: z.boolean(), targetType: reviewTargetType.optional(), reviewRef: updateLabel(256).optional() }).optional(),
+    upstreamCloseOption: z.strictObject({ defaultChecked: z.boolean(), targetType: reviewTargetType.optional(),
+      reviewRef: z.string().trim().min(1).max(256).regex(/^[^\p{Cc}\p{Cf}]+$/u).optional() }).optional(),
     mergeOptionsEditor: mekaReviewMergeOptionsEditorSchema.optional(),
     mergePreviewTarget: mekaReviewMergePreviewTargetSchema.optional(),
     submitTarget: mekaReviewSubmitTargetSchema.optional(),
@@ -255,9 +254,10 @@ type MekaP4WorkspaceRequest = Exclude<MekaP4HostRequest, {
     'capabilities' | 'show_toast' | 'confirm_review_action' | 'inspect_managed_automation' | 'ensure_managed_automation' |
     'toggle_managed_automation' | 'open_managed_automation_runs' | 'list_local_check_executions' | 'open_local_check_session' |
     'stop_local_check_session' | 'open_plugin_settings' | 'open_model_settings' | 'local_check' |
-    'inspect_auto_review_readiness' | 'enable_auto_review' | 'configure_auto_review' | 'open_auto_review_settings';
+    'inspect_auto_review_readiness' | 'enable_auto_review' | 'configure_auto_review' | 'open_auto_review_settings' |
+    'open_auto_review_session' | 'select_jira_review_context';
 }>;
-const failure = (code: 'INVALID_REQUEST' | 'PERMISSION_DENIED' | 'CANCELLED' | 'P4_FAILED' | 'MEKA_REVIEW_UNAVAILABLE', message: string) =>
+const failure = (code: 'INVALID_REQUEST' | 'PERMISSION_DENIED' | 'NOT_FOUND' | 'CANCELLED' | 'P4_FAILED' | 'MEKA_REVIEW_UNAVAILABLE', message: string) =>
   ({ ok: false as const, code, message });
 
 const originFailure = (error: unknown, summary: string, stage: StructuredSubmitError['stage'] = 'discover') => {
@@ -341,7 +341,9 @@ export async function handleMekaP4HostRequest(deps: MekaP4SlotDeps, ghostId: str
       ...(canControlAutoReview && deps.enableAutoReview ? ['enable_auto_review'] as const : []),
       ...(canControlAutoReview && deps.configureAutoReview ? ['configure_auto_review'] as const : []),
       ...(canControlAutoReview && deps.openAutoReviewSettings ? ['open_auto_review_settings'] as const : []),
-      ...(deps.confirmReviewAction ? ['confirm_review_action'] as const : [])];
+      ...(deps.openAutoReviewSession ? ['open_auto_review_session'] as const : []),
+      ...(deps.confirmReviewAction ? ['confirm_review_action'] as const : []),
+      ...(deps.selectJiraReviewContext ? ['select_jira_review_context'] as const : [])];
     return { ok: true as const, result: { actions } };
   }
   if (request.action === 'show_toast') {
@@ -349,6 +351,15 @@ export async function handleMekaP4HostRequest(deps: MekaP4SlotDeps, ghostId: str
     return deps.showToast({ message: request.message, variant: request.variant })
       ? { ok: true as const, result: { shown: true as const } }
       : failure('MEKA_REVIEW_UNAVAILABLE', 'The desktop window is unavailable');
+  }
+  if (request.action === 'select_jira_review_context') {
+    if (!deps.selectJiraReviewContext) return failure('PERMISSION_DENIED', 'Jira review scope selection requires the Meka workspace panel');
+    const { action: _, ...input } = request;
+    try {
+      return { ok: true as const, result: await deps.selectJiraReviewContext(input) };
+    } catch (error) {
+      return originFailure(error, 'Unable to open Jira review scope selection');
+    }
   }
   if (request.action === 'open_plugin_settings' || request.action === 'open_model_settings') {
     if (!deps.openSettings || request.callId !== undefined) return failure('PERMISSION_DENIED', 'Settings require the Meka workspace panel');
@@ -358,7 +369,7 @@ export async function handleMekaP4HostRequest(deps: MekaP4SlotDeps, ghostId: str
   if (request.action === 'inspect_auto_review_readiness') {
     if (request.callId !== undefined || !deps.inspectAutoReviewReadiness)
       return failure('PERMISSION_DENIED', 'Automation readiness requires the Meka workspace panel');
-    const result = await deps.inspectAutoReviewReadiness();
+    const result = await (request.nudge ? deps.inspectAutoReviewReadiness(true) : deps.inspectAutoReviewReadiness());
     return result ? { ok: true as const, result } : failure('PERMISSION_DENIED', 'Automation readiness authorization expired');
   }
   if (request.action === 'enable_auto_review' || request.action === 'configure_auto_review') {
@@ -380,6 +391,17 @@ export async function handleMekaP4HostRequest(deps: MekaP4SlotDeps, ghostId: str
       return failure('PERMISSION_DENIED', 'Automation settings require a Meka workspace panel click');
     return deps.openAutoReviewSettings(request.focus) ? { ok: true as const, result: { opened: true as const } }
       : failure('MEKA_REVIEW_UNAVAILABLE', 'The desktop settings window is unavailable');
+  }
+  if (request.action === 'open_auto_review_session') {
+    if (!deps.openAutoReviewSession) return failure('PERMISSION_DENIED', 'Opening an auto-review conversation requires the Meka workspace panel');
+    try {
+      const result = await deps.openAutoReviewSession(request.sessionId);
+      if (result === 'opened') return { ok: true as const, result: { opened: true as const } };
+      if (result === 'not_found') return failure('NOT_FOUND', '该自动审查对话已在本地删除，无法打开。');
+      return failure('PERMISSION_DENIED', '当前账号的自动审查记录中找不到此对话，请刷新看板后重试。');
+    } catch (error) {
+      return originFailure(error, 'Unable to open the auto-review conversation');
+    }
   }
   switch (request.action) {
     case 'inspect_managed_automation':
@@ -429,7 +451,7 @@ export async function handleMekaP4HostRequest(deps: MekaP4SlotDeps, ghostId: str
   if (request.action === 'open_review_dialog') {
     if (!deps.openReviewDialog) return failure('PERMISSION_DENIED', 'Plugin is not authorized to open the review dialog');
     try {
-      return await deps.openReviewDialog(request.sessionId, ...(request.updateTarget ? [request.updateTarget] as const : []))
+      return await deps.openReviewDialog(request.sessionId)
         ? { ok: true as const, result: { opened: true as const } }
         : failure('PERMISSION_DENIED', 'Review origin is outside the authorized scope');
     } catch (error) {

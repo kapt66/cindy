@@ -56,6 +56,17 @@ it.each(['program', 'all'] as const)('passes discipline %s through to the render
   await expect(result).resolves.toEqual(cancelled);
 });
 
+it('accepts up to 32 people when editing a preselected list', async () => {
+  const { target, bridge, controller } = fixture();
+  const people = Array.from({ length: 32 }, (_, index) => ({ name: 'Reviewer ' + index, email: 'reviewer-' + index + '@example.test' }));
+  const selectedEmails = people.map(item => item.email);
+  const result = bridge.request(target, { mode: 'multiple', selectedEmails }, controller.signal);
+  const [{ requestId }] = target.open.mock.calls[0];
+  expect(target.open).toHaveBeenCalledExactlyOnceWith({ mode: 'multiple', selectedEmails, requestId });
+  expect(bridge.respond(target.id, { requestId, people })).toBe(true);
+  await expect(result).resolves.toMatchObject({ cancelled: false, people });
+});
+
 it.each(['cancel', 'close', 'timeout', 'abort'] as const)('settles and cleans up when the request ends via %s', async ending => {
   vi.useFakeTimers();
   const { target, closed, unsubscribe, bridge, controller } = fixture();

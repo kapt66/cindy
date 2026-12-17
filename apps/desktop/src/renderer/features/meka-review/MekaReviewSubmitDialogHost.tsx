@@ -7,13 +7,15 @@ import { useStableCallback } from '@/hooks/useStableCallback';
 import { toast } from '@/lib/toast';
 import { extractIpcError } from '@/utils/ipcError';
 
-import type { MekaPersonPickerRequest, MekaPickedPerson, MekaPersonPickerResponse, MekaReviewActionConfirmRequest,
-  MekaReviewActionConfirmResult, MekaReviewDesktopSubmitBridge, MekaReviewOwnerApprovalRequest } from '../../../shared/meka-review-submit';
+import { MEKA_PERSON_PICKER_PREFILL_MAX, type MekaPersonPickerRequest, type MekaPickedPerson, type MekaPersonPickerResponse,
+  type MekaReviewActionConfirmRequest, type MekaReviewActionConfirmResult, type MekaReviewDesktopSubmitBridge,
+  type MekaReviewJiraContextRequest, type MekaReviewOwnerApprovalRequest } from '../../../shared/meka-review-submit';
 import type { MekaAutoReviewQuickSetupRequest } from '../../../shared/meka-automation-readiness';
 import { redactSubmitErrorText } from '../../../shared/meka-submit-error';
 import { MekaAutoReviewQuickSetupDialog } from './MekaAutoReviewQuickSetupDialog';
 import { MekaReviewConfirmDialog } from './MekaReviewConfirmDialog';
 import { MekaReviewActionConfirmDialog } from './MekaReviewActionConfirmDialog';
+import { MekaReviewJiraContextDialog } from './MekaReviewJiraContextDialog';
 import { MekaReviewDiagnosticsDialog, type MekaReviewDiagnosticsNavigation, type MekaReviewDiagnosticsRecoveryVisit } from './MekaReviewDiagnosticsDialog';
 import { MekaProjectPersonPickerDialog } from './MekaReviewReviewerPickerDialog';
 import { MekaReviewSubmitDialog } from './MekaReviewSubmitDialog';
@@ -105,6 +107,8 @@ function PersonPickerRequestDialog({ request, bridge, onFinish }: {
     searchPlaceholder={request.searchPlaceholder}
     confirmLabel={request.confirmLabel}
     currentEmail={request.currentEmail}
+    selectedEmails={request.selectedEmails}
+    maxSelection={request.selectedEmails && MEKA_PERSON_PICKER_PREFILL_MAX}
     purpose={request.discipline === 'all' ? 'local_check_assignee' : 'reviewers'}
     onClose={close}
     onCloseAutoFocus={restoreFocus}
@@ -192,6 +196,31 @@ export function MekaReviewSubmitDialogHost({ navigation }: { navigation?: MekaRe
     return () => { offRequested?.(); offDismissed?.(); offOwner(); cancel(); };
   }, [bridge, dismissActionConfirm, finishActionConfirm, notifyActionConfirmExpired]);
 
+  const pendingJiraContext = useRef<string | null>(null);
+  const [jiraContext, setJiraContext] = useState<MekaReviewJiraContextRequest | null>(null);
+  useLayoutEffect(() => {
+    const dismiss = (id: string) => {
+      if (pendingJiraContext.current !== id) return;
+      pendingJiraContext.current = null;
+      setJiraContext(null);
+    };
+    const cancel = (id: string) => {
+      void bridge?.cancelJiraContext?.(id).catch(() => undefined);
+      dismiss(id);
+    };
+    const offOpen = bridge?.onJiraContextRequested?.((request, ownerStamp) => {
+      if (!isDataOwnerPushCurrent(ownerStamp)) return cancel(request.requestId);
+      pendingJiraContext.current = request.requestId;
+      setJiraContext(request);
+    });
+    const offClose = bridge?.onReviewActionConfirmDismissed?.(({ requestId }) => dismiss(requestId));
+    const cancelPending = () => {
+      if (pendingJiraContext.current) cancel(pendingJiraContext.current);
+    };
+    const offOwner = subscribeDataOwnerGeneration(cancelPending);
+    return () => { offOpen?.(); offClose?.(); offOwner(); cancelPending(); };
+  }, [bridge]);
+
   const pendingQuickSetup = useRef<string | null>(null);
   const [quickSetup, setQuickSetup] = useState<MekaAutoReviewQuickSetupRequest | null>(null);
   const dismissQuickSetup = useCallback((requestId: string) => {
@@ -248,14 +277,14 @@ export function MekaReviewSubmitDialogHost({ navigation }: { navigation?: MekaRe
     const offIpc = window.electronAPI?.mekaReviewSubmit?.onOpenRequested((payload, ownerStamp) => {
       if (!isDataOwnerPushCurrent(ownerStamp) || !getDataOwnerGeneration().dataOwnerId) return;
       if (payload.source === 'mcp') return;
-      const { sessionId, deviceId, updateTarget, resolveActiveSession } = payload;
+      const { sessionId, deviceId, resolveActiveSession } = payload;
       if (sessionId && !resolveActiveSession) {
-        open({ sessionId, deviceId, updateTarget });
+        open({ sessionId, deviceId });
         return;
       }
       const resolved = resolveActiveMekaReviewTarget(getActiveMekaReviewSession());
       if (resolved.ok) {
-        open({ ...resolved.payload, updateTarget });
+        open(resolved.payload);
       } else {
         toast.warning(resolved.reason === 'no_active_session'
           ? t('mekaReviewSubmit.needActiveReviewSession')
@@ -305,7 +334,6 @@ export function MekaReviewSubmitDialogHost({ navigation }: { navigation?: MekaRe
       open={target !== null}
       sessionId={target?.sessionId ?? null}
       deviceId={target?.deviceId}
-      updateTarget={target?.updateTarget}
       onClose={() => setTarget(null)}
       onOpenDiagnostics={() => { if (target) openDiagnostics(target, true); }}
     />
@@ -328,6 +356,13 @@ export function MekaReviewSubmitDialogHost({ navigation }: { navigation?: MekaRe
     {approval && <OwnerApprovalDialog key={approval.approvalId} request={approval} onDismiss={dismissApproval} />}
     {quickSetup && bridge?.respondAutoReviewQuickSetup && <MekaAutoReviewQuickSetupDialog key={quickSetup.requestId}
       request={quickSetup} respond={bridge.respondAutoReviewQuickSetup} onClose={dismissQuickSetup} />}
+    {jiraContext && bridge?.loadJiraContext && bridge.saveJiraContext && bridge.cancelJiraContext &&
+      <MekaReviewJiraContextDialog key={jiraContext.requestId} request={jiraContext} load={bridge.loadJiraContext}
+        save={bridge.saveJiraContext} cancel={bridge.cancelJiraContext}
+        onClose={() => {
+          if (pendingJiraContext.current === jiraContext.requestId) pendingJiraContext.current = null;
+          setJiraContext(current => current?.requestId === jiraContext.requestId ? null : current);
+        }} />}
     {bridge && personPicker && (personPicker.reviewInfo
       ? <MekaReviewConfirmDialog key={personPicker.requestId} info={personPicker.reviewInfo} requestId={personPicker.requestId}
         sessionId={personPicker.sessionId} bridge={bridge} onRespond={respondReviewConfirmation} onCancel={() => finishPersonPicker(personPicker.requestId)} />

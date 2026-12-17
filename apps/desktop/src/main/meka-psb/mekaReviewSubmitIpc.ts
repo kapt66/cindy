@@ -15,17 +15,17 @@ import { eq } from 'drizzle-orm';
 import { dbToMakerEngineKind } from '../../shared/agentKindConversion.js';
 import { z } from 'zod';
 import { createIpcError, isIpcError, isMekaReviewErrorCode, type MekaReviewErrorCode } from '../../shared/ipc-errors.js';
-import { installedGhostStoragePart, isMekaWorkspaceGhostId } from '../../shared/pluginIdentity.js';
+import { installedGhostStoragePart, isMekaWorkspaceGhostId, resolveInstalledGhost } from '../../shared/pluginIdentity.js';
 import { MCP_APPS_INVOKE } from '../../shared/mcpApps.js';
 import { renderMekaReviewDiagnosticsMarkdown, type MekaAutoReviewDiagnosticStatus, type MekaReviewConnectivityHealth, type MekaReviewDiagnosticsRequest, type MekaReviewDiagnosticsReport } from '../../shared/meka-review-diagnostics.js';
 import { createMekaReviewOwnerApprovalError, isMekaReviewOwnerApprovalErrorCode, maxSelectedFilesForTarget,
   MEKA_REVIEW_ANALYSIS_HINT_MAX_LENGTH } from '../../shared/meka-review-submit.js';
 import { getAppCapabilities } from '../appCapabilities.js';
 import { getAuthState } from '../authManager.js';
-import { getActiveAppSession, isAppSessionBoundaryPending, onAppSessionInvalidated, ownerScopedUserDataPath } from '../appSessionState.js';
+import { activeOwnerScopeKey, getActiveAppSession, isAppSessionBoundaryPending, onAppSessionInvalidated, ownerScopedUserDataPath } from '../appSessionState.js';
 import {
-  beginMekaReviewMergePreview, submitPendingMekaReviewAction, createMekaReviewWorkspaceHost, getConnectionTokenProvider, getGhostManager, getGhostNodeRuntimeBroker, getGhostRuntimeStates,
-  getMekaReviewFileDiffTarget,
+  beginMekaReviewMergePreview, submitPendingMekaReviewAction, createMekaReviewWorkspaceHost, getConnectionTokenProvider, getGhostManager, getGhostNodeRuntimeBroker, getGhostPipeDispatcher, getGhostRuntimeStates,
+  ensureMekaDevPluginsReady, getMekaReviewFileDiffTarget, respondPendingMekaJiraContext,
   isGhostAvailableForActiveSession, notifyMekaWorkspaceReviewSubmitted, requestMekaWorkspaceDiagnosticsSnapshot,
   listMekaGitlabCredentialHosts, resolveMekaGitlabToken, setMekaReviewDiagnosticsCollector,
   hasDesktopMekaReviewWindow, pickDesktopMekaReviewInfo, requestDesktopMekaReviewActionConfirm,
@@ -56,6 +56,14 @@ import { normalizePluginTaskAgentDeviceId, readPluginTaskConfig } from '../cindy
 import { sessions } from '../localDb/schema.js';
 import { getDesktopSelectableCatalog } from '../maker-host/createDesktopProviderService.js';
 import { getSessionProvider, hasSessionProvider } from '../maker-host/session-provider-store.js';
+import { getMakerIfReady } from '../maker-host/index.js';
+import { remoteTunnelExec } from '../maker-host/remote-tunnel-dispatch.js';
+import { resolveGhostFsSessionSnapshot } from '../maker-ipc/ghostFsSessionSnapshot.js';
+import { requestHostInteraction } from '../maker-ipc/interactionRouter.js';
+import { toolAutoReviewAction } from '@cindy/maker-core';
+import { isGhostDisabledForWorkdir } from '../cindy-brain/ghostWorkdirPrefs.js';
+import { isPsbSessionHeaderTransport } from '../../shared/psb-remote-workspace.js';
+import { parseMcprRemoteHostId } from '../../shared/meka-router.js';
 import { getPsbRemoteService } from '../remote-workspace/index.js';
 import { PSB_REVIEW_CONNECTION_PLUGIN_SLUG } from '../remote-workspace/psbAuth.js';
 import { resolvePsbEndpoint } from '../remote-workspace/psbEndpoint.js';
@@ -66,6 +74,7 @@ import {
   readMekaPsbModelScope, readMekaPsbModelToken, requestMekaPsbWithRefresh, type MekaPsbModelAccessDeps,
 } from './mekaPsbModelAccess.js';
 import { fetchMekaReviewFileDiff, fetchMekaReviewMergePreview, mergeFilePathSchema, mergeRunIdSchema, submitMekaReviewAction } from './mekaPsbMergePreview.js';
+import { subscribeMekaAutoReviewStatus } from './mekaAutoReviewRuntime.js';
 import { createMekaReviewSubmitService, readPsbReviewResponse, runMekaReviewRequest, type MekaReviewSubmitServiceDeps } from './mekaReviewSubmitService.js';
 import { createMcprReviewProvider } from './mcprReviewProvider.js';
 import { createMekaReviewDiagnosticsService, mekaDiagnosticPluginId } from './mekaReviewDiagnosticsService.js';
@@ -75,6 +84,10 @@ import { sharedSubmitError, cancelledReviewMessage, fallbackMessages, readPsbRev
 import { mekaReviewActionResponseSchema } from '../cindy-brain/mekaReviewActionConfirmBridge.js';
 import { listMekaReviewScopeTranscripts, withMekaReviewScopeTranscriptAccess } from './mekaReviewScopeTranscriptStore.js';
 import { cleanReviewScopeDetail, createMekaReviewScopeModelRouter, type MekaReviewScopeModelChoice } from './mekaReviewScopeAgent.js';
+import { findMekaAutoReviewWorkspaceBinding } from './mekaAutoReviewWorkspaceBinding.js';
+import { executeRemoteP4, executeWorkspaceGit } from './mekaRemoteVcsExec.js';
+import { execFailure, executeMekaCommand, requireWritableReviewWorkspace, type WorkspaceExec } from './mekaExecRuntimePort.js';
+import { executeMekaUnity, type UnityInstallation } from './mekaUnityRuntimePort.js';
 
 function readReviewPluginModel(): MekaReviewScopeModelChoice {
   const manager = getGhostManager();
@@ -546,8 +559,15 @@ async function resolveWorkspaceFiles(root: string, subDir: string, files: string
 
 function createNativeVcsRuntime() {
   let service: ReviewService | undefined;
+  let lifetime = new AbortController();
   const confirmations = createMekaReviewConfirmationStore();
-  const reset = () => { confirmations.reset(); service?.dispose(); service = undefined; };
+  const reset = () => {
+    lifetime.abort();
+    lifetime = new AbortController();
+    confirmations.reset();
+    service?.dispose();
+    service = undefined;
+  };
   const stop = onAppSessionInvalidated(reset);
   const ports: MekaVcsMcpPorts = {
     async open(active, signal) {
@@ -555,8 +575,15 @@ function createNativeVcsRuntime() {
       const { scopeKey, request } = review.nativeReviewEnvironment;
       const owner = getActiveAppSession();
       const scope = scopeKey();
-      const current = () => !signal.aborted && service === review && !isAppSessionBoundaryPending() &&
-        getActiveAppSession().generation === owner.generation && scopeKey() === scope;
+      const { sessionId, sessionInstanceId, remoteHostId } = active;
+      const psb = Boolean(remoteHostId && isPsbSessionHeaderTransport(remoteHostId));
+      const automation = psb ? findMekaAutoReviewWorkspaceBinding(sessionId) : undefined;
+      const getSession = (id: string) => getMakerIfReady()?.getSession(id);
+      const executionSignal = AbortSignal.any([signal, lifetime.signal, ...(automation ? [automation.signal] : [])]);
+      const current = () => !executionSignal.aborted && service === review && !isAppSessionBoundaryPending() &&
+        getActiveAppSession().generation === owner.generation && scopeKey() === scope &&
+        (!automation || (!automation.signal.aborted && automation.remoteHostId === remoteHostId &&
+          automation.ownerScope === activeOwnerScopeKey() && findMekaAutoReviewWorkspaceBinding(sessionId) === automation));
       const beforeDispatch = () => {
         signal.throwIfAborted();
         if (!current()) throwReviewError('MEKA_REVIEW_AUTH_REQUIRED', 'The review account changed during this tool call.');
@@ -572,7 +599,6 @@ function createNativeVcsRuntime() {
         }
         return session;
       };
-      const { sessionId } = active;
       const confirmationBinding = (target: MekaReviewTarget) => {
         beforeDispatch();
         if (!owner.dataOwnerId || getCurrentDbClientSnapshot()?.userId !== owner.dataOwnerId) {
@@ -580,7 +606,51 @@ function createNativeVcsRuntime() {
         }
         return { dataOwnerId: owner.dataOwnerId, sessionId, vcsKind: target.vcsKind, targetScopeHash: targetScopeHash(target) };
       };
-      await readOrigin();
+      const origin = automation ? null : await readOrigin();
+      if (automation) beforeDispatch();
+      const boundPath = () => {
+        if (!automation) return origin?.workingDir || (remoteHostId ? active.workingDir : '');
+        const session = getSession(sessionId);
+        if (!sessionInstanceId || !session || session.instanceId !== sessionInstanceId || session.remoteHostId !== remoteHostId ||
+            session.getStatus() !== 'active' || session.hasStartedClosing()) {
+          execFailure('MEKA_VCS_SESSION_REQUIRED', '审查任务对应的 PSB 会话已变更或关闭。');
+        }
+        return session.workDir;
+      };
+      const remote: WorkspaceExec | undefined = remoteHostId && (psb || parseMcprRemoteHostId(remoteHostId))
+        ? async (request, requestSignal) => {
+          beforeDispatch();
+          if (automation) boundPath();
+          const output = await remoteTunnelExec(remoteHostId, request, { signal: requestSignal });
+          beforeDispatch();
+          return output;
+        } : undefined;
+      const directGitId = psb ? remoteHostId! : !remoteHostId ? 'local' : undefined;
+      const findUnity = async (): Promise<UnityInstallation> => {
+        const manager = getGhostManager();
+        let installed = resolveInstalledGhost(manager.list(), 'meka-unity');
+        if (installed.status === 'missing') {
+          await ensureMekaDevPluginsReady();
+          beforeDispatch();
+          installed = resolveInstalledGhost(manager.list(), 'meka-unity');
+        }
+        if (installed.status === 'missing') return { status: 'missing' };
+        if (installed.status === 'ambiguous') return { status: 'ambiguous' };
+        const { ghost } = installed;
+        const id = installedGhostStoragePart(ghost);
+        if (!ghost.enabled || isGhostDisabledForWorkdir(id, boundPath())) return { status: 'disabled' };
+        const revision = ghost.approval.state === 'approved' ? ghost.approval.revision : undefined;
+        const isApproved = () => Boolean(revision && current() && isGhostAvailableForActiveSession(id) &&
+          manager.readApprovedInstallReceipt(id, revision)?.enabled);
+        if (!isApproved()) return { status: 'not_approved' };
+        return { status: 'ready', async call(tool, args, timeoutMs) {
+          const result = await getGhostPipeDispatcher().callGhostTool({
+            ghostId: id, tool, args, timeoutMs, sessionId, signal: executionSignal, isCurrent: isApproved,
+          });
+          if (!result.ok) execFailure(result.errorCode, result.message);
+          return { ok: true, result: result.result };
+        } };
+      };
       const workspaces = async (kind: 'local' | 'remote') => {
         const { originScope } = await readOrigin();
         return collectCandidateWorkspaces(host, sessionId, beforeDispatch, kind === 'remote', true, kind === 'local', originScope, false);
@@ -602,6 +672,7 @@ function createNativeVcsRuntime() {
         return { root: root.canonicalDir, subDir: '' };
       };
       const gitBindings = async () => {
+        if (automation) return new Map();
         const group = await workspaces('remote');
         const bindings = new Map<string, string>();
         beforeDispatch();
@@ -696,6 +767,9 @@ function createNativeVcsRuntime() {
           return confirmations.consume(claim, hasDesktopMekaReviewWindow());
         },
         async p4Exec(input) {
+          if (psb && remote) {
+            return executeRemoteP4(input, { run: remote, workspacePath: boundPath(), signal: executionSignal, headless: Boolean(automation) });
+          }
           const { root: directory, subDir } = await localWorkspace(input.workspacePath);
           const files = await resolveWorkspaceFiles(directory, subDir, input.files);
           const cli = await host.cli();
@@ -746,10 +820,26 @@ function createNativeVcsRuntime() {
           if (bindings.size === 1) return { instanceId: bindings.keys().next().value! };
           return { instances: await namedGitInstances(bindings) };
         },
+        async resolveGitExecInstance(explicit) {
+          if (psb && explicit !== undefined && explicit !== directGitId) {
+            throwReviewError('MEKA_REVIEW_SELECTION_CHANGED', 'Git 操作必须在当前 PSB 会话的工作区内执行。');
+          }
+          if (explicit !== undefined) return explicit;
+          if (psb || remoteHostId) return directGitId;
+          const directory = boundPath();
+          const entry = path.isAbsolute(directory) ? await workspaceEntry(path.join(directory, '.git')) : null;
+          beforeDispatch();
+          if (entry?.isDirectory() || entry?.isFile()) return directGitId;
+          return (await gitBindings()).size ? undefined : directGitId;
+        },
         async listGitInstances() {
           return namedGitInstances(await gitBindings());
         },
         async gitExec(input, confirmedDestructive) {
+          if (directGitId !== undefined && input.instanceId === directGitId) {
+            return executeWorkspaceGit(input, { workspacePath: boundPath(), signal: executionSignal,
+              assertCurrent: beforeDispatch, remote, headless: Boolean(automation) });
+          }
           await authorizeGit(input.instanceId);
           const target = { instanceId: input.instanceId, submodulePath: input.submodulePath };
           switch (input.action) {
@@ -782,20 +872,73 @@ function createNativeVcsRuntime() {
           return { report };
         },
         async confirmGitWrite(input) {
-          const bindings = await gitBindings();
-          if (!bindings.has(input.instanceId)) {
-            throwReviewError('MEKA_REVIEW_SELECTION_CHANGED', 'The MCPRouter instance is outside the active task.');
+          const direct = directGitId !== undefined && input.instanceId === directGitId;
+          let reviewTitle = psb ? 'PSB Git 工作区' : '本地 Git 工作区';
+          if (direct) {
+            if (automation && remote) {
+              await requireWritableReviewWorkspace(remote, executionSignal);
+              const state = resolveGhostFsSessionSnapshot(getSession, sessionId, sessionInstanceId);
+              if (state?.permissionMode === 'bypassPermissions' && !state.planModeEnabled && state.isCurrent?.() === true) return true;
+            }
+          } else {
+            await authorizeGit(input.instanceId);
+            const bindings = await gitBindings();
+            const [instance] = await namedGitInstances(new Map([[input.instanceId, bindings.get(input.instanceId)!]]));
+            reviewTitle = instance.name === input.instanceId ? '远程 Git 仓库' : instance.name;
           }
-          const [instance] = await namedGitInstances(new Map([[input.instanceId, bindings.get(input.instanceId)!]]));
           const quote = (value: string) => /^[\w./:@+=-]+$/u.test(value) ? value : "'" + value.replaceAll("'", "'\\''") + "'";
           const command = ['git', ...(input.submodulePath ? ['-C', input.submodulePath] : []), input.subcommand, ...input.args ?? []];
           const response = await requestDesktopMekaReviewActionConfirm({
-            reviewAction: 'approve_high_risk', sessionId, title: '确认远程 Git 操作',
-            reviewTitle: instance.name === input.instanceId ? '远程 Git 仓库' : instance.name,
+            reviewAction: 'approve_high_risk', sessionId, title: direct && !psb ? '确认本地 Git 操作' : '确认远程 Git 操作',
+            reviewTitle,
             description: redactSubmitCredentials(command.map(quote).join(' ')),
             confirmLabel: '确认执行', tone: 'warning',
-          }, signal);
+          }, executionSignal);
           return !response.cancelled;
+        },
+        async unity(input) {
+          if (remoteHostId && !psb) execFailure('MEKA_UNITY_REMOTE_UNSUPPORTED', '当前远程会话不支持 PSB Unity 工具。');
+          return executeMekaUnity(input, { workspacePath: boundPath(), signal: executionSignal,
+            assertCurrent: beforeDispatch, resolvePlugin: findUnity, remote, headless: Boolean(automation) });
+        },
+        async exec(input) {
+          const session = getSession(sessionId);
+          const permissions = resolveGhostFsSessionSnapshot(getSession, sessionId, sessionInstanceId);
+          const check = () => {
+            beforeDispatch();
+            if (!session || !permissions || permissions.isCurrent?.() !== true ||
+                session.getStatus() !== 'active' || session.hasStartedClosing() || (session.remoteHostId ?? undefined) !== remoteHostId) {
+              execFailure('MEKA_EXEC_SESSION_REQUIRED', '当前会话或其权限已变更，无法执行命令。');
+            }
+            if (permissions.planModeEnabled || permissions.permissionMode === 'plan') {
+              execFailure('MEKA_EXEC_PLAN_MODE', '计划模式不允许执行通用命令。');
+            }
+          };
+          check();
+          const workspacePath = permissions!.workingDir;
+          if (!workspacePath) execFailure('MEKA_EXEC_CWD_DENIED', '当前会话没有绑定的工作区。');
+          return executeMekaCommand(input, { workspacePath, signal: executionSignal, remote,
+            assertCurrent: check,
+            async authorize(details) {
+              check();
+              const mode = permissions!.permissionMode;
+              if (mode === 'bypassPermissions') return;
+              if (mode === 'auto' && permissions!.reviewAction) {
+                const decision = await permissions!.reviewAction(toolAutoReviewAction('meka_exec', details));
+                check();
+                if (decision.verdict === 'allow') return;
+                if (decision.verdict === 'block') execFailure('MEKA_EXEC_PERMISSION_DENIED', decision.reason ?? '自动审批拒绝执行此命令。');
+              }
+              const confirmation = { kind: 'permission' as const, requestId: randomUUID(), toolName: 'meka_exec', input: details,
+                title: '确认执行工作区命令', description: details.command ?? JSON.stringify(details.argv),
+                metadata: { hostOwnedConfirmation: 'meka_exec' } };
+              const decision = await session!.runHostInteraction(confirmation, () =>
+                requestHostInteraction(session!, confirmation, AbortSignal.any([executionSignal, AbortSignal.timeout(300_000)])));
+              check();
+              if (decision.kind !== 'permission' || decision.behavior !== 'allow') {
+                execFailure('MEKA_EXEC_PERMISSION_DENIED', '命令执行未获批准。');
+              }
+            } });
         },
       };
     },
@@ -1164,6 +1307,11 @@ export function registerMekaReviewSubmitIpc({ getAutoReviewRuntimeSnapshot }: {
   getAutoReviewRuntimeSnapshot?: () => MekaAutoReviewDiagnosticStatus | null;
 } = {}): void {
   const disposeNativeVcs = createNativeVcsRuntime();
+  const unsubscribeAutomationStatus = subscribeMekaAutoReviewStatus(({ activeSlots, maxConcurrency, schedulerState, lastSchedulerError }) => {
+    const scope = activeOwnerScopeKey();
+    notifyMekaWorkspaceReviewSubmitted(() => !isAppSessionBoundaryPending() && activeOwnerScopeKey() === scope,
+      { activeSlots, maxConcurrency, schedulerState, lastSchedulerError });
+  });
   setMekaReviewDiagnosticsCollector((input, authorized, options) =>
     collectMekaReviewDiagnostics(input, authorized, { ...options, getAutoReviewRuntimeSnapshot }));
   const sharedServices = new Set<ReviewService>();
@@ -1201,6 +1349,7 @@ export function registerMekaReviewSubmitIpc({ getAutoReviewRuntimeSnapshot }: {
     };
   }
   app.once('before-quit', () => {
+    unsubscribeAutomationStatus();
     disposeNativeVcs();
     quitting = true;
     for (const sender of activeSenders.values()) sender.abort();
@@ -1422,8 +1571,9 @@ export function registerMekaReviewSubmitIpc({ getAutoReviewRuntimeSnapshot }: {
     return preview;
   }));
   ipcMain.handle('meka-review-submit:submit-review-action', observeLocal('submit-review-action', (event, raw) => {
-    const input = mekaReviewActionResponseSchema.parse(raw);
     if (isAppSessionBoundaryPending()) throwReviewError('MEKA_REVIEW_UNAVAILABLE');
+    if (mekaObject(raw)?.jiraContextAction !== undefined) return respondPendingMekaJiraContext(event.sender.id, raw);
+    const input = mekaReviewActionResponseSchema.parse(raw);
     const psb = reviewPsbAccess();
     return submitPendingMekaReviewAction(event.sender.id, input,
       (target, action, confirmation, signal, deadlineAt) => submitMekaReviewAction(psb, target, action, confirmation, signal, deadlineAt));

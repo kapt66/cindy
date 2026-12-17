@@ -10,14 +10,14 @@ import {
 import { handleMekaP4HostRequest, type MekaP4CandidateChanges, type MekaP4CandidateWorkspaces, type MekaP4CheckBinding } from './mekaP4Slot.js';
 import type { PsbRemoteService } from '../remote-workspace/index.js';
 import { parsePluginInstanceId } from '../../shared/pluginIdentity.js';
-import type { MekaAutoReviewEnableResult, MekaAutoReviewPanelReadiness } from '../../shared/meka-automation-readiness.js';
+import type { MekaAutoReviewEnableResult, MekaAutoReviewPanelReadiness, MekaAutoReviewSessionOpenResult } from '../../shared/meka-automation-readiness.js';
 import { verifyInstalledMarketManifest, type InstalledMarketManifestIdentity } from '../plugin-market/installedManifestIdentity.js';
 import type { MarketInstallationLookup } from './connectionAudienceResolver.js';
 import type { GhostInstallReceipt } from './ghostInstallReceipt.js';
 import { cancelledMekaPersonPicker, isMekaReviewRemoteHostId, type MekaPersonPickerOptions, type MekaPersonPickerResult,
   type MekaReviewActionConfirmOptions, type MekaReviewActionConfirmResult,
-  type MekaReviewExternalP4Review, type MekaReviewLocalRevertReceipt, type MekaReviewP4RegistrationTarget, type MekaReviewUnshelveResult,
-  type MekaReviewUpdateTarget } from '../../shared/meka-review-submit.js';
+  type MekaReviewExternalP4Review, type MekaReviewLocalRevertReceipt, type MekaReviewP4RegistrationTarget,
+  type MekaReviewUnshelveResult } from '../../shared/meka-review-submit.js';
 import { markP4ReviewRegistered } from '../meka-p4-host/p4SubmittedReviewIndex.js';
 import { snapshotWritableRoots, withReviewJournal, type ReviewReceipt, type WritableRoots } from '../meka-p4-host/p4ReviewJournal.js';
 import { createIpcError } from '../../shared/ipc-errors.js';
@@ -180,8 +180,9 @@ export interface MekaP4HostRouteDeps {
   showToast?: MekaP4SlotDeps['showToast'];
   openSettings?(instance: string, action: 'open_plugin_settings' | 'open_model_settings'): boolean;
   autoReviewHostControl?: {
-    inspectReadiness(isCurrent: () => boolean, signal: AbortSignal): ReturnType<NonNullable<MekaP4SlotDeps['inspectAutoReviewReadiness']>>;
+    inspectReadiness(isCurrent: () => boolean, signal: AbortSignal, nudge?: boolean): ReturnType<NonNullable<MekaP4SlotDeps['inspectAutoReviewReadiness']>>;
     enableAndSync(isCurrent: () => boolean, signal: AbortSignal): ReturnType<NonNullable<MekaP4SlotDeps['enableAutoReview']>>;
+    openSession?(sessionId: string, signal: AbortSignal, isCurrent: () => boolean): Promise<MekaAutoReviewSessionOpenResult>;
   };
   openAutoReviewSettings?: MekaP4SlotDeps['openAutoReviewSettings'];
   openAutoReviewQuickSetup?(readiness: MekaAutoReviewPanelReadiness, signal: AbortSignal,
@@ -190,9 +191,11 @@ export interface MekaP4HostRouteDeps {
   callSession(instance: string, callId: string): string | undefined;
   reviewCallSession?(instance: string, callId: string, approvalRevision: string): string | null;
   focusedSession(): string | null;
-  openReviewDialog?(sessionId: string | null, updateTarget?: MekaReviewUpdateTarget): boolean;
+  openReviewDialog?(sessionId: string | null): boolean;
   pickPerson?(input: MekaPersonPickerOptions, signal: AbortSignal): Promise<MekaPersonPickerResult>;
   confirmReviewAction?(input: MekaReviewActionConfirmOptions, signal: AbortSignal): Promise<MekaReviewActionConfirmResult>;
+  selectJiraReviewContext?(input: Parameters<NonNullable<MekaP4SlotDeps['selectJiraReviewContext']>>[0], signal: AbortSignal):
+    ReturnType<NonNullable<MekaP4SlotDeps['selectJiraReviewContext']>>;
   diagnoseReview?: MekaP4SlotDeps['diagnoseReview'];
   openReviewDiagnostics?(sessionId: string | null): boolean;
   acceptDiagnosticsSnapshot?: MekaP4SlotDeps['acceptDiagnosticsSnapshot'];
@@ -719,8 +722,9 @@ export async function dispatchMekaP4HostRequest(deps: MekaP4HostRouteDeps, insta
   const panelAutomation = approved.id === 'meka-workspace' && !deps.authorizedReviewSessionId && !deps.nativeReviewCapability;
   const autoReviewHostControl = panelAutomation ? deps.autoReviewHostControl : undefined;
   const openQuickSetup = autoReviewHostControl && deps.openAutoReviewQuickSetup;
-  const inspectAutoReviewReadiness = autoReviewHostControl && (async () => {
-    const result = candidateCurrent() ? await autoReviewHostControl.inspectReadiness(candidateCurrent, signal) : null;
+  const inspectAutoReviewReadiness = autoReviewHostControl && (async (nudge?: boolean) => {
+    const result = candidateCurrent() ? await (nudge ? autoReviewHostControl.inspectReadiness(candidateCurrent, signal, true)
+      : autoReviewHostControl.inspectReadiness(candidateCurrent, signal)) : null;
     return candidateCurrent() ? result : null;
   });
   const enableAutoReview = autoReviewHostControl && (async (setupSignal = signal) => {
@@ -828,8 +832,15 @@ export async function dispatchMekaP4HostRequest(deps: MekaP4HostRouteDeps, insta
     } : undefined,
     openAutoReviewSettings: panelAutomation && deps.openAutoReviewSettings
       ? focus => candidateCurrent() && deps.openAutoReviewSettings!(focus) : undefined,
+    openAutoReviewSession: autoReviewHostControl?.openSession
+      ? async sessionId => candidateCurrent() ? autoReviewHostControl.openSession!(sessionId, signal, candidateCurrent) : 'permission_denied' : undefined,
     consumeAutoReviewUserGesture: panelAutomation && deps.consumeAutoReviewUserGesture
       ? () => candidateCurrent() && deps.consumeAutoReviewUserGesture!(instance) : undefined,
+    selectJiraReviewContext: panelAutomation && deps.selectJiraReviewContext ? async input => {
+      if (!candidateCurrent()) return { confirmed: false };
+      const result = await deps.selectJiraReviewContext!(input, signal);
+      return candidateCurrent() ? result : { confirmed: false };
+    } : undefined,
     diagnoseReview: approved.id === 'meka-workspace' && deps.diagnoseReview ? async (input, snapshot) => {
       const sessionId = targetDiagnosticsSession(input.sessionId);
       if (sessionId === undefined) return null;
@@ -842,14 +853,13 @@ export async function dispatchMekaP4HostRequest(deps: MekaP4HostRouteDeps, insta
     } : undefined,
     acceptDiagnosticsSnapshot: approved.id === 'meka-workspace' ? (requestId, snapshot) =>
       candidateCurrent() && deps.acceptDiagnosticsSnapshot?.(requestId, snapshot) === true : undefined,
-    openReviewDialog: approved.id === 'meka-workspace' ? async (requestedSessionId, updateTarget) => {
-      const target = updateTarget ? [updateTarget] as const : [] as const;
+    openReviewDialog: approved.id === 'meka-workspace' ? async requestedSessionId => {
       const sessionId = requestedSessionId ?? deps.authorizedReviewSessionId;
       if (!sessionId && !deps.nativeReviewCapability) {
-        return candidateCurrent() && deps.openReviewDialog?.(null, ...target) === true;
+        return candidateCurrent() && deps.openReviewDialog?.(null) === true;
       }
       return !!sessionId && await readReviewOrigin(sessionId, undefined, true) !== null &&
-        reviewScopeCurrent(sessionId) && deps.openReviewDialog?.(sessionId, ...target) === true;
+        reviewScopeCurrent(sessionId) && deps.openReviewDialog?.(sessionId) === true;
     } : undefined,
     pickPerson: approved.id === 'meka-workspace' && deps.pickPerson ? async input => {
       const sessionId = targetDiagnosticsSession(input.sessionId);

@@ -45,6 +45,8 @@ export interface MekaReviewReviewerOption {
   disciplines?: string[];
 }
 
+export const MEKA_PERSON_PICKER_PREFILL_MAX = 32;
+
 export interface MekaPersonPickerOptions {
   mode?: 'single' | 'multiple';
   discipline?: 'program' | 'all';
@@ -52,6 +54,7 @@ export interface MekaPersonPickerOptions {
   searchPlaceholder?: string;
   confirmLabel?: string;
   currentEmail?: string | null;
+  readonly selectedEmails?: readonly string[];
   sessionId?: string;
 }
 
@@ -254,6 +257,57 @@ export interface MekaReviewMergeOptions {
   p4?: { cleanupPendingChangelist?: boolean; commitDescription?: string; jobs?: string[]; fixStatus?: string };
   gitlab?: { commitMessage?: string; squash?: boolean; removeSourceBranch?: boolean };
 }
+
+export const MEKA_REVIEW_JIRA_CONTEXT_MAX_SELECTION = 32;
+export const MEKA_REVIEW_JIRA_CONTEXT_SOURCES = ['auto_review_run', 'submission_artifact', 'p4_hub_review'] as const;
+
+export interface MekaReviewJiraContextOptions {
+  runId: string;
+  claimIfUnassigned?: boolean;
+  resumeIfPaused?: boolean;
+  expectedRevision?: number;
+  titleHint?: string;
+  jiraKeyHint?: string;
+}
+
+export interface MekaReviewJiraContextCandidate {
+  contextKey: string;
+  kind: 'gitlab_mr' | 'p4_swarm';
+  source: typeof MEKA_REVIEW_JIRA_CONTEXT_SOURCES[number];
+  runId: string | null;
+  repoKey: string;
+  externalId: string;
+  anchorLabel: string;
+  title: string;
+  url: string | null;
+  submitterName: string | null;
+  submitterEmail: string | null;
+  pipelineStage: string | null;
+  stageLabel: string | null;
+  updatedAt: number | null;
+  isPrimaryTarget: boolean;
+  isExplicitRelated: boolean;
+}
+
+export interface MekaReviewJiraContext {
+  runId: string;
+  projectKey: string;
+  jiraKey: string;
+  maxSelection: number;
+  needsConfirmation: boolean;
+  primary: MekaReviewJiraContextCandidate | null;
+  candidates: MekaReviewJiraContextCandidate[];
+  selection: { mode: 'explicit'; selectedKeys: string[]; updatedAt: number; updatedBy: { email: string; name: string } } | null;
+  defaultSuggestedKeys: string[];
+  summary: { totalCandidates: number; gitCount: number; p4Count: number;
+    repos: Array<{ repoKey: string; kind: MekaReviewJiraContextCandidate['kind']; count: number }> };
+}
+
+export type MekaReviewJiraContextRequest = { kind: 'jira-context'; requestId: string } &
+  Pick<MekaReviewJiraContextOptions, 'claimIfUnassigned' | 'titleHint' | 'jiraKeyHint'>;
+
+export type MekaReviewJiraContextResult = { confirmed: false } |
+  { confirmed: true; selectedKeys: string[]; selectedCount: number; claimed?: boolean; run?: unknown };
 
 export interface MekaReviewActionConfirmOptions {
   reviewAction: typeof MEKA_REVIEW_CONFIRM_ACTIONS[number];
@@ -684,25 +738,7 @@ export interface MekaReviewSubmitBatchResponse {
   runs: MekaReviewSubmitBatchRunReceipt[];
 }
 
-export interface MekaReviewUpdateTarget {
-  runId: string;
-  expectedRevision?: number;
-  jiraKey: string;
-  jiraTitle?: string;
-  repoKey: string;
-  targetKey?: string;
-  targetType: MekaReviewTargetType;
-  clNumber?: number;
-  reviewRef?: string;
-  failureSummary?: string;
-  authorizedPaths?: string[];
-  reviewers?: Array<{ email: string; name?: string }>;
-  localCheckAssignee?: { email: string; name?: string } | null;
-  workspaceReverted?: boolean;
-}
-
 export interface MekaReviewOpenRequestedPayload {
-  updateTarget?: MekaReviewUpdateTarget;
   sessionId?: string | null;
   deviceId?: string | null;
   resolveActiveSession?: boolean;
@@ -837,6 +873,10 @@ export type MekaReviewDesktopSubmitBridge = MekaReviewSubmitBridge & Required<Pi
   respondReviewActionConfirm?: (response: MekaReviewActionConfirmResponse) => Promise<{ handled: boolean }>;
   fetchMergePreview?: (request: { requestId: string; refresh?: boolean }) => Promise<MekaReviewMergePreview>;
   submitReviewAction?: (request: MekaReviewActionConfirmResponse) => Promise<MekaReviewActionSubmissionReply>;
+  onJiraContextRequested?: (callback: (request: MekaReviewJiraContextRequest, ownerStamp?: unknown) => void) => () => void;
+  loadJiraContext?: (requestId: string) => Promise<MekaReviewJiraContext>;
+  saveJiraContext?: (requestId: string, selectedKeys: string[]) => Promise<MekaReviewJiraContextResult>;
+  cancelJiraContext?: (requestId: string) => Promise<MekaReviewJiraContextResult>;
   fetchFileDiff?: (request: { requestId: string; runId: string; path: string }) => Promise<MekaReviewFileDiffResponse>;
 };
 

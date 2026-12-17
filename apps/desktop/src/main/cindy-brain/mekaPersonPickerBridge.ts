@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 
-import { cancelledMekaPersonPicker, type MekaPersonPickerRequest, type MekaPersonPickerResult,
+import { cancelledMekaPersonPicker, MEKA_PERSON_PICKER_PREFILL_MAX, type MekaPersonPickerRequest, type MekaPersonPickerResult,
   type MekaPickedJira, type MekaPickedPerson } from '../../shared/meka-review-submit.js';
 
 export interface MekaPersonPickerWindow {
@@ -21,7 +21,7 @@ const responseSchema = z.strictObject({
   people: z.array(z.strictObject({
     email: z.string().trim().max(254).pipe(z.email()),
     name: z.string().trim().min(1).max(512).regex(/^[^\p{Cc}]+$/u),
-  })).max(20),
+  })).max(MEKA_PERSON_PICKER_PREFILL_MAX),
 });
 
 export class MekaPersonPickerBridge {
@@ -54,7 +54,8 @@ export class MekaPersonPickerBridge {
       const cancel = () => finish([], undefined, undefined, true);
       const timer = setTimeout(cancel, this.timeoutMs);
       timer.unref();
-      this.pending.set(target.id, { requestId, limit: input.mode === 'single' ? 1 : 20, finish });
+      const limit = input.mode === 'single' ? 1 : !input.reviewInfo && input.selectedEmails ? MEKA_PERSON_PICKER_PREFILL_MAX : 20;
+      this.pending.set(target.id, { requestId, limit, finish });
       signal.addEventListener('abort', cancel, { once: true });
       try {
         stopWatching = target.onClosed(() => finish([]));
@@ -69,7 +70,7 @@ export class MekaPersonPickerBridge {
   respond(senderId: number, raw: unknown): boolean {
     const reply = responseSchema.safeParse(raw);
     const entry = this.pending.get(senderId);
-    if (!reply.success || !entry || reply.data.requestId !== entry.requestId) return false;
+    if (!reply.success || !entry || reply.data.requestId !== entry.requestId || reply.data.people.length > Math.max(20, entry.limit)) return false;
     const people = [...new Map(reply.data.people.map(person => [person.email.toLowerCase(), person])).values()];
     if (people.length > entry.limit) entry.finish([]);
     else entry.finish(people, reply.data.jira, reply.data.revertAfterSubmit);

@@ -116,6 +116,34 @@ it('blocks automation controls for tool calls, other approved plugins, and sessi
     expect(callback).not.toHaveBeenCalled();
   }
 });
+it('advertises and opens automatic review conversations only from the approved workspace panel', async () => {
+  const openSession = vi.fn(async (id: string, signal: AbortSignal, isCurrent: () => boolean) => {
+    if (signal.aborted || !isCurrent()) return 'permission_denied' as const;
+    if (id === 'owned-review') return 'opened' as const;
+    return id === 'deleted-review' ? 'not_found' as const : 'permission_denied' as const;
+  });
+  const autoReviewHostControl = { inspectReadiness: vi.fn(), enableAndSync: vi.fn(), openSession };
+  const { bridge } = fixture({ autoReviewHostControl });
+  const other = fixture({ autoReviewHostControl, approvedPlugin: () => ({ id: 'meka-p4', revision: 'receipt' }) }).bridge;
+  const scoped = fixture({ autoReviewHostControl, authorizedReviewSessionId: 'task-1' }).bridge;
+  const request = { kind: 'meka-p4', action: 'open_auto_review_session', sessionId: 'owned-review' };
+  await expect(bridge.request({ kind: 'meka-p4', action: 'capabilities' })).resolves.toMatchObject({
+    result: { actions: expect.arrayContaining(['open_auto_review_session']) },
+  });
+  await expect(bridge.request(request)).resolves.toEqual({ ok: true, result: { opened: true } });
+  await expect(bridge.request({ ...request, sessionId: 'other-review' })).resolves.toMatchObject({
+    code: 'PERMISSION_DENIED', message: '当前账号的自动审查记录中找不到此对话，请刷新看板后重试。',
+  });
+  await expect(bridge.request({ ...request, sessionId: 'deleted-review' })).resolves.toMatchObject({
+    code: 'NOT_FOUND', message: '该自动审查对话已在本地删除，无法打开。',
+  });
+  await expect(bridge.request({ ...request, callId: 'live' })).resolves.toMatchObject({ code: 'INVALID_REQUEST' });
+  for (const unauthorized of [other, scoped]) {
+    await expect(unauthorized.request(request)).resolves.toMatchObject({ code: 'PERMISSION_DENIED' });
+  }
+  expect(openSession).toHaveBeenCalledTimes(3);
+});
+
 it('returns the person picker result through the workspace host request and rejects an unrelated task', async () => {
   const person = { email: 'alice@example.test', name: 'Alice' };
   const pickPerson = vi.fn(async () => ({ cancelled: false, person, people: [person] }));
@@ -756,10 +784,11 @@ describe('Meka review origin authorization', () => {
     const psbSessionStatus = vi.fn().mockRejectedValue(new Error('PSB offline'));
     const h = fixture({ focusedSession, openReviewDialog, psbSessionStatus });
     const open = { kind: 'meka-p4', action: 'open_review_dialog' };
-    const updateTarget = { runId: 'run-1', jiraKey: 'GAME-42', repoKey: 'gitlab:game/maps', targetType: 'psb_remote_git' };
     await expect(h.bridge.request(open)).resolves.toMatchObject({ ok: true });
-    await expect(h.bridge.request({ ...open, updateTarget })).resolves.toMatchObject({ ok: true });
-    expect(openReviewDialog.mock.calls).toEqual([[null], [null, updateTarget]]);
+    await expect(h.bridge.request({ ...open, updateTarget: {
+      runId: 'run-1', jiraKey: 'GAME-42', repoKey: 'gitlab:game/maps', targetType: 'psb_remote_git',
+    } })).resolves.toMatchObject({ ok: false, code: 'INVALID_REQUEST' });
+    expect(openReviewDialog).toHaveBeenCalledExactlyOnceWith(null);
     expect(focusedSession).not.toHaveBeenCalled();
     expect(h.session).not.toHaveBeenCalled();
     expect(psbSessionStatus).not.toHaveBeenCalled();
@@ -768,7 +797,7 @@ describe('Meka review origin authorization', () => {
     h.deps.current = () => true;
     h.deps.approvedPlugin = () => ({ id: 'meka-p4', revision: 'manual' });
     await expect(h.bridge.request(open)).resolves.toMatchObject({ ok: false });
-    expect(openReviewDialog).toHaveBeenCalledTimes(2);
+    expect(openReviewDialog).toHaveBeenCalledTimes(1);
   });
 
   it('keeps explicit and authorized PSB opens bound to the requested session', async () => {
@@ -776,10 +805,9 @@ describe('Meka review origin authorization', () => {
     const session = async () => ({ status: 'active', workingDir: null, remoteHostId: 'psb:remote-workspace' });
     const psbSessionStatus = async (id: string) => ({ session: { id, workspaceId: 'workspace' }, workspace: { id: 'workspace' } });
     const h = fixture({ session, openReviewDialog, psbSessionStatus });
-    const updateTarget = { runId: 'run-1', jiraKey: 'GAME-42', repoKey: 'gitlab:game/maps', targetType: 'psb_remote_git' };
-    await expect(h.bridge.request({ ...request('open_review_dialog', 'focused'), updateTarget })).resolves.toMatchObject({ ok: true });
-    await expect(h.bridge.request({ ...request('open_review_dialog', 'other'), updateTarget })).resolves.toMatchObject({ ok: false });
-    expect(openReviewDialog).toHaveBeenCalledExactlyOnceWith('focused', updateTarget);
+    await expect(h.bridge.request(request('open_review_dialog', 'focused'))).resolves.toMatchObject({ ok: true });
+    await expect(h.bridge.request(request('open_review_dialog', 'other'))).resolves.toMatchObject({ ok: false });
+    expect(openReviewDialog).toHaveBeenCalledExactlyOnceWith('focused');
     const trusted = fixture({ session, openReviewDialog, psbSessionStatus, nativeReviewCapability: true, authorizedReviewSessionId: 'host-task' });
     expect(await trusted.bridge.request(capability('host-task'))).toMatchObject({ ok: true, result: { canStartReview: true } });
     expect(await trusted.bridge.request(capability('focused'))).toMatchObject({ ok: true, result: { canStartReview: false } });

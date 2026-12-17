@@ -5,6 +5,8 @@ import { mkdir, mkdtemp, realpath, rm, symlink } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { sharedTaskHostPeer } from '@cindy/device-link';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import type { IpcMainInvokeEvent } from 'electron';
 import { afterEach, beforeEach, expect, expectTypeOf, it, vi } from 'vitest';
 import { MCP_APPS_INVOKE } from '../../../shared/mcpApps.js';
@@ -14,7 +16,8 @@ import type { AuxiliaryToolRoute, UtilityTextDispatchRoute } from '../../utility
 import { MCPR_CAPABILITY_CONTRACT_VERSION, type McprCallRequest } from '../../../shared/mcpr-plugin-capability.js';
 import { SHARED_MEKA_REVIEW_PROXY_OP } from '../../mcp-apps/sharedMekaReview.js';
 import { listMekaReviewEvents } from '../mekaReviewEventRing.js';
-import type { MekaVcsMcpPorts } from '../../mcp-integrations/mekaVcsMcpCore.js';
+import { createMekaVcsMcpServer, type MekaVcsMcpPorts } from '../../mcp-integrations/mekaVcsMcpCore.js';
+import { bindMekaAutoReviewWorkspace } from '../mekaAutoReviewWorkspaceBinding.js';
 import { createReviewService, invokeMekaReviewService, registerMekaReviewSubmitIpc, setAutoReviewDiagnosticsSnapshotProvider } from '../mekaReviewSubmitIpc.js';
 
 const mocks = vi.hoisted(() => ({
@@ -33,6 +36,7 @@ const mocks = vi.hoisted(() => ({
   setNativePorts: vi.fn<(ports: MekaVcsMcpPorts | null) => void>(),
   invalidators: new Set<() => void>(),
   readReviewUsers: vi.fn(), readUnopenedAdds: vi.fn(), p4Exec: vi.fn(),
+  tunnelExec: vi.fn(), ensureDevPlugins: vi.fn(), getSession: vi.fn(),
 }));
 
 vi.mock('electron', () => ({ app: { once: mocks.appOnce, getVersion: () => '1.2.3' }, BrowserWindow: { fromWebContents: () => null },
@@ -50,6 +54,7 @@ vi.mock('../../appSessionState.js', () => ({ getActiveAppSession: () => ({ dataO
   isAppSessionBoundaryPending: () => false, ownerScopedUserDataPath: () => '/owner', activeOwnerScopeKey: () => 'owner:1' }));
 vi.mock('../../cindy-brain/index.js', () => ({
   beginMekaReviewMergePreview: vi.fn(() => null),
+  ensureMekaDevPluginsReady: mocks.ensureDevPlugins,
   getMekaReviewFileDiffTarget: vi.fn(() => null),
   createMekaReviewWorkspaceHost: (current: () => boolean) => ({ current, cli: async () => undefined, readOrigin: mocks.readOrigin, deviceId: () => 'host-device' }),
   getGhostManager: () => ({ list: mocks.ghosts, readApprovedInstallReceipt: mocks.receipt }),
@@ -90,6 +95,8 @@ vi.mock('../../scheduler-host/index.desktop.js', () => ({ getSchedulerIfInitiali
 vi.mock('../../scheduler-host/webhook/runtime.js', () => ({ getScheduleWebhookHost: vi.fn() }));
 vi.mock('../../scheduler-host/webhook/pluginEvents.js', () => ({ pluginEventSourceStatus: mocks.eventSource }));
 vi.mock('../../maker-host/session-provider-store.js', () => ({ hasSessionProvider: () => false, getSessionProvider: () => null }));
+vi.mock('../../maker-host/index.js', () => ({ getMakerIfReady: () => ({ getSession: mocks.getSession }) }));
+vi.mock('../../maker-host/remote-tunnel-dispatch.js', () => ({ remoteTunnelExec: mocks.tunnelExec }));
 vi.mock('../../localDb/ipc/mekaProjects.js', () => ({ getMekaProjectById: vi.fn() }));
 vi.mock('../../meka-settings/ipc.js', () => ({ getMekaP4SettingsService: () => ({ getRemoteProjectBackend: mocks.backend }),
   getMekaRouterService: () => ({ callPluginCapability: mocks.routerCapability, getPluginCapabilityStatus: mocks.mcprStatus,
@@ -119,6 +126,91 @@ const deviceId = sharedTaskHostPeer('shared-task-1', 'host-device');
 const sender = Object.assign(new EventEmitter(), { id: 42, isDestroyed: vi.fn(() => false) });
 const event = { sender } as unknown as IpcMainInvokeEvent;
 const invoke = (action: string, data?: unknown) => mocks.handlers.get('meka-review-submit:' + action)!(event, data).then(unwrapSubmitIpcResult);
+
+it('dispatches PSB Git and Perforce through the authenticated workspace tunnel', async () => {
+  const sessionId = 'psb-local-task';
+  const remoteHostId = 'psb:remote-task';
+  mocks.readOrigin.mockResolvedValue({ remoteHostId, workingDir: '/psb-remote/game' });
+  mocks.tunnelExec.mockResolvedValue({ exitCode: 0, signal: null, stdout: '', stderr: '' });
+  const signal = new AbortController().signal;
+  const ports = await mocks.setNativePorts.mock.lastCall![0]!.open({ sessionId, remoteHostId, workingDir: '/psb-remote/game' }, signal);
+  await expect(ports.resolveGitExecInstance?.()).resolves.toBe(remoteHostId);
+  await expect(ports.p4Exec({ subcommand: 'client' })).resolves.toMatchObject({ ok: true });
+  const invokeGit = ports.gitExec.bind(ports);
+  await expect(invokeGit({ instanceId: remoteHostId, action: 'status' })).resolves.toMatchObject({ ok: true });
+  expect(mocks.tunnelExec).toHaveBeenNthCalledWith(1, remoteHostId, expect.objectContaining({ cmd: 'p4', args: ['client', '-o'] }), { signal: expect.any(AbortSignal) });
+  expect(mocks.tunnelExec).toHaveBeenNthCalledWith(2, remoteHostId, expect.objectContaining({ cmd: 'git', args: expect.arrayContaining(['status', '--short']) }), { signal: expect.any(AbortSignal) });
+  expect(mocks.routerCapability).not.toHaveBeenCalled();
+});
+
+it('runs headless PSB tools without database origin and rejects a mismatched remote host', async () => {
+  const sessionId = 'headless-review', sessionInstanceId = 'headless-instance';
+  const remoteHostId = 'psb:review-1', workingDir = '/psb-remote/review';
+  const unbind = bindMekaAutoReviewWorkspace(sessionId, { ownerScope: 'owner:1', remoteHostId, signal: new AbortController().signal });
+  const session = {
+    instanceId: sessionInstanceId, remoteHostId, workDir: workingDir, getStatus: () => 'active', hasStartedClosing: () => false,
+    stablePermissionModeState: { mode: 'bypassPermissions', generation: 1 }, stablePlanModeState: { enabled: false, generation: 1 },
+  };
+  mocks.getSession.mockImplementation(id => id === sessionId ? session : undefined);
+  mocks.tunnelExec.mockImplementation(async (_host, request) => ({ exitCode: 0, signal: null, stderr: '',
+    stdout: request.cmd === 'pwd' ? workingDir + '\n' : request.cmd }));
+  let activeRemote = remoteHostId;
+  const context = { agentKind: 'pi' as const, sessionId, sessionInstanceId, workingDir, remoteHostId };
+  const server = createMekaVcsMcpServer({ ...context, getSessionContext: () => ({ ...context, remoteHostId: activeRemote }) },
+    () => mocks.setNativePorts.mock.lastCall![0]!);
+  const client = new Client({ name: 'headless-test', version: '1' });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  try {
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+    await expect(client.callTool({ name: 'meka_p4', arguments: { subcommand: 'info' } }))
+      .resolves.toMatchObject({ structuredContent: { ok: true, stdout: 'p4' } });
+    await expect(client.callTool({ name: 'meka_exec', arguments: { argv: ['printf', 'review'] } }))
+      .resolves.toMatchObject({ structuredContent: { ok: true, stdout: 'printf' } });
+    await expect(client.callTool({ name: 'meka_review_lookup', arguments: { mode: 'instances' } }))
+      .resolves.toMatchObject({ structuredContent: { instances: [] } });
+    activeRemote = 'psb:other-review';
+    await expect(client.callTool({ name: 'meka_p4', arguments: { subcommand: 'info' } }))
+      .resolves.toMatchObject({ isError: true, structuredContent: { error: { code: 'MEKA_REVIEW_AUTH_REQUIRED' } } });
+    expect(mocks.readOrigin).not.toHaveBeenCalled();
+    expect(mocks.routerInstances).not.toHaveBeenCalled();
+    expect(mocks.tunnelExec.mock.calls.map(([host, request]) => [host, request.cmd]))
+      .toEqual([[remoteHostId, 'p4'], [remoteHostId, 'pwd'], [remoteHostId, 'printf']]);
+  } finally {
+    unbind();
+    await client.close();
+    await server.close();
+  }
+});
+
+it('keeps linked MCPRouter Git as the implicit route from a local Perforce workspace', async () => {
+  const originScope = { kind: 'local_session' };
+  const workingDir = os.tmpdir();
+  mocks.readOrigin.mockResolvedValue({ workingDir, originScope });
+  mocks.workspaces.mockResolvedValue({ originScope, linkedMcprProjects: [{ remoteProjectId: 'bound-instance' }] });
+  const ports = await mocks.setNativePorts.mock.lastCall![0]!.open({ sessionId: 'local-perforce', workingDir }, new AbortController().signal);
+  await expect(ports.resolveGitExecInstance?.()).resolves.toBeUndefined();
+  await expect(ports.resolveGitInstance()).resolves.toEqual({ instanceId: 'bound-instance' });
+  await expect(ports.resolveGitExecInstance?.('local')).resolves.toBe('local');
+  mocks.workspaces.mockResolvedValue({ originScope });
+  await expect(ports.resolveGitExecInstance?.()).resolves.toBe('local');
+});
+
+it('rechecks a cold local Unity install and rejects unsupported remote Unity routes', async () => {
+  mocks.readOrigin.mockResolvedValue({ workingDir: os.tmpdir(), originScope: { kind: 'local_session' } });
+  mocks.ghosts.mockReturnValueOnce([]).mockReturnValueOnce([{ enabled: false, manifest: { id: 'meka-unity' } }]);
+  const active = { sessionId: 'unity', workingDir: os.tmpdir() };
+  const open = mocks.setNativePorts.mock.lastCall![0]!.open;
+  const input = { mode: 'inspect', action: 'status', timeoutMs: 300_000 } as const;
+  const signal = new AbortController().signal;
+  const local = await open(active, signal);
+  await expect(local.unity(input)).rejects.toMatchObject({ code: 'MEKA_UNITY_PLUGIN_DISABLED' });
+  expect(mocks.ensureDevPlugins).toHaveBeenCalledTimes(1);
+  mocks.readOrigin.mockResolvedValue({ remoteHostId: 'mcpr:instance' });
+  const remote = await open({ ...active, remoteHostId: 'mcpr:instance' }, signal);
+  await expect(remote.unity(input)).rejects.toMatchObject({ code: 'MEKA_UNITY_REMOTE_UNSUPPORTED' });
+  expect(mocks.tunnelExec).not.toHaveBeenCalled();
+});
 
 it('enforces the target-specific selection limit before forwarding a shared batch', async () => {
   const sessionId = 'file-limit-session';
@@ -359,10 +451,11 @@ it('routes an MCPR session to its bound instance only', async () => {
   expect(target).toEqual({ instanceId: 'bound-instance' });
   if (!('instanceId' in target)) throw new Error('Expected one bound instance');
   const command = { action: 'read', subcommand: 'status', args: ['--short'] } as const;
-  await expect(ports.gitExec({ ...command, args: [...command.args], ...target })).resolves.toMatchObject({ stdout: '## develop' });
+  const invokeGit = ports.gitExec.bind(ports);
+  await expect(invokeGit({ ...command, args: [...command.args], ...target })).resolves.toMatchObject({ stdout: '## develop' });
   expect(mocks.routerCapability).toHaveBeenCalledWith(expect.objectContaining({ route: 'git.exec.read',
     input: expect.objectContaining({ instanceId: 'bound-instance' }) }));
-  await expect(ports.gitExec({ ...command, args: [...command.args], instanceId: 'other-instance' })).rejects.toThrow('outside the active task');
+  await expect(invokeGit({ ...command, args: [...command.args], instanceId: 'other-instance' })).rejects.toThrow('outside the active task');
   expect(mocks.routerCapability).toHaveBeenCalledOnce();
 });
 
@@ -401,7 +494,7 @@ it('shows the repository name and a readable command before a dangerous Git writ
     subcommand: 'reset', args: ['--hard', 'HEAD'] })).resolves.toBe(true);
   expect(mocks.confirmGit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
     reviewTitle: 'Game Server', description: "git -C 'libs/ui shell' reset --hard HEAD", tone: 'warning',
-  }), signal);
+  }), expect.any(AbortSignal));
 });
 
 it('pages concise Jira review summaries and fetches complete terminal details by either identifier', async () => {
@@ -489,7 +582,8 @@ it('defaults to a unique project binding and reports only named instances bound 
   const instances = [{ instanceId: 'game-instance', name: 'Game' }, { instanceId: 'tools-instance', name: 'Tools' }];
   await expect(ports.resolveGitInstance()).resolves.toEqual({ instances });
   await expect(ports.listGitInstances()).resolves.toEqual(instances);
-  await expect(ports.gitExec({ action: 'status', instanceId: 'unbound-instance' })).rejects.toThrow('outside the active task');
+  const invokeGit = ports.gitExec.bind(ports);
+  await expect(invokeGit({ action: 'status', instanceId: 'unbound-instance' })).rejects.toThrow('outside the active task');
   expect(mocks.routerCapability).not.toHaveBeenCalled();
 });
 

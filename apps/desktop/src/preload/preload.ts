@@ -106,7 +106,7 @@ import type { PsbRemoteBridge } from '../renderer/features/remote-workspace/brid
 import type { MekaRemoteTaskBridge, MekaRemoteTaskEvent } from '../shared/meka-remote-tasks';
 import { MEKA_WORKSPACE_RELEASE_CHANNELS } from '../shared/meka-workspace-release';
 import { MEKA_WORKSPACE_REVIEW_CHANNELS, type MekaWorkspaceReviewReadBridge } from '../shared/meka-workspace-review';
-import type { MekaPersonPickerRequest, MekaReviewActionConfirmRequest, MekaReviewDesktopSubmitBridge, MekaReviewDiagnosticsRequestedPayload, MekaReviewOpenRequestedPayload, MekaReviewOwnerApprovalDismissed, MekaReviewOwnerApprovalRequest, MekaReviewToast } from '../shared/meka-review-submit';
+import type { MekaPersonPickerRequest, MekaReviewActionConfirmRequest, MekaReviewDesktopSubmitBridge, MekaReviewDiagnosticsRequestedPayload, MekaReviewJiraContextRequest, MekaReviewOpenRequestedPayload, MekaReviewOwnerApprovalDismissed, MekaReviewOwnerApprovalRequest, MekaReviewToast } from '../shared/meka-review-submit';
 import { MEKA_WORKSPACE_SERVER_START_CHANNEL, type MekaWorkspaceServerStartRequest, type MekaWorkspaceServerStartView } from '../shared/meka-workspace-server-start';
 import { MEKA_LOCAL_WORKSPACE_VCS_CANCEL_CHANNEL, MEKA_LOCAL_WORKSPACE_VCS_CHANNEL, type MekaLocalWorkspaceVcsResult } from '../shared/meka-local-workspace-vcs';
 import {
@@ -4710,9 +4710,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
     respondAutoReviewQuickSetup: (response) => invokeMekaReview('meka-review-submit:auto-review-setup-respond', response),
     fetchMergePreview: (request) => invokeMekaReview('meka-review-submit:fetch-merge-preview', request),
     submitReviewAction: (request) => invokeMekaReview('meka-review-submit:submit-review-action', request),
+    loadJiraContext: (requestId) => invokeMekaReview('meka-review-submit:submit-review-action', { requestId, jiraContextAction: 'load' }),
+    saveJiraContext: (requestId, selectedKeys) => invokeMekaReview('meka-review-submit:submit-review-action', { requestId, selectedKeys, jiraContextAction: 'save' }),
+    cancelJiraContext: (requestId) => invokeMekaReview('meka-review-submit:submit-review-action', { requestId, jiraContextAction: 'cancel' }),
     fetchFileDiff: (request) => invokeMekaReview('meka-review-submit:fetch-file-diff', request),
     onReviewActionConfirmRequested: (callback) => {
-      const receive = (_event: Electron.IpcRendererEvent, request: MekaReviewActionConfirmRequest, ownerStamp?: unknown) => callback(request, ownerStamp);
+      const receive = (_event: Electron.IpcRendererEvent, request: MekaReviewActionConfirmRequest | MekaReviewJiraContextRequest, ownerStamp?: unknown) => {
+        if (!('kind' in request)) callback(request, ownerStamp);
+      };
       ipcRenderer.on('meka-review-submit:action-confirm-requested', receive);
       return () => { ipcRenderer.removeListener('meka-review-submit:action-confirm-requested', receive); };
     },
@@ -4720,6 +4725,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
       const receive = (_event: Electron.IpcRendererEvent, payload: Parameters<typeof callback>[0]) => callback(payload);
       ipcRenderer.on('meka-review-submit:action-confirm-dismissed', receive);
       return () => { ipcRenderer.removeListener('meka-review-submit:action-confirm-dismissed', receive); };
+    },
+    onJiraContextRequested: (callback) => {
+      const receive = (_event: Electron.IpcRendererEvent, request: MekaReviewActionConfirmRequest | MekaReviewJiraContextRequest, ownerStamp?: unknown) => {
+        if ('kind' in request && request.kind === 'jira-context') callback(request, ownerStamp);
+      };
+      ipcRenderer.on('meka-review-submit:action-confirm-requested', receive);
+      return () => { ipcRenderer.removeListener('meka-review-submit:action-confirm-requested', receive); };
     },
     onAutoReviewQuickSetupRequested: (callback) => {
       const receive = (_event: Electron.IpcRendererEvent, request: Parameters<typeof callback>[0], ownerStamp?: unknown) => callback(request, ownerStamp);

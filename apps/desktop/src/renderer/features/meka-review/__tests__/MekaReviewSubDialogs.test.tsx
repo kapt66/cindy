@@ -234,6 +234,23 @@ describe('Meka review pickers', () => {
     expect(respond).toHaveBeenCalledExactlyOnceWith({ requestId: 'reassign', people: [{ email: bob.email, name: bob.name }] });
   });
 
+  it('preselects existing reviewers in the hosted picker and returns the selection unchanged', async () => {
+    const { bridge } = setup();
+    const onRequested = vi.fn<NonNullable<MekaReviewDesktopSubmitBridge['onPersonPickerRequested']>>();
+    const respond = vi.fn(async () => ({ handled: true }));
+    bridge.listReviewers.mockResolvedValue({ items: [alice, bob] });
+    vi.stubGlobal('electronAPI', { mekaReviewSubmit: { ...bridge, onPersonPickerRequested: onRequested, respondPersonPicker: respond } });
+    render(<MekaReviewSubmitDialogHost />);
+    await act(async () => onRequested.mock.calls[0][0]({
+      requestId: 'edit-reviewers', mode: 'multiple', selectedEmails: [bob.email], title: '修改评审人',
+    }));
+    expect(screen.getByRole('checkbox', { name: 'Alice' })).toHaveProperty('checked', false);
+    expect(screen.getByRole('checkbox', { name: 'Bob' })).toHaveProperty('checked', true);
+    expect(screen.getByText('1 / 32')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '确定' }));
+    expect(respond).toHaveBeenCalledExactlyOnceWith({ requestId: 'edit-reviewers', people: [{ email: bob.email, name: bob.name }] });
+  });
+
   it.each(['confirm', 'cancel', 'unmount'] as const)('uses list-reviewers and responds to the hosted request on %s', async (action) => {
     const { bridge } = setup();
     const unsubscribe = vi.fn();

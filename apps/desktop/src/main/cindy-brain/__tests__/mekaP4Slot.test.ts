@@ -72,6 +72,19 @@ describe('Meka P4 host capability', () => {
     expect(confirmReviewAction).not.toHaveBeenCalled();
   });
 
+  it('normalizes and validates up to 32 distinct person picker preselection addresses', async () => {
+    const pickPerson = vi.fn().mockResolvedValue({ cancelled: true, person: null, people: [] });
+    const deps = { authorize: vi.fn(), pickPerson };
+    const emails = Array.from({ length: 32 }, (_, index) => 'reviewer-' + index + '@example.test');
+    const request = { action: 'pick_person', mode: 'multiple' };
+    const send = (selectedEmails: string[]) => handleMekaP4HostRequest(deps, 'meka-workspace', { ...request, selectedEmails });
+    await expect(send([...emails, ' REVIEWER-0@EXAMPLE.TEST ', '\t'])).resolves.toMatchObject({ ok: true });
+    expect(pickPerson).toHaveBeenCalledExactlyOnceWith({ mode: 'multiple', selectedEmails: emails });
+    await expect(send([...emails, 'extra@example.test'])).resolves.toMatchObject({ code: 'INVALID_REQUEST' });
+    await expect(send(['not-an-email'])).resolves.toMatchObject({ code: 'INVALID_REQUEST' });
+    expect(pickPerson).toHaveBeenCalledTimes(1);
+  });
+
   it('opens the review dialog only through the host-authorized session action', async () => {
     const authorize = vi.fn();
     const request = { action: 'open_review_dialog', sessionId: 'session' };
@@ -87,20 +100,15 @@ describe('Meka P4 host capability', () => {
     expect(authorize).not.toHaveBeenCalled();
   });
 
-  it('validates and forwards the scoped target while retaining the original dialog entry point', async () => {
-    const updateTarget = { runId: 'review:1', expectedRevision: 5, jiraKey: 'GAME-42', jiraTitle: 'Fix map',
-      repoKey: '//depot/game', targetType: 'local_p4', clNumber: 6628717, authorizedPaths: ['maps/山 谷.txt'],
-      reviewers: [{ email: 'reviewer@example.test' }], localCheckAssignee: null, workspaceReverted: true };
-    const request = { action: 'open_review_dialog', sessionId: 'session', updateTarget };
+  it('rejects the retired locked target and opens the regular dialog', async () => {
+    const request = { action: 'open_review_dialog', sessionId: 'session' };
     const openReviewDialog = vi.fn(async () => true);
     const deps = { authorize: vi.fn(), openReviewDialog };
-    for (const fields of [{ authorizedPaths: ['../outside'] }, { expectedRevision: 0 }, { runId: 'bad\nrun' },
-      { targetType: 'local_git' }, { reviewers: [{ email: 'wrong' }] }, { unexpected: true }, { failureSummary: '\0' }]) {
-      await expect(handleMekaP4HostRequest(deps, 'meka-workspace', { ...request, updateTarget: { ...updateTarget, ...fields } }))
-        .resolves.toMatchObject({ code: 'INVALID_REQUEST' });
-    }
+    await expect(handleMekaP4HostRequest(deps, 'meka-workspace', { ...request,
+      updateTarget: { runId: 'review:1', jiraKey: 'GAME-42', repoKey: '//depot/game', targetType: 'local_p4' },
+    })).resolves.toMatchObject({ code: 'INVALID_REQUEST' });
     await expect(handleMekaP4HostRequest(deps, 'meka-workspace', request)).resolves.toEqual({ ok: true, result: { opened: true } });
-    expect(openReviewDialog).toHaveBeenCalledExactlyOnceWith('session', updateTarget);
+    expect(openReviewDialog).toHaveBeenCalledExactlyOnceWith('session');
   });
 
   it('accepts only a run ID for the run binding read', async () => {

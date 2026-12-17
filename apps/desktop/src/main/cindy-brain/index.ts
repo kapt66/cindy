@@ -683,7 +683,8 @@ import { GhostAgentSlot, type GhostAgentTurnRunner } from './agentSlot.js';
 import { createGhostExecutorSlot, type GhostExecutorSlot } from './ghostExecutorSlot.js';
 import { GhostErrandSlot, type GhostErrandRunner } from './errandSlot.js';
 import { isPluginTaskDeviceIdentityReady, readPluginTaskConfig, writePluginTaskConfig, validatePluginTaskConfig, relocateGhostErrandPrefs } from './pluginTaskPrefsStore.js';
-import { isMekaAutoReviewModelPrefsId, MEKA_AUTO_REVIEW_MODEL_PREFS_ID } from '../../shared/meka-automation-readiness.js';
+import { isMekaAutoReviewModelPrefsId, MEKA_AUTO_REVIEW_MODEL_PREFS_ID,
+  type MekaAutoReviewSessionsByRunId } from '../../shared/meka-automation-readiness.js';
 import {
   createUtilityNodeWorkerProcess,
   GhostNodeRuntimeBroker,
@@ -714,6 +715,9 @@ import { dispatchMekaP4HostRequest, handleMekaP4ElectronRequest, isMekaNativeRev
 import type { MekaReviewOriginScope, MekaReviewPluginSnapshot } from './mekaP4Slot.js';
 import { MekaPersonPickerBridge } from './mekaPersonPickerBridge.js';
 import { MekaReviewActionConfirmBridge } from './mekaReviewActionConfirmBridge.js';
+import { MekaReviewJiraContextBridge } from './mekaReviewJiraContextBridge.js';
+import { createMekaPsbReviewClient } from '../meka-psb/mekaPsbReviewClient.js';
+import { getMekaAutoReviewRuntimeSnapshot, nudgeMekaAutoReviewScheduler } from '../meka-psb/mekaAutoReviewRuntime.js';
 import { MekaAutoReviewQuickSetupBridge } from './mekaAutoReviewQuickSetupBridge.js';
 import { cancelledMekaPersonPicker } from '../../shared/meka-review-submit.js';
 import { formatMekaReviewDiagnosticsForAgent, type MekaReviewDiagnosticsRequest, type MekaReviewDiagnosticsReport } from '../../shared/meka-review-diagnostics.js';
@@ -3442,6 +3446,7 @@ function readMekaP4InstalledApproval(instance: string) {
 
 const mekaPersonPicker = new MekaPersonPickerBridge();
 const mekaReviewActionConfirm = new MekaReviewActionConfirmBridge();
+const mekaReviewJiraContext = new MekaReviewJiraContextBridge();
 const mekaAutoReviewQuickSetup = new MekaAutoReviewQuickSetupBridge();
 
 function desktopMekaReviewWindow(sessionId?: string | null) {
@@ -3529,6 +3534,10 @@ export function submitPendingMekaReviewAction(...input: Parameters<MekaReviewAct
   return mekaReviewActionConfirm.submit(...input);
 }
 
+export function respondPendingMekaJiraContext(senderId: number, raw: unknown) {
+  return mekaReviewJiraContext.respond(senderId, raw);
+}
+
 export function getMekaReviewFileDiffTarget(senderId: number, input: { requestId: string; runId: string; path: string }) {
   return mekaReviewActionConfirm.fileDiffTarget(senderId, input.requestId, input.runId, input.path);
 }
@@ -3585,6 +3594,7 @@ function routeMekaP4PluginRequest(id: string, payload: unknown, senderCurrent: (
   const diagnostic = action === 'diagnose_review' || action === 'open_review_diagnostics' || action === 'diagnostics_snapshot_reply';
   const accountOnly = action === 'capabilities' || action === 'show_toast' || action === 'open_plugin_settings' ||
     action === 'inspect_auto_review_readiness' || action === 'enable_auto_review' || action === 'configure_auto_review' || action === 'open_auto_review_settings' ||
+    action === 'open_auto_review_session' ||
     action === 'open_model_settings' || action === 'inspect_managed_automation' || action === 'ensure_managed_automation' ||
     action === 'toggle_managed_automation' || action === 'open_managed_automation_runs' || action === 'list_local_check_executions' ||
     action === 'open_local_check_session' || action === 'stop_local_check_session' || action === 'local_check' || request?.source === 'local_fix';
@@ -3610,14 +3620,13 @@ function routeMekaP4PluginRequest(id: string, payload: unknown, senderCurrent: (
     if (!current() || !('key' in latest) || latest.key !== scope.key) throw new Error('PSB account changed');
     return mekaObject(json?.data);
   }
-  const openDialog = (channel: string, sessionId: string | null, updateTarget?: import('../../shared/meka-review-submit.js').MekaReviewUpdateTarget) => {
+  const openDialog = (channel: string, sessionId: string | null) => {
     const ownerStamp = getGhostOwnerPushStamp();
     const target = desktopMekaReviewWindow(sessionId);
     if (!target || !current()) return false;
     sendGhostContentsPush(target.webContents, channel, {
       sessionId, source: 'plugin_panel',
       ...(channel === 'meka-review-submit:open-requested' && sessionId === null && { resolveActiveSession: true }),
-      ...(updateTarget && { updateTarget }),
     }, ownerStamp);
     return true;
   };
@@ -3644,6 +3653,36 @@ function routeMekaP4PluginRequest(id: string, payload: unknown, senderCurrent: (
           return () => { offWindow(); offAccount(); };
         },
       }, readiness, signal, enableAndSync);
+    },
+    selectJiraReviewContext: (input, signal) => {
+      const contents = desktopMekaReviewWindow(null)?.webContents;
+      if (!contents || contents.isDestroyed() || !current()) {
+        throwIpcError('MEKA_REVIEW_UNAVAILABLE', '无法打开 Jira 审查范围窗口。');
+      }
+      const ownerStamp = getGhostOwnerPushStamp();
+      const client = createMekaPsbReviewClient(psb, input, () => !signal.aborted && current() &&
+        readMekaP4InstalledApproval(id)?.id === 'meka-workspace');
+      return mekaReviewJiraContext.request({
+        id: contents.id,
+        open: value => sendGhostContentsPush(contents, 'meka-review-submit:action-confirm-requested', value, ownerStamp),
+        dismiss: requestId => {
+          if (!contents.isDestroyed()) contents.send('meka-review-submit:action-confirm-dismissed', { requestId });
+        },
+        onClosed: callback => {
+          const offWindow = watchGhostConfirmWindow(contents, callback);
+          const offAccount = onAppSessionInvalidated(callback);
+          return () => { offWindow(); offAccount(); };
+        },
+      }, input, signal, {
+        load: client.load,
+        async save(keys, cancel) {
+          const receipt = await client.save(keys, cancel);
+          nudgeMekaAutoReviewScheduler();
+          const { activeSlots, maxConcurrency, schedulerState, lastSchedulerError } = getMekaAutoReviewRuntimeSnapshot();
+          notifyMekaWorkspaceReviewSubmitted(current, { activeSlots, maxConcurrency, schedulerState, lastSchedulerError });
+          return receipt;
+        },
+      });
     },
     openAutoReviewSettings: focus => {
       const deviceId = getDeviceId();
@@ -3677,7 +3716,7 @@ function routeMekaP4PluginRequest(id: string, payload: unknown, senderCurrent: (
       const sessionId = focused && ghostSessionFocusByWebContents.get(focused.webContents.id);
       return sessionId === undefined ? ghostSessionFocusTracker.current() : sessionId;
     },
-    openReviewDialog: (sessionId, updateTarget) => openDialog('meka-review-submit:open-requested', sessionId, updateTarget),
+    openReviewDialog: sessionId => openDialog('meka-review-submit:open-requested', sessionId),
     pickPerson: (input, signal) => {
       const contents = desktopMekaReviewWindow(input.sessionId)?.webContents;
       if (!contents || contents.isDestroyed() || !current()) return Promise.resolve(cancelledMekaPersonPicker());
@@ -3876,14 +3915,18 @@ export function createMekaReviewWorkspaceHost(isCurrent: () => boolean, db = get
   };
 }
 
-export function notifyMekaWorkspaceReviewSubmitted(isCurrent: () => boolean) {
+export function notifyMekaWorkspaceReviewSubmitted(isCurrent: () => boolean, automationReadiness?: {
+  activeSlots: number; maxConcurrency: number; schedulerState: string; lastSchedulerError: string | null;
+  sessionsByRunId?: MekaAutoReviewSessionsByRunId;
+}) {
   for (const ghost of getGhostManager().list()) {
     if (!isCurrent()) return;
     const instance = installedGhostStoragePart(ghost);
     const approved = readMekaP4InstalledApproval(instance);
     if (approved?.id !== 'meka-workspace' || !isGhostAvailableForActiveSession(instance)) continue;
-    const notification = { type: 'meka-review-submitted' };
+    const notification = { type: 'meka-review-submitted', ...(automationReadiness && { automationReadiness }) };
     if (sendToGhostLogic(instance, notification)) continue;
+    if (automationReadiness) continue;
     const runtime = getGhostRuntime();
     void runtime.spawnForTool(ghost).then(async result => {
       if (result.ok && isCurrent() && await runtime.waitUntilRunning(instance) && isCurrent() && isGhostAvailableForActiveSession(instance) &&
