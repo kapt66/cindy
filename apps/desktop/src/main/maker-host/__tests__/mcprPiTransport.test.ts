@@ -76,7 +76,6 @@ interface PiHookDeps {
   createMcprFileOps: ReturnType<typeof vi.fn>;
   createMcprTransport: ReturnType<typeof vi.fn>;
   resolveMcprBinaryPath: ReturnType<typeof vi.fn>;
-  mcprBridgeUnavailable: ReturnType<typeof vi.fn>;
   mcprProxyEnv: ReturnType<typeof vi.fn>;
   sshProxyEnv: ReturnType<typeof vi.fn>;
   openRemoteTunnel: ReturnType<typeof vi.fn>;
@@ -98,10 +97,10 @@ function buildPiHook(
     createMcprPiTransport: deps.createMcprTransport,
     resolveMcprPiBinaryPath: deps.resolveMcprBinaryPath,
     resolveRemotePiBinaryPath: async () => '/remote/pi',
-    mcprPiMcpBridgeUnavailable: deps.mcprBridgeUnavailable,
     resolveMcprPiAgentProxyEnv: deps.mcprProxyEnv,
     getRemoteAgentProxyEnv: deps.sshProxyEnv,
-    shouldSkipMcprPiMcpBridge: () => true,
+    activeOwnerScopeKey: () => 'account',
+    isAppSessionBoundaryPending: () => false,
     PI_MCP_FORWARD_PORT_START: 20000,
     ensurePiManagerInstalled: async () => undefined,
     broadcastSilentInstallStatus: () => undefined,
@@ -133,9 +132,6 @@ function deps(): PiHookDeps {
     createMcprFileOps: vi.fn(() => MCPR_FILE_OPS),
     createMcprTransport: vi.fn(() => ({ close: async () => undefined })),
     resolveMcprBinaryPath: vi.fn(async () => '$HOME/.xdt-server/v1/pi/pi'),
-    mcprBridgeUnavailable: vi.fn(() => {
-      throw new Error('[MCPR_PI_MCP_BRIDGE_UNAVAILABLE] test stub');
-    }),
     mcprProxyEnv: vi.fn(() => null),
     sshProxyEnv: vi.fn(async () => null),
     openRemoteTunnel: vi.fn(async () => ({ openStreamStub: true })),
@@ -238,13 +234,12 @@ describe('Pi 远端钩子：隧道身份(`mcpr:` / `psb:`)必须走隧道实现�
   );
 
   it.each(TUNNEL_HOST_IDS)(
-    'rewriteRemotePiMcpBridgeUrl(%s) 显式失败（绝不把 loopback URL 交给实例）',
+    'rewriteRemotePiMcpBridgeUrl(%s) keeps the source URL for the tunnel adapter',
     async (remoteHostId) => {
       const d = deps();
       await expect(
         Promise.resolve().then(() => callHook('rewriteRemotePiMcpBridgeUrl', remoteHostId, d)),
-      ).rejects.toThrow(/\[MCPR_PI_MCP_BRIDGE_UNAVAILABLE\]/);
-      expect(d.mcprBridgeUnavailable).toHaveBeenCalledWith(remoteHostId);
+      ).resolves.toMatchObject({ url: HOOK_ARGS.rewriteRemotePiMcpBridgeUrl[1], close: expect.any(Function) });
       expect(d.poolGet).not.toHaveBeenCalled();
     },
   );
@@ -387,12 +382,7 @@ describe('源码级不变量：index.ts 里每个 SSH pool 查询所在的钩子
     expect(offences, `未先分类就查 SSH pool 的钩子：\n${offences.join('\n')}`).toEqual([]);
   });
 
-  it('remotePiSkipMcpBridge 对两条隧道 transport 都跳过 in-process bridge（SSH/本机不跳）', () => {
-    const declaration = '\n      remotePiSkipMcpBridge: ';
-    expect(source.split(declaration).length - 1, 'remotePiSkipMcpBridge 应唯一').toBe(1);
-    const start = source.indexOf(declaration);
-    const body = source.slice(start, start + 400);
-    expect(body).toContain('isTunnelRemoteSessionTransport(remoteHostId)');
-    expect(body).toContain('shouldSkipMcprPiMcpBridge()');
+  it('routes the Pi MCP control stream through the same remote host', () => {
+    expect(extractHookProperty('getRemotePiTransport')).toContain("openRemoteTunnel(remoteHostId, 'cc-mgr'");
   });
 });

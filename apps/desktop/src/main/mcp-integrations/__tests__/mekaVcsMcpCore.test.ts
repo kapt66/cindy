@@ -67,6 +67,8 @@ function fixture(sessionId: string) {
     status: vi.fn<MekaVcsSessionPorts['status']>().mockResolvedValue({ syncStatus: 'pending', items: [] }),
     diagnose: vi.fn<MekaVcsSessionPorts['diagnose']>().mockResolvedValue({ report: {}, markdown: '# Diagnostics' }),
     confirmGitWrite: vi.fn<MekaVcsSessionPorts['confirmGitWrite']>().mockResolvedValue(true),
+    unity: vi.fn<MekaVcsSessionPorts['unity']>().mockResolvedValue({ ok: true }),
+    exec: vi.fn<MekaVcsSessionPorts['exec']>().mockResolvedValue({ ok: true }),
   };
   return { ports, setRevertPreference: (enabled: boolean) => { preference = enabled; }, open: vi.fn(async () => ports) };
 }
@@ -95,9 +97,10 @@ function expectPortablePatterns(value: unknown, path: string): void {
 }
 
 describe('Meka native VCS server', () => {
-  it('exposes six tools and requires the review metadata for publication', () => withClient(async ({ client, open }) => {
+  it('exposes the control plane and requires review metadata for publication', () => withClient(async ({ client, open }) => {
     const { tools } = await client.listTools();
-    expect(tools.map(tool => tool.name)).toEqual(['meka_p4_exec', 'meka_p4_request_review', 'meka_git_exec', 'meka_git_request_mr', 'meka_review_lookup', 'meka_pick_review_info']);
+    expect(tools.map(tool => tool.name)).toEqual(['meka_p4_exec', 'meka_p4_request_review', 'meka_git_exec', 'meka_git_request_mr',
+      'meka_review_lookup', 'meka_pick_review_info', 'meka_p4', 'meka_git', 'meka_unity', 'meka_exec']);
     expect(tools[1].inputSchema.required).toEqual(['jiraKey', 'summary', 'description', 'reviewers']);
     expect(tools[2].inputSchema.required).toEqual(['action']);
     expect(tools[3].inputSchema.required).toEqual(['jiraKey', 'summary', 'description', 'reviewers']);
@@ -108,14 +111,22 @@ describe('Meka native VCS server', () => {
     expect(open).not.toHaveBeenCalled();
   }));
 
-  it('exports six flat, portable object schemas through tools/list', () => withClient(async ({ client }) => {
+  it('opens the same PSB-bound ports for canonical tools and their compatibility aliases', () => withClient(async ({ client, open, ports }) => {
+    for (const name of ['meka_p4', 'meka_p4_exec']) await call(client, name, { subcommand: 'info' });
+    for (const name of ['meka_git', 'meka_git_exec']) await call(client, name, { action: 'status' });
+    expect(ports.p4Exec).toHaveBeenCalledTimes(2);
+    expect(ports.gitExec).toHaveBeenCalledTimes(2);
+    expect(open).toHaveBeenLastCalledWith(expect.objectContaining({ remoteHostId: 'psb:review-session', sessionInstanceId: 'session-instance' }), expect.any(AbortSignal));
+  }, { ...context, remoteHostId: 'psb:review-session', sessionInstanceId: 'session-instance', vendorOptions: undefined }));
+
+  it('exports flat, portable object schemas through tools/list', () => withClient(async ({ client }) => {
     const { tools } = await client.listTools();
-    expect(tools).toHaveLength(6);
+    expect(tools).toHaveLength(10);
     for (const { name, inputSchema } of tools) {
       expect(inputSchema.type, name).toBe('object');
       expect(Object.keys(inputSchema.properties ?? {}), name).not.toHaveLength(0);
       if (name === 'meka_pick_review_info') expect(inputSchema.required).toEqual(['vcsKind']);
-      else expect(inputSchema.required?.length, name).toBeGreaterThan(0);
+      else if (name !== 'meka_exec') expect(inputSchema.required?.length, name).toBeGreaterThan(0);
       expect(inputSchema.additionalProperties, name).toBe(false);
       for (const keyword of ['anyOf', 'oneOf', 'allOf', 'not']) {
         expect(inputSchema, name).not.toHaveProperty(keyword);

@@ -10,6 +10,9 @@ import {
   type RpcResponse,
 } from '@cindy/maker-pi-manager';
 import type { ExecStreamHandle } from '@cindy/maker-remote-ssh';
+import { isMcpProxyName } from '@cindy/maker-cc-manager';
+import { closeCcMgrStream, negotiateCcMgrBundle } from './cc-mgr-bundle-negotiation.js';
+import { desktopMcpTunnelFailure, openDesktopMcpTunnel, type DesktopMcpTarget } from './mcpr-codex-capability.js';
 
 import { mcprExec, openMcprTunnel, type McprTunnelMode } from './mcpr-tunnel.js';
 import {
@@ -338,20 +341,78 @@ export interface McprPiTransportOptions {
   logger: Logger;
   handshakeTimeoutMs?: number;
   openTunnel?: McprTunnelOpener;
+  openMcpControlStream?: (bundleVersion?: string, signal?: AbortSignal) => Promise<ExecStreamHandle>;
+  canDispatchMcp?: () => boolean;
+}
+
+const PI_MCP_BRIDGE_ENV = 'CINDY_PI_MCP_BRIDGE';
+
+async function preparePiReverseMcp(env: Record<string, string>, opts: McprPiTransportOptions, signal: AbortSignal) {
+  const raw = env[PI_MCP_BRIDGE_ENV];
+  if (!raw) return;
+  const descriptor = JSON.parse(raw) as {
+    token?: string;
+    servers: Array<{ name: string; url: string; remote?: unknown }>;
+  };
+  const external = descriptor.servers.filter(server => server.remote);
+  const local = new Map<string, DesktopMcpTarget>();
+  for (const server of descriptor.servers) {
+    if (server.remote || !descriptor.token || !isMcpProxyName(server.name)) continue;
+    const url = URL.parse(server.url);
+    if (url?.protocol === 'http:' && url.hostname === '127.0.0.1' && url.port &&
+      url.pathname === '/mcp/' + server.name && url.searchParams.get('session') === opts.sessionId) {
+      local.set(server.name, { url: server.url, token: descriptor.token });
+    }
+  }
+  if (external.length) env[PI_MCP_BRIDGE_ENV] = JSON.stringify({ ...descriptor, token: '', servers: external });
+  else delete env[PI_MCP_BRIDGE_ENV];
+  if (!local.size) return;
+  if (!opts.openMcpControlStream) {
+    opts.logger.warn('Remote Pi Desktop MCP unavailable (reverse proxy control stream unavailable)');
+    return;
+  }
+  let channel: Awaited<ReturnType<typeof negotiateCcMgrBundle>> | undefined;
+  const close = () => {
+    if (!channel) return;
+    channel.client.dispose();
+    closeCcMgrStream(channel.stream);
+    channel = undefined;
+  };
+  try {
+    channel = await negotiateCcMgrBundle({
+      openStream: opts.openMcpControlStream,
+      signal,
+      rpc: { protocolVersion: 3, enforceBundleVersion: true, clientId: 'cindy-remote-pi-mcp' },
+      timeoutMs: 5_000,
+    });
+    const endpoint = await openDesktopMcpTunnel(channel.client, ({ instance, name }) =>
+      !instance && opts.canDispatchMcp?.() !== false ? local.get(name) : undefined, signal);
+    signal.throwIfAborted();
+    env[PI_MCP_BRIDGE_ENV] = JSON.stringify({
+      ...descriptor, token: endpoint.token,
+      servers: [...external, ...descriptor.servers.filter(server => !server.remote && local.has(server.name)).map(server => ({
+        ...server, url: endpoint.origin + '/mcp/' + server.name,
+      }))],
+    });
+    return close;
+  } catch (error) {
+    close();
+    signal.throwIfAborted();
+    opts.logger.warn('Remote Pi Desktop MCP unavailable', {
+      remoteHostId: opts.remoteHostId, reason: desktopMcpTunnelFailure(error),
+    });
+  }
 }
 
 export function createMcprPiTransport(opts: McprPiTransportOptions): PiTransport {
-  const env = sanitizePiEnsureEnv(opts.env);
+  const baseEnv = sanitizePiEnsureEnv(opts.env);
+  const lifecycle = new AbortController();
+  let closeMcp: (() => void) | undefined;
   const hostOwnsCwd = remoteSessionHostOwnsCwd(opts.remoteHostId);
   const command = buildPiLaunchCommand({
     cwd: hostOwnsCwd ? null : opts.cwd,
     binaryPath: opts.remoteBinaryPath,
     args: [...opts.args],
-  });
-  const envHash = computePiLaunchEnvHash({
-    env,
-    command,
-    cwd: hostOwnsCwd ? '' : opts.cwd,
   });
   const sessionId = opts.sessionId ?? undefined;
   const provider: PiByteChannelProvider = {
@@ -359,6 +420,10 @@ export function createMcprPiTransport(opts: McprPiTransportOptions): PiTransport
     remoteBinaryPath: opts.remoteBinaryPath,
     envViaStdin: undefined,
     async open() {
+      const env = { ...baseEnv };
+      closeMcp = await preparePiReverseMcp(env, opts, lifecycle.signal);
+      lifecycle.signal.throwIfAborted();
+      const envHash = computePiLaunchEnvHash({ env, command, cwd: hostOwnsCwd ? '' : opts.cwd });
       const channel = await openMcprPiSessionChannel({
         remoteHostId: opts.remoteHostId,
         ensure: {
@@ -375,23 +440,17 @@ export function createMcprPiTransport(opts: McprPiTransportOptions): PiTransport
       return channel.handle;
     },
   };
-  return createPiTransportFromProvider(
+  const transport = createPiTransportFromProvider(
     { logger: opts.logger, ...(opts.handshakeTimeoutMs !== undefined ? { handshakeTimeoutMs: opts.handshakeTimeoutMs } : {}) },
     provider,
   );
+  transport.onClose(() => {
+    lifecycle.abort();
+    closeMcp?.();
+  });
+  return transport;
 }
 
 export function resolveMcprPiAgentProxyEnv(): null {
   return null;
-}
-
-export function shouldSkipMcprPiMcpBridge(): boolean {
-  return true;
-}
-
-export function mcprPiMcpBridgeUnavailable(remoteHostId: string): never {
-  throw new Error(
-    `${remoteTransportErrorCode(remoteHostId, 'PI_MCP_BRIDGE_UNAVAILABLE')} the remote runtime does not expose `
-      + `the controller's in-process MCP bridge (remote=${remoteHostId}); external HTTP MCP servers keep working`,
-  );
 }

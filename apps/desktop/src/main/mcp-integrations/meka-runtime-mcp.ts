@@ -13,12 +13,26 @@ import type { MekaRouterInstance } from '../../shared/meka-router.js';
 import { getMekaRouterService } from '../meka-settings/ipc.js';
 import type { MekaRouterLoginResult } from '../meka-settings/routerLoginWindow.js';
 import { MEKA_AGENT_CAPABILITIES, MEKA_AGENT_KINDS } from '../meka-injection/mekaAgentMatrix.js';
+import { isPsbSessionHeaderTransport } from '../../shared/psb-remote-workspace.js';
+import type { MekaUnityInput } from './mekaUnityToolCore.js';
 
 let mekaSubmitRuntimePorts: MekaVcsMcpPorts | null = null;
 const mekaSubmitProvider = createMekaVcsMcpProvider(() => mekaSubmitRuntimePorts);
 
 export function setMekaSubmitRuntimePorts(ports: MekaVcsMcpPorts | null): void {
   mekaSubmitRuntimePorts = ports;
+}
+
+export async function runPsbWorkspaceUnity(context: Parameters<MekaVcsMcpPorts['open']>[0], input: MekaUnityInput, signal: AbortSignal): Promise<unknown> {
+  signal.throwIfAborted();
+  if (!context.remoteHostId || !isPsbSessionHeaderTransport(context.remoteHostId)) {
+    throw Object.assign(new Error('当前会话没有可用的 PSB Unity 隧道。'), { code: 'MEKA_UNITY_REMOTE_UNSUPPORTED' });
+  }
+  const runtime = mekaSubmitRuntimePorts;
+  if (!runtime) throw Object.assign(new Error('桌面端尚未装配 PSB Unity 隧道服务。'), { code: 'MEKA_UNITY_REMOTE_UNAVAILABLE' });
+  const ports = await runtime.open(context, signal);
+  signal.throwIfAborted();
+  return ports.unity(input);
 }
 
 const ROUTER_PROVIDER_IDS = new Set(['mcp-router', 'project-agent']);
@@ -650,7 +664,7 @@ function createRouterServer(context: McpProviderContext): McpServer {
         const tools = await service.listProjectTools(selectedProjectId);
         return jsonResult({
           ok: true,
-          note: '这里的 mcp_* 条目是 MCPRouter 的路由器管理工具，与当前 Meka 项目的服务器任务无关，不要调用。读服务器代码用 list_remote_directory / read_remote_file / search_remote_files（只读 HEAD 快照）；服务器上新建或修改文件用 Orca worker（remoteHostId 传 mcpr:<instanceId>）；远程 Git 检查使用 meka_git_exec，提审使用 meka_git_request_mr。',
+          note: '这里的 mcp_* 条目是 MCPRouter 的路由器管理工具，与当前 Meka 项目的服务器任务无关，不要调用。读服务器代码用 list_remote_directory / read_remote_file / search_remote_files（只读 HEAD 快照）；服务器上新建或修改文件用 Orca worker（remoteHostId 传 mcpr:<instanceId>）；远程 Git 检查使用 meka_git（兼容 meka_git_exec），提审使用 meka_git_request_mr。',
           tools: tools.map((tool) => ({
             name: tool.name,
             description: tool.description,
@@ -696,7 +710,7 @@ function createRouterServer(context: McpProviderContext): McpServer {
   registerRouterTool(
     'read_remote_file',
     '读取当前 Meka 项目服务器仓库 HEAD 快照中的一个 UTF-8 文本文件。Host 自动解析和确保远程项目，不需要实例 ID。' +
-      '注意：这是**已提交内容（HEAD）**，看不到远端工作树里尚未提交的改动；要确认 Agent/Worker 刚写的文件，使用 meka_git_exec 的 preview 和 diff。',
+      '注意：这是**已提交内容（HEAD）**，看不到远端工作树里尚未提交的改动；要确认 Agent/Worker 刚写的文件，使用 meka_git 的 preview 和 diff。',
     {
       path: z.string().min(1).max(1024),
       maxBytes: z
@@ -742,7 +756,7 @@ function createRouterServer(context: McpProviderContext): McpServer {
 
   registerRouterTool(
     'call_tool',
-    '调用 list_tools 返回的 MCPRouter 项目工具。读取 HEAD 快照用 list_remote_directory / read_remote_file / search_remote_files，操作远程 Git 用 meka_git_exec，发起 MR 用 meka_git_request_mr。mcp_* 路由器管理工具与本项目无关。',
+    '调用 list_tools 返回的 MCPRouter 项目工具。读取 HEAD 快照用 list_remote_directory / read_remote_file / search_remote_files，操作远程 Git 用 meka_git（兼容 meka_git_exec），发起 MR 用 meka_git_request_mr。mcp_* 路由器管理工具与本项目无关。',
     {
       name: z.string(),
       args: z.record(z.string(), z.unknown()).default({}),

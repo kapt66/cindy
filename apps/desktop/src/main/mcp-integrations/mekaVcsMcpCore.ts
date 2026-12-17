@@ -6,6 +6,9 @@ import { SubmitError, redactSubmitErrorText, toStructuredSubmitError } from '../
 import { MEKA_REVIEW_DESCRIPTION_MAX_LENGTH, MEKA_REVIEW_SUMMARY_MAX_LENGTH, type MekaReviewSubmitBatchRunReceipt,
   type MekaReviewInfoOptions, type MekaReviewInfoResult, type MekaReviewTarget } from '../../shared/meka-review-submit.js';
 import { parseMcprRemoteHostId } from '../../shared/meka-router.js';
+import { isPsbSessionHeaderTransport } from '../../shared/psb-remote-workspace.js';
+import { mekaExecTool, type MekaExecInput } from './mekaExecToolCore.js';
+import { mekaUnityTool, type MekaUnityInput } from './mekaUnityToolCore.js';
 import { safeMekaSubmitHttpsUrl } from '@cindy/maker-shared/meka-submit-receipt';
 import type { ReviewConfirmationClaim, ReviewConfirmationIssue, ReviewConfirmationRequest } from './mekaReviewConfirmationStore.js';
 
@@ -175,6 +178,7 @@ export interface MekaVcsSessionPorts {
   p4Exec(input: MekaP4ExecInput): Promise<unknown>;
   p4Review(input: MekaP4ReviewInput, identity: MekaReviewIdentity, beginPublication: () => void): Promise<MekaReviewSubmitBatchRunReceipt>;
   resolveGitInstance(): Promise<{ instanceId: string } | { instances: MekaGitInstance[] }>;
+  resolveGitExecInstance?(explicit?: string): Promise<string | undefined>;
   listGitInstances(): Promise<MekaGitInstance[]>;
   gitExec(input: WithGitInstance<MekaGitExecInput>, confirmedDestructive?: true): Promise<unknown>;
   gitReview(input: WithGitInstance<MekaGitReviewInput>, identity: MekaReviewIdentity, beginPublication: () => void): Promise<MekaReviewSubmitBatchRunReceipt>;
@@ -183,13 +187,16 @@ export interface MekaVcsSessionPorts {
   status(input: MekaReviewLookupInput): Promise<unknown>;
   diagnose(input: MekaReviewLookupInput): Promise<unknown>;
   confirmGitWrite(input: WithGitInstance<Extract<MekaGitExecInput, { subcommand: string }>>): Promise<boolean>;
+  unity(input: MekaUnityInput): Promise<unknown>;
+  exec(input: MekaExecInput): Promise<unknown>;
 }
 export interface MekaVcsMcpPorts {
-  open(context: { sessionId: string; workingDir: string; remoteHostId?: string; mekaProjectId?: string },
+  open(context: { sessionId: string; sessionInstanceId?: string; workingDir: string; remoteHostId?: string; mekaProjectId?: string },
     signal: AbortSignal): Promise<MekaVcsSessionPorts>;
 }
 
 export function isMekaVcsSelected(vendorOptions?: McpProviderContext['vendorOptions'], remoteHostId?: string | null): boolean {
+  if (remoteHostId && isPsbSessionHeaderTransport(remoteHostId)) return true;
   const ids = vendorOptions?.mekaMcpProviderIds;
   if (Array.isArray(ids)) return ids.includes(MEKA_SUBMIT_PROVIDER_ID);
   const projectId = vendorOptions?.mekaProjectId;
@@ -354,7 +361,7 @@ async function gitReviewTarget(input: MekaGitReviewInput | z.output<typeof pickR
   return { vcsKind: 'gitlab_mr', scope: { instanceId: await resolveGitInstance(ports, input.instanceId), submodulePath, targetBranch, paths } };
 }
 
-const tools = {
+const vcsTools = {
   meka_p4_exec: { schema: p4Exec, description: 'Run a Perforce operation in a task workspace. Omit files for diff or opened to inspect pending edits immediately. Paths can be relative to workspacePath or the workspace root. Status lists opened files for an omitted or workspace-wide scope. When checking pending changes with status, pass a narrow directory/... such as Assets/Scripts/... to avoid scanning a whole engine root. Pass file paths or directory/... to scan for unopened changes. To request review, use meka_p4_request_review.',
     run: (input: MekaP4ExecInput, ports: MekaVcsSessionPorts) => ports.p4Exec(input) },
   meka_p4_request_review: { schema: p4Review, description: 'Publish a P4 Swarm review after meka_pick_review_info confirms this exact scope, Jira and reviewers. Pass its one-time confirmationToken. The confirmed revert choice applies. Use files for a new review, changelist or updateReviewId only for an existing target. ' + reviewTextFormat + ' ' + reviewReceiptGuidance,
@@ -371,16 +378,17 @@ const tools = {
         shelfRevision: result.shelfRevision, reverted: result.localRevert?.status === 'reverted',
         localRevert: result.localRevert, ...receiptFields(result, identity, input.summary, ports) };
     } },
-  meka_git_exec: { schema: gitExec, description: 'Inspect or work on a bound remote Git repository. For read or write, provide subcommand and optionally args and timeoutMs. Compare accepts targetBranch. Diff accepts baseRef, headRef, mode, and paths. Fetch, preview, and status take only the repository target.',
+  meka_git_exec: { schema: gitExec, description: 'Inspect or work on the Git repository bound to this task. For read or write, provide subcommand and optionally args and timeoutMs. Compare accepts targetBranch. Diff accepts baseRef, headRef, mode, and paths. Fetch, preview, and status take only the repository target.',
     async run(input: MekaGitExecInput, ports: MekaVcsSessionPorts) {
-      if (!('subcommand' in input)) return ports.gitExec({ ...input, instanceId: await resolveGitInstance(ports, input.instanceId) });
+      const resolve = async () => await ports.resolveGitExecInstance?.(input.instanceId) ?? resolveGitInstance(ports, input.instanceId);
+      if (!('subcommand' in input)) return ports.gitExec({ ...input, instanceId: await resolve() });
       if (['push', 'config', 'clone', 'remote', 'submodule'].includes(input.subcommand)) {
         throw failure('GIT_COMMAND_FORBIDDEN', 'Git ' + input.subcommand + ' is outside this tool’s allowed operations.');
       }
       const destructive = input.action === 'write' && (
-        ['reset', 'restore', 'rm', 'clean'].includes(input.subcommand) ||
-        input.args?.some(arg => ['--discard-changes', '--hard', '--force', '-f', '-D', '--skip', 'drop', 'clear'].includes(arg)));
-      const target = { ...input, instanceId: await resolveGitInstance(ports, input.instanceId) };
+        ['reset', 'restore', 'rm', 'clean', 'checkout', 'switch', 'rebase'].includes(input.subcommand) ||
+        input.args?.some(arg => /^(?:--(?:discard-changes|hard|force|skip|delete|abort|amend)(?:=|$)|-[^-]*[fDd]|drop$|clear$)/u.test(arg)));
+      const target = { ...input, instanceId: await resolve() };
       if (!destructive) return ports.gitExec(target);
       if (!await ports.confirmGitWrite(target)) throw failure('GIT_WRITE_CANCELLED', 'The desktop confirmation for Git ' + input.subcommand + ' was declined.');
       return ports.gitExec(target, true);
@@ -433,6 +441,14 @@ const tools = {
     } },
 };
 
+const tools = {
+  ...vcsTools,
+  meka_p4: vcsTools.meka_p4_exec,
+  meka_git: vcsTools.meka_git_exec,
+  meka_unity: { ...mekaUnityTool, run: (input: MekaUnityInput, ports: MekaVcsSessionPorts) => ports.unity(input) },
+  meka_exec: { ...mekaExecTool, run: (input: MekaExecInput, ports: MekaVcsSessionPorts) => ports.exec(input) },
+};
+
 function result(value: unknown, isError = false) {
   const structuredContent = value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
   return { ...(isError ? { isError: true } : {}), ...(structuredContent ? { structuredContent } : {}),
@@ -465,7 +481,8 @@ export function createMekaVcsMcpServer(context: McpProviderContext, getPorts: ()
       const runtime = getPorts();
       if (!runtime) throw failure('MEKA_VCS_UNAVAILABLE', 'The desktop review service is unavailable.');
       const mekaProjectId = active.vendorOptions?.mekaProjectId;
-      const ports = await runtime.open({ sessionId: active.sessionId, workingDir: active.workingDir, remoteHostId: active.remoteHostId,
+      const ports = await runtime.open({ sessionId: active.sessionId, ...(active.sessionInstanceId && { sessionInstanceId: active.sessionInstanceId }),
+        workingDir: active.workingDir, remoteHostId: active.remoteHostId,
         mekaProjectId: typeof mekaProjectId === 'string' ? mekaProjectId : undefined }, signal);
       signal.throwIfAborted();
       return result(await (tool.run as (data: typeof parsed.data, ports: MekaVcsSessionPorts) => Promise<unknown>)(parsed.data, ports));

@@ -85,4 +85,6 @@ export { ManagerServer } from './server.js';
 export type { ManagerServerOptions, ManagerLogger, MethodHandler, ClientCtx } from './server.js';
 
 export { CapabilityMcpRouter } from './capability-mcp-router.js';
+export { MCP_HTTP_PROXY_OPEN, MCP_HTTP_PROXY_REQUEST, MCP_HTTP_LIMIT, isMcpProxyName, pickMcpRequestHeaders, pickMcpResponseHeaders, readMcpHttpBody } from './reverse-mcp-http.js';
+export type { McpHttpEndpoint, McpHttpRequest, McpHttpResponse } from './reverse-mcp-http.js';
 export type { CapabilityMcpRouterOptions } from './capability-mcp-router.js';

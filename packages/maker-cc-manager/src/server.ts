@@ -1,6 +1,7 @@
 import * as net from "node:net";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import { MCP_HTTP_PROXY_OPEN, MCP_HTTP_PROXY_REQUEST, startReverseMcpHttpProxy, type McpHttpResponse } from './reverse-mcp-http.js';
 
 import { NDJSONDecoder, encodeMessage } from "./codec.js";
 import {
@@ -171,6 +172,27 @@ export class ManagerServer {
   }
 
   private registerBuiltinHandlers(): void {
+    const proxies = new Map<ClientCtx, ReturnType<typeof startReverseMcpHttpProxy>>();
+    this.onClientClose((ctx) => {
+      const proxy = proxies.get(ctx);
+      proxies.delete(ctx);
+      if (proxy) void proxy.then(({ close }) => close(), () => undefined);
+    });
+    this.handlers.set(MCP_HTTP_PROXY_OPEN, async (_params, ctx) => {
+      let opening = proxies.get(ctx);
+      if (!opening) {
+        opening = startReverseMcpHttpProxy((request) =>
+          this.sendRequest<McpHttpResponse>(ctx, MCP_HTTP_PROXY_REQUEST, request, { timeoutMs: 600_000 }));
+        proxies.set(ctx, opening);
+      }
+      try {
+        const { origin, token } = await opening;
+        return { origin, token };
+      } catch (error) {
+        proxies.delete(ctx);
+        throw error;
+      }
+    });
     this.handlers.set(METHODS.PROTOCOL_HELLO, async (params, ctx) => {
       const p = (params ?? {}) as Partial<HelloParams>;
       if (typeof p.protocolVersion !== "number") {
@@ -219,11 +241,7 @@ export class ManagerServer {
     const ctx: ClientCtx = {
       socket,
       decoder: new NDJSONDecoder({
-        onCorruptLine: (line, err) =>
-          this.logger.warn("corrupt ndjson line", {
-            error: err.message,
-            line: line.slice(0, 200),
-          }),
+        onCorruptLine: () => this.logger.warn("corrupt ndjson line"),
       }),
       initialized: false,
     };
@@ -255,7 +273,7 @@ export class ManagerServer {
 
   private async dispatch(ctx: ClientCtx, msg: RpcMessage): Promise<void> {
     if (isRpcResponse(msg)) {
-      this.handleServerRequestResponse(msg);
+      this.handleServerRequestResponse(ctx, msg);
       return;
     }
     if (!isRpcRequest(msg)) {
@@ -306,9 +324,9 @@ export class ManagerServer {
     }
   }
 
-  private handleServerRequestResponse(msg: RpcResponse): void {
+  private handleServerRequestResponse(ctx: ClientCtx, msg: RpcResponse): void {
     const entry = this.pendingServerRequests.get(msg.id);
-    if (!entry) return;
+    if (!entry || entry.ctx !== ctx) return;
     this.pendingServerRequests.delete(msg.id);
     if (entry.timer) clearTimeout(entry.timer);
     if (msg.error) {

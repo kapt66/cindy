@@ -12,6 +12,7 @@ import {
 } from '../mcp-integrations/codexHttpBridge.desktop.js';
 import { getRemoteMcpBridgeToken } from '../mcp-integrations/remoteMcpBridgeToken.js';
 import { isFrozenBuiltinPluginAllowed } from '../mcp-integrations/codexBuiltinToolPolicy.js';
+import { isMekaVcsSelected } from '../mcp-integrations/mekaVcsMcpCore.js';
 import { getSessionOrcaRole, getWorkerLink } from '../localDb/orcaTeamStore.js';
 
 export async function synthesizeCcRemoteVendorOptions(
@@ -112,6 +113,7 @@ export async function buildCcRemoteHttpMcpServers(
     collabEnabled:
       (deps.isCollabEnabled?.() ?? true) && isFrozenBuiltinPluginAllowed(vendorOptions, 'collab'),
     memoryEnabled: args.makerMemoryEnabled === true,
+    mekaVcsEnabled: isMekaVcsSelected(vendorOptions, args.host.id),
     botHelperEnabled: !!args.sessionInstanceId
       && isFrozenBuiltinPluginAllowed(vendorOptions, 'xdt_helper'),
   });

@@ -1,4 +1,8 @@
 import type { BundleFile, HelloResult, RpcClient } from '@cindy/maker-cc-manager';
+import { MCP_HTTP_LIMIT, MCP_HTTP_PROXY_OPEN, MCP_HTTP_PROXY_REQUEST, RpcClientError, isMcpProxyName,
+  pickMcpRequestHeaders, pickMcpResponseHeaders, readMcpHttpBody,
+  type McpHttpEndpoint, type McpHttpRequest, type McpHttpResponse } from '@cindy/maker-cc-manager';
+import { request as httpRequest } from 'node:http';
 import type { ExecStreamHandle } from '@cindy/maker-remote-ssh';
 
 import { createLogger } from '../logger.js';
@@ -36,12 +40,102 @@ import { classifyRemoteSessionTransport } from './remote-session-routing.js';
 const log = createLogger('mcpr-codex-capability');
 const CAPABILITY_SERVER_NAME = 'lizi_capabilities';
 const MCPR_CODEX_PROTOCOL_VERSION = 3;
+const DESKTOP_MCP_TOKEN_ENV = 'CINDY_TUNNEL_MCP_TOKEN';
+
+export interface DesktopMcpTarget {
+  url: string;
+  token: string;
+}
+
+export async function openDesktopMcpTunnel(
+  client: RpcClient,
+  lookup: (request: McpHttpRequest) => DesktopMcpTarget | undefined,
+  signal?: AbortSignal,
+): Promise<McpHttpEndpoint> {
+  client.setRequestHandler(MCP_HTTP_PROXY_REQUEST, async (raw) => {
+    const request = raw as Partial<McpHttpRequest> | null;
+    if (!request || typeof request.name !== 'string' || !isMcpProxyName(request.name)
+      || (request.method !== 'POST' && request.method !== 'DELETE')
+      || typeof request.body !== 'string' || Buffer.byteLength(request.body) > MCP_HTTP_LIMIT
+      || !request.headers || typeof request.headers !== 'object') {
+      return { status: 400, headers: {}, body: '' };
+    }
+    const target = lookup(request as McpHttpRequest);
+    if (!target || signal?.aborted) return { status: 404, headers: {}, body: '' };
+    try {
+      const url = new URL(target.url);
+      if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || !url.port
+        || url.username || url.password || url.hash || url.pathname !== '/mcp/' + request.name) {
+        return { status: 403, headers: {}, body: '' };
+      }
+      const timeout = AbortSignal.timeout(590_000);
+      return await new Promise<McpHttpResponse>((resolve, reject) => {
+        const body = request.body!;
+        const outbound = httpRequest(url, {
+          method: request.method,
+          signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+          headers: {
+            ...pickMcpRequestHeaders(request.headers!),
+            authorization: 'Bearer ' + target.token,
+            'content-length': Buffer.byteLength(body),
+          },
+        }, (reply) => {
+          void readMcpHttpBody(reply).then((body) => resolve({
+            status: reply.statusCode ?? 502, headers: pickMcpResponseHeaders(reply.headers), body,
+          }), reject);
+        });
+        outbound.once('error', reject);
+        outbound.end(body);
+      });
+    } catch {
+      return { status: 502, headers: {}, body: '' };
+    }
+  });
+  const endpoint = await waitForMekaCcMgrResult(client.request<McpHttpEndpoint>(MCP_HTTP_PROXY_OPEN, {}, {
+    timeoutMs: 5_000,
+  }), signal);
+  if (!endpoint || !/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/u.test(endpoint.origin)
+    || !/^[a-f0-9]{64}$/u.test(endpoint.token) || Number(new URL(endpoint.origin).port || '80') > 65535) {
+    throw new Error('Invalid remote MCP endpoint');
+  }
+  return endpoint;
+}
+
+type CodexMcpRoute = { byName: Map<string, DesktopMcpTarget>; current: () => boolean };
+const codexMcpRoutes = new Map<string, Map<string, CodexMcpRoute>>();
+
+export function buildTunnelCodexSessionMcpConfig(
+  host: string,
+  instance: string,
+  targets: Map<string, DesktopMcpTarget>,
+  current: () => boolean,
+): Record<string, unknown> {
+  const endpoint = codexMcpEndpoints.get(host);
+  if (!endpoint || !isMcpProxyName(instance) || !current()) return {};
+  const routes = codexMcpRoutes.get(host) ?? new Map();
+  routes.set(instance, { byName: targets, current });
+  codexMcpRoutes.set(host, routes);
+  return Object.fromEntries([...targets.keys()].flatMap((name) => [
+    [`mcp_servers.${name}.url`, `${endpoint.origin}/mcp/${name}?instance=${instance}`],
+    [`mcp_servers.${name}.bearer_token_env_var`, DESKTOP_MCP_TOKEN_ENV],
+    [`mcp_servers.${name}.startup_timeout_sec`, CODEX_MCP_TIMEOUT_SEC],
+    [`mcp_servers.${name}.tool_timeout_sec`, CODEX_MCP_TIMEOUT_SEC],
+  ]));
+}
+
+export function closeTunnelCodexMcpSessionInstance(instance: string): void {
+  for (const routes of codexMcpRoutes.values()) routes.delete(instance);
+}
+
+const codexMcpEndpoints = new Map<string, McpHttpEndpoint>();
 
 interface RemoteCodexControlChannel {
   client: RpcClient;
   stream: ExecStreamHandle;
   hello: HelloResult;
   bundleVersion: string;
+  desktopMcp?: Promise<McpHttpEndpoint | undefined>;
+  signal: AbortSignal;
   isCurrent(): boolean;
   closeState: {
     info: { code: number | null; signal: string | null } | null;
@@ -146,13 +240,16 @@ function openMekaControlChannel(target: RemoteCodexControlTarget): MekaControlOp
       const bundleVersion = hello.bundleVersion;
       if (!bundleVersion) throw new Error('Remote Codex control channel did not confirm its bundle version');
       stream.onClose(() => {
+        controller.abort();
         if (channels.get(target.remoteHostId) !== opening) return;
         channels.delete(target.remoteHostId);
+        codexMcpEndpoints.delete(target.remoteHostId);
+        codexMcpRoutes.delete(target.remoteHostId);
         clearNegotiatedTunnelBundleVersion(target.remoteHostId);
       });
       recordNegotiatedTunnelBundleVersion(target.remoteHostId, bundleVersion);
       log.info('remote Codex control channel open', { remoteHostId: target.remoteHostId, bundleVersion });
-      return { stream, client, hello, bundleVersion, closeState, isCurrent };
+      return { stream, client, hello, bundleVersion, closeState, isCurrent, signal };
     } catch (error) {
       client.dispose();
       closeCcMgrStream(stream);
@@ -177,6 +274,8 @@ export async function releaseTunnelCodexControlChannel(remoteHostId: string): Pr
   const pending = channels.get(remoteHostId);
   if (!pending) return;
   channels.delete(remoteHostId);
+  codexMcpEndpoints.delete(remoteHostId);
+  codexMcpRoutes.delete(remoteHostId);
   pending.controller.abort(new Error('Remote Codex control channel released during handshake'));
   let channel: RemoteCodexControlChannel;
   try {
@@ -370,6 +469,7 @@ export interface TunnelCodexBridgeHeaderInput {
   route?: RemoteCodexRouteMaterial;
   openControlStream: (bundleVersion?: string, signal?: AbortSignal) => Promise<ExecStreamHandle>;
   egressEndpoint?: string;
+  desktopMcp?: boolean;
 }
 
 function buildCapabilityMcpArgs(hello: HelloResult): string[] {
@@ -396,15 +496,40 @@ export async function buildTunnelRemoteCodexBridgeHeader(
     );
   }
 
-  const { hello, bundleVersion, isCurrent } = await getControlChannel({
+  const channel = await getControlChannel({
     remoteHostId: input.remoteHostId,
     openControlStream: input.openControlStream,
   }, input.signal);
+  const { hello, bundleVersion, isCurrent } = channel;
+  if (input.desktopMcp) {
+    channel.desktopMcp ??= openDesktopMcpTunnel(channel.client, ({ instance, name }) => {
+      const route = instance ? codexMcpRoutes.get(input.remoteHostId)?.get(instance) : undefined;
+      return route?.current() ? route.byName.get(name) : undefined;
+    }, channel.signal).then(endpoint => {
+      if (!channel.isCurrent()) return undefined;
+      codexMcpEndpoints.set(input.remoteHostId, endpoint);
+      return endpoint;
+    }, (error: unknown) => {
+      log.warn('Remote Codex Desktop MCP unavailable', {
+        remoteHostId: input.remoteHostId, reason: desktopMcpTunnelFailure(error),
+      });
+      return undefined;
+    });
+  }
+  const desktopMcp = channel.desktopMcp ? await waitForMekaCcMgrResult(channel.desktopMcp, input.signal) : undefined;
+  const header = buildMekaTunnelCodexSpawnHeader(input, gatewayKey, hello);
+  if (desktopMcp) header.env = { ...header.env, [DESKTOP_MCP_TOKEN_ENV]: desktopMcp.token };
   return {
-    header: buildMekaTunnelCodexSpawnHeader(input, gatewayKey, hello),
+    header,
     bundleVersion,
     isControlChannelCurrent: isCurrent,
   };
+}
+
+export function desktopMcpTunnelFailure(error: unknown): string {
+  if (error instanceof RpcClientError && error.rpcError.code === 'UNKNOWN_METHOD') return 'REMOTE_REVERSE_MCP_UNSUPPORTED';
+  if (error instanceof Error && /\btimed out\b/i.test(error.message)) return 'REMOTE_REVERSE_MCP_TIMEOUT';
+  return 'REMOTE_REVERSE_MCP_CONTROL_FAILED';
 }
 
 function buildMekaTunnelCodexSpawnHeader(
@@ -474,6 +599,7 @@ export async function buildRemoteCodexBridgeHeader(
   route?: RemoteCodexRouteMaterial,
   egressEndpoint?: string,
   signal?: AbortSignal,
+  desktopMcp?: boolean,
 ): Promise<MekaCodexBridgeStartup> {
   signal?.throwIfAborted();
   const target = (await getMekaRouterService().listInstances()).find(
@@ -492,6 +618,7 @@ export async function buildRemoteCodexBridgeHeader(
     route,
     egressEndpoint,
     signal,
+    desktopMcp,
     openControlStream: control.openControlStream,
   });
 }
@@ -504,4 +631,6 @@ export function resetMcprCodexCapabilityForTests(): void {
   channels.clear();
   remoteCodexBySession.clear();
   remoteCodexByThread.clear();
+  codexMcpEndpoints.clear();
+  codexMcpRoutes.clear();
 }

@@ -230,6 +230,8 @@ import { getSessionFastMode } from './session-effort-store.js';
 import {
   buildRemoteCodexBridgeHeader,
   buildTunnelRemoteCodexBridgeHeader,
+  buildTunnelCodexSessionMcpConfig,
+  closeTunnelCodexMcpSessionInstance,
   releaseTunnelCodexControlChannel,
   routeCodexThreadRegister,
   routeCodexThreadUnregister,
@@ -258,10 +260,8 @@ import { openCcManagerSession } from './cc-manager-client.js';
 import {
   createMcprPiFileOps,
   createMcprPiTransport,
-  mcprPiMcpBridgeUnavailable,
   resolveMcprPiAgentProxyEnv,
   resolveMcprPiBinaryPath,
-  shouldSkipMcprPiMcpBridge,
 } from './pi-mcpr-remote.js';
 import { canCombineAgentDeviceWithRemoteHost, parseMcprRemoteHostId } from '../../shared/meka-router.js';
 import { parsePsbRemoteHostId } from '../../shared/psb-remote-workspace.js';
@@ -423,8 +423,10 @@ import {
   unregisterCodexMcpThreadContext,
   closeCodexMcpSessionInstance,
 } from '../mcp-integrations/codexEnvironment.desktop.js';
-import { REMOTE_ALLOWED_SERVER_NAMES, type CodexHttpBridge } from '../mcp-integrations/codexHttpBridge.desktop.js';
-import { setRemoteMcpBridgeTokenRotatedHook } from '../mcp-integrations/remoteMcpBridgeToken.js';
+import { REMOTE_ALLOWED_SERVER_NAMES, selectRemoteInjectableServerNames, withMcpRouteIdentity, type CodexHttpBridge } from '../mcp-integrations/codexHttpBridge.desktop.js';
+import { getRemoteMcpBridgeToken, setRemoteMcpBridgeTokenRotatedHook } from '../mcp-integrations/remoteMcpBridgeToken.js';
+import { isFrozenBuiltinPluginAllowed, isFrozenMcpServerAllowed } from '../mcp-integrations/codexBuiltinToolPolicy.js';
+import { isMekaVcsSelected } from '../mcp-integrations/mekaVcsMcpCore.js';
 import type { BotToolsetContext } from '../../shared/botRemoteCapabilities.js';
 import { isBotToolsetProviderAvailable } from './botToolsetAvailability.js';
 import {
@@ -1755,19 +1757,38 @@ export function getMaker(): Maker {
         listProviders: () => getDesktopProviderService().listProviders({ allowSideEffects: false }),
         readSubagentOAuth: getChatgptBridgeAuthForDispatch,
         prepareRemote: async (_providers, ctx) => {
+        const hostId = ctx.remoteHostId!;
+        const tunneled = isTunnelRemoteSessionTransport(hostId);
+        const owner = activeOwnerScopeKey();
+        const started = tunneled ? await ensureCodexMcpBridgeStartedForRemote() : null;
         return {
             extraArgs: [],
             extraEnv: {},
             codexProxyActive: false,
             codexBrowserUseAvailable: true,
-            buildSessionMcpConfig: (instance: string, session?: { vendorOptions?: Record<string, unknown> }) =>
-              buildRemoteCodexSessionMcpConfig(ctx.remoteHostId!, instance, {
+            buildSessionMcpConfig: (instance: string, session?: { vendorOptions?: Record<string, unknown> }) => {
+              const vendorOptions = session?.vendorOptions;
+              if (tunneled) {
+                const token = getRemoteMcpBridgeToken();
+                if (!started || !token) return {};
+                const names = selectRemoteInjectableServerNames(started.serverNames, {
+                  collabEnabled: createPluginRegistry().isEnabled('collab') && isFrozenBuiltinPluginAllowed(vendorOptions, 'collab'),
+                  memoryEnabled: _maker?.makerMemory?.isEnabled() ?? false,
+                  botHelperEnabled: isFrozenBuiltinPluginAllowed(vendorOptions, 'xdt_helper'),
+                  mekaVcsEnabled: isMekaVcsSelected(vendorOptions, hostId),
+                }).filter(name => isFrozenMcpServerAllowed(vendorOptions, name));
+                return buildTunnelCodexSessionMcpConfig(hostId, instance, new Map(names.map(name => [name, {
+                  url: withMcpRouteIdentity(started.bridge.url(name), { sessionInstanceId: instance }), token,
+                }])), () => !isAppSessionBoundaryPending() && activeOwnerScopeKey() === owner);
+              }
+              return buildRemoteCodexSessionMcpConfig(hostId, instance, {
                 bridgeInstanceId: getActiveCodexBridgeInstanceId(),
                 serverNames: getActiveCodexBridgeServerNames() ?? [],
                 collabEnabled: createPluginRegistry().isEnabled('collab'),
                 makerMemoryEnabled: _maker?.makerMemory?.isEnabled() ?? false,
-                vendorOptions: session?.vendorOptions,
-              }),
+                vendorOptions,
+              });
+            },
           };
 
         },
@@ -1813,7 +1834,10 @@ export function getMaker(): Maker {
           unregisterCodexMcpThreadContext(threadId, expectedSessionInstanceId),
         );
       },
-      closeCodexMcpSessionInstance,
+      closeCodexMcpSessionInstance: (instance) => {
+        closeTunnelCodexMcpSessionInstance(instance);
+        return closeCodexMcpSessionInstance(instance);
+      },
       prepareCodexMcpToolCancellation,
       prepareCodexResumeSession: prepareCodexResumeSession,
       resolveCodexThreadStorage: resolveCodexThreadStorage,
@@ -1945,7 +1969,7 @@ export function getMaker(): Maker {
           const codexTransport = createMcprCodexTransport({
             instanceId: mcprInstanceId,
             buildHeader: (egressEndpoint, signal) =>
-              buildRemoteCodexBridgeHeader(mcprInstanceId, routeMaterial, egressEndpoint, signal),
+              buildRemoteCodexBridgeHeader(mcprInstanceId, routeMaterial, egressEndpoint, signal, true),
             openStream: (_instanceId, bundleVersion, signal) =>
               openRemoteTunnel(remoteHostId, 'codex-appserver', { bundleVersion, signal }),
             mekaScope: routeMaterial?.mekaLease,
@@ -1970,6 +1994,7 @@ export function getMaker(): Maker {
               route: routeMaterial,
               egressEndpoint,
               signal,
+              desktopMcp: true,
               openControlStream: (bundleVersion, signal) => openRemoteTunnel(remoteHostId, 'cc-mgr', { bundleVersion, signal }),
             }),
             openStream: (_instanceId, bundleVersion, signal) =>
@@ -2204,6 +2229,7 @@ export function getMaker(): Maker {
         if (isTunnelRemoteSessionTransport(remoteHostId)) {
           const remoteBinaryPath = providedRemoteBinaryPath
             ?? (await resolveMcprPiBinaryPath(remoteHostId, { openTunnel: openRemoteTunnel }));
+          const owner = activeOwnerScopeKey();
           const transport = createMcprPiTransport({
             remoteHostId,
             remoteBinaryPath,
@@ -2213,6 +2239,8 @@ export function getMaker(): Maker {
             ...(sessionId ? { sessionId } : {}),
             logger: desktopMakerLogger,
             openTunnel: openRemoteTunnel,
+            openMcpControlStream: (bundleVersion, signal) => openRemoteTunnel(remoteHostId, 'cc-mgr', { bundleVersion, signal }),
+            canDispatchMcp: () => !isAppSessionBoundaryPending() && activeOwnerScopeKey() === owner,
           });
           const originalClose = transport.close.bind(transport);
           const registration = sessionId
@@ -2342,11 +2370,9 @@ export function getMaker(): Maker {
         }
         return resolveRemotePiBinaryPath(remoteHost);
       },
-      remotePiSkipMcpBridge: (remoteHostId) =>
-        isTunnelRemoteSessionTransport(remoteHostId) && shouldSkipMcprPiMcpBridge(),
       rewriteRemotePiMcpBridgeUrl: async (remoteHostId, localUrl) => {
         if (isTunnelRemoteSessionTransport(remoteHostId)) {
-          mcprPiMcpBridgeUnavailable(remoteHostId);
+          return { url: localUrl, close: () => {} };
         }
         const remoteHost = getRemoteSshPool().get(remoteHostId);
         if (!remoteHost) {

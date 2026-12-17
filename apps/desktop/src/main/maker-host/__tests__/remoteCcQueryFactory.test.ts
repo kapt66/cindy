@@ -73,7 +73,7 @@ describe('remote transport wiring (MCPRouter + PSB tunnels)', () => {
     const mcpr = factory.slice(mcprTransport, psbGuard);
     const psb = factory.slice(psbTransport, sshLookup);
     expect(mcpr).toContain(
-      'buildRemoteCodexBridgeHeader(mcprInstanceId, routeMaterial, egressEndpoint, signal)',
+      'buildRemoteCodexBridgeHeader(mcprInstanceId, routeMaterial, egressEndpoint, signal, true)',
     );
     expect(psb).toContain('route: routeMaterial,');
     const openDataStream =

@@ -1,5 +1,8 @@
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { Server } from '@modelcontextprotocol/sdk/server/index.js';
+import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
+import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 
 import {
   METHODS,
@@ -40,6 +43,7 @@ import { encodeMessage } from './codec.js';
 import { prepareRemoteClaudeEnv } from './remote-claude-env.js';
 import { CapabilityBundleStore } from './capability-bundle-store.js';
 import type { CapabilityMcpRouter } from './capability-mcp-router.js';
+import { isMcpProxyName, startReverseMcpHttpProxy, type McpHttpEndpoint } from './reverse-mcp-http.js';
 
 
 interface ClientSubscriptions {
@@ -80,11 +84,19 @@ export function wireSdkHandlers(
   const tunneledServersBySession = new WeakMap<ReturnType<SessionRegistry['get']>, {
     base: NonNullable<QueryStartParams['mcpServers']>;
     mounted: Set<string>;
+    endpoint?: McpHttpEndpoint;
     requested?: string[];
     updating?: Promise<SessionAttachResult['mekaTunneledMcpStatus']>;
   }>();
 
-  function tunneledMcpConfig(sessionId: string, name: string) {
+  function tunneledMcpConfig(sessionId: string, name: string, endpoint?: McpHttpEndpoint) {
+    if (endpoint && isMcpProxyName(name)) {
+      return {
+        type: 'http' as const,
+        url: endpoint.origin + '/mcp/' + name,
+        headers: { Authorization: 'Bearer ' + endpoint.token },
+      };
+    }
     return {
       type: 'stdio' as const,
       command: process.execPath,
@@ -113,7 +125,7 @@ export function wireSdkHandlers(
           names.some(name => Object.hasOwn(state.base, name))) return 'unavailable';
       const mounted = state.mounted;
       const servers = { ...state.base };
-      for (const name of names) servers[name] = tunneledMcpConfig(session.sessionId, name);
+      for (const name of names) servers[name] = tunneledMcpConfig(session.sessionId, name, state.endpoint);
       state.mounted = new Set([...mounted, ...names]);
       state.updating = Promise.resolve().then(async () => {
         try {
@@ -238,6 +250,7 @@ export function wireSdkHandlers(
     const tunneledNames = p.tunneledMcpServers === undefined
       ? []
       : parseTunneledMcpServerNames(p.tunneledMcpServers);
+    let endpoint: Awaited<ReturnType<typeof startReverseMcpHttpProxy>> | undefined;
     if (tunneledNames.length > 0) {
       requireProtocolV3(ctx);
       if (!options.daemonSocketPath) {
@@ -247,8 +260,35 @@ export function wireSdkHandlers(
         if (name in mcpServers) {
           throwInvalid(`tunneledMcpServers[${name}] conflicts with an mcpServers entry`);
         }
-        mcpServers[name] = tunneledMcpConfig(p.sessionId!, name);
       }
+      try {
+        endpoint = await startReverseMcpHttpProxy(async (request) => {
+          const session = registry.get(p.sessionId!);
+          if (!session.alive || request.instance || !tunneledServersBySession.get(session)?.mounted.has(request.name)) {
+            return { status: 404, headers: {}, body: '' };
+          }
+          const mcp = new Server({ name: request.name, version: '1.0.0' }, { capabilities: { tools: {} } });
+          const mcpTransport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true });
+          const params = { sessionId: p.sessionId!, server: request.name };
+          mcp.setRequestHandler(ListToolsRequestSchema, async () =>
+            await mcpTunnelCall({ ...params, operation: 'listTools' }, ctx) as { tools: [] });
+          mcp.setRequestHandler(CallToolRequestSchema, async ({ params: { name, arguments: args } }) =>
+            await mcpTunnelCall({ ...params, operation: 'callTool', name, arguments: args }, ctx) as { content: [] });
+          try {
+            await mcp.connect(mcpTransport);
+            const response = await mcpTransport.handleRequest(new Request('http://127.0.0.1/mcp/' + request.name, {
+              method: request.method, headers: request.headers,
+              ...(request.body && { body: request.body }),
+            }));
+            return { status: response.status, headers: Object.fromEntries(response.headers.entries()), body: await response.text() };
+          } finally {
+            await mcp.close();
+          }
+        });
+      } catch {
+        options.logger?.warn('Claude loopback MCP proxy unavailable; using the stdio MCP transport');
+      }
+      for (const name of tunneledNames) mcpServers[name] = tunneledMcpConfig(p.sessionId!, name, endpoint);
     }
     const toolGuards = validateToolGuards(p.toolGuards);
     try {
@@ -274,13 +314,18 @@ export function wireSdkHandlers(
       registry.attach(session.sessionId, notify, { sinceSeq: 0 });
       getSubs(ctx as never).bySession.set(session.sessionId, notify);
       attachedCtxBySession.set(session.sessionId, ctx as unknown as ClientCtx);
-      tunneledServersBySession.set(session, { base: { ...p.mcpServers }, mounted: new Set(tunneledNames) });
+      tunneledServersBySession.set(session, { base: { ...p.mcpServers }, mounted: new Set(tunneledNames), ...(endpoint && { endpoint }) });
+      if (endpoint) {
+        const close = endpoint.close;
+        void session.consumeLoopDone?.then(close, close);
+      }
       const result: QueryStartResult = {
         sessionId: session.sessionId,
         ...(session.sdkSessionId ? { sdkSessionId: session.sdkSessionId } : {}),
       };
       return result;
     } catch (err) {
+      endpoint?.close();
       throw mapRegistryError(err);
     }
   };

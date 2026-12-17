@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ManagerServer, METHODS, RpcClient, type QueryStartParams } from '@cindy/maker-cc-manager';
+import { ManagerServer, METHODS, MCP_HTTP_PROXY_OPEN, MCP_HTTP_PROXY_REQUEST, RpcClient, type McpHttpEndpoint, type McpHttpRequest, type QueryStartParams } from '@cindy/maker-cc-manager';
 import type { RemoteHost } from '@cindy/maker-remote-ssh';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -136,11 +136,11 @@ async function mekaManager(legacy = false) {
       client.dispose();
     }
   }
-  return { openStream, callShim, registry, mcpChanges, accepted, active, result,
+  return { socket, openStream, callShim, registry, mcpChanges, accepted, active, result,
     mekaSecondActive, mekaSecondResult, mekaActiveAtMcpUpdate };
 }
 
-it.each(['psb:remote', 'mcpr:worker', 'ssh'])('only mounts a shim with a working Desktop reverse proxy (%s)', async transport => {
+it.each(['psb:remote', 'mcpr:worker', 'ssh'])('only mounts an authenticated Desktop reverse proxy for the tunnel (%s)', async transport => {
   const daemon = await mekaManager();
   const host = transport === 'ssh' ? {
     id: transport, exec: async () => ({ stdout: 'RUNNING' }), execStream: daemon.openStream,
@@ -156,8 +156,50 @@ it.each(['psb:remote', 'mcpr:worker', 'ssh'])('only mounts a shim with a working
     expect(daemon.mcpChanges).toEqual([{}]);
   } else {
     expect(Object.keys(daemon.mcpChanges[0])).toEqual(['test_proxy']);
+    const cfg = daemon.mcpChanges[0].test_proxy as { type: string; url: string; headers: Record<string, string> };
+    expect(cfg).toMatchObject({ type: 'http', url: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+\/mcp\/test_proxy$/u) });
+    expect((await fetch(cfg.url, { method: 'POST' })).status).toBe(403);
+    const callTool = await fetch(cfg.url, {
+      method: 'POST', headers: { ...cfg.headers, accept: 'application/json, text/event-stream', 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', method: 'tools/call', id: 1, params: { name: 'read_status' } }),
+    });
+    expect(await callTool.json()).toMatchObject({ result: { content: [{ text: 'ready' }] } });
     expect(await daemon.callShim()).toMatchObject({ content: [{ text: 'ready' }] });
   }
+});
+
+it('relays bounded loopback MCP requests only to the owning control connection and revokes on close', async () => {
+  const daemon = await mekaManager();
+  const socket = await daemon.socket();
+  const peer = await daemon.socket();
+  const client = new RpcClient(socket);
+  await client.hello();
+  const finish = Promise.withResolvers<void>();
+  const relay = vi.fn(async (params: McpHttpRequest) => {
+    await finish.promise;
+    return { status: 200, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: params.name }) };
+  });
+  client.setRequestHandler(MCP_HTTP_PROXY_REQUEST, (params) => relay(params as McpHttpRequest));
+  const endpoint = await client.request<McpHttpEndpoint>(MCP_HTTP_PROXY_OPEN, {});
+  const url = endpoint.origin + '/mcp/meka_submit?instance=route-1';
+  const headers = { authorization: 'Bearer ' + endpoint.token, 'mcp-session-id': 'mock-id' };
+  expect((await fetch(url, { method: 'POST', headers: { ...headers, origin: 'https://invalid.test' } })).status).toBe(403);
+  const pending = fetch(url, { method: 'POST', headers, body: '{}' });
+  await vi.waitFor(() => expect(relay).toHaveBeenCalledOnce());
+  peer.write(JSON.stringify({ type: 'response', id: -1, result: { status: 200, headers: {}, body: 'wrong connection' } }) + '\n');
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  finish.resolve();
+  const response = await pending;
+  expect(await response.json()).toEqual({ name: 'meka_submit' });
+  expect(relay).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    name: 'meka_submit', instance: 'route-1', method: 'POST', body: '{}',
+    headers: expect.not.objectContaining({ authorization: expect.anything() }),
+  }));
+  client.dispose();
+  socket.destroy();
+  await vi.waitFor(async () => {
+    await expect(fetch(url, { method: 'POST', headers })).rejects.toThrow();
+  });
 });
 
 it.each(['idle', 'busy', 'legacy'])('reconnects a live PSB query and reconciles when safe (%s)', async mode => {

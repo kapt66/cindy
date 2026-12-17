@@ -1,7 +1,7 @@
 import * as net from 'node:net';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { RpcClient } from '../src/client.js';
 import {
@@ -10,6 +10,7 @@ import {
   type McpTunnelCallParams,
 } from '../src/protocol.js';
 import { wireSdkHandlers } from '../src/sdk-handlers.js';
+import { startReverseMcpHttpProxy } from '../src/reverse-mcp-http.js';
 import { ManagerServer } from '../src/server.js';
 import {
   SessionRegistry,
@@ -17,8 +18,14 @@ import {
   type SdkQueryLike,
 } from '../src/session-registry.js';
 
+vi.mock('../src/reverse-mcp-http.js', async (importOriginal) => {
+  const original = await importOriginal<typeof import('../src/reverse-mcp-http.js')>();
+  return { ...original, startReverseMcpHttpProxy: vi.fn(original.startReverseMcpHttpProxy) };
+});
+
 interface Context {
   server: ManagerServer;
+  registry: SessionRegistry;
   socketPath: string;
   captured: Array<Record<string, unknown>>;
 }
@@ -80,7 +87,7 @@ beforeEach(async () => {
   });
   wireSdkHandlers(server, registry, { daemonSocketPath: socketPath });
   await server.start();
-  context = { server, socketPath, captured };
+  context = { server, registry, socketPath, captured };
 });
 
 afterEach(async () => {
@@ -88,12 +95,37 @@ afterEach(async () => {
     client.dispose();
     socket.destroy();
   }
-  if (context) await context.server.stop();
+  if (context) {
+    for (const { sessionId } of context.registry.list()) {
+      await context.registry.close(sessionId);
+    }
+    await context.server.stop();
+  }
   context = null;
 });
 
 describe('remote in-process MCP tunnel', () => {
-  it('projects declared server names as remote stdio shims', async () => {
+  it('projects declared server names as authenticated loopback HTTP endpoints', async () => {
+    const desktop = await connectClient();
+    await desktop.request(METHODS.QUERY_START, {
+      sessionId: 'session-1',
+      cwd: '/repo',
+      model: 'fake',
+      env: {},
+      tunneledMcpServers: ['orca_worker_bridge'],
+    });
+
+    expect(context!.captured[0]!.mcpServers).toEqual({
+      orca_worker_bridge: {
+        type: 'http',
+        url: expect.stringMatching(/^http:\/\/127\.0\.0\.1:[1-9]\d*\/mcp\/orca_worker_bridge$/u),
+        headers: { Authorization: expect.stringMatching(/^Bearer [a-f0-9]{64}$/u) },
+      },
+    });
+  });
+
+  it('falls back to a stdio shim when the reverse proxy fails to start', async () => {
+    vi.mocked(startReverseMcpHttpProxy).mockRejectedValueOnce(new Error('loopback bind failed'));
     const desktop = await connectClient();
     await desktop.request(METHODS.QUERY_START, {
       sessionId: 'session-1',

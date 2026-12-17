@@ -508,6 +508,21 @@ describe('buildCcRemoteHttpMcpServers', () => {
     expect(ensureForward).not.toHaveBeenCalled();
   });
 
+  it('injects meka_submit for Meka SSH sessions and gates it off for unselected sessions', async () => {
+    const { bridge } = fakeBridge();
+    const deps = {
+      ensureBridgeStarted: async () => ({ port: 38080, serverNames: ['meka_submit'], bridge }),
+      ensureForward: async () => 47921,
+      getBridgeToken: () => 'synthetic-token',
+    };
+    const args = { host: HOST, sessionId: 's1', workingDir: '/remote/repo' };
+    const selected = await buildCcRemoteHttpMcpServers({ ...args, vendorOptions: { source: 'meka' } }, deps);
+    expect(selected.servers.meka_submit?.url).toBe('http://127.0.0.1:47921/mcp/meka_submit?session=s1');
+    selected.cleanup();
+    const ordinary = await buildCcRemoteHttpMcpServers({ ...args, vendorOptions: {} }, deps);
+    expect(ordinary.servers).toEqual({});
+  });
+
   it('injects cindy_memory alongside collab servers when the session Maker Memory flag is on, with remoteHostId in ctx', async () => {
     const { bridge, registered } = fakeBridge();
     const { servers } = await buildCcRemoteHttpMcpServers(

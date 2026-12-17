@@ -1,4 +1,5 @@
 import { PROTOCOL_VERSION } from '@cindy/maker-pi-manager';
+import { MCP_HTTP_PROXY_OPEN } from '@cindy/maker-cc-manager';
 import type { ExecStreamHandle } from '@cindy/maker-remote-ssh';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -6,10 +7,8 @@ import {
   createMcprPiExecHost,
   createMcprPiFileOps,
   createMcprPiTransport,
-  mcprPiMcpBridgeUnavailable,
   openMcprPiSessionChannel,
   resolveMcprPiBinaryPath,
-  shouldSkipMcprPiMcpBridge,
   type McprTunnelOpener,
 } from '../pi-mcpr-remote';
 
@@ -317,7 +316,7 @@ describe('createMcprPiTransport：启动身份与 SSH 一致（envHash 覆盖 cm
   it('psb: 宿主拥有 cwd —— cmd/env 里不得出现 cd 或虚拟路径（真机 Agent cwd=/ 回归）', async () => {
     const { opener, streams } = recordingOpener();
     const reportEnv = {
-      CINDY_PI_MCP_BRIDGE: JSON.stringify({ token: '', servers: [{ name: 'meka_auto_report', url: 'https://psb.example.test/api/auto-review/mcp' }] }),
+      CINDY_PI_MCP_BRIDGE: JSON.stringify({ token: '', servers: [{ name: 'meka_auto_report', url: 'https://psb.example.test/api/auto-review/mcp', remote: { headerEnvVars: { Authorization: 'CINDY_PI_REMOTE_MCP_SECRET_SESSION_0' } } }] }),
       CINDY_PI_REMOTE_MCP_SECRET_SESSION_0: 'Bearer fixture',
     };
     const transport = createMcprPiTransport({
@@ -372,11 +371,41 @@ describe('createMcprPiTransport：启动身份与 SSH 一致（envHash 覆盖 cm
       openTunnel: opener,
     })).toThrow(/unsafe env entry/);
   });
-});
 
-describe('MCPRouter 上的 MCP 投影口径', () => {
-  it('in-process bridge 跳过；真被调用时报类型化 marker（不交 loopback URL）', () => {
-    expect(shouldSkipMcprPiMcpBridge()).toBe(true);
-    expect(() => mcprPiMcpBridgeUnavailable('mcpr:i1')).toThrow(/\[MCPR_PI_MCP_BRIDGE_UNAVAILABLE\]/);
+  it.each([true, false])('rewrites only trusted local MCP routes before pi/ensure when supported=%s', async (supported) => {
+    const { opener, streams } = recordingOpener();
+    const control = fakeStream();
+    const desktopToken = 'desktop-only';
+    const reverseToken = 'f'.repeat(64);
+    const desktopServer = { name: 'meka_submit', url: 'http://127.0.0.1:45100/mcp/meka_submit?session=s1' };
+    const external = { name: 'external', url: 'https://mcp.example.test/mcp', remote: { headerEnvVars: {} } };
+    const transport = createMcprPiTransport({
+      remoteHostId: 'mcpr:i1', remoteBinaryPath: '/usr/bin/pi', args: [], cwd: '/work', sessionId: 's1',
+      env: { CINDY_PI_MCP_BRIDGE: JSON.stringify({ token: desktopToken, servers: [desktopServer, external] }) },
+      logger, openTunnel: opener, openMcpControlStream: async () => control.handle,
+    });
+    try {
+      await control.ready(1);
+      const hello = JSON.parse(control.lines()[0]);
+      control.emit(JSON.stringify({ type: 'response', id: hello.id, result: hello.params }) + '\n');
+      await control.ready(2);
+      const proxy = JSON.parse(control.lines()[1]);
+      expect(proxy.method).toBe(MCP_HTTP_PROXY_OPEN);
+      control.emit(JSON.stringify({ type: 'response', id: proxy.id, ...(supported
+        ? { result: { origin: 'http://127.0.0.1:45101', token: reverseToken } }
+        : { error: { code: 'UNKNOWN_METHOD', message: 'Unknown' } }) }) + '\n');
+      await vi.waitFor(() => expect(streams).toHaveLength(1));
+      await streams[0].ready(1);
+      streams[0].emit(`${JSON.stringify({ type: 'response', id: 1, result: { protocolVersion: PROTOCOL_VERSION } })}\n`);
+      await streams[0].ready(2);
+      const ensure = JSON.parse(streams[0].lines()[1]);
+      expect(JSON.parse(ensure.params.env.CINDY_PI_MCP_BRIDGE)).toEqual({
+        token: supported ? reverseToken : '',
+        servers: supported ? [external, { ...desktopServer, url: 'http://127.0.0.1:45101/mcp/meka_submit' }] : [external],
+      });
+      expect(streams[0].lines()[1]).not.toContain(desktopToken);
+    } finally {
+      await transport.close('test');
+    }
   });
 });
