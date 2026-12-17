@@ -14,6 +14,7 @@ function setup(authenticated = true, defaultEngine?: MekaAutoReviewSettings['pre
   let generation = 1;
   let onAuthChange: () => void = () => {};
   let onRouteChange: () => void = () => {};
+  let onRecovery: () => void = () => {};
   const unsubscribe = vi.fn();
   const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async () => ok());
   const tokens = { getToken: vi.fn(async () => 'fixture-token'), invalidate: vi.fn() };
@@ -47,10 +48,15 @@ function setup(authenticated = true, defaultEngine?: MekaAutoReviewSettings['pre
       onRouteChange = listener;
       return () => { onRouteChange = () => {}; };
     },
+    subscribeRecovery(listener) {
+      onRecovery = listener;
+      return () => { onRecovery = () => {}; };
+    },
   });
   return {
     service, fetch, tokens, unsubscribe, evaluateAutoReviewReadiness,
     routeChanged() { onRouteChange(); },
+    recovered() { onRecovery(); },
     body: (index: number) => JSON.parse(String(fetch.mock.calls[index][1]?.body)),
     setAuthenticated(next: boolean) {
       authenticated = next;
@@ -71,6 +77,20 @@ beforeEach(() => vi.useFakeTimers());
 afterEach(() => {
   vi.clearAllTimers();
   vi.useRealTimers();
+});
+
+it('resets readiness backoff and sends a heartbeat immediately on recovery', async () => {
+  const { service, fetch, recovered } = setup();
+  fetch.mockRejectedValueOnce(new Error('Network disconnected'));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(service.getStatus().lastSyncOk).toBe(false);
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(fetch).toHaveBeenCalledOnce();
+  recovered();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(service.getStatus().lastSyncOk).toBe(true);
+  service.dispose();
 });
 
 it('reports newly enabled settings without a timer and waits for their heartbeat acknowledgment', async () => {
@@ -171,7 +191,7 @@ it('posts the local device readiness on startup and at 45 second intervals', asy
   expect(tokens.getToken).toHaveBeenCalledWith({ audience: 'org:meka-workspace', membershipId: 'member1' });
   expect(body(0)).toEqual({
     deviceId: 'test-device', online: true, automationEnabled: false, preferredEngine: 'claude-code',
-    availableEngines: ['claude-code', 'pi'], activeSlots: 0, maxSlots: 2,
+    availableEngines: ['claude-code', 'pi'], activeSlots: 0, maxSlots: 5,
   });
   expect(service.getStatus()).toEqual({
     lastReportedAt: expect.any(Number), lastSyncOk: true, lastError: null, lastErrorDetail: null,
@@ -290,7 +310,7 @@ it('disposes once and makes a short best-effort offline report', async () => {
   expect(unsubscribe).toHaveBeenCalledTimes(1);
   expect(body(1)).toEqual({
     deviceId: 'test-device', online: false, automationEnabled: false, preferredEngine: 'claude-code',
-    availableEngines: ['claude-code', 'pi'], activeSlots: 0, maxSlots: 2,
+    availableEngines: ['claude-code', 'pi'], activeSlots: 0, maxSlots: 5,
   });
   await vi.advanceTimersByTimeAsync(180_000);
   expect(fetch).toHaveBeenCalledTimes(2);

@@ -28,6 +28,7 @@ interface ReadinessDeps extends MekaPsbModelAccessDeps {
   readSettings(): MekaAutoReviewSettings;
   evaluateAutoReviewReadiness(settings: MekaAutoReviewSettings, signal: AbortSignal): Promise<AutoReviewRouteReadiness>;
   subscribeRouteChanges?(listener: () => void): () => void;
+  subscribeRecovery?(listener: () => void): () => void;
 }
 
 async function postReadiness(
@@ -203,6 +204,7 @@ export function startMekaAutomationReadinessService(deps: ReadinessDeps) {
     schedule(CHANGE_DEBOUNCE_MS);
   });
   const unsubscribeRoutes = deps.subscribeRouteChanges?.(() => settingsChanged());
+  const unsubscribeRecovery = deps.subscribeRecovery?.(() => settingsChanged({ immediate: true }));
   void startReport().done;
 
   function dispose() {
@@ -210,6 +212,7 @@ export function startMekaAutomationReadinessService(deps: ReadinessDeps) {
     disposed = true;
     unsubscribe();
     unsubscribeRoutes?.();
+    unsubscribeRecovery?.();
     clearTimeout(timer);
     running?.abort();
     const scope = getScope();

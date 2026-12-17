@@ -20,7 +20,7 @@ import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { redactMekaReviewDiagnosticText } from './mekaReviewEventRing.js';
 import { mekaOperationErrorDetail, mekaValidationIssues } from './mekaAutoReviewPsbClient.js';
-import { getMekaAutoReviewRuntimeSnapshot } from './mekaAutoReviewRuntime.js';
+import { getMekaAutoReviewRuntimeSnapshot, nudgeMekaAutoReviewScheduler } from './mekaAutoReviewRuntime.js';
 import { startMekaAutomationReadinessService } from './mekaAutomationReadinessService.js';
 
 const settingsSchema = z.object({
@@ -47,8 +47,8 @@ function hasStableOwner(): boolean {
 }
 
 function readSchedulerReadiness() {
-  const { schedulerState, activeSlots, maxConcurrency, lastSchedulerError } = getMekaAutoReviewRuntimeSnapshot();
-  return { schedulerState, activeSlots, maxConcurrency, lastSchedulerError };
+  const { schedulerState, activeSlots, maxConcurrency, lastSchedulerError, sessionsByRunId } = getMekaAutoReviewRuntimeSnapshot();
+  return { schedulerState, activeSlots, maxConcurrency, lastSchedulerError, ...(sessionsByRunId && { sessionsByRunId }) };
 }
 
 export function registerMekaAutomationReadinessIpc(ipc: Pick<IpcMain, 'handle' | 'removeHandler'>) {
@@ -105,15 +105,16 @@ export function registerMekaAutomationReadinessIpc(ipc: Pick<IpcMain, 'handle' |
     settingsChanged(immediate);
   }
 
-  async function inspectReadiness(isAuthorized: () => boolean, signal: AbortSignal): Promise<MekaAutoReviewPanelReadiness | null> {
+  async function inspectReadiness(isAuthorized: () => boolean, signal: AbortSignal, nudge?: boolean): Promise<MekaAutoReviewPanelReadiness | null> {
     const deps = serviceDeps;
     const activeService = service;
     const isCurrent = ownerGuard(() => !signal.aborted && isAuthorized() && service === activeService);
     if (!isCurrent()) return null;
     if (!deps || deps.isOwnerTransitioning()) {
-      return { available: false, enabled: false, routeReady: false, lastSyncOk: false, reason: 'reporting-unavailable' };
+      return { available: false, enabled: false, routeReady: false, lastSyncOk: false, reason: 'reporting-unavailable', ...readSchedulerReadiness() };
     }
     const settings = readSettings();
+    if (nudge && settings.enabled) nudgeMekaAutoReviewScheduler();
     const selection = JSON.stringify(settings.modelSelection);
     try {
       const route = await deps.evaluateAutoReviewReadiness(settings, AbortSignal.any([signal, AbortSignal.timeout(10_000)]));

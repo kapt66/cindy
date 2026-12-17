@@ -117,6 +117,10 @@ it('requires a real model group and dynamically chooses a runnable member withou
     { agentKind: 'acp', providerId: remoteAcp.providerId, model: remoteAcp.model, agentDeviceId: remoteAcp.agentDeviceId },
   ] });
   await expect(f.resolveAutoReviewExecution(f.settings(selection), signal)).resolves.toMatchObject({ providerId: 'meka' });
+  const avoid = new Set([JSON.stringify(['codex', 'meka', model.id, null])]);
+  await expect(f.resolveAutoReviewExecution(f.settings(selection), signal, avoid)).resolves.toMatchObject({
+    providerId: remoteAcp.providerId, agentDeviceId: 'target-peer',
+  });
   f.providers[0] = { ...f.providers[0], connected: false };
   await expect(f.resolveAutoReviewExecution(f.settings(selection), signal)).resolves.toMatchObject({
     engine: 'acp', providerId: remoteAcp.providerId, agentDeviceId: 'target-peer',

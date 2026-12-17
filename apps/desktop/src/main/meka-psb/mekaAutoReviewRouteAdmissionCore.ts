@@ -12,6 +12,7 @@ import {
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { pickModelGroupCandidate } from '../model-groups/pick.js';
 import { isMekaTunnelPluginEngineProviderAllowed } from '../model-groups/sshFilter.js';
+import { autoReviewExecutionKey } from './mekaAutoReviewRecovery.js';
 
 export interface ResolvedAutoReviewExecution {
   engine: EngineKind;
@@ -36,6 +37,12 @@ type RouteSelection = Omit<MekaAutoReviewModelSelection, 'agentKind' | 'effort'>
 };
 type Admitted = { ok: true; execution: ResolvedAutoReviewExecution; efforts: readonly string[] };
 type Assessment = Admitted | RouteFailure;
+
+export class AutoReviewRouteUnavailable extends Error {
+  constructor(readonly reason: RouteFailure['reason'], messageKey: string) {
+    super(messageKey);
+  }
+}
 
 interface AdmissionDeps {
   scope(): string | null;
@@ -63,7 +70,7 @@ function selectedEffort(value: string | undefined, efforts: readonly string[], u
 }
 
 export function createMekaAutoReviewRouteAdmission(deps: AdmissionDeps) {
-  async function evaluate(config: RouteSelection = {}, signal?: AbortSignal) {
+  async function evaluate(config: RouteSelection = {}, signal?: AbortSignal, avoid?: ReadonlySet<string>) {
     const scope = deps.scope();
     const assertCurrent = () => {
       signal?.throwIfAborted();
@@ -142,8 +149,10 @@ export function createMekaAutoReviewRouteAdmission(deps: AdmissionDeps) {
       const results = await Promise.all(route.candidates.map(candidate => candidate.off ? denied('model-unavailable') : assess(candidate)));
       assertCurrent();
       const available = results.filter((result): result is Admitted => result.ok);
+      const hasAlternative = available.some(result => !avoid?.has(autoReviewExecutionKey(result.execution)));
       const { index } = pickModelGroupCandidate(route, results.map((result, i) => ({
-        available: result.ok, modelName: route.candidates[i].model, sourceName: route.candidates[i].providerId, windows: null,
+        available: result.ok && (!hasAlternative || !avoid?.has(autoReviewExecutionKey(result.execution))),
+        modelName: route.candidates[i].model, sourceName: route.candidates[i].providerId, windows: null,
       })), { now: Date.now() });
       const picked = index === null ? undefined : results[index];
       if (!picked?.ok || index === null) return { selection: results.find((result): result is RouteFailure => !result.ok)
@@ -171,9 +180,9 @@ export function createMekaAutoReviewRouteAdmission(deps: AdmissionDeps) {
     async validateAutoReviewModelSelection(config: MekaAutoReviewModelSelection) {
       return (await evaluate(config)).selection;
     },
-    async resolveAutoReviewExecution(settings: MekaAutoReviewSettings, signal: AbortSignal): Promise<ResolvedAutoReviewExecution> {
-      const { selection } = await evaluate(settings.modelSelection, signal);
-      if (!selection.ok) throw new Error(selection.messageKey);
+    async resolveAutoReviewExecution(settings: MekaAutoReviewSettings, signal: AbortSignal, avoid?: ReadonlySet<string>): Promise<ResolvedAutoReviewExecution> {
+      const { selection } = await evaluate(settings.modelSelection, signal, avoid);
+      if (!selection.ok) throw new AutoReviewRouteUnavailable(selection.reason, selection.messageKey);
       return selection.execution;
     },
     async evaluateAutoReviewReadiness(settings: MekaAutoReviewSettings, signal?: AbortSignal): Promise<AutoReviewRouteReadiness> {

@@ -1,13 +1,15 @@
-import { createHash } from 'node:crypto';
-import { DEFAULT_MEKA_AUTO_REVIEW_SETTINGS, type MekaAutomationReadinessStatus, type MekaAutoReviewSchedulerState, type MekaAutoReviewSettings } from '../../shared/meka-automation-readiness.js';
+import { DEFAULT_MEKA_AUTO_REVIEW_SETTINGS, type MekaAutomationReadinessStatus, type MekaAutoReviewSchedulerState,
+  type MekaAutoReviewSessionOpenResult, type MekaAutoReviewSessionsByRunId, type MekaAutoReviewSettings } from '../../shared/meka-automation-readiness.js';
 import { createLogger } from '../logger.js';
 import { createMekaReviewConfirmationStore, targetScopeHash } from '../mcp-integrations/mekaReviewConfirmationStore.js';
 import { createMekaAutoReviewPsbPort, mekaOperationErrorDetail } from './mekaAutoReviewPsbClient.js';
 import type { ResolvedAutoReviewExecution } from './mekaAutoReviewRouteAdmission.js';
+import { AutoReviewRouteUnavailable } from './mekaAutoReviewRouteAdmissionCore.js';
 import { startMekaAutoReviewScheduler, type MekaAutoReviewSchedulerDeps } from './mekaAutoReviewScheduler.js';
 import type { registerMekaAutomationReadinessIpc } from './mekaAutomationReadinessIpc.js';
 import { readMekaPsbModelScope, type MekaPsbModelAccessDeps } from './mekaPsbModelAccess.js';
 import { recordMekaReviewEvent, redactMekaReviewDiagnosticText } from './mekaReviewEventRing.js';
+import { createMekaAutoReviewSessionsStore, type MekaAutoReviewHistoryScope } from './mekaAutoReviewSessionsCore.js';
 
 const ROUTE_RETRY_MS = 30_000;
 const WARNING_REPEAT_MS = 60_000;
@@ -30,6 +32,7 @@ export interface MekaAutoReviewRuntimeSnapshot {
   lastSyncOk: boolean;
   lastError: MekaAutomationReadinessStatus['lastError'];
   lastErrorDetail: string | null;
+  sessionsByRunId?: MekaAutoReviewSessionsByRunId;
 }
 
 interface RuntimeDeps {
@@ -37,15 +40,33 @@ interface RuntimeDeps {
   readiness: Pick<ReturnType<typeof registerMekaAutomationReadinessIpc>,
     'readSettings' | 'getStatusSnapshot' | 'setActiveSlots' | 'subscribeSettingsChange'>;
   maker: MekaAutoReviewSchedulerDeps['sessionRunnerDeps']['maker'];
+  registerAutoReviewSession?: MekaAutoReviewSchedulerDeps['sessionRunnerDeps']['registerAutoReviewSession'];
+  reconcileInterruptedScheduleRuns?(activeSessionIds: ReadonlySet<string>, isCurrent: () => boolean): Promise<boolean>;
+  readSessionHistoryScope?(): MekaAutoReviewHistoryScope | null;
+  openSession?(sessionId: string, isCurrent: () => boolean, signal: AbortSignal): Promise<MekaAutoReviewSessionOpenResult>;
+  onSessionOverviewChanged?(snapshot: MekaAutoReviewRuntimeSnapshot, isCurrent: () => boolean): void;
   onSilentStopSettled: MekaAutoReviewSchedulerDeps['sessionRunnerDeps']['onSilentStopSettled'];
   isScopeBlocked(): boolean;
   subscribeScopeChange(listener: () => void): () => void;
-  subscribeRouteChanges(listener: () => void): () => void;
-  resolveAutoReviewExecution(settings: MekaAutoReviewSettings, signal: AbortSignal): Promise<ResolvedAutoReviewExecution>;
+  subscribeRouteChanges(listener: (source?: 'model' | 'device') => void): () => void;
+  subscribeRecovery?(listener: (deviceId?: string) => void): () => void;
+  isRemoteDeviceOnline?(deviceId: string): boolean;
+  resolveAutoReviewExecution(settings: MekaAutoReviewSettings, signal: AbortSignal, avoid?: ReadonlySet<string>): Promise<ResolvedAutoReviewExecution>;
 }
 
 type RuntimeAccount = { key: string; dataOwnerId: string; psb: ReturnType<typeof createMekaAutoReviewPsbPort> };
 let readSnapshot: (() => MekaAutoReviewRuntimeSnapshot) | undefined;
+let wakeScheduler: (() => void) | undefined;
+const statusListeners = new Set<(status: MekaAutoReviewRuntimeSnapshot) => void>();
+
+export function nudgeMekaAutoReviewScheduler() {
+  wakeScheduler?.();
+}
+
+export function subscribeMekaAutoReviewStatus(listener: (status: MekaAutoReviewRuntimeSnapshot) => void) {
+  statusListeners.add(listener);
+  return () => { statusListeners.delete(listener); };
+}
 
 export function getMekaAutoReviewRuntimeSnapshot(): MekaAutoReviewRuntimeSnapshot {
   return readSnapshot?.() ?? {
@@ -69,6 +90,7 @@ export function startMekaAutoReviewRuntime(deps: RuntimeDeps) {
   let cached: RuntimeAccount | undefined;
   let admitted: { key: string; route: string; execution: ResolvedAutoReviewExecution } | undefined;
   let checking: { key: string; route: string; controller: AbortController } | undefined;
+  let waitingForDevice: { key: string; route: string; deviceId?: string | null } | undefined;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
   let activeSlots = 0;
   let stopped = false;
@@ -77,6 +99,11 @@ export function startMekaAutoReviewRuntime(deps: RuntimeDeps) {
   let routeError: string | null = null;
   let lastSchedulerError: string | null = null;
   let lastPollAt: number | null = null;
+  let sessionPushTimer: ReturnType<typeof setTimeout> | undefined;
+  let sessionPushScope: string | undefined;
+  let lastSessionPush = 0;
+  let reconciledOwnerScope: string | undefined;
+  const activeSessionIds = new Set<string>();
   const lastWarnings = new Map<string, { message: string; at: number }>();
 
   const log = { warn(rawMessage: string) {
@@ -95,6 +122,48 @@ export function startMekaAutoReviewRuntime(deps: RuntimeDeps) {
     if (stopped || deps.isScopeBlocked()) return null;
     const scope = readMekaPsbModelScope(psbAccess);
     return 'key' in scope && scope.auth.deviceId && scope.auth.dataOwnerId ? scope : null;
+  }
+
+  const sessions = createMekaAutoReviewSessionsStore(() => !stopped && !deps.isScopeBlocked() ? deps.readSessionHistoryScope?.() ?? null : null,
+    error => log.warn('Could not access automatic review session history · ' + mekaOperationErrorDetail(error)));
+
+  function pushSessions(key: string, immediate: boolean) {
+    const isCurrent = () => currentScope()?.key === key;
+    const notify = deps.onSessionOverviewChanged;
+    if (!isCurrent() || !notify) return;
+    if (sessionPushScope !== key) {
+      clearTimeout(sessionPushTimer);
+      sessionPushTimer = undefined;
+      lastSessionPush = 0;
+      sessionPushScope = key;
+    }
+    const publish = () => {
+      sessionPushTimer = undefined;
+      if (!isCurrent()) return;
+      lastSessionPush = Date.now();
+      try {
+        notify(getSnapshot(), isCurrent);
+      } catch (error) {
+        log.warn('Could not publish automatic review sessions · ' + mekaOperationErrorDetail(error));
+      }
+    };
+    const remaining = lastSessionPush + 2_000 - Date.now();
+    if (immediate || remaining <= 0) {
+      clearTimeout(sessionPushTimer);
+      publish();
+    } else {
+      sessionPushTimer ??= setTimeout(publish, remaining);
+      sessionPushTimer.unref();
+    }
+  }
+
+  async function openSession(sessionId: string, signal: AbortSignal, authorized: () => boolean): Promise<MekaAutoReviewSessionOpenResult> {
+    const scope = deps.readSessionHistoryScope?.();
+    const isCurrent = () => !stopped && !signal.aborted && authorized() && !!scope && !deps.isScopeBlocked()
+      && deps.readSessionHistoryScope?.()?.ownerScope === scope.ownerScope;
+    if (!isCurrent() || !sessions.owns(sessionId) || !deps.openSession) return 'permission_denied';
+    const result = await deps.openSession(sessionId, isCurrent, signal);
+    return isCurrent() ? result : 'permission_denied';
   }
 
   function clearStaleAccount(key: string | undefined) {
@@ -161,15 +230,39 @@ export function startMekaAutoReviewRuntime(deps: RuntimeDeps) {
       lastSchedulerError: schedulerEnabled ? schedulerError : null,
       lastPollAt: schedulerEnabled ? lastPollAt : null,
       lastErrorDetail: lastErrorDetail ?? routeError,
+      ...(deps.readSessionHistoryScope && { sessionsByRunId: sessions.read() }),
     };
   }
 
-  function refresh(force = false) {
+  function reconcileInterruptedRuns() {
+    if (stopped || deps.isScopeBlocked() || !deps.reconcileInterruptedScheduleRuns) return;
+    const ownerScope = deps.readSessionHistoryScope?.()?.ownerScope ?? currentScope()?.key;
+    if (!ownerScope || reconciledOwnerScope === ownerScope) return;
+    reconciledOwnerScope = ownerScope;
+    const isCurrent = () => !stopped && !deps.isScopeBlocked()
+      && (deps.readSessionHistoryScope?.()?.ownerScope ?? currentScope()?.key) === ownerScope;
+    void deps.reconcileInterruptedScheduleRuns(new Set(activeSessionIds), isCurrent).then(reconciled => {
+      if (!reconciled && reconciledOwnerScope === ownerScope) reconciledOwnerScope = undefined;
+    }, error => {
+      if (reconciledOwnerScope === ownerScope) reconciledOwnerScope = undefined;
+      log.warn('Could not reconcile interrupted automatic review runs · ' + mekaOperationErrorDetail(error));
+    });
+  }
+
+  function refresh(force = false, modelRecovery = false) {
     const scope = currentScope();
+    if (sessionPushScope !== scope?.key) {
+      clearTimeout(sessionPushTimer);
+      sessionPushTimer = undefined;
+      sessionPushScope = undefined;
+      lastSessionPush = 0;
+    }
     const settings = readiness.readSettings();
     const route = routeKey(settings);
     clearStaleAccount(scope?.key);
+    reconcileInterruptedRuns();
     const retainAdmission = settings.enabled && scope && admitted?.key === scope.key && admitted.route === route;
+    if (waitingForDevice?.key !== scope?.key || waitingForDevice?.route !== route || !settings.enabled) waitingForDevice = undefined;
     if (settings.enabled && scope && !force && (
       (checking?.key === scope.key && checking.route === route) || retainAdmission)) {
       notifyScheduler();
@@ -198,13 +291,22 @@ export function startMekaAutoReviewRuntime(deps: RuntimeDeps) {
       if (checking !== pending || currentScope()?.key !== pending.key || routeKey(readiness.readSettings()) !== pending.route) return;
       checking = undefined;
       admitted = { key: pending.key, route: pending.route, execution };
-      notifyScheduler();
+      waitingForDevice = undefined;
+      if (modelRecovery) scheduler.recover({ model: true });
+      else notifyScheduler();
     }, error => {
       if (checking !== pending || currentScope()?.key !== pending.key || routeKey(readiness.readSettings()) !== pending.route) return;
       checking = undefined;
+      if (error instanceof AutoReviewRouteUnavailable && error.reason === 'device-offline') {
+        waitingForDevice = { key: pending.key, route: pending.route,
+          deviceId: admitted?.execution.agentDeviceId ?? settings.modelSelection?.agentDeviceId ?? waitingForDevice?.deviceId };
+      } else {
+        waitingForDevice = undefined;
+      }
       admitted = undefined;
       confirmations.reset();
-      routeError = redactMekaReviewDiagnosticText(mekaOperationErrorDetail(error), undefined, 512);
+      routeError = waitingForDevice ? '远程模型设备已离线，恢复在线后自动继续'
+        : redactMekaReviewDiagnosticText(mekaOperationErrorDetail(error), undefined, 512);
       log.warn(`Automatic review route unavailable${routeError ? ` · ${routeError}` : ''}`);
       notifyScheduler();
       retryTimer = setTimeout(refresh, ROUTE_RETRY_MS);
@@ -215,6 +317,7 @@ export function startMekaAutoReviewRuntime(deps: RuntimeDeps) {
   const scheduler = startMekaAutoReviewScheduler({
     readSettings: readiness.readSettings,
     readAccountScope,
+    readRunningAccountKey: () => waitingForDevice?.key === currentScope()?.key ? waitingForDevice?.key : undefined,
     subscribeChanges(listener) {
       notifyScheduler = listener;
       return () => { notifyScheduler = () => {}; };
@@ -222,7 +325,9 @@ export function startMekaAutoReviewRuntime(deps: RuntimeDeps) {
     resolveSessionExecution: deps.resolveAutoReviewExecution,
     sessionRunnerDeps: {
       maker: deps.maker,
+      registerAutoReviewSession: deps.registerAutoReviewSession,
       onSilentStopSettled: deps.onSilentStopSettled,
+      isRemoteDeviceOnline: deps.isRemoteDeviceOnline,
       async resolveExecution(engine, signal) {
         const route = await deps.resolveAutoReviewExecution(readiness.readSettings(), signal);
         if (route.engine !== engine) throw new Error('Automatic review execution engine changed');
@@ -230,6 +335,14 @@ export function startMekaAutoReviewRuntime(deps: RuntimeDeps) {
           fastMode: route.fastMode, agentDeviceId: route.agentDeviceId ?? undefined };
       },
       log,
+    },
+    onSessionChanged(key, runId, entry, update) {
+      if (update === 'created') activeSessionIds.add(entry.sessionId);
+      else if (update === 'finished') activeSessionIds.delete(entry.sessionId);
+      if (currentScope()?.key !== key || !deps.readSessionHistoryScope) return;
+      const lifecycle = update !== 'activity';
+      const changed = sessions.record(runId, entry, lifecycle);
+      if (lifecycle || changed) pushSessions(key, lifecycle);
     },
     confirmations: {
       issueAutomationConfirmation(target, options) {
@@ -251,32 +364,47 @@ export function startMekaAutoReviewRuntime(deps: RuntimeDeps) {
         { jiraKey: run.jiraKey, reviewers: [...run.reviewers] }, false);
       if (!claim || !confirmations.consume(claim, false)) throw new Error('Automatic review writeback confirmation is unavailable');
       issuedRuns.delete(target);
-      const writebackId = createHash('sha256').update(confirmationToken).digest('hex');
-      return account.psb.executeWorkspaceWriteback({ run, workspace, writebackId, message: `${run.jiraKey} Apply AI review fixes`, signal });
+      return account.psb.executeWorkspaceWriteback({ run, workspace, writebackId: run.writebackId, message: `${run.jiraKey} Apply AI review fixes`, signal });
     },
     onActiveSlotsChanged(count) {
       activeSlots = count;
       readiness.setActiveSlots(count);
+      if (!stopped && currentScope()) {
+        const status = getSnapshot();
+        for (const listener of statusListeners) listener(status);
+      }
     },
   });
-  const subscriptions = [deps.subscribeScopeChange(() => refresh()), readiness.subscribeSettingsChange(() => refresh()),
-    deps.subscribeRouteChanges(() => refresh(true))];
+  const subscriptions = [deps.subscribeScopeChange(() => refresh(true, true)), readiness.subscribeSettingsChange(() => refresh(true, true)),
+    deps.subscribeRouteChanges(source => refresh(true, source !== 'device'))];
+  if (deps.subscribeRecovery) {
+    subscriptions.push(deps.subscribeRecovery(deviceId => {
+      scheduler.recover();
+      refresh(true, deviceId !== undefined && deviceId === (admitted?.execution.agentDeviceId ?? waitingForDevice?.deviceId));
+    }));
+  }
   readSnapshot = getSnapshot;
+  const nudge = () => scheduler.nudge();
+  wakeScheduler = nudge;
   refresh();
 
   function stop() {
     if (stopping) return stopping;
     stopped = true;
+    if (wakeScheduler === nudge) wakeScheduler = undefined;
     for (const unsubscribe of subscriptions) unsubscribe();
     clearTimeout(retryTimer);
+    clearTimeout(sessionPushTimer);
     checking?.controller.abort();
     checking = undefined;
     cached = undefined;
+    reconciledOwnerScope = undefined;
+    activeSessionIds.clear();
     confirmations.reset();
     resetSchedulerStatus();
     stopping = scheduler.stop();
     return stopping;
   }
 
-  return { hasActiveWork: () => activeSlots > 0, stop };
+  return { hasActiveWork: () => activeSlots > 0, openSession, stop };
 }

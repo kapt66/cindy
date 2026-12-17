@@ -15,7 +15,7 @@ import { createHostRosterSync } from './host-roster-sync.js';
 import { registerHostGhostMirrors, selectHostGhostMirrors, type HostGhostMirrorsHandle } from './host-ghost-mirrors.js';
 import { applyMacWindowBackdrop, setMacSidebarWidth } from './macosDesktopBlur';
 import { createPersonalBuildMonitor, createPersonalRendererProbe, personalMonitorEnvironment } from './personalBuildMonitor.js';
-import { configureBrainPsbRemoteService, handoffFolders, bindPluginUsageForegroundInput, retireLegacyLocalCheckAutomationAtStartup, setLegacyLocalCheckSchedulerProvider, setMekaAutoReviewHostControl, setPrPublishFallbackGoalActiveProvider, updatePersonalLocalPlugins } from './cindy-brain/index.js';
+import { configureBrainPsbRemoteService, handoffFolders, bindPluginUsageForegroundInput, notifyMekaWorkspaceReviewSubmitted, retireLegacyLocalCheckAutomationAtStartup, setLegacyLocalCheckSchedulerProvider, setMekaAutoReviewHostControl, setPrPublishFallbackGoalActiveProvider, updatePersonalLocalPlugins } from './cindy-brain/index.js';
 import { observeDesktopStartupResult } from './devStartupStatus.js';
 import { getClaudeSessionBackgroundActivity } from './maker-host/claude-session-background-activity';
 import { registerRuntimeSettingsSection } from './app-settings/runtime.js';
@@ -828,6 +828,7 @@ import {
   releaseDeviceLinkOwnershipBeforeLogout,
   handleDeviceLinkSystemResume,
   onDeviceLinkConnectivitySignal,
+  isDeviceLinkPeerOnline,
   handleDeviceLinkSystemSuspend,
   getControllerName,
   notifyRemoteDesktopEnabledChanged,
@@ -858,13 +859,17 @@ import { closeSharedTasksBeforeAccountHandover } from './device-link/sharedTaskA
 import { registerSharedTaskIpc } from './device-link/sharedTaskIpc.js';
 import { getDeviceLinkInvokeContext } from './device-link/invoke-context.js';
 import { getCurrentDbClientSnapshot } from './localDb/client/current.js';
-import { broadcastMessageRow } from './localDb/ipc/messages.js';
+import { broadcastMessageRow, createMessage } from './localDb/ipc/messages.js';
 import { readSessionCollabAccessMode, registerSessionDiscussionIpc } from './discussion/discussionIpc.js';
 import { SESSION_DISCUSSION_IPC, type CollabAccessMode, type SessionDiscussionState } from '../shared/sessionDiscussionMode.js';
 import { registerMekaPsbCollabIpc } from './meka-psb/mekaPsbCollabIpc.js';
 import { registerMekaAutomationReadinessIpc } from './meka-psb/mekaAutomationReadinessIpc.js';
 import { evaluateAutoReviewReadiness, resolveAutoReviewExecution, subscribeAutoReviewRouteChanges } from './meka-psb/mekaAutoReviewRouteAdmission.js';
 import { getMekaAutoReviewRuntimeSnapshot, startMekaAutoReviewRuntime } from './meka-psb/mekaAutoReviewRuntime.js';
+import { reconcileInterruptedMekaAutoReviewRuns, registerMekaAutoReviewSession } from './meka-psb/mekaAutoReviewSessionsCore.js';
+import { emitSessionCreated } from './localDb/ipc/sessionCreatedBroadcast.js';
+import { backfillSessionMeta } from './scheduler-host/runners/_shared.js';
+import { DrizzleScheduleStorage } from './scheduler-host/storage.desktop.js';
 import type { MekaPsbModelAccessDeps } from './meka-psb/mekaPsbModelAccess.js';
 import { disposeSharedMekaReviewServices } from './mcp-apps/sharedMekaReview.js';
 import { resolvePsbEndpoint } from './remote-workspace/psbEndpoint.js';
@@ -1115,6 +1120,7 @@ import {
   createAutomationUserTurnGitBaselineHooks,
   registerModelVisibilitySyncIpc,
   registerMakerIpc as registerMakerCoreIpc,
+  wireSessionToIpc,
   registerComputerUseIpc,
   restoreOrcaRemoteWorkersForCurrentOwner,
   stopOrcaRemoteWorkersForOwnerBoundary,
@@ -1349,6 +1355,7 @@ import {
   findDeepLinkInArgv,
   redactConsumedDeepLinkInArgv,
   setDeepLinkMainWindow,
+  openMainWindowSession,
   openMainWindowSettingsNavigation,
   focusMainWindow as activateMainWindow,
   takePendingDeepLinkFromRenderer,
@@ -1593,6 +1600,7 @@ import {
   registerScheduleHandlers,
   awaitAccountSchedulerReady,
   attachSchedulerEventListeners,
+  broadcastSchedulerChanged,
   resetSchedulerReady,
 } from './maker-ipc/schedule.js';
 import { reconcileRenamedBuiltinGhostCards } from './cindy-brain/cardStoreDb.js';
@@ -7972,13 +7980,18 @@ const registerIpcHandlers = () => {
         return () => { offAuth(); offInvalidated(); offStable(); };
       };
       const autoReviewPsbAccess = { ...psbAccess, isOwnerTransitioning: isAutoReviewScopeBlocked };
+      const subscribeAutoReviewRecovery = (listener: (deviceId?: string) => void) => {
+        const offResume = onPowerMonitorEvent('resume', () => listener());
+        const offConnectivity = onDeviceLinkConnectivitySignal(signal => listener(signal.kind === 'peer-online' ? signal.deviceId : undefined));
+        return () => { offResume(); offConnectivity(); };
+      };
       automationReadiness.start({
         ...autoReviewPsbAccess,
         subscribeScopeChange: subscribeAutoReviewScope,
         evaluateAutoReviewReadiness,
         subscribeRouteChanges: subscribeAutoReviewRouteChanges,
+        subscribeRecovery: subscribeAutoReviewRecovery,
       });
-      setMekaAutoReviewHostControl(automationReadiness);
       app.once('before-quit', () => {
         setMekaAutoReviewHostControl(undefined);
         automationReadiness.dispose();
@@ -7992,6 +8005,18 @@ const registerIpcHandlers = () => {
         disposeCollabIpc();
       });
       registerMakerTitleIpc({ isSessionTurnPendingCompletion });
+      const readAutoReviewHistoryScope = () => {
+        const auth = authManager.getAuthState();
+        if (isAutoReviewScopeBlocked() || !auth.isAuthenticated || !auth.dataOwnerId) return null;
+        return { ownerScope: activeOwnerScopeKey(), filePath: ownerScopedUserDataPath('meka-auto-review-sessions.json') };
+      };
+      const autoReviewSessionLogger = createSchedulerLogger('meka-auto-review-session');
+      const readAutoReviewSessionSource = async (db: NonNullable<ReturnType<typeof getCurrentDbClientSnapshot>>, id: string) => {
+        const [row] = await db.client.query<{ source: string }>("SELECT source FROM sessions WHERE id = ? AND status <> 'deleted'", [id]);
+        return row?.source;
+      };
+      const resolveAutoReviewScheduleStorage = (db: NonNullable<ReturnType<typeof getCurrentDbClientSnapshot>>) =>
+        getScheduleStorageIfInitialized() ?? new DrizzleScheduleStorage(() => db.client.drizzle);
       const autoReviewRuntime = startMekaAutoReviewRuntime({
         psbAccess: autoReviewPsbAccess,
         readiness: automationReadiness,
@@ -8000,7 +8025,84 @@ const registerIpcHandlers = () => {
         isScopeBlocked: isAutoReviewScopeBlocked,
         subscribeScopeChange: subscribeAutoReviewScope,
         subscribeRouteChanges: subscribeAutoReviewRouteChanges,
+        subscribeRecovery: subscribeAutoReviewRecovery,
+        isRemoteDeviceOnline: isDeviceLinkPeerOnline,
         resolveAutoReviewExecution,
+        readSessionHistoryScope: readAutoReviewHistoryScope,
+        async registerAutoReviewSession(opened, meta, signal, context) {
+          const scope = readAutoReviewHistoryScope();
+          const db = getCurrentDbClientSnapshot();
+          const session = ipcMaker.getSession(opened.id);
+          if (!scope || !db || !session || session !== opened) throw new Error('Automatic review conversation is unavailable for registration');
+          const isDbCurrent = () => getCurrentDbClientSnapshot() === db;
+          const isCurrent = () => !signal.aborted && isDbCurrent()
+            && readAutoReviewHistoryScope()?.ownerScope === scope.ownerScope && ipcMaker.getSession(opened.id) === session;
+          return registerMekaAutoReviewSession(session, {
+            isCurrent,
+            isDbCurrent,
+            turnPrompt: context.turnPrompt,
+            agentKind: meta.engine,
+            startedAt: meta.startedAt,
+            scheduleStorage: resolveAutoReviewScheduleStorage(db),
+            broadcastScheduleChanged: broadcastSchedulerChanged,
+            async writeInitialUserMessage(message) {
+              await createMessage(
+                message.sessionId,
+                {
+                  clientId: message.clientId,
+                  role: 'user',
+                  content: message.content,
+                  agentMeta: {
+                    origin: {
+                      kind: 'scheduler',
+                      scheduleId: message.scheduleId,
+                      scheduleName: message.scheduleName,
+                      runId: message.scheduleRunId,
+                    },
+                  },
+                },
+                { shouldBroadcast: isCurrent },
+              );
+            },
+            async backfillSource(id, source) {
+              await backfillSessionMeta(db.client.drizzle, id, { source, permissionMode: null }, autoReviewSessionLogger);
+              return isCurrent() && await readAutoReviewSessionSource(db, id) === 'scheduler';
+            },
+            wireSession: () => wireSessionToIpc(session),
+            emitSessionCreated,
+          });
+        },
+        async reconcileInterruptedScheduleRuns(activeSessionIds, isCurrent) {
+          const db = getCurrentDbClientSnapshot();
+          if (!db || !isCurrent()) return false;
+          const isDbCurrent = () => getCurrentDbClientSnapshot() === db && isCurrent();
+          await reconcileInterruptedMekaAutoReviewRuns({
+            storage: resolveAutoReviewScheduleStorage(db),
+            activeSessionIds,
+            isDbCurrent,
+            broadcastScheduleChanged: broadcastSchedulerChanged,
+          });
+          return true;
+        },
+        async openSession(sessionId, isCurrent) {
+          const db = getCurrentDbClientSnapshot();
+          if (!isCurrent()) return 'permission_denied';
+          if (!db) throw new Error('暂时无法读取本地对话数据库，请稍后重试。');
+          const source = await readAutoReviewSessionSource(db, sessionId);
+          if (!isCurrent() || getCurrentDbClientSnapshot() !== db) return 'permission_denied';
+          if (source === undefined) return 'not_found';
+          if (source !== 'scheduler') return 'permission_denied';
+          openMainWindowSession(sessionId, { focus: true });
+          return 'opened';
+        },
+        onSessionOverviewChanged({ activeSlots, maxConcurrency, schedulerState, lastSchedulerError, sessionsByRunId }, isCurrent) {
+          notifyMekaWorkspaceReviewSubmitted(isCurrent, { activeSlots, maxConcurrency, schedulerState, lastSchedulerError, sessionsByRunId });
+        },
+      });
+      setMekaAutoReviewHostControl({
+        inspectReadiness: automationReadiness.inspectReadiness,
+        enableAndSync: automationReadiness.enableAndSync,
+        openSession: autoReviewRuntime.openSession,
       });
       setAutoReviewDiagnosticsSnapshotProvider(getMekaAutoReviewRuntimeSnapshot);
       app.once('before-quit', event => {

@@ -1,10 +1,31 @@
 import { createHash } from 'node:crypto';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { Scheduler } from '@cindy/maker-scheduler';
+import { eq } from 'drizzle-orm';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { DEFAULT_MEKA_AUTO_REVIEW_SETTINGS, type MekaAutoReviewSettings } from '../../../shared/meka-automation-readiness.js';
 import type { AuthState } from '../../authManager.js';
+import { createBetterSqliteDatabase } from '../../localDb/betterSqliteFactory.js';
+import { messageCreateToRow } from '../../localDb/mapper.js';
+import { runMigrationReplay } from '../../localDb/migrationRunner.js';
+import * as localDbSchema from '../../localDb/schema.js';
 import * as confirmations from '../../mcp-integrations/mekaReviewConfirmationStore.js';
+import { publicSchedule } from '../../scheduler-host/scheduleUnread.js';
+import { DrizzleScheduleStorage as CoreDrizzleScheduleStorage, type SchedulerDrizzleDb } from '../../scheduler-host/storage.js';
 import * as client from '../mekaAutoReviewPsbClient.js';
-import { getMekaAutoReviewRuntimeSnapshot, startMekaAutoReviewRuntime } from '../mekaAutoReviewRuntime.js';
+import { getMekaAutoReviewRuntimeSnapshot, nudgeMekaAutoReviewScheduler, startMekaAutoReviewRuntime, subscribeMekaAutoReviewStatus } from '../mekaAutoReviewRuntime.js';
+import {
+  MEKA_AUTO_REVIEW_INTERRUPTED_ERROR,
+  MEKA_AUTO_REVIEW_SCHEDULE_ID,
+  MEKA_AUTO_REVIEW_SCHEDULE_NAME,
+  createMekaAutoReviewSessionsStore,
+  ensureMekaAutoReviewSchedule,
+  reconcileInterruptedMekaAutoReviewRuns,
+  registerMekaAutoReviewSession,
+} from '../mekaAutoReviewSessionsCore.js';
 
 const warn = vi.hoisted(() => vi.fn());
 vi.mock('../../logger.js', async importOriginal => {
@@ -43,15 +64,17 @@ function fixture(enabled = true) {
     setActiveSlots,
     subscribeSettingsChange: subscribe('settings'),
   };
-  function start() {
+  function start(overrides: Partial<Parameters<typeof startMekaAutoReviewRuntime>[0]> = {}) {
     return startMekaAutoReviewRuntime({
       psbAccess: { getAuthState, getPsbOrigin: () => origin, isOwnerTransitioning: () => blocked,
-        tokens: { getToken: async () => 'test-bearer', invalidate: () => {} }, fetch },
+        tokens: { getToken: async () => 'test-bearer', invalidate: () => {} },
+        fetch: async (...args) => String(args[0]).endsWith('/heartbeat') ? ok() : fetch(...args) },
       readiness,
       maker: { createSession: async () => { throw new Error('Unexpected session start'); }, closeSession: vi.fn() },
       onSilentStopSettled: () => () => {},
       isScopeBlocked: () => blocked,
       subscribeScopeChange: subscribe('scope'), subscribeRouteChanges: subscribe('routes'), resolveAutoReviewExecution: resolve,
+      ...overrides,
     });
   }
   return { start, fetch, resolve, getAuthState, setActiveSlots, listeners,
@@ -64,6 +87,109 @@ function fixture(enabled = true) {
 
 beforeEach(() => { vi.useFakeTimers(); warn.mockClear(); });
 afterEach(() => { vi.restoreAllMocks(); vi.clearAllTimers(); vi.useRealTimers(); });
+
+it('marks the session as scheduler, wires the live stream, then broadcasts creation', async () => {
+  const session = { id: 'auto-review' };
+  const backfillSource = vi.fn(async () => true);
+  const wireSession = vi.fn();
+  const emitSessionCreated = vi.fn();
+  const isCurrent = vi.fn(() => true);
+  const deps = { backfillSource, wireSession, emitSessionCreated, isCurrent };
+  await registerMekaAutoReviewSession(session, deps);
+  expect(backfillSource).toHaveBeenCalledExactlyOnceWith(session.id, 'scheduler');
+  expect(wireSession).toHaveBeenCalledExactlyOnceWith(session);
+  expect(emitSessionCreated).toHaveBeenCalledExactlyOnceWith(session.id);
+  expect(backfillSource).toHaveBeenCalledBefore(wireSession);
+  expect(wireSession).toHaveBeenCalledBefore(emitSessionCreated);
+  isCurrent.mockReturnValueOnce(true).mockReturnValueOnce(false);
+  await expect(registerMekaAutoReviewSession(session, deps)).rejects.toThrow('changed during registration');
+  expect(wireSession).toHaveBeenCalledOnce();
+  expect(emitSessionCreated).toHaveBeenCalledOnce();
+});
+
+it('restores the latest 100 review runs and opens historical conversations only for their account', async ({ onTestFinished }) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'meka-auto-review-sessions-'));
+  onTestFinished(() => rm(directory, { recursive: true, force: true }));
+  const f = fixture(false);
+  const readSessionHistoryScope = () => {
+    const ownerScope = f.getAuthState().dataOwnerId!;
+    return { ownerScope, filePath: path.join(directory, ownerScope + '.json') };
+  };
+  const log = vi.fn();
+  const store = createMekaAutoReviewSessionsStore(readSessionHistoryScope, log);
+  const previous = { sessionId: 'review-first', phase: 'review', round: 0, title: 'AI 首审', engine: 'pi',
+    status: 'completed', startedAt: 1, lastActiveAt: 2, subAction: '生成回复中' } as const;
+  store.record('old-run', previous, false);
+  for (let i = 0; i < 99; i++) store.record('run-' + i, { ...previous, sessionId: 'session-' + i }, false);
+  store.record('run', previous, false);
+  const latest = { ...previous, sessionId: 'review-fix', phase: 'fix', round: 1, lastActiveAt: 3,
+    title: 'Meka自动化修改(1)：DEMO-51 ' + '详细提审标题'.repeat(100) } as const;
+  store.record('run', latest, true);
+  const openSession = vi.fn(async (id: string, current: () => boolean) => {
+    if (!current()) return 'permission_denied' as const;
+    return id === latest.sessionId ? 'not_found' as const : 'opened' as const;
+  });
+  const runtime = f.start({ readSessionHistoryScope, openSession });
+  onTestFinished(() => runtime.stop());
+  const signal = new AbortController().signal;
+  const sessions = getMekaAutoReviewRuntimeSnapshot().sessionsByRunId!;
+  expect(Object.keys(sessions)).toHaveLength(100);
+  expect(sessions['old-run']).toBeUndefined();
+  expect(sessions.run).toEqual({ latest, history: [latest, previous] });
+  expect(sessions.run.history).toHaveLength(2);
+  await expect(runtime.openSession(previous.sessionId, signal, () => true)).resolves.toBe('opened');
+  await expect(runtime.openSession(latest.sessionId, signal, () => true)).resolves.toBe('not_found');
+  await expect(runtime.openSession(latest.sessionId, signal, () => false)).resolves.toBe('permission_denied');
+  f.switchAccount();
+  expect(getMekaAutoReviewRuntimeSnapshot().sessionsByRunId).toEqual({});
+  await expect(runtime.openSession(previous.sessionId, signal, () => true)).resolves.toBe('permission_denied');
+  expect(openSession).toHaveBeenCalledTimes(2);
+  expect(log).not.toHaveBeenCalled();
+});
+
+it('restores old histories with the latest session first and keeps the newest 32 unique sessions', async ({ onTestFinished }) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'meka-auto-review-history-'));
+  onTestFinished(() => rm(directory, { recursive: true, force: true }));
+  const filePath = path.join(directory, 'history.json');
+  const scope = () => ({ ownerScope: 'owner-1', filePath });
+  const entry = (round: number) => ({
+    sessionId: 'session-' + round, phase: 'review' as const, round, title: 'AI 复查', engine: 'pi',
+    status: 'completed' as const, startedAt: round, lastActiveAt: round, subAction: '整理审查结论中',
+  });
+  const legacyHistory = [entry(39), ...Array.from({ length: 39 }, (_, index) => entry(39 - index))];
+  await writeFile(filePath, JSON.stringify({ run: { latest: entry(40), history: legacyHistory } }));
+  const warn = vi.fn();
+  const store = createMekaAutoReviewSessionsStore(scope, warn);
+  const rounds = (first: number) => Array.from({ length: 32 }, (_, index) => first - index);
+  expect(store.read().run.history.map(item => item.round)).toEqual(rounds(40));
+  expect(store.owns('session-8')).toBe(false);
+
+  store.record('run', entry(41), false);
+  const latest = { ...entry(41), lastActiveAt: 42, subAction: '分析代码与规则中' };
+  store.record('run', latest, true);
+  const restored = createMekaAutoReviewSessionsStore(scope, warn).read().run;
+  expect(restored.latest).toEqual(latest);
+  expect(restored.history[0]).toEqual(latest);
+  expect(restored.history.map(item => item.round)).toEqual(rounds(41));
+  expect(warn).not.toHaveBeenCalled();
+});
+
+it('nudges the admitted queue and pushes the occupied and released slot snapshots before the polling interval', async ({ onTestFinished }) => {
+  const f = fixture();
+  const runtime = f.start();
+  const status = vi.fn();
+  const unsubscribe = subscribeMekaAutoReviewStatus(status);
+  onTestFinished(async () => { unsubscribe(); await runtime.stop(); });
+  await vi.advanceTimersByTimeAsync(0);
+  f.fetch.mockResolvedValueOnce(json([{ runId: 'queued-review', step: 'review', revision: 1 }]))
+    .mockResolvedValueOnce(json({ run: { id: 'queued-review' }, lease: { leaseToken: 'fixture-lease' } }))
+    .mockResolvedValueOnce(unavailable('NODE_OFFLINE', 'Node offline'))
+    .mockResolvedValueOnce(json({ workspaceDisposition: 'release' }));
+  nudgeMekaAutoReviewScheduler();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(status.mock.calls.map(([snapshot]) => snapshot.activeSlots)).toEqual([1, 0]);
+  expect(f.fetch.mock.calls.some(([url]) => String(url).endsWith('/queued-review/claim'))).toBe(true);
+});
 
 it('waits for opt-in, account authority and an admitted route before polling', async () => {
   const f = fixture(false);
@@ -87,7 +213,7 @@ it('waits for opt-in, account authority and an admitted route before polling', a
   await vi.advanceTimersByTimeAsync(30_000);
   expect(f.fetch).toHaveBeenCalledTimes(1);
   expect(getMekaAutoReviewRuntimeSnapshot()).toEqual({ enabled: true, ready: true, running: true, reason: null,
-    preferredEngine: 'pi', modelLabel: 'selected-model', activeSlots: 0, maxConcurrency: 2,
+    preferredEngine: 'pi', modelLabel: 'selected-model', activeSlots: 0, maxConcurrency: 5,
     schedulerState: 'idle', lastPollAt: Date.now(), lastSchedulerError: null,
     lastReportedAt: 9, lastSyncOk: false, lastError: 'network', lastErrorDetail: 'EAI_AGAIN' });
   await runtime.stop();
@@ -101,7 +227,7 @@ it('logs the first claimable failure and changed reasons while identical warning
   onTestFinished(() => runtime.stop());
   await vi.advanceTimersByTimeAsync(0);
   const firstError = 'PSB automation request failed · HTTP 500 · QUEUE_FAILED · Queue database unavailable for [redacted]';
-  expect(getMekaAutoReviewRuntimeSnapshot()).toMatchObject({ schedulerState: 'error', activeSlots: 0, maxConcurrency: 2,
+  expect(getMekaAutoReviewRuntimeSnapshot()).toMatchObject({ schedulerState: 'error', activeSlots: 0, maxConcurrency: 5,
     lastPollAt: Date.now(), lastSchedulerError: firstError });
   expect(warn).toHaveBeenCalledExactlyOnceWith(`Could not scan automatic review runs · ${firstError}`);
   await vi.advanceTimersByTimeAsync(20_000);
@@ -158,7 +284,8 @@ it.each([
     const calls = f.fetch.mock.calls;
     expect(calls.slice(3).map(([url]) => new URL(String(url)).pathname.split('/run-update/').at(-1)))
       .toEqual(['automation/fallback']);
-    expect(JSON.parse(String(calls[3][1]?.body))).toMatchObject({ failureCode, transientInfra: true, errorMessage: detail });
+    expect(JSON.parse(String(calls[3][1]?.body))).toMatchObject({ failureCode, transientInfra: true,
+      errorMessage: `准备审查工作区失败 · ${message} [redacted] [redacted] (HTTP 409 ${failureCode}) · 等待审查节点恢复或释放占用的工作区后重试` });
 
     await vi.advanceTimersByTimeAsync(29_999);
     expect(f.fetch).toHaveBeenCalledTimes(4);
@@ -261,7 +388,7 @@ it('keeps the issued confirmation and in-flight writeback through successful rou
   expect(f.resolve).toHaveBeenCalledTimes(2);
   expect(runtime.hasActiveWork()).toBe(true);
   const token = issue.mock.results[0].value as string;
-  const writebackId = createHash('sha256').update(token).digest('hex');
+  const writebackId = createHash('sha256').update(JSON.stringify(['run-update', 1, 0, 'writeback'])).digest('hex');
   expect(port).toHaveBeenCalledTimes(1);
   expect(claim).toHaveBeenCalledExactlyOnceWith(token, expect.objectContaining({ dataOwnerId: 'owner-1', sessionId: 'workspace-id' }),
     { jiraKey: 'TEST-1', reviewers: ['reviewer@example.test'] }, false);
@@ -278,7 +405,7 @@ it('keeps the issued confirmation and in-flight writeback through successful rou
   await vi.advanceTimersByTimeAsync(0);
   const calls = f.fetch.mock.calls.map(([url, init]) => [new URL(String(url)).pathname.split('/run-update/').at(-1), init?.body]);
   expect(calls.map(([path]) => path)).toEqual(['/api/auto-review/automation/claimable', 'claim', 'workspace/prepare',
-    'workspace/writeback', 'automation/submission-updated', 'workspace/release', 'release']);
+    'workspace/writeback', 'automation/submission-updated', 'workspace/release', 'release', '/api/auto-review/automation/claimable']);
   expect(JSON.parse(String(calls[3][1]))).toMatchObject({ leaseToken, writebackId });
   expect(String(calls[3][1])).not.toContain(token);
   expect(f.setActiveSlots.mock.calls).toEqual([[1], [0]]);
@@ -321,6 +448,246 @@ it('revokes the admission and aborts claimed work after route revalidation fails
   await vi.advanceTimersByTimeAsync(30_000);
   expect(getMekaAutoReviewRuntimeSnapshot()).toMatchObject({ ready: true });
   await runtime.stop();
+});
+
+it('upserts a public manual schedule, records schedule_runs lifecycle, writes one initial user message, and reconciles interrupted runs in SQLite', async ({ onTestFinished }) => {
+  const sqlite = createBetterSqliteDatabase(':memory:');
+  onTestFinished(() => { sqlite.close(); });
+  sqlite.pragma('foreign_keys = ON');
+  const desktopRoot = path.resolve(import.meta.dirname, '../../../..');
+  const vecFilename = process.platform === 'win32' ? 'vec0.dll' : process.platform === 'darwin' ? 'vec0.dylib' : 'vec0.so';
+  sqlite.loadExtension(path.join(desktopRoot, 'native', 'sqlite-vec', `${process.platform}-${process.arch}`, vecFilename));
+  runMigrationReplay(sqlite, { drizzleDir: path.join(desktopRoot, 'drizzle') });
+  const db = drizzle(sqlite, { schema: localDbSchema }) as unknown as SchedulerDrizzleDb;
+  const storage = new CoreDrizzleScheduleStorage(() => db, () => {});
+
+  const insertSession = async (id: string, title: string, createdAt: number) => {
+    await db.insert(localDbSchema.sessions).values({
+      id,
+      title,
+      workingDir: '/psb-remote/review',
+      agentKind: 'codex',
+      source: 'desktop',
+      status: 'active',
+      createdAt,
+      updatedAt: createdAt,
+    });
+  };
+
+  const first = await ensureMekaAutoReviewSchedule(storage, { agentKind: 'codex', now: 1_000, lastFiredAt: 1_000 });
+  const second = await ensureMekaAutoReviewSchedule(storage, { agentKind: 'pi', now: 2_000, lastFiredAt: 2_000 });
+  expect(first.id).toBe(MEKA_AUTO_REVIEW_SCHEDULE_ID);
+  expect(second.id).toBe(MEKA_AUTO_REVIEW_SCHEDULE_ID);
+  expect(await storage.list()).toHaveLength(1);
+  expect(second).toMatchObject({
+    id: MEKA_AUTO_REVIEW_SCHEDULE_ID,
+    name: MEKA_AUTO_REVIEW_SCHEDULE_NAME,
+    source: 'user',
+    manual: true,
+    recurring: false,
+    nextFireAt: undefined,
+    status: 'active',
+    agentKind: 'pi',
+    lastFiredAt: 2_000,
+  });
+  const visible = await db.select({ id: localDbSchema.schedules.id }).from(localDbSchema.schedules).where(publicSchedule);
+  expect(visible.map(row => row.id)).toEqual([MEKA_AUTO_REVIEW_SCHEDULE_ID]);
+
+  const runnerFire = vi.fn(async () => ({ sessionId: 'unexpected' }));
+  const scheduler = new Scheduler({
+    storage,
+    runner: { fire: runnerFire },
+    tickIntervalMs: 1_000,
+  });
+  await scheduler.start();
+  onTestFinished(() => scheduler.stop());
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(runnerFire).not.toHaveBeenCalled();
+  expect((await storage.get(MEKA_AUTO_REVIEW_SCHEDULE_ID))?.nextFireAt).toBeUndefined();
+
+  const sessionTitle = 'Meka自动化审查(1)：DEMO-1 审查技能编辑器与提示文案';
+  await insertSession('sess-ok', sessionTitle, 3_000);
+  const broadcastScheduleChanged = vi.fn();
+  const wireSession = vi.fn();
+  const emitSessionCreated = vi.fn();
+  const writeInitialUserMessage = vi.fn(async (input) => {
+    await db.insert(localDbSchema.messages).values(messageCreateToRow(
+      'msg-1',
+      input.sessionId,
+      {
+        clientId: input.clientId,
+        role: 'user',
+        content: input.content,
+        agentMeta: {
+          origin: {
+            kind: 'scheduler',
+            scheduleId: input.scheduleId,
+            scheduleName: input.scheduleName,
+            runId: input.scheduleRunId,
+          },
+        },
+        createdAt: 3_000,
+      },
+      3_000,
+    ));
+  });
+  const handleOk = await registerMekaAutoReviewSession({ id: 'sess-ok' }, {
+    isCurrent: () => true,
+    isDbCurrent: () => true,
+    turnPrompt: '请审查 CL 12345 的核心改动。',
+    agentKind: 'codex',
+    startedAt: 3_000,
+    createRunId: () => 'run-ok',
+    createMessageClientId: () => 'client-msg-1',
+    scheduleStorage: storage,
+    writeInitialUserMessage,
+    broadcastScheduleChanged,
+    async backfillSource(sessionId, source) {
+      await db.update(localDbSchema.sessions).set({ source }).where(eq(localDbSchema.sessions.id, sessionId));
+      return true;
+    },
+    wireSession,
+    emitSessionCreated,
+  });
+  expect(handleOk.scheduleRunId).toBe('run-ok');
+  expect(writeInitialUserMessage).toHaveBeenCalledOnce();
+  expect(writeInitialUserMessage).toHaveBeenCalledBefore(wireSession);
+  expect(wireSession).toHaveBeenCalledBefore(emitSessionCreated);
+  expect(broadcastScheduleChanged).toHaveBeenCalledWith(MEKA_AUTO_REVIEW_SCHEDULE_ID);
+
+  const userMessages = await db.select().from(localDbSchema.messages).where(eq(localDbSchema.messages.sessionId, 'sess-ok'));
+  expect(userMessages).toHaveLength(1);
+  expect(userMessages[0]).toMatchObject({ role: 'user', content: '请审查 CL 12345 的核心改动。' });
+  expect(JSON.parse(userMessages[0].agentMeta!)).toEqual({
+    origin: {
+      kind: 'scheduler',
+      scheduleId: MEKA_AUTO_REVIEW_SCHEDULE_ID,
+      scheduleName: MEKA_AUTO_REVIEW_SCHEDULE_NAME,
+      runId: 'run-ok',
+    },
+  });
+
+  const runningRuns = await storage.listRuns(MEKA_AUTO_REVIEW_SCHEDULE_ID);
+  expect(runningRuns[0]).toMatchObject({
+    id: 'run-ok',
+    scheduleId: MEKA_AUTO_REVIEW_SCHEDULE_ID,
+    sessionId: 'sess-ok',
+    status: 'running',
+    triggerSource: 'meka-auto-review',
+  });
+  const linkedRuns = await db.select({ title: localDbSchema.sessions.title }).from(localDbSchema.scheduleRuns)
+    .innerJoin(localDbSchema.sessions, eq(localDbSchema.scheduleRuns.sessionId, localDbSchema.sessions.id))
+    .where(eq(localDbSchema.scheduleRuns.id, 'run-ok'));
+  expect(linkedRuns).toEqual([{ title: sessionTitle }]);
+  const sidebarRuns = await storage.listSidebarIndexRuns({ compact: true });
+  expect(sidebarRuns.some(item => item.scheduleId === MEKA_AUTO_REVIEW_SCHEDULE_ID && item.sessionId === 'sess-ok')).toBe(true);
+
+  await handleOk.finishRun?.({ status: 'success', finishedAt: 4_000, resultText: '审查完成，无阻断问题。' });
+  expect((await storage.listRuns(MEKA_AUTO_REVIEW_SCHEDULE_ID))[0]).toMatchObject({
+    id: 'run-ok',
+    status: 'success',
+    finishedAt: 4_000,
+    resultText: '审查完成，无阻断问题。',
+  });
+  expect((await storage.get(MEKA_AUTO_REVIEW_SCHEDULE_ID))?.lastFinishedAt).toBe(4_000);
+
+  await insertSession('sess-fail', 'AI 修改（第 1 轮）· DEMO-2', 5_000);
+  const handleFail = await registerMekaAutoReviewSession({ id: 'sess-fail' }, {
+    isCurrent: () => true,
+    isDbCurrent: () => true,
+    turnPrompt: '修复空指针问题。',
+    agentKind: 'codex',
+    startedAt: 5_000,
+    createRunId: () => 'run-fail',
+    scheduleStorage: storage,
+    broadcastScheduleChanged,
+    async backfillSource(sessionId, source) {
+      await db.update(localDbSchema.sessions).set({ source }).where(eq(localDbSchema.sessions.id, sessionId));
+      return true;
+    },
+    wireSession,
+    emitSessionCreated,
+  });
+  await handleFail.finishRun?.({ status: 'failed', finishedAt: 5_500, errorMsg: 'PSB 回报超时。' });
+  expect((await storage.listRuns(MEKA_AUTO_REVIEW_SCHEDULE_ID)).find(r => r.id === 'run-fail')).toMatchObject({
+    status: 'failed',
+    finishedAt: 5_500,
+    errorMsg: 'PSB 回报超时。',
+  });
+
+  await insertSession('sess-abort', 'AI 复查（第 1 轮）· DEMO-3', 6_000);
+  const handleAbort = await registerMekaAutoReviewSession({ id: 'sess-abort' }, {
+    isCurrent: () => true,
+    isDbCurrent: () => true,
+    turnPrompt: '复查修复结果。',
+    agentKind: 'codex',
+    startedAt: 6_000,
+    createRunId: () => 'run-abort',
+    scheduleStorage: storage,
+    broadcastScheduleChanged,
+    async backfillSource(sessionId, source) {
+      await db.update(localDbSchema.sessions).set({ source }).where(eq(localDbSchema.sessions.id, sessionId));
+      return true;
+    },
+    wireSession,
+    emitSessionCreated,
+  });
+  await handleAbort.finishRun?.({ status: 'aborted', finishedAt: 6_500, errorMsg: '自动审查会话已取消。' });
+  expect((await storage.listRuns(MEKA_AUTO_REVIEW_SCHEDULE_ID)).find(r => r.id === 'run-abort')).toMatchObject({
+    status: 'aborted',
+    finishedAt: 6_500,
+    errorMsg: '自动审查会话已取消。',
+  });
+
+  await insertSession('sess-stale', 'AI 首审 · DEMO-4', 7_000);
+  await insertSession('sess-live', 'AI 首审 · DEMO-5', 7_100);
+  await storage.insertRun({
+    id: 'run-stale',
+    scheduleId: MEKA_AUTO_REVIEW_SCHEDULE_ID,
+    sessionId: 'sess-stale',
+    firedAt: 7_000,
+    heartbeatAt: 7_000,
+    status: 'running',
+    triggerSource: 'meka-auto-review',
+  });
+  await storage.insertRun({
+    id: 'run-live',
+    scheduleId: MEKA_AUTO_REVIEW_SCHEDULE_ID,
+    sessionId: 'sess-live',
+    firedAt: 7_100,
+    heartbeatAt: 7_100,
+    status: 'running',
+    triggerSource: 'meka-auto-review',
+  });
+  const interruptedCount = await reconcileInterruptedMekaAutoReviewRuns({
+    storage,
+    activeSessionIds: new Set(['sess-live']),
+    now: 8_000,
+    broadcastScheduleChanged,
+  });
+  expect(interruptedCount).toBe(1);
+  const afterReconcile = await storage.listRuns(MEKA_AUTO_REVIEW_SCHEDULE_ID);
+  expect(afterReconcile.find(r => r.id === 'run-stale')).toMatchObject({
+    status: 'interrupted',
+    finishedAt: 8_000,
+    errorMsg: MEKA_AUTO_REVIEW_INTERRUPTED_ERROR,
+  });
+  expect(afterReconcile.find(r => r.id === 'run-live')?.status).toBe('running');
+});
+
+it('reconciles residual running schedule_runs on runtime startup and account switch', async ({ onTestFinished }) => {
+  const f = fixture(false);
+  const reconcileInterruptedScheduleRuns = vi.fn(async () => true);
+  const runtime = f.start({ reconcileInterruptedScheduleRuns });
+  onTestFinished(() => runtime.stop());
+  await vi.advanceTimersByTimeAsync(0);
+  expect(reconcileInterruptedScheduleRuns).toHaveBeenCalledTimes(1);
+  f.patch({ enabled: false });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(reconcileInterruptedScheduleRuns).toHaveBeenCalledTimes(1);
+  f.switchAccount();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(reconcileInterruptedScheduleRuns).toHaveBeenCalledTimes(2);
 });
 
 it.each(['disable', 'stop'] as const)('drains claimed work on %s and releases its lease', async action => {

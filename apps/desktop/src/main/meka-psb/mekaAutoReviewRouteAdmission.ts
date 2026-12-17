@@ -1,6 +1,6 @@
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { getPluginHarnessRegistry } from '../cindy-brain/pluginHarnesses.js';
-import { isDeviceLinkPeerOnline, onDeviceLinkConnectivitySignal, onRemotePushChannel } from '../device-link/index.js';
+import { isDeviceLinkPeerOnline, onRemotePushChannel } from '../device-link/index.js';
 import { onAgentNetDirectoryChange, onAgentNetPathChange } from '../device-link/agentNetRuntime.js';
 import { readXdGatewayApiKey } from '../im/shared/apiKey.js';
 import { onActiveCatalogChanged } from '../maker-host/active-catalog.js';
@@ -38,17 +38,18 @@ export const { validateAutoReviewModelSelection, resolveAutoReviewExecution, eva
   hasGatewayKey: () => !!readXdGatewayApiKey(),
 });
 
-export function subscribeAutoReviewRouteChanges(listener: () => void): () => void {
+export function subscribeAutoReviewRouteChanges(listener: (source: 'model' | 'device') => void): () => void {
+  const modelChanged = () => listener('model');
+  const deviceChanged = () => listener('device');
   const subscriptions = [
-    onModelGroupsStoredChanged(listener),
-    getAuxiliaryModelSettingsStore().onChanged(listener),
-    onActiveCatalogChanged(listener),
-    onProviderDisableChange(listener),
-    getPluginHarnessRegistry().onChange(listener),
-    onDeviceLinkConnectivitySignal(listener),
-    onAgentNetDirectoryChange(listener),
-    onAgentNetPathChange(listener),
-    onRemotePushChannel((_deviceId, channel) => { if (isModelCatalogSourceChange(channel)) listener(); }),
+    onModelGroupsStoredChanged(modelChanged),
+    getAuxiliaryModelSettingsStore().onChanged(modelChanged),
+    onActiveCatalogChanged(modelChanged),
+    onProviderDisableChange(modelChanged),
+    getPluginHarnessRegistry().onChange(modelChanged),
+    onAgentNetDirectoryChange(deviceChanged),
+    onAgentNetPathChange(deviceChanged),
+    onRemotePushChannel((_deviceId, channel) => { if (isModelCatalogSourceChange(channel)) modelChanged(); }),
   ];
   return () => { for (const stop of subscriptions) stop(); };
 }

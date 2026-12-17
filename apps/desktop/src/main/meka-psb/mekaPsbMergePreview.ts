@@ -1,5 +1,6 @@
 import { toStructuredSubmitError } from '../../shared/meka-submit-error.js';
 import { z } from 'zod';
+import { nudgeMekaAutoReviewScheduler } from './mekaAutoReviewRuntime.js';
 
 import { createIpcError, isIpcError } from '../../shared/ipc-errors.js';
 import { MEKA_REVIEW_ACTION_BODY_MAX_BYTES, MEKA_REVIEW_MERGE_ACTIONS, MEKA_REVIEW_MERGE_DESCRIPTION_MAX_LENGTH, MEKA_REVIEW_MERGE_FIX_STATUS_MAX_LENGTH,
@@ -184,6 +185,7 @@ export async function submitMekaReviewAction(deps: MekaPsbModelAccessDeps,
       if (!parsed.success) throw parsed.error;
       const { run, outcome, upstreamCloseResult } = parsed.data.data;
       if (run.id !== target.runId) throw new Error('PSB action receipt references a different review run');
+      if (['assign_local_check', 'claim_local_check', 'resume_local', 'retry_local_check'].includes(action)) nudgeMekaAutoReviewScheduler();
       if (action === 'cancel') {
         if (run.revision < target.expectedRevision) return { ok: false, reason: 'unavailable' };
         if (run.pipelineStage === 'completed') return { ok: true, run, outcome: 'reconciled_completed' };

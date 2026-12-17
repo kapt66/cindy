@@ -4,14 +4,15 @@ import { DEFAULT_MEKA_AUTO_REVIEW_SETTINGS, MEKA_AUTOMATION_READINESS_IPC,
   type MekaAutomationReadinessStatus } from '../../../shared/meka-automation-readiness.js';
 import { registerMekaAutomationReadinessIpc } from '../mekaAutomationReadinessIpc.js';
 
-const { writePatchAtomic, getStatus, reportNow, readStored, modelListeners, setActiveSlots, readRuntime, schedulerReadiness } = vi.hoisted(() => ({
+const { writePatchAtomic, getStatus, reportNow, readStored, modelListeners, setActiveSlots, readRuntime, schedulerReadiness, storeOptions } = vi.hoisted(() => ({
   writePatchAtomic: vi.fn(),
   getStatus: vi.fn<() => unknown>(() => ({ lastError: 'network', lastErrorDetail: 'EAI_AGAIN' })),
   reportNow: vi.fn<() => Promise<MekaAutomationReadinessStatus>>(),
-  readStored: vi.fn(() => ({ enabled: true, maxConcurrency: 3 })),
+  readStored: vi.fn<() => Record<string, unknown>>(() => ({ enabled: true, maxConcurrency: 3 })),
   modelListeners: new Set<() => void>(), setActiveSlots: vi.fn(),
   readRuntime: vi.fn(),
   schedulerReadiness: { schedulerState: 'idle', activeSlots: 0, maxConcurrency: 3, lastSchedulerError: null },
+  storeOptions: { current: undefined as { defaults: Record<string, unknown>; normalize: (raw: unknown) => Record<string, unknown> } | undefined },
 }));
 
 readRuntime.mockReturnValue(schedulerReadiness);
@@ -25,7 +26,10 @@ vi.mock('../../cindy-brain/pluginTaskPrefsStore.js', () => ({
   readPluginTaskConfig: () => ({ modelGroup: 'review-group' }),
 }));
 vi.mock('../../maker-host/override-settings-file.js', () => ({
-  createOverrideSettingsFile: () => ({ writePatchAtomic, invalidateIfChanged: vi.fn(), read: readStored }),
+  createOverrideSettingsFile: (options: { defaults: Record<string, unknown>; normalize: (raw: unknown) => Record<string, unknown> }) => {
+    storeOptions.current = options;
+    return { writePatchAtomic, invalidateIfChanged: vi.fn(), read: readStored };
+  },
 }));
 vi.mock('../../security/trustedAppRenderer.js', () => ({ assertTrustedAppRendererEvent: vi.fn() }));
 vi.mock('../mekaAutomationReadinessService.js', () => ({
@@ -149,4 +153,24 @@ it('shares current settings, slot reporting, and both settings change sources wi
     registration.dispose();
   }
   expect(modelListeners.size).toBe(0);
+});
+
+it('accepts concurrency values up to eight and defaults untouched stored settings to five', async () => {
+  const { registration, invoke } = setup();
+  try {
+    expect(storeOptions.current?.defaults).toMatchObject({ maxConcurrency: 5 });
+    expect(storeOptions.current?.normalize({ enabled: true, maxConcurrency: 5 })).toEqual({ enabled: true, maxConcurrency: 5 });
+    expect(storeOptions.current?.normalize({ enabled: true, maxConcurrency: 8 })).toEqual({ enabled: true, maxConcurrency: 8 });
+    expect(storeOptions.current?.normalize({ enabled: true, maxConcurrency: 9 })).toEqual(DEFAULT_MEKA_AUTO_REVIEW_SETTINGS);
+    readStored.mockReturnValueOnce({ enabled: true });
+    expect(registration.readSettings()).toMatchObject({ enabled: true, maxConcurrency: 5 });
+    await invoke(MEKA_AUTOMATION_READINESS_IPC.updateSettings, { maxConcurrency: 5 });
+    await invoke(MEKA_AUTOMATION_READINESS_IPC.updateSettings, { maxConcurrency: 8 });
+    expect(writePatchAtomic).toHaveBeenNthCalledWith(1, { maxConcurrency: 5 }, { assertWritable: expect.any(Function) });
+    expect(writePatchAtomic).toHaveBeenNthCalledWith(2, { maxConcurrency: 8 }, { assertWritable: expect.any(Function) });
+    await expect(invoke(MEKA_AUTOMATION_READINESS_IPC.updateSettings, { maxConcurrency: 0 }))
+      .rejects.toThrow(/maxConcurrency \(too_small\)/u);
+  } finally {
+    registration.dispose();
+  }
 });
