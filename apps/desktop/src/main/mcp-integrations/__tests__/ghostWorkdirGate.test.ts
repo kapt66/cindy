@@ -346,6 +346,11 @@ const chatAttachments = await import('../../cindy-media/chatAttachments');
 const { setGhostDisabledForWorkdir, listDisabledGhostIdsForWorkdir, isGhostDisabledForWorkdir } =
   await import('../../cindy-brain/ghostWorkdirPrefs');
 import type { LiziMcpSessionContext } from '@cindy/mcps';
+import type { StartSessionOptions } from '@cindy/maker-core';
+import { executeMekaUnity } from '../../meka-psb/mekaUnityRuntimePort.js';
+import { setMekaSubmitRuntimePorts } from '../meka-runtime-mcp.js';
+import { withGhostRosterSessionScope } from '../ghostRosterSessionScope.js';
+import type { MekaVcsSessionPorts } from '../mekaVcsMcpCore.js';
 
 it.each(['local', 'remote'] as const)('retires the only Claude ghost_call presentation receipt (%s)', async (route) => {
   const sessionId = 'claude-presentation-' + route;
@@ -2363,6 +2368,100 @@ describe('Manual-only Ghost discovery and read gates', () => {
 });
 
 describe('ghost_call 兜底拒绝', () => {
+  it('routes ordinary PSB Unity calls through the native workspace tunnel before plugin discovery', async () => {
+    const remoteHostId = 'psb:workspace-session';
+    const context = { agentKind: 'codex', sessionId: 's1', sessionInstanceId: 's1-instance',
+      workingDir: '/psb-remote/project', remoteHostId };
+    const remote = vi.fn(async () => ({ stdout: '{"ok":true,"data":{"state":"ready"}}', stderr: '', exitCode: 0, signal: null }));
+    const resolvePlugin = vi.fn(async () => ({ status: 'missing' as const }));
+    const open = vi.fn(async (_context, signal: AbortSignal) => ({
+      unity: input => executeMekaUnity(input, { workspacePath: context.workingDir, signal,
+        assertCurrent: () => signal.throwIfAborted(), remote, resolvePlugin }),
+    } as MekaVcsSessionPorts));
+    setMekaSubmitRuntimePorts({ open });
+    try {
+      const deps = getCindyGhostsMcpDeps({ agentKind: 'codex', workingDir: '', getSessionContext: () => context });
+      const result = await handleGhostCall(deps, { ghost_id: 'meka-unity', tool: 'unity_inspect', args: { action: 'status' } });
+      expect(result.isError).toBeFalsy();
+      expect(open).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        remoteHostId, sessionId: context.sessionId, sessionInstanceId: context.sessionInstanceId, workingDir: context.workingDir,
+      }), expect.any(AbortSignal));
+      expect(remote).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        cmd: 'psb-unity', args: ['--unity-tool'], stdin: expect.stringContaining('"mode":"inspect","action":"status"'),
+      }), expect.any(AbortSignal));
+      expect(resolvePlugin).not.toHaveBeenCalled();
+      expect(dispatchMock).not.toHaveBeenCalled();
+      expect(ensureReadyMock).not.toHaveBeenCalled();
+      expect(listInstalledAsyncMock).not.toHaveBeenCalled();
+    } finally {
+      setMekaSubmitRuntimePorts(null);
+    }
+  });
+
+  it.each(['mcpr:instance', 'ssh-workspace'])('blocks the installed local Unity plugin in %s', async remoteHostId => {
+    listMock.mockReturnValue([chipGhost('meka-unity', ['tool'], { tools: [{ name: 'unity_inspect', description: 'Status' }] })]);
+    const deps = getCindyGhostsMcpDeps({ agentKind: 'pi', workingDir: '/workspace', remoteHostId });
+    await expect(deps.callGhostTool({ ghostId: 'meka-unity', tool: 'unity_inspect', args: { action: 'status' } }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'MEKA_UNITY_REMOTE_UNSUPPORTED', message: expect.stringContaining('本机 Unity 编辑器') });
+    await expect(deps.getAwakeGhost('meka-unity')).resolves.toMatchObject({ ok: false, message: expect.stringContaining('不支持 Unity 隧道') });
+    expect(dispatchMock).not.toHaveBeenCalled();
+    expect(ensureReadyMock).not.toHaveBeenCalled();
+  });
+
+  it('uses the live session transport to reject Unity when the MCP context is missing its remote ID', async () => {
+    liveGrantStateMock.mockReturnValueOnce({ permissionMode: null, remoteHostId: 'mcpr:instance' });
+    await expect(makeDeps().callGhostTool({ ghostId: 'meka-unity', tool: 'unity_inspect', args: { action: 'status' } }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'MEKA_UNITY_REMOTE_UNSUPPORTED' });
+    expect(dispatchMock).not.toHaveBeenCalled();
+  });
+
+  it('never falls back to local Unity when a dynamic MCP bridge loses its session binding', async () => {
+    listMock.mockReturnValue([chipGhost('meka-unity', ['tool'], { tools: [{ name: 'unity_inspect', description: 'Status' }] })]);
+    const deps = getCindyGhostsMcpDeps({ agentKind: 'codex', workingDir: '', getSessionContext: () => undefined });
+    await expect(deps.callGhostTool({ ghostId: 'meka-unity', tool: 'unity_inspect', args: { action: 'status' } }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'MEKA_VCS_SESSION_REQUIRED' });
+    expect(dispatchMock).not.toHaveBeenCalled();
+    expect(ensureReadyMock).not.toHaveBeenCalled();
+  });
+
+  it('rejects unmappable PSB Unity calls, invalid input and unavailable transports without using the local plugin', async () => {
+    listMock.mockReturnValue([chipGhost('meka-unity')]);
+    const deps = getCindyGhostsMcpDeps({ agentKind: 'pi', sessionId: 's1', workingDir: '/psb-remote/project', remoteHostId: 'psb:workspace-session' });
+    for (const [tool, args, errorCode] of [
+      ['unity_scene', {}, 'MEKA_UNITY_REMOTE_TOOL_UNSUPPORTED'],
+      ['unity_inspect', { action: 'build' }, 'MEKA_UNITY_REMOTE_INVALID_INPUT'],
+      ['unity_inspect', { action: 'status' }, 'MEKA_UNITY_REMOTE_UNAVAILABLE'],
+    ] as const) {
+      await expect(deps.callGhostTool({ ghostId: 'meka-unity', tool, args }))
+        .resolves.toMatchObject({ ok: false, errorCode, message: expect.stringContaining('meka_submit:meka_unity') });
+    }
+    expect(dispatchMock).not.toHaveBeenCalled();
+    expect(ensureReadyMock).not.toHaveBeenCalled();
+  });
+
+  it('omits local Unity from headless startup and live discovery while keeping other plugins and the local roster', async () => {
+    listMock.mockReturnValue([chipGhost('meka-unity'), chipGhost('art')]);
+    const workingDir = '/psb-remote/review';
+    const remoteHostId = 'psb:headless';
+    const deps = getCindyGhostsMcpDeps({ agentKind: 'acp', workingDir, remoteHostId,
+      vendorOptions: { source: 'scheduler', mekaMcpProviderIds: ['meka-submit'] } });
+    expect(deps.getRosterItems?.().map(item => item.id)).toEqual(['art']);
+    await expect(deps.listAwakeGhosts()).resolves.toMatchObject([{ id: 'art' }]);
+    await expect(deps.getAwakeGhost('meka-unity')).resolves.toMatchObject({ ok: false, message: expect.stringContaining('meka_submit:meka_unity') });
+    const prompts: string[] = [];
+    const wrapped = withGhostRosterSessionScope({
+      async startSession(options: StartSessionOptions): Promise<never> {
+        await Promise.resolve();
+        prompts.push(getGhostRosterPrompt({ workingDir: options.workingDir }));
+        throw new Error('fixture');
+      },
+    });
+    await expect(wrapped.startSession({ remoteHostId, workingDir } as StartSessionOptions)).rejects.toThrow('fixture');
+    expect(prompts[0]).toContain('<ghost-roster>');
+    expect(prompts[0]).not.toContain('meka-unity');
+    expect(getGhostRosterPrompt({ workingDir })).toContain('meka-unity');
+  });
+
   it('把 Meka Unity action=open 交给插件幂等检查与用户恢复流程', async () => {
     listMock.mockReturnValue([
       chipGhost('meka-unity', ['tool'], {

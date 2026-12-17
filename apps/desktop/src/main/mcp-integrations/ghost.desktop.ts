@@ -23,6 +23,7 @@ import { getInstanceConfig } from '../instance-runtime/config.js';
 import { createGhostGateway } from './ghost.js';
 import { executeAgentPluginOperation, observeLoadedPluginVersion, prepareAgentPluginUninstall } from '../cindy-brain/index.js';
 import { createRemotePluginAgent } from './remotePluginAgent.js';
+import { runPsbWorkspaceUnity } from './meka-runtime-mcp.js';
 export type { GhostGrantLiveSessionState, CindyGhostsHostDeps } from './ghost.js';
 
 const gateway = createGhostGateway({
@@ -75,5 +76,6 @@ const gateway = createGhostGateway({
   ensureMekaDevPluginsReady: (...args) => ensureMekaDevPluginsReady(...args),
   requestGhostHostConfirmation: (...args) => requestGhostHostConfirmation(...args),
   startGithubDeviceFlow: (...args) => startGithubDeviceFlow(...args),
+  runPsbWorkspaceUnity: (...args) => runPsbWorkspaceUnity(...args),
 });
 export const { authorizeDesktopSessionPath, setPageControlGhostProvider, setSessionGoalActiveProvider, getGhostRosterPrompt, getCindyGhostsMcpDeps, resolveAgentPluginTool } = gateway;

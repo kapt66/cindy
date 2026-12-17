@@ -384,6 +384,7 @@ export class AcpAgent extends BaseAgent {
           ...(opts.sessionId ? { sessionId: opts.sessionId } : {}),
           ...(opts.sessionInstanceId ? { sessionInstanceId: opts.sessionInstanceId } : {}),
           workingDir: opts.workingDir,
+          ...(opts.remoteHostId ? { remoteHostId: opts.remoteHostId } : {}),
           ...((memoryEnabled || opts.makerMemoryScopeKey) ? { memoryScopeKey } : {}),
           memoryEnabled,
           ...(botMcpPolicy ? { botMcpPolicy } : {}),

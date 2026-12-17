@@ -8,6 +8,8 @@ import {
 } from './acpHostCore.js';
 import { openDesktopPluginHarnessModelProxy } from './pluginHarnessModelProxy.desktop.js';
 import { prepareMcprAcpWorkspace } from './mcprAcpWorkspace.js';
+import { withPluginEngineAccounts } from '../plugin-engine-accounts/agent.js';
+import { withGhostRosterSessionScope } from '../mcp-integrations/ghostRosterSessionScope.js';
 
 export { createAcpProcessTransport } from './acp-transport.js';
 export {
@@ -29,7 +31,7 @@ export type BuildAcpAgentOpts = Omit<BuildAcpAgentCoreOpts, 'preparePiExtraSpawn
 
 export function buildAcpAgent(opts: BuildAcpAgentOpts): AcpAgent {
   const logger = opts.logger.child('acp');
-  return buildAcpAgentCore({
+  return withGhostRosterSessionScope(buildAcpAgentCore({
     ...opts,
     preparePiExtraSpawnConfig: opts.preparePiExtraSpawnConfig
       ?? ((providers, ctx) => getPiExtraSpawnConfig(providers, logger, ctx)),
@@ -37,7 +39,7 @@ export function buildAcpAgent(opts: BuildAcpAgentOpts): AcpAgent {
     supportsByokModelRelay: true,
     verificationForTask: opts.verificationForTask ?? desktopVerificationForTask,
     prepareRemoteWorkspace: opts.prepareRemoteWorkspace ?? prepareMcprAcpWorkspace,
-  });
+  }));
 }
 
 export type InstallPluginEnginesOpts = Omit<InstallPluginEnginesCoreOpts, 'preparePiExtraSpawnConfig'> & {
@@ -48,6 +50,7 @@ export function installPluginEngines(opts: InstallPluginEnginesOpts): () => void
   const logger = opts.logger.child('acp');
   return installPluginEnginesCore({
     ...opts,
+    wrapAgent: agent => withGhostRosterSessionScope((opts.wrapAgent ?? withPluginEngineAccounts)(agent)),
     preparePiExtraSpawnConfig: opts.preparePiExtraSpawnConfig
       ?? ((providers, ctx) => getPiExtraSpawnConfig(providers, logger, ctx)),
     openHostModelProxy: opts.openHostModelProxy ?? openDesktopPluginHarnessModelProxy,

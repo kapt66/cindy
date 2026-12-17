@@ -86,7 +86,7 @@ export interface DeviceAgentServiceDeps {
   ): Promise<PiExtraSpawnConfig | null>;
   makerMemory(): MakerMemoryManager | undefined;
   canInheritProjectMemory?(sessionId: string): Promise<boolean>;
-  ghostRosterPrompt?(workingDir: string): string;
+  ghostRosterPrompt?(workingDir: string, remoteHostId?: string): string;
   managedSkills?(sessionId?: string): ReturnType<NonNullable<AgentDeps['getManagedSkills']>>;
   disabledSkillPaths?(kind: EngineKind): readonly string[] | Promise<readonly string[]>;
   captureKnownFileBefore(input: { sessionId: string; provider: 'claude-code' | 'pi' | 'acp'; cwd: string; targetPath: string }): Promise<void>;
@@ -268,7 +268,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
       opts.ghostRosterSnapshot = '';
     } else if (opts.ghostRosterSnapshot === undefined && deps.ghostRosterPrompt && !opts[LOCAL_AGENT_CLIENT]) {
       try {
-        opts.ghostRosterSnapshot = deps.ghostRosterPrompt(opts.workingDir);
+        opts.ghostRosterSnapshot = deps.ghostRosterPrompt(opts.workingDir, opts.remoteHostId);
       } catch (error) {
         log.warn('remote agent: plugin roster unavailable; starting without it', { error: String(error) });
       }
@@ -848,6 +848,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
           sessionId: startOpts.sessionId,
           ...(startOpts.sessionInstanceId ? { sessionInstanceId: startOpts.sessionInstanceId } : {}),
           workingDir: startOpts.workingDir,
+          ...(startOpts.remoteHostId ? { remoteHostId: startOpts.remoteHostId } : {}),
           ...(startOpts.makerMemoryScopeKey ? { memoryScopeKey: startOpts.makerMemoryScopeKey } : {}),
           memoryEnabled: startOpts.makerMemoryEnabled === true,
           ...(isolatedBotProfile(startOpts.botRuntimeProfile)?.mcpPolicy ? { botMcpPolicy: isolatedBotProfile(startOpts.botRuntimeProfile)!.mcpPolicy } : {}),

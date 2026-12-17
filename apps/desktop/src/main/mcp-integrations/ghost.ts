@@ -167,6 +167,10 @@ import { canUseGithubHostCredentials } from '../cindy-brain/GhostManager.js';
 import { createLogger } from '../logger.js';
 
 import { isIpcError } from '../../shared/ipc-errors.js';
+import { isPsbSessionHeaderTransport } from '../../shared/psb-remote-workspace.js';
+import { redactSubmitErrorText, submitErrorRecord } from '../../shared/meka-submit-error.js';
+import { mekaUnityTool } from './mekaUnityToolCore.js';
+import { ghostRosterRemoteHostId } from './ghostRosterSessionScope.js';
 
 
 export interface GhostGrantLiveSessionState {
@@ -200,6 +204,7 @@ export interface CindyGhostsHostDeps {
 
 }
 export interface GhostGatewayPorts {
+  runPsbWorkspaceUnity?: typeof import('./meka-runtime-mcp.js').runPsbWorkspaceUnity;
   callEvaluate: typeof import('../cindy-evaluate/service.js').callEvaluate;
   readEvaluationImageFile: typeof import('../cindy-evaluate/service.js').readEvaluationImageFile;
   resolveEvaluationImage: (url: string) => { absPath: string };
@@ -1638,6 +1643,19 @@ function hiddenMekaVcsPlugin(id: string): string | undefined {
   return boundary?.hidePlugin ? boundary.guidance : undefined;
 }
 
+const unityPluginId = 'meka-unity';
+const unityPsbGuidance = '当前 PSB 远程工作区请优先使用内置 meka_submit:meka_unity。';
+const unityRemoteUnsupported = '当前远程工作区不支持 Unity 隧道，已阻止调用本机 Unity 编辑器。';
+
+function isMekaUnityPlugin(id: string): boolean {
+  const pluginId = parsePluginInstanceId(id)?.ghostId ?? id;
+  return pluginId === mekaDevRuntimeId(unityPluginId) || resolveGhostLogicalId(pluginId) === unityPluginId;
+}
+
+function unityRouteGuidance(remoteHostId: string): string {
+  return isPsbSessionHeaderTransport(remoteHostId) ? unityPsbGuidance : unityRemoteUnsupported;
+}
+
 function mekaSubmitToolReplacement(id: string, tool: string, args?: Record<string, unknown>): string | undefined {
   const boundary = mekaVcsBoundary(id);
   if (!boundary) return undefined;
@@ -1779,9 +1797,9 @@ function ghostRecall(ghost: InstalledGhost): string | undefined {
 }
 
 
-function getGhostRosterPrompt({ workingDir }: { workingDir?: string }): string {
+function getGhostRosterPrompt({ workingDir, remoteHostId = ghostRosterRemoteHostId() }: { workingDir?: string; remoteHostId?: string }): string {
   if (!workingDir) return '';
-  const items = visibleChipGhosts(workingDir).map((ghost) => {
+  const items = visibleChipGhosts(workingDir).filter(ghost => !remoteHostId || !isMekaUnityPlugin(ghost.manifest.id)).map((ghost) => {
     const recall = ghostRecall(ghost);
     return {
       id: resolveGhostLogicalId(ghost.manifest.id),
@@ -1848,6 +1866,51 @@ function getCindyGhostsMcpDeps(
   const resolveSessionContext = (): LiziMcpSessionContext | undefined => {
     if (pageCall) return sessionCtx;
     return sessionCtx ? resolveLiziMcpSessionContext(sessionCtx) : getLiziMcpSessionContext();
+  };
+  const remoteHostFor = (context: LiziMcpSessionContext | undefined) => {
+    const live = context?.sessionId && context.sessionInstanceId
+      ? hostDeps.getLiveSessionGrantState?.(context.sessionId, context.sessionInstanceId)
+      : undefined;
+    return live?.remoteHostId || context?.remoteHostId || sessionCtx?.remoteHostId;
+  };
+  const callRemoteUnity = async (
+    remoteHostId: string, context: LiziMcpSessionContext | undefined, tool: string, args: Record<string, unknown>, signal?: AbortSignal,
+  ): ReturnType<CindyGhostsMcpDeps['callGhostTool']> => {
+    const mode = tool === 'unity_inspect' ? 'inspect' : tool === 'unity_execute' ? 'execute' : undefined;
+    if (!mode) return { ok: false, errorCode: 'MEKA_UNITY_REMOTE_TOOL_UNSUPPORTED',
+      message: `远程 Unity 隧道无法映射工具 ${tool}。${unityPsbGuidance}` };
+    const parsed = mekaUnityTool.schema.safeParse({ ...args, mode });
+    if (!parsed.success) {
+      const issues = parsed.error.issues.map(issue => `${issue.path.join('.') || 'args'}: ${issue.message}`).join('，');
+      return { ok: false, errorCode: 'MEKA_UNITY_REMOTE_INVALID_INPUT', message: `${issues}。${unityPsbGuidance}` };
+    }
+    if (!context?.sessionId || !context.workingDir || context.hostCaller) {
+      return { ok: false, errorCode: 'MEKA_VCS_SESSION_REQUIRED', message: `无法验证当前远程工作区会话。${unityPsbGuidance}` };
+    }
+    const dispatch = ports.runPsbWorkspaceUnity;
+    if (!dispatch) return { ok: false, errorCode: 'MEKA_UNITY_REMOTE_UNAVAILABLE', message: `当前宿主未装配 Unity 隧道。${unityPsbGuidance}` };
+    try {
+      const mekaProjectId = context.vendorOptions?.mekaProjectId;
+      const result = await dispatch({
+        sessionId: context.sessionId,
+        sessionInstanceId: context.sessionInstanceId,
+        remoteHostId,
+        workingDir: context.workingDir,
+        mekaProjectId: typeof mekaProjectId === 'string' ? mekaProjectId : undefined,
+      }, parsed.data, signal ?? new AbortController().signal);
+      const reply = submitErrorRecord(result);
+      if (reply?.ok === false) {
+        const failure = submitErrorRecord(reply.error) ?? submitErrorRecord(reply.result);
+        const detail = redactSubmitErrorText(failure?.message ?? failure?.errorMessage ?? reply.logSummary);
+        return { ok: false, errorCode: 'MEKA_UNITY_REMOTE_FAILED', message: `远端 Unity 执行失败。${detail ? ` ${detail}` : ''} ${unityPsbGuidance}` };
+      }
+      return { ok: true, result };
+    } catch (error) {
+      const failure = submitErrorRecord(error);
+      const code = typeof failure?.code === 'string' && /^MEKA_[A-Z0-9_]+$/u.test(failure.code) ? failure.code : 'MEKA_UNITY_REMOTE_FAILED';
+      const detail = redactSubmitErrorText(failure?.message);
+      return { ok: false, errorCode: code, message: `无法完成远端 Unity 调用。${detail ? ` ${detail}` : ''} ${unityPsbGuidance}` };
+    }
   };
   const startupContext = !pageCall && sessionCtx?.sessionId && sessionCtx.sessionInstanceId &&
     sessionCtx.workingDir && !sessionCtx.remoteHostId && !sessionCtx.hostCaller &&
@@ -2473,6 +2536,7 @@ function getCindyGhostsMcpDeps(
     },
     getRosterItems() {
       const context = resolveSessionContext();
+      const remoteHostId = remoteHostFor(context);
       const workdir = context?.workingDir;
       if (!workdir || readAllowedBuiltinPluginIds(context?.vendorOptions)) return [];
       const visible = startupContext && context?.sessionId === startupContext.sessionId &&
@@ -2480,6 +2544,7 @@ function getCindyGhostsMcpDeps(
         ? visibleAtStartup ?? visibleChipGhosts(workdir) : visibleChipGhosts(workdir);
       visibleAtStartup = undefined;
       return visible
+        .filter(ghost => !remoteHostId || !isMekaUnityPlugin(ghost.manifest.id))
         .map((g) => {
           const recall = ghostRecall(g);
           return {
@@ -2494,14 +2559,19 @@ function getCindyGhostsMcpDeps(
     ...(startupCatalog?.tools.length ? { startupTools: startupCatalog.tools } : {}),
     async listAwakeGhosts(): Promise<CindyGhostInfo[]> {
       const context = resolveSessionContext();
+      const remoteHostId = remoteHostFor(context);
       const workdir = context?.workingDir ?? null;
       return visibleChipGhosts(workdir, await listInstalledGhostsAsync())
+        .filter(ghost => !remoteHostId || !isMekaUnityPlugin(ghost.manifest.id))
         .map(toCindyGhostInfo);
     },
     async getAwakeGhost(ghostId, namespace) {
+      const context = resolveSessionContext();
+      const remoteHostId = isMekaUnityPlugin(ghostId) ? remoteHostFor(context) : undefined;
+      if (remoteHostId) return { ok: false, errorCode: 'GHOST_NOT_FOUND', message: unityRouteGuidance(remoteHostId) };
       const replacement = hiddenMekaVcsPlugin(ghostId);
       if (replacement) return { ok: false, errorCode: 'GHOST_NOT_FOUND', message: replacement };
-      const workdir = resolveSessionContext()?.workingDir ?? null;
+      const workdir = context?.workingDir ?? null;
       const installed = await listInstalledGhostsAsync();
       const visibility = classifyGhostVisibility(resolveVisibilityGhostId(ghostId), workdir, { ...ghostVisibilityDeps, listGhosts: () => installed }, namespace);
       if (!visibility.ok) return visibilityFailure(visibility, installed, ghostId, namespace);
@@ -2518,9 +2588,12 @@ function getCindyGhostsMcpDeps(
       };
     },
     async readGhostManual({ ghostId, namespace, path: manualPath }) {
+      const context = resolveSessionContext();
+      const remoteHostId = isMekaUnityPlugin(ghostId) ? remoteHostFor(context) : undefined;
+      if (remoteHostId) return { ok: false, manual: [], content: '', errorCode: 'GHOST_NOT_FOUND', message: unityRouteGuidance(remoteHostId) };
       const replacement = hiddenMekaVcsPlugin(ghostId);
       if (replacement) return { ok: false, manual: [], content: '', errorCode: 'GHOST_NOT_FOUND', message: replacement };
-      const workdir = resolveSessionContext()?.workingDir ?? null;
+      const workdir = context?.workingDir ?? null;
       const installed = await listInstalledGhostsAsync();
       const visibility = classifyGhostVisibility(resolveVisibilityGhostId(ghostId), workdir, { ...ghostVisibilityDeps, listGhosts: () => installed }, namespace);
       if (!visibility.ok) {
@@ -2561,6 +2634,24 @@ function getCindyGhostsMcpDeps(
       setupPlan,
       signal,
     }, settingsCall?: LocalSettingsToolCall): ReturnType<CindyGhostsMcpDeps['callGhostTool']> {
+      if (isMekaUnityPlugin(pageCall?.instance ?? ghostId) || isMekaUnityPlugin(ghostId)) {
+        const context = settingsCall?.context ?? resolveSessionContext();
+        const remoteHostId = remoteHostFor(context);
+        if (sessionCtx?.getSessionContext && !context?.sessionId && !remoteHostId) {
+          return { ok: false, errorCode: 'MEKA_VCS_SESSION_REQUIRED', message: '当前工具调用未绑定到有效工作区会话。请在对应工作区重试 Unity 工具。' };
+        }
+        if (remoteHostId) {
+          if (pageCall) await pageCall.assertCurrent();
+          if (!isPsbSessionHeaderTransport(remoteHostId)) {
+            return { ok: false, errorCode: 'MEKA_UNITY_REMOTE_UNSUPPORTED', message: unityRemoteUnsupported };
+          }
+          if (attachments?.length || dir !== undefined || saveDir !== undefined || grantOnly || setupPlan || startupToolName) {
+            return { ok: false, errorCode: 'MEKA_UNITY_REMOTE_INVALID_INPUT',
+              message: `远程 Unity 不接收本机文件授权、路径交接或插件设置参数。${unityPsbGuidance}` };
+          }
+          return callRemoteUnity(remoteHostId, context, tool, args, signal);
+        }
+      }
       await ensureMekaDevPluginsReady();
       if (pageCall) await pageCall.assertCurrent();
       const audience = pageCall ? (pageCall.audience ?? 'app') : 'model' as const;
@@ -2604,6 +2695,10 @@ function getCindyGhostsMcpDeps(
       }
       if (!initialVisibility.ok) return visibilityFailure(initialVisibility, installed, ghostId, namespace);
       const target = { ...initialVisibility.ghost };
+      if (isMekaUnityPlugin(target.manifest.id)) {
+        const remoteHostId = remoteHostFor(settingsCall?.context ?? resolveSessionContext());
+        if (remoteHostId) return { ok: false, errorCode: 'MEKA_UNITY_REMOTE_UNSUPPORTED', message: unityRouteGuidance(remoteHostId) };
+      }
       if (pageCall && (pageCall.instance !== installedGhostStoragePart(target) || pageCall.tool !== tool ||
           target.approval.state !== 'approved' || target.approval.revision !== pageCall.revision ||
           pageCall.sessionId !== (sessionContext?.sessionId ?? null))) return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'Page call authorization changed' };
@@ -3028,8 +3123,21 @@ function getCindyGhostsMcpDeps(
         for (const file of handoffFiles) await getGhostHandoffStore().delete(instanceId, file.ref, handoffRoot).catch(() => false);
       };
       let result: Awaited<ReturnType<ReturnType<typeof getGhostPipeDispatcher>['callGhostTool']>>;
+      const dispatchPlugin = (input: Parameters<ReturnType<typeof getGhostPipeDispatcher>['callGhostTool']>[0]) => {
+        if (isMekaUnityPlugin(target.manifest.id)) {
+          const context = settingsCall?.context ?? resolveSessionContext();
+          const remoteHostId = remoteHostFor(context);
+          if (remoteHostId) return Promise.resolve({ ok: false as const, errorCode: 'MEKA_UNITY_REMOTE_UNSUPPORTED',
+            message: unityRouteGuidance(remoteHostId) });
+          if (sessionCtx?.getSessionContext && !context?.sessionId) {
+            return Promise.resolve({ ok: false as const, errorCode: 'MEKA_VCS_SESSION_REQUIRED',
+              message: '当前 Unity 工具调用的工作区会话已失效。请在对应工作区重试。' });
+          }
+        }
+        return getGhostPipeDispatcher().callGhostTool(input);
+      };
       try {
-        result = await withSharedReviewCall(callId, pageCall, () => getGhostPipeDispatcher().callGhostTool({
+        result = await withSharedReviewCall(callId, pageCall, () => dispatchPlugin({
           ghostId: instanceId,
           tool,
           args: mergedArgs,
@@ -3055,7 +3163,7 @@ function getCindyGhostsMcpDeps(
           }) ?? Promise.resolve(false));
           if (approved) {
             if (text(mergedArgs.action) !== 'open') {
-              const openResult = await getGhostPipeDispatcher().callGhostTool({
+              const openResult = await dispatchPlugin({
                 ghostId: instanceId,
                 tool: 'unity_execute',
                 args: {
@@ -3067,7 +3175,7 @@ function getCindyGhostsMcpDeps(
               if (!openResult.ok) {
                 result = openResult;
               } else {
-                result = await getGhostPipeDispatcher().callGhostTool({
+                result = await dispatchPlugin({
                   ghostId: instanceId,
                   tool,
                   args: mergedArgs,
@@ -3078,7 +3186,7 @@ function getCindyGhostsMcpDeps(
                 });
               }
             } else {
-              result = await getGhostPipeDispatcher().callGhostTool({
+              result = await dispatchPlugin({
                 ghostId: instanceId,
                 tool,
                 args: mergedArgs,

@@ -3035,11 +3035,13 @@ describe('AcpAgent (the acp engine)', () => {
   it.each(['mcpr:inst-1', 'psb:review-1'])('starts a plugin engine against %s and disposes its workspace bridge', async (remoteHostId) => {
     const connects: Array<{ key: string; options: unknown }> = [];
     const disposed = vi.fn(async () => {});
+    const preparePiExtraSpawnConfig = vi.fn(async () => null);
     const fakeAgent = createFakeAgent({ agentCapabilities: { mcpCapabilities: { http: true } } });
     const engine = new AcpAgent({
       auth: { getState: async () => ({ authenticated: true }), triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
       runtimeConfig: {}, binaryPath: '', logger: silentLogger,
       clientInfo: { name: 'cindy', version: 'test' },
+      preparePiExtraSpawnConfig,
       endpoints: {
         connect: async (key, options) => {
           connects.push({ key, options });
@@ -3077,6 +3079,7 @@ describe('AcpAgent (the acp engine)', () => {
     expect(connects).toEqual([
       { key: '_root__cindy-antigravity-acp:agy', options: { remoteWorkspace: true } },
     ]);
+    expect(preparePiExtraSpawnConfig).toHaveBeenCalledExactlyOnceWith([], expect.objectContaining({ remoteHostId }));
     const newSessionReq = fakeAgent.sent.find((msg) => msg.method === 'session/new');
     expect(newSessionReq?.params).toMatchObject({
       cwd: '/tmp/cindy-mcpr-local-cwd',

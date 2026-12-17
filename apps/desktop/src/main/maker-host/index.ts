@@ -386,6 +386,7 @@ import {
 import { createDesktopMcpProviders } from '../mcp-integrations/mcp-providers.js';
 import { clearHostToolProviders } from '../mcp-integrations/hostToolCaller.js';
 import { getGhostRosterPrompt } from '../mcp-integrations/ghost.desktop.js';
+import { withGhostRosterSessionScope } from '../mcp-integrations/ghostRosterSessionScope.js';
 import { STARTUP_GHOST_TOOLS_OWNER_KEY } from '../cindy-brain/startupGhostTool.js';
 import { getSessionRowSnapshotStrict } from '../localDb/sessionDispatchSnapshot.js';
 import { isManagedDialogueWorkspace } from '../localDb/dialogueWorkspace.js';
@@ -2407,7 +2408,7 @@ export function getMaker(): Maker {
       },
     });
     const piAgent = buildPiAgentForDesktop();
-    if (piAgent) makerAgents.pi = withSubscriptionAccounts(piAgent, {
+    if (piAgent) makerAgents.pi = withSubscriptionAccounts(withGhostRosterSessionScope(piAgent), {
       getState: desktopPiAuthAdapter.getState, preparePool: prepareLegacyOpenAiPool,
       routedAccount: readModelGroupRoutedAccount,
     });
@@ -2553,7 +2554,7 @@ export function getMaker(): Maker {
           const surface = await resolveHelperSurface(db.client, sessionId).catch(() => 'restricted');
           return surface === 'default' && db === getCurrentDbClientSnapshot() && !isAppSessionBoundaryPending();
         },
-        ghostRosterPrompt: (workingDir) => getGhostRosterPrompt({ workingDir }),
+        ghostRosterPrompt: (workingDir, remoteHostId) => getGhostRosterPrompt({ workingDir, remoteHostId }),
         managedSkills: async (sessionId) => {
           const skills = await listCindyManagedSkills();
           if (!sessionId || !isGroupCindyTask(sessionId)) return skills;
@@ -2934,7 +2935,7 @@ export function getMaker(): Maker {
       if (!_maker || _maker.listAvailableAgents().includes('pi')) return false;
       const next = buildPiAgentForDesktop();
       if (!next) return false;
-      const registered = _maker.registerAgent('pi', withSubscriptionAccounts(next, {
+      const registered = _maker.registerAgent('pi', withSubscriptionAccounts(withGhostRosterSessionScope(next), {
         getState: desktopPiAuthAdapter.getState, preparePool: prepareLegacyOpenAiPool,
         routedAccount: readModelGroupRoutedAccount,
       }));

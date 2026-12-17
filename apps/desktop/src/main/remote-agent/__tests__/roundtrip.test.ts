@@ -2171,6 +2171,37 @@ describe('a plugin engine of another computer', () => {
     }
   });
 
+  it.each(['psb:session', 'mcpr:instance', undefined])(
+    'passes the optional remote host %s to the MCP bridge',
+    async remoteHostId => {
+      const { host } = createPluginEngineHost();
+      const deps = makeDeps(host);
+      const prepareMcpBridge = vi.fn<Parameters<typeof createDeviceAgentStarter>[0]['prepareMcpBridge']>(async () => null);
+      const startDevice = createDeviceAgentStarter({
+        remoteInvoke: async (_device, _channel, args) => ({ ok: true, result: await deps.invoke(args) }),
+        remoteTunnelExec: async () => ({
+          exitCode: 0, signal: null, stdout: remoteHostId?.startsWith('psb:') ? 'PWD:/remote/workspace\nGIT:true\n' : 'true\n', stderr: '',
+        }),
+        rgPath: () => RG, mcpProviders: () => [], prepareMcpBridge, makerMemory: () => undefined,
+        captureKnownFileBefore: async () => {}, noteOpaqueTurnChange: () => {}, logger: historyLogger,
+      });
+      let handle: AgentSessionHandle | undefined;
+      try {
+        handle = await startDevice({ agentKind: 'acp', deviceId: 'agent-computer', options: {
+          sessionId: 'mcp-route', workingDir: remoteHostId ? '/workspace' : project,
+          model: 'default', providerId: ENGINE, ...(remoteHostId ? { remoteHostId } : {}),
+        } });
+        expect(prepareMcpBridge).toHaveBeenCalledOnce();
+        const ctx = prepareMcpBridge.mock.calls[0]![2];
+        expect(Object.hasOwn(ctx, 'remoteHostId')).toBe(remoteHostId !== undefined);
+        expect(ctx.remoteHostId).toBe(remoteHostId);
+      } finally {
+        await handle?.close();
+        await host.dispose();
+      }
+    },
+  );
+
   it('relays PSB report MCP through the production ACP bootstrap with the bearer held on the controller', async () => {
     const bearer = 'fixture-psb-report-token';
     const received: Array<{ url: string | undefined; authorization: string | undefined; body: string }> = [];
