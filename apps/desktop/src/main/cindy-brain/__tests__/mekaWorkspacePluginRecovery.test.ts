@@ -52,7 +52,8 @@ function fixture() {
     if (method !== 'GET' || address.origin !== origin) throw new Error('Unexpected PSB request ' + method + ' ' + url);
     const data = address.pathname === '/api/auto-review/dashboard' ? { items: rows.map(row => ({ run: row })) }
       : address.pathname === '/api/auto-review/workflow-spec' ? { versions: { v2: { phases: [{ id: 'submitted', label: 'Submitted' }] } } }
-        : null;
+        : address.pathname === '/api/auto-review/preferences' ? { lowRiskAutoMerge: true, projectAutoMergeEnabled: true, updatedAt: null }
+          : null;
     if (!data) throw new Error('Unexpected PSB route ' + address.pathname);
     return { ok: true, status: 200, body: JSON.stringify({ data }) };
   });
@@ -62,7 +63,7 @@ function fixture() {
   });
   const assertReadOnly = () => {
     expect(psb.mock.calls.every(([call]) => call.method === 'GET' &&
-      ['/api/auto-review/dashboard', '/api/auto-review/workflow-spec'].includes(new URL(call.url).pathname))).toBe(true);
+      ['/api/auto-review/dashboard', '/api/auto-review/workflow-spec', '/api/auto-review/preferences'].includes(new URL(call.url).pathname))).toBe(true);
     expect(request.mock.calls.every(([input]) => input.kind === 'app-context' ||
       ['capabilities', 'open_review_dialog'].includes(input.action ?? ''))).toBe(true);
   };
