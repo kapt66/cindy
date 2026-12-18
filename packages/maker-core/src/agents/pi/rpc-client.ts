@@ -40,13 +40,14 @@ export interface PiRpcSpawnOptions {
   transport: PiTransport;
   logger: Logger;
   onEvent: (event: PiRpcEvent) => void;
-  onExit: (info: { code: number | null; signal: NodeJS.Signals | null; turnDiagnostic?: string }) => void;
+  onExit: (info: { code: number | null; signal: NodeJS.Signals | null; reason?: string; turnDiagnostic?: string }) => void;
   onDisconnect?: (reason: PiDisconnectReason) => void;
   onStderrLine?: (line: string) => void;
 }
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 const MAX_STARTUP_STDERR_CHARS = 2000;
+const MAX_CLOSE_REASON_CHARS = 800;
 
 const SENSITIVE_KEY_RE =
   /(^|[\s,{[])("?)([A-Za-z0-9_-]*)(token|secret|api[_-]?key|authorization|password|credential|CINDY_PI_MCP_BRIDGE|CINDY_PI_REMOTE_MCP_SECRET)([A-Za-z0-9_-]*)(\s*["]?\s*[:=]\s*)([^,\s}\]]+)/gi;
@@ -131,12 +132,14 @@ export class PiRpcProcess {
     });
     this.transport.onClose((info) => {
       this.closed = true;
-      this.exitError = this.createExitError(`pi process exited (code=${info.code}, signal=${info.signal})`);
+      const base = `pi process exited (code=${info.code}, signal=${info.signal})`;
+      const reason = this.formatCloseReason(info.reason, base);
+      this.exitError = this.createExitError(reason ? `${base}: ${reason}` : base);
       this.startupStderr = '';
       this.failAllPending(this.exitError);
       const turnDiagnostic = this.describeUnsettledExit();
       this.flushUnsettledFrameDiagnostics();
-      opts.onExit({ code: info.code, signal: info.signal, turnDiagnostic });
+      opts.onExit({ code: info.code, signal: info.signal, ...(reason ? { reason } : {}), turnDiagnostic });
     });
     this.transport.onDisconnect?.((reason) => {
       this.closed = true;
@@ -151,6 +154,16 @@ export class PiRpcProcess {
 
   get pid(): number | undefined {
     return this.transport.pid;
+  }
+
+  private formatCloseReason(rawReason: string | undefined, base: string): string {
+    const trimmed = rawReason?.trim() ?? '';
+    if (!trimmed || trimmed === base) return '';
+    const sanitized = redactCredentialText(redactSensitiveText(trimmed)).replace(/\s+/g, ' ').trim();
+    if (!sanitized || sanitized === base) return '';
+    return sanitized.length > MAX_CLOSE_REASON_CHARS
+      ? `${sanitized.slice(0, MAX_CLOSE_REASON_CHARS)}…`
+      : sanitized;
   }
 
   private createExitError(message: string): Error {

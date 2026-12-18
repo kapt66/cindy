@@ -138,6 +138,7 @@ export async function openMcprPiSessionChannel(
   const pending = new Map<number, { resolve: (result: unknown) => void; reject: (error: Error) => void; timer?: NodeJS.Timeout }>();
 
   const failAll = (error: Error): void => {
+    if (closedError) return;
     closedError = error;
     for (const [, entry] of pending) {
       if (entry.timer) clearTimeout(entry.timer);
@@ -225,10 +226,14 @@ export async function openMcprPiSessionChannel(
   });
   handle.onError((error: Error) => failAll(error));
   handle.onClose((info: { code: number | null; signal: string | null }) => {
+    const reasonText = info.signal?.trim() ?? '';
+    const posixSignal = /^SIG[A-Z0-9]+$/.test(reasonText);
     failAll(new Error(
-      info.signal
-        ? `${remoteTransportErrorCode(opts.remoteHostId, 'PI_TUNNEL_CLOSED')} pi tunnel closed (signal=${info.signal})`
-        : `${remoteTransportErrorCode(opts.remoteHostId, 'PI_TUNNEL_CLOSED')} pi tunnel closed (exit code=${info.code ?? 'null'})`,
+      posixSignal
+        ? `${remoteTransportErrorCode(opts.remoteHostId, 'PI_TUNNEL_CLOSED')} pi tunnel closed (signal=${reasonText})`
+        : reasonText
+          ? `${remoteTransportErrorCode(opts.remoteHostId, 'PI_TUNNEL_CLOSED')} pi tunnel closed (code=${info.code ?? 'null'}): ${reasonText}`
+          : `${remoteTransportErrorCode(opts.remoteHostId, 'PI_TUNNEL_CLOSED')} pi tunnel closed (exit code=${info.code ?? 'null'})`,
     ));
   });
 
@@ -286,6 +291,7 @@ function withPrefetchedBytes(
   const bytesListeners = new Set<(chunk: Buffer) => void>();
   const textListeners = new Set<(chunk: string) => void>();
   const errorListeners = new Set<(error: Error) => void>();
+  let latestError = earlyError;
   let flushed = false;
   const flush = (): void => {
     if (flushed) return;
@@ -301,6 +307,7 @@ function withPrefetchedBytes(
     for (const listener of textListeners) listener(text);
   });
   failedListeners.add((error) => {
+    latestError = error;
     for (const listener of errorListeners) listener(error);
   });
 
@@ -323,7 +330,7 @@ function withPrefetchedBytes(
     onClose: (callback) => handle.onClose(callback),
     onError(callback) {
       errorListeners.add(callback);
-      if (earlyError) callback(earlyError);
+      if (latestError) callback(latestError);
       return () => { errorListeners.delete(callback); };
     },
     ...(handle.pause ? { pause: () => handle.pause!() } : {}),

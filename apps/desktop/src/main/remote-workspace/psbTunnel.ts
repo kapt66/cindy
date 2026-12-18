@@ -289,7 +289,7 @@ export async function openPsbTunnel(
         createExecByteStream(socket, {
           classifyError: classifyPsbError,
           classifyClose: classifyPsbClose,
-          closedErrorCodes: [4003, 4004],
+          closedErrorCodes: [4003, 4004, 1011],
           binaryOnly: true,
           initialFrames: pendingFrames,
           bufferUntilSubscribed: true,
@@ -464,7 +464,7 @@ export function classifyPsbClose(code: number, reason: Buffer): PsbTunnelError {
       },
     );
   }
-  const signal = reason.toString('utf8');
+  const signal = reason.toString('utf8').trim();
   const detail = signal ? `: ${signal}` : '';
   return new PsbTunnelError('PSB_TUNNEL_UNREACHABLE', `tunnel closed (${code})${detail}`, null,
     code === 1011 ? { code, signal } : undefined);

@@ -527,10 +527,14 @@ export function createPiTransportFromProvider(
       ch.onStderr(consumeStderr);
       ch.onClose((info) => {
         if (!closed) {
-          const reason = info.signal
-            ? `ssh channel closed (signal=${info.signal})`
-            : `ssh channel closed (exit code=${info.code ?? 'null'})`;
-          const signal = (info.signal ?? null) as NodeJS.Signals | null;
+          const reasonText = info.signal?.trim() ?? '';
+          const posixSignal = /^SIG[A-Z0-9]+$/.test(reasonText);
+          const reason = posixSignal
+            ? `ssh channel closed (signal=${reasonText})`
+            : reasonText
+              ? `remote channel closed (code=${info.code ?? 'null'}): ${reasonText}`
+              : `ssh channel closed (exit code=${info.code ?? 'null'})`;
+          const signal = posixSignal ? (reasonText as NodeJS.Signals) : null;
           fireClose({ code: info.code ?? null, signal, reason });
         }
       });

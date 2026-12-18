@@ -42,6 +42,7 @@ function fakeStream() {
     },
     emitRaw(chunk: Buffer) { for (const cb of [...stdoutListeners]) cb(chunk); },
     emit(line: string) { for (const cb of [...stdoutListeners]) cb(Buffer.from(line, 'utf8')); },
+    emitClose(info: { code: number | null; signal: string | null }) { for (const cb of [...closeListeners]) cb(info); },
     emitError(error: Error) { for (const cb of [...errorListeners]) cb(error); },
   };
 }
@@ -407,5 +408,67 @@ describe('createMcprPiTransport：启动身份与 SSH 一致（envHash 覆盖 cm
     } finally {
       await transport.close('test');
     }
+  });
+
+  it('surfaces PSB 1011 [PSB_AT_BUNDLE_UNAVAILABLE] without disguising it as a POSIX signal', async () => {
+    const { EventEmitter } = await import('node:events');
+    const { openPsbTunnel, resetPsbTunnelReadyFrameProbeForTest } = await import('../../remote-workspace/psbTunnel.js');
+    resetPsbTunnelReadyFrameProbeForTest();
+    const reason = '[PSB_AT_BUNDLE_UNAVAILABLE] CDN 请求失败: fetch failed (timeout)';
+    class FakePsbSocket extends EventEmitter {
+      readyState = 1;
+      binaryType = 'nodebuffer';
+      send(): void {
+        queueMicrotask(() => {
+          this.emit('close', 1011, Buffer.from(reason, 'utf8'));
+        });
+      }
+      close(): void {}
+      terminate(): void { this.readyState = 3; }
+      constructor() {
+        super();
+        queueMicrotask(() => {
+          this.emit('open');
+          this.emit('message', Buffer.from(JSON.stringify({ type: 'agent-tunnel.ready' })), false);
+        });
+      }
+    }
+    const closed = Promise.withResolvers<{ code: number | null; signal: NodeJS.Signals | null; reason: string }>();
+    const transport = createMcprPiTransport({
+      remoteHostId: 'psb:session-runtime-fail',
+      remoteBinaryPath: '$HOME/.xdt-server/v1/pi/pi',
+      args: ['--mode', 'rpc'],
+      cwd: '/psb-remote/review',
+      env: {},
+      sessionId: 's-fail',
+      logger,
+      openTunnel: (hostId, mode) => openPsbTunnel(hostId, {
+        mode,
+        getToken: async () => ({ ok: true as const, token: 'test-token' }),
+        WebSocketCtor: FakePsbSocket as never,
+      }),
+    });
+    transport.onClose((info) => closed.resolve(info));
+    const info = await closed.promise;
+    expect(info.code).toBeNull();
+    expect(info.signal).toBeNull();
+    expect(info.reason).toContain('tunnel closed (1011)');
+    expect(info.reason).toContain(reason);
+    expect(info.reason).not.toContain('signal=[PSB_AT_BUNDLE_UNAVAILABLE]');
+  });
+
+  it('formats non-POSIX close reason cleanly when a stream closes without stream-error', async () => {
+    const stream = fakeStream();
+    const pending = openMcprPiSessionChannel({
+      remoteHostId: 'psb:session-close-only',
+      ensure: { sessionId: 's1', cmd: 'x', env: {}, envHash: 'h', restart: true },
+      logger,
+      openTunnel: async () => stream.handle,
+    });
+    await stream.ready(1);
+    stream.emitClose({ code: 1011, signal: '[PSB_AT_RUNTIME_UNAVAILABLE] pi runtime missing' });
+    const err = await pending.catch((cause: Error) => cause) as Error;
+    expect(err.message).toContain('pi tunnel closed (code=1011): [PSB_AT_RUNTIME_UNAVAILABLE] pi runtime missing');
+    expect(err.message).not.toContain('signal=[PSB_AT_RUNTIME_UNAVAILABLE]');
   });
 });

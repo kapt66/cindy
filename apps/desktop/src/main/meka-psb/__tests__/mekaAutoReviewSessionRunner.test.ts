@@ -458,4 +458,39 @@ describe('runMekaAutoReviewSession', () => {
       errorMsg: '自动审查会话已取消。',
     });
   });
+
+  it.each([
+    '[PSB_AT_BUNDLE_UNAVAILABLE] CDN 请求失败 (HTTP 503): fetch failed (timeout)',
+    '[PSB_AT_VERSION_MISMATCH] requested bundle absent from manifest',
+    '[PSB_AT_RUNTIME_UNAVAILABLE] node runtime missing on host',
+    '[PSB_AT_DAEMON_FAILED] pi-manager exited during startup',
+    '[AGENT_TUNNEL_HOST_FAILED] host process crashed',
+    '[PSB_PI_BINARY_MISSING] the remote host did not expose an executable pi runtime',
+    '[PI_BINARY_MISSING] pi binary missing',
+  ])('classifies %s as remote_runtime_unavailable and surfaces actionable guidance on startup failure', async (detail) => {
+    const { classifyAutoReviewFault, faultReport, isRetryablePsbError } = await import('../mekaAutoReviewRecovery.js');
+    const error = new Error(`pi process exited (code=null, signal=null): execStream failed: [PSB_TUNNEL_UNREACHABLE] tunnel closed (1011): ${detail}`);
+    expect(classifyAutoReviewFault(error, error.message)).toBe('remote_runtime_unavailable');
+    expect(isRetryablePsbError(error, true)).toBe(false);
+    const report = faultReport('remote_runtime_unavailable', error.message);
+    expect(report.transientInfra).toBeUndefined();
+    expect(report.keepPending).toBeUndefined();
+
+    const { deps, input } = setup();
+    const onFault = vi.fn();
+    input.checkReported.mockResolvedValueOnce(false);
+    deps.maker.createSession.mockRejectedValueOnce(error);
+    const result = await runMekaAutoReviewSession(deps, { ...input, engine: 'pi', onFault });
+    expect(result).toMatchObject({
+      exitKind: 'crashed',
+      failureCode: 'remote_runtime_unavailable',
+      reportedToPsb: false,
+      fallbackReason: 'crashed',
+    });
+    expect(result.errorMessage).toContain('远端审查节点的 AI 运行时准备失败');
+    expect(result.errorMessage).toContain(detail);
+    expect(result.errorMessage).toContain('请联系管理员检查远端审查节点网络与运行时缓存，或临时切换其他引擎后重试');
+    expect(result.errorMessage).not.toContain('模型连接中断或超时');
+    expect(onFault).toHaveBeenCalledExactlyOnceWith('remote_runtime_unavailable', expect.stringContaining(detail));
+  });
 });

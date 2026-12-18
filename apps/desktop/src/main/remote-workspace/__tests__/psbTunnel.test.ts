@@ -298,4 +298,21 @@ describe('classifyPsbClose — 4004 的结构化原因', () => {
     const error = classifyPsbClose(4004, Buffer.from('会话已停止。'));
     expect(error.message).toBe('[PSB_SESSION_NOT_READY] session runtime is not ready: 会话已停止。');
   });
+
+  it('1011 携带 [PSB_AT_*] 原因时在建连后作为流错误透出并保留 mekaCloseInfo', async () => {
+    const socket = new FakeSocket();
+    const handle = await openPsbTunnel(
+      'psb:session-1',
+      baseDeps(socket, { frames: [{ data: JSON.stringify({ type: 'agent-tunnel.ready' }), binary: false }] }, { mode: 'pi' }),
+    );
+    const errors: Error[] = [];
+    handle.onError((err) => errors.push(err));
+    const reason = '[PSB_AT_BUNDLE_UNAVAILABLE] CDN 请求失败: fetch failed (timeout)';
+    socket.emit('close', 1011, Buffer.from(reason, 'utf8'));
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toBeInstanceOf(PsbTunnelError);
+    expect((errors[0] as PsbTunnelError).mekaCloseInfo).toEqual({ code: 1011, signal: reason });
+    expect(errors[0]!.message).toContain('tunnel closed (1011)');
+    expect(errors[0]!.message).toContain(reason);
+  });
 });

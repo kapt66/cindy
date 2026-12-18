@@ -750,3 +750,23 @@ it('aborts after five minutes without events and returns the slot with a transie
   }, expect.any(AbortSignal));
   await scheduler.stop();
 });
+
+it('reports remote_runtime_unavailable without transientInfra or model circuit break when Pi startup fails on PSB 1011', async () => {
+  const f = setup();
+  f.addRun(step('bundle'));
+  f.psb.readAttemptResult.mockResolvedValueOnce({ reported: false });
+  f.createSession.mockRejectedValueOnce(new Error(
+    'pi process exited (code=null, signal=null): execStream failed: [PSB_TUNNEL_UNREACHABLE] tunnel closed (1011): [PSB_AT_BUNDLE_UNAVAILABLE] CDN 请求失败: fetch failed (timeout)',
+  ));
+  const scheduler = f.start();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.psb.reportFallbackFailure).toHaveBeenCalledExactlyOnceWith(step('bundle'), expect.anything(), {
+    reason: 'crashed',
+    failureCode: 'remote_runtime_unavailable',
+    errorMessage: expect.stringMatching(/远端审查节点的 AI 运行时准备失败.*\[PSB_AT_BUNDLE_UNAVAILABLE\].*切换其他引擎后重试/),
+  }, expect.any(AbortSignal));
+  expect(f.psb.reportFallbackFailure.mock.calls[0]?.[2]).not.toHaveProperty('transientInfra');
+  expect(f.psb.reportFallbackFailure.mock.calls[0]?.[2]).not.toHaveProperty('keepPending');
+  expect(scheduler.getWorkspaceError('scope-1')).toBeNull();
+  await scheduler.stop();
+});

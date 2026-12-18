@@ -226,7 +226,10 @@ export async function runMekaAutoReviewSession<S extends RunnerSession>(
 
   const safeError = (error: unknown): string => {
     const detail = submitErrorRecord(error);
-    const message = typeof detail?.message === 'string' ? detail.message : String(error);
+    const cause = submitErrorRecord(detail?.cause);
+    const primary = typeof detail?.message === 'string' ? detail.message : String(error);
+    const causeMessage = typeof cause?.message === 'string' && cause.message && !primary.includes(cause.message) ? cause.message : '';
+    const message = causeMessage ? `${primary}: ${causeMessage}` : primary;
     return redactSubmitErrorText(bearerToken ? message.replaceAll(bearerToken, '[redacted]') : message) || 'Automation session failed';
   };
   const crashed = (error: unknown, data: unknown = error): Exit => {

@@ -5410,7 +5410,7 @@ export class PiAgent extends BaseAgent {
             });
           });
         },
-        onExit: ({ code, signal, turnDiagnostic }) => {
+        onExit: ({ code, signal, reason, turnDiagnostic }) => {
           const hostAbortRequested = isCurrentTurnHostAbortRequested(ctx, true);
           const usage = ctx.pendingHostTurnStartToken === null ? piTurnUsageOf(ctx) : undefined;
           piProcessExited = true;
@@ -5430,6 +5430,7 @@ export class PiAgent extends BaseAgent {
               type: 'error',
               data: {
                 message: `pi process exited unexpectedly (code=${code}, signal=${signal})`
+                  + (reason ? `: ${reason}` : '')
                   + (turnDiagnostic ? `\nPi RPC: ${turnDiagnostic}` : ''),
                 isTerminal: true,
                 usage,

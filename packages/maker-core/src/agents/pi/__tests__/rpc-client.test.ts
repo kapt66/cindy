@@ -332,4 +332,52 @@ describe('PiRpcProcess close semantics (bridge-disconnect vs explicit close)', (
       command: 'steer',
     });
   });
+
+  it('preserves transport close reason with code=null and signal=null while redacting secrets and bounding length', async () => {
+    const { transport } = makeFakeTransport();
+    const { proc, onExit } = makeProc({ transport });
+    const pending = proc.request({ type: 'get_state' });
+    const closeHandler = (transport.onClose as unknown as {
+      mock: { calls: unknown[][] };
+    }).mock.calls[0][0] as (info: { code: number | null; signal: NodeJS.Signals | null; reason: string }) => void;
+
+    const reason = '[PSB_AT_BUNDLE_UNAVAILABLE] CDN 请求失败: fetch failed (timeout) token=secret-value-123456';
+    closeHandler({ code: null, signal: null, reason });
+
+    const err = await pending.catch((cause: Error) => cause) as Error;
+    expect(err.message).toMatch(/^pi process exited \(code=null, signal=null\): \[PSB_AT_BUNDLE_UNAVAILABLE\] CDN 请求失败: fetch failed \(timeout\)/);
+    expect(err.message).toContain('[REDACTED]');
+    expect(err.message).not.toContain('secret-value-123456');
+    await expect(proc.request({ type: 'get_state' })).rejects.toThrow('[PSB_AT_BUNDLE_UNAVAILABLE]');
+    expect(onExit).toHaveBeenCalledWith(expect.objectContaining({
+      code: null,
+      signal: null,
+      reason: expect.stringContaining('[PSB_AT_BUNDLE_UNAVAILABLE] CDN 请求失败: fetch failed (timeout)'),
+    }));
+    expect(onExit.mock.calls[0]?.[0]?.reason).not.toContain('secret-value-123456');
+  });
+
+  it('does not duplicate the base message when reason matches the default exit string and truncates overlong reasons', async () => {
+    const first = makeFakeTransport();
+    const firstProc = makeProc({ transport: first.transport });
+    const firstPending = firstProc.proc.request({ type: 'get_state' });
+    const firstClose = (first.transport.onClose as unknown as {
+      mock: { calls: unknown[][] };
+    }).mock.calls[0][0] as (info: { code: number | null; signal: NodeJS.Signals | null; reason: string }) => void;
+    firstClose({ code: 1, signal: null, reason: 'pi process exited (code=1, signal=null)' });
+    await expect(firstPending).rejects.toThrow(/^pi process exited \(code=1, signal=null\)$/);
+    expect(firstProc.onExit).toHaveBeenCalledWith({ code: 1, signal: null, turnDiagnostic: undefined });
+
+    const second = makeFakeTransport();
+    const secondProc = makeProc({ transport: second.transport });
+    const secondPending = secondProc.proc.request({ type: 'get_state' });
+    const secondClose = (second.transport.onClose as unknown as {
+      mock: { calls: unknown[][] };
+    }).mock.calls[0][0] as (info: { code: number | null; signal: NodeJS.Signals | null; reason: string }) => void;
+    secondClose({ code: null, signal: null, reason: `[PSB_AT_DAEMON_FAILED] ${'x'.repeat(1200)}` });
+    const err = await secondPending.catch((cause: Error) => cause) as Error;
+    expect(err.message).toMatch(/^pi process exited \(code=null, signal=null\): \[PSB_AT_DAEMON_FAILED\] /);
+    expect(err.message.endsWith('…')).toBe(true);
+    expect(err.message.length).toBeLessThan(900);
+  });
 });
