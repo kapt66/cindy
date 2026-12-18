@@ -409,7 +409,7 @@ export function MekaReviewActionConfirmDialog({ request, bridge, onFinish, onRel
       cache={diffCache} onClose={() => setFilesRun(undefined)}
       onCloseAutoFocus={event => { event.preventDefault(); filesOpener.current?.focus(); }} />}
     {picking && picker && <MekaProjectPersonPickerDialog bridge={bridge} sessionId={request.sessionId} mode="single"
-      purpose={picker.discipline === 'all' ? 'local_check_assignee' : 'reviewers'}
+      purpose="local_check_assignee"
       title={pickerTitle} confirmLabel={picker.pickerConfirmLabel}
       currentEmail={picker.currentEmail} selectedEmails={assignee ? [assignee.email] : []}
       onClose={() => setPicking(false)}

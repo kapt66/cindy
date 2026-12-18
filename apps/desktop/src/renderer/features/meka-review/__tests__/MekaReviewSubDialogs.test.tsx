@@ -80,14 +80,12 @@ describe('Meka review pickers', () => {
       { ...jira, status: 'Open' }, { key: 'SAGA-31', summary: '修复注册', status: 'Open' },
     ] });
     const designer = { id: 'designer', email: 'design@example.test', name: 'Designer', disciplines: ['design'] };
-    bridge.listReviewers.mockImplementation(async params => ({
-      items: params?.purpose === 'local_check_assignee' ? [alice, bob, designer] : [alice, bob],
-    }));
+    bridge.listReviewers.mockResolvedValue({ items: [alice, bob, designer] });
     vi.stubGlobal('electronAPI', { mekaReviewSubmit: { ...bridge, onPersonPickerRequested: onRequested, respondPersonPicker: respond } });
     const navigation = { getPage: () => '/settings', goTo: vi.fn(), subscribe: () => vi.fn() };
     render(<MekaReviewSubmitDialogHost navigation={navigation} />);
     await act(async () => onRequested.mock.calls[0][0]({
-      requestId: 'pick', sessionId: 'origin', discipline: 'program',
+      requestId: 'pick', sessionId: 'origin', discipline: 'all',
       reviewInfo: { vcsKind: 'p4_review', scope: { changelist: '42', files: ['a.ts', 'b.ts'] },
         needJira: true, needReviewers: true, summary: '补充登录校验', ...options },
     }, { dataOwnerId: 'account', ownerGeneration: generation }));
@@ -108,7 +106,7 @@ describe('Meka review pickers', () => {
     expect(screen.getByText('a.ts')).toBeTruthy();
     expect(screen.getByText(jira.summary)).toBeTruthy();
     expect(screen.getByRole('button', { name: '移除 Bob' })).toBeTruthy();
-    expect(screen.queryByText('Designer')).toBeNull();
+    expect(screen.getByRole('button', { name: /Designer/ })).toBeTruthy();
     expect(bridge.searchJira).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'origin', query: 'SAGA-30', projectKey: 'SAGA' }));
     const revert = screen.getByRole('checkbox', { name: /还原本地 P4/ });
     expect(revert).toHaveProperty('checked', false);
@@ -251,20 +249,23 @@ describe('Meka review pickers', () => {
     expect(respond).toHaveBeenCalledExactlyOnceWith({ requestId: 'edit-reviewers', people: [{ email: bob.email, name: bob.name }] });
   });
 
-  it.each(['confirm', 'cancel', 'unmount'] as const)('uses list-reviewers and responds to the hosted request on %s', async (action) => {
+  it.each(['confirm', 'cancel', 'unmount'] as const)('uses list-reviewers with all disciplines and responds to the hosted request on %s', async (action) => {
     const { bridge } = setup();
     const unsubscribe = vi.fn();
     const onRequested = vi.fn<NonNullable<MekaReviewDesktopSubmitBridge['onPersonPickerRequested']>>(() => unsubscribe);
     const respond = vi.fn(async () => ({ handled: true }));
-    bridge.listReviewers.mockResolvedValue({ items: [alice, bob] });
+    const artist = { id: 'artist', email: 'art@example.test', name: 'Artist', disciplines: ['art'] };
+    bridge.listReviewers.mockResolvedValue({ items: [alice, bob, artist] });
     vi.stubGlobal('electronAPI', { mekaReviewSubmit: { ...bridge, onPersonPickerRequested: onRequested, respondPersonPicker: respond } });
     const mounted = render(<MekaReviewSubmitDialogHost />);
     await act(async () => onRequested.mock.calls[0][0]({
-      requestId: 'picker-request', sessionId: 'session-1', mode: 'single', title: '转派初检', confirmLabel: '确认转派',
+      requestId: 'picker-request', sessionId: 'session-1', mode: 'single', discipline: 'program', title: '转派初检', confirmLabel: '确认转派',
     }));
-    expect(bridge.listReviewers).toHaveBeenCalledExactlyOnceWith({ sessionId: 'session-1', requestId: expect.any(String) });
+    expect(bridge.listReviewers).toHaveBeenCalledExactlyOnceWith({
+      sessionId: 'session-1', requestId: expect.any(String), purpose: 'local_check_assignee',
+    });
     if (action === 'confirm') {
-      fireEvent.click(screen.getByRole('button', { name: /Bob/ }));
+      fireEvent.click(screen.getByRole('button', { name: /Artist/ }));
       fireEvent.click(screen.getByRole('button', { name: '确认转派' }));
     } else if (action === 'cancel') {
       fireEvent.click(screen.getByRole('button', { name: '取消' }));
@@ -272,7 +273,7 @@ describe('Meka review pickers', () => {
       mounted.unmount();
     }
     expect(respond).toHaveBeenCalledExactlyOnceWith({
-      requestId: 'picker-request', people: action === 'confirm' ? [{ email: bob.email, name: bob.name }] : [],
+      requestId: 'picker-request', people: action === 'confirm' ? [{ email: artist.email, name: artist.name }] : [],
     });
     expect(screen.queryByRole('dialog', { name: '转派初检' })).toBeNull();
     if (action === 'unmount') expect(unsubscribe).toHaveBeenCalledOnce();

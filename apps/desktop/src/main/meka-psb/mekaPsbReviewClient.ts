@@ -73,9 +73,15 @@ export function createMekaPsbReviewClient(deps: MekaPsbModelAccessDeps, input: M
       if (data.runId !== input.runId) throw createIpcError('MEKA_REVIEW_UNAVAILABLE', 'PSB 返回了其他提审的审查范围。');
       return data;
     },
-    async save(selectedKeys: string[], signal: AbortSignal) {
-      const { expectedRevision, claimIfUnassigned, resumeIfPaused } = input;
-      const data = await request('jira-context-selection', updated, signal, { selectedKeys, expectedRevision, claimIfUnassigned, resumeIfPaused });
+    async save(selectedKeys: string[], signal: AbortSignal, options?: { reason?: string }) {
+      const { expectedRevision, claimIfUnassigned, takeoverAssignee, resumeIfPaused } = input;
+      const reason = options?.reason?.trim() || undefined;
+      const data = await request('jira-context-selection', updated, signal, {
+        selectedKeys, expectedRevision, claimIfUnassigned,
+        ...(takeoverAssignee !== undefined && { takeoverAssignee }),
+        resumeIfPaused,
+        ...(reason && { reason }),
+      });
       if (data.run.id !== input.runId) throw createIpcError('MEKA_REVIEW_UNAVAILABLE', 'PSB 返回了其他提审的确认结果。');
       const accepted = data.selection.selectedKeys;
       if (accepted.length !== selectedKeys.length || !selectedKeys.every(key => accepted.includes(key))) {

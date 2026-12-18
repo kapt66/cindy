@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -8,8 +8,8 @@ import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts
 import { toast } from '@/lib/toast';
 import { extractIpcError } from '@/utils/ipcError';
 import { redactSubmitErrorText } from '../../../shared/meka-submit-error';
-import { type MekaReviewJiraContext, type MekaReviewJiraContextCandidate, type MekaReviewJiraContextRequest,
-  type MekaReviewJiraContextResult } from '../../../shared/meka-review-submit';
+import { MEKA_REVIEW_JIRA_CONTEXT_REASON_MAX_LENGTH, type MekaReviewJiraContext, type MekaReviewJiraContextCandidate,
+  type MekaReviewJiraContextRequest, type MekaReviewJiraContextResult } from '../../../shared/meka-review-submit';
 import { formatMekaReviewTechnicalError } from './errorFormatting';
 
 function feedback(error: unknown) {
@@ -29,11 +29,12 @@ const badge = 'rounded-full bg-[var(--surface)] px-2 py-0.5 text-12 text-[var(--
 export function MekaReviewJiraContextDialog({ request, load, save, cancel, onClose }: {
   request: MekaReviewJiraContextRequest;
   load(requestId: string): Promise<MekaReviewJiraContext>;
-  save(requestId: string, selectedKeys: string[]): Promise<MekaReviewJiraContextResult>;
+  save(requestId: string, selectedKeys: string[], options?: { reason?: string }): Promise<MekaReviewJiraContextResult>;
   cancel(requestId: string): Promise<MekaReviewJiraContextResult>;
   onClose(): void;
 }) {
   const { t, i18n } = useTranslation();
+  const reasonId = useId();
   const [opener] = useState(() => document.activeElement instanceof HTMLElement ? document.activeElement : null);
   const [context, setContext] = useState<MekaReviewJiraContext>();
   const [loadError, setLoadError] = useState<string>();
@@ -43,8 +44,17 @@ export function MekaReviewJiraContextDialog({ request, load, save, cancel, onClo
   const [kind, setKind] = useState('all');
   const [repo, setRepo] = useState('all');
   const [search, setSearch] = useState('');
+  const [reason, setReason] = useState('');
   const [saving, setSaving] = useState(false);
   const submitted = useRef(false);
+  const isRestart = request.mode === 'restart';
+  const confirmKey = isRestart
+    ? 'mekaReviewJiraContext.restart'
+    : request.mode === 'takeover' || request.takeoverAssignee
+      ? 'mekaReviewJiraContext.takeover'
+      : request.mode === 'claim' || request.claimIfUnassigned
+        ? 'mekaReviewJiraContext.claim'
+        : 'mekaReviewJiraContext.confirm';
 
   useEffect(() => {
     let current = true;
@@ -83,7 +93,10 @@ export function MekaReviewJiraContextDialog({ request, load, save, cancel, onClo
     setSaving(true);
     const owner = getDataOwnerGeneration();
     try {
-      const result = await save(request.requestId, [...selection]);
+      const trimmedReason = isRestart ? reason.trim() : '';
+      const result = trimmedReason
+        ? await save(request.requestId, [...selection], { reason: trimmedReason })
+        : await save(request.requestId, [...selection]);
       if (!isDataOwnerGenerationCurrent(owner)) return;
       if (result.confirmed) {
         onClose();
@@ -104,7 +117,7 @@ export function MekaReviewJiraContextDialog({ request, load, save, cancel, onClo
   return <ConfirmDialog open maxWidth={760} autoFocusConfirm={false} restoreFocusTarget={() => opener}
     onOpenChange={open => { if (!open) close(); }} title={t('mekaReviewJiraContext.title')}
     description={t('mekaReviewJiraContext.description')}
-    confirmText={t(request.claimIfUnassigned ? 'mekaReviewJiraContext.claim' : 'mekaReviewJiraContext.confirm')}
+    confirmText={t(confirmKey)}
     loading={saving} confirmDisabled={!context || selection.size > context.maxSelection}
     onConfirm={() => void confirm()}
     content={<div className="flex min-h-40 flex-col gap-3 text-start">
@@ -180,6 +193,20 @@ export function MekaReviewJiraContextDialog({ request, load, save, cancel, onClo
           })}
           {visible.length === 0 && <li className="p-3 text-13 text-[var(--text-secondary)]">{t('mekaReviewJiraContext.empty')}</li>}
         </ul>
+        {isRestart && <div className="space-y-1.5">
+          <label htmlFor={reasonId} className="block text-13 font-medium text-[var(--text-primary)]">
+            {t('mekaReviewJiraContext.restartReason')}
+          </label>
+          <textarea id={reasonId}
+            className="block w-full resize-none rounded-xl border border-[var(--border-default)] bg-[var(--surface)] px-3 py-2 text-13 text-[var(--text-primary)] placeholder:text-[var(--text-placeholder)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+            rows={3} maxLength={MEKA_REVIEW_JIRA_CONTEXT_REASON_MAX_LENGTH} disabled={saving} value={reason}
+            onChange={event => setReason(event.target.value)}
+            placeholder={t('mekaReviewJiraContext.restartReasonPlaceholder')}
+            aria-describedby={reasonId + '-count'} />
+          <p id={reasonId + '-count'} className="text-right text-12 tabular-nums text-[var(--text-secondary)]">
+            {reason.length} / {MEKA_REVIEW_JIRA_CONTEXT_REASON_MAX_LENGTH}
+          </p>
+        </div>}
       </>}
     </div>} />;
 }

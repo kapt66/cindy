@@ -150,7 +150,7 @@ describe('shared task temporary authority fences preserve membership', () => {
         scopeAnalyzerDeps: () => ({ loadRecentSessionSummary: async () => '', requestAuxiliaryText: async () => null }),
         notifySubmitted: () => {},
         async request(route) {
-          if (route === '/api/people?discipline=program') return { items: [reviewer] };
+          if (route === '/api/people') return { items: [reviewer] };
           if (route === '/api/auto-review/candidates/resolve') {
             return { batchId: 'batch-1', projectKey: 'PSBQA', jiraKey: 'PSBQA-1', candidates: [candidate] };
           }

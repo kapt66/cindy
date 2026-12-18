@@ -109,7 +109,7 @@ function PersonPickerRequestDialog({ request, bridge, onFinish }: {
     currentEmail={request.currentEmail}
     selectedEmails={request.selectedEmails}
     maxSelection={request.selectedEmails && MEKA_PERSON_PICKER_PREFILL_MAX}
-    purpose={request.discipline === 'all' ? 'local_check_assignee' : 'reviewers'}
+    purpose="local_check_assignee"
     onClose={close}
     onCloseAutoFocus={restoreFocus}
     onConfirm={selected => onFinish(request.requestId, selected.map(({ email, name }) => ({ email, name: name || email })))}

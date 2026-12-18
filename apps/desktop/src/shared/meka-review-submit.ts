@@ -260,11 +260,16 @@ export interface MekaReviewMergeOptions {
 
 export const MEKA_REVIEW_JIRA_CONTEXT_MAX_SELECTION = 32;
 export const MEKA_REVIEW_JIRA_CONTEXT_SOURCES = ['auto_review_run', 'submission_artifact', 'p4_hub_review'] as const;
+export const MEKA_REVIEW_JIRA_CONTEXT_MODES = ['select', 'claim', 'takeover', 'resume', 'restart'] as const;
+export type MekaReviewJiraContextMode = typeof MEKA_REVIEW_JIRA_CONTEXT_MODES[number];
+export const MEKA_REVIEW_JIRA_CONTEXT_REASON_MAX_LENGTH = 512;
 
 export interface MekaReviewJiraContextOptions {
   runId: string;
   claimIfUnassigned?: boolean;
+  takeoverAssignee?: boolean;
   resumeIfPaused?: boolean;
+  mode?: MekaReviewJiraContextMode;
   expectedRevision?: number;
   titleHint?: string;
   jiraKeyHint?: string;
@@ -304,7 +309,7 @@ export interface MekaReviewJiraContext {
 }
 
 export type MekaReviewJiraContextRequest = { kind: 'jira-context'; requestId: string } &
-  Pick<MekaReviewJiraContextOptions, 'claimIfUnassigned' | 'titleHint' | 'jiraKeyHint'>;
+  Pick<MekaReviewJiraContextOptions, 'claimIfUnassigned' | 'takeoverAssignee' | 'mode' | 'titleHint' | 'jiraKeyHint'>;
 
 export type MekaReviewJiraContextResult = { confirmed: false } |
   { confirmed: true; selectedKeys: string[]; selectedCount: number; claimed?: boolean; run?: unknown };
@@ -875,7 +880,7 @@ export type MekaReviewDesktopSubmitBridge = MekaReviewSubmitBridge & Required<Pi
   submitReviewAction?: (request: MekaReviewActionConfirmResponse) => Promise<MekaReviewActionSubmissionReply>;
   onJiraContextRequested?: (callback: (request: MekaReviewJiraContextRequest, ownerStamp?: unknown) => void) => () => void;
   loadJiraContext?: (requestId: string) => Promise<MekaReviewJiraContext>;
-  saveJiraContext?: (requestId: string, selectedKeys: string[]) => Promise<MekaReviewJiraContextResult>;
+  saveJiraContext?: (requestId: string, selectedKeys: string[], options?: { reason?: string }) => Promise<MekaReviewJiraContextResult>;
   cancelJiraContext?: (requestId: string) => Promise<MekaReviewJiraContextResult>;
   fetchFileDiff?: (request: { requestId: string; runId: string; path: string }) => Promise<MekaReviewFileDiffResponse>;
 };

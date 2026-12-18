@@ -917,7 +917,7 @@ describe('MekaReviewSubmitDialog', () => {
     expect(jiraField.classList.contains(missingStyle)).toBe(true);
     expect(reviewerField.classList.contains(missingStyle)).toBe(true);
     expect(within(jiraField).getByText('请选择关联的 Jira 单')).toBeTruthy();
-    expect(within(reviewerField).getByText('请至少选择 1 位程序评审人')).toBeTruthy();
+    expect(within(reviewerField).getByText('请至少选择 1 位评审人')).toBeTruthy();
 
     await selectReviewer(user);
     expect(reviewerField.classList.contains(missingStyle)).toBe(false);
@@ -1104,7 +1104,7 @@ describe('MekaReviewSubmitDialog', () => {
     expect(within(repoRow(local.displayName)).queryByText(/^远程(?:工作区|项目)$/)).toBeNull();
   });
 
-  it('requires a program reviewer and submits only the explicitly selected file', async () => {
+  it('requires a reviewer and submits only the explicitly selected file', async () => {
     const { user, onClose, onSubmitted } = renderDialog();
     await screen.findByText('GameDepot');
     await selectJira(user);
@@ -1112,7 +1112,7 @@ describe('MekaReviewSubmitDialog', () => {
     expect(screen.getByText('SAGA2-101')).toBeTruthy();
     const submitButton = screen.getByRole<HTMLButtonElement>('button', { name: '发起提审' });
     expect(submitButton.disabled).toBe(true);
-    expect(screen.getByText('请至少选择 1 位程序评审人')).toBeTruthy();
+    expect(screen.getByText('请至少选择 1 位评审人')).toBeTruthy();
     await user.click(submitButton);
     expect(bridge.submitBatch).not.toHaveBeenCalled();
     await selectReviewer(user);
@@ -2119,30 +2119,31 @@ describe('MekaReviewSubmitDialog', () => {
     expect(toast.error).not.toHaveBeenCalled();
   });
 
-  it('finds reviewers by discipline or email and passes the chosen addresses to submission', async () => {
+  it('finds reviewers of any discipline by discipline or email and passes the chosen addresses to submission', async () => {
     const { user, onSubmitted } = renderDialog();
     await screen.findByText('GameDepot');
     await selectJira(user);
     await selectLocalFile(user);
     await user.click(screen.getByRole('button', { name: '选择评审人' }));
     expect(await screen.findByRole('checkbox', { name: '林岚' })).toBeTruthy();
+    expect(screen.getByRole('checkbox', { name: '丁宁' })).toBeTruthy();
     expect(bridge.listReviewers).toHaveBeenCalledOnce();
     const search = screen.getByRole('textbox', { name: '搜索姓名、邮箱或职能…' });
-    await user.type(search, 'program');
-    expect(screen.queryByRole('checkbox', { name: '丁宁' })).toBeNull();
-    await user.click(screen.getByRole('checkbox', { name: '林岚' }));
+    await user.type(search, 'design');
+    expect(screen.queryByRole('checkbox', { name: '林岚' })).toBeNull();
+    await user.click(screen.getByRole('checkbox', { name: '丁宁' }));
     await user.clear(search);
     await user.type(search, 'chen@example.com');
     await user.click(screen.getByRole('checkbox', { name: '陈晨' }));
     await user.click(screen.getByRole('button', { name: '确定' }));
-    await user.click(screen.getByRole('button', { name: /林岚/ }));
+    await user.click(screen.getByRole('button', { name: /陈晨/ }));
     await fillMissingReviewText(user);
     await user.click(screen.getByRole('button', { name: '发起提审' }));
     await waitFor(() => expect(onSubmitted).toHaveBeenCalledOnce());
-    expect(bridge.submitBatch).toHaveBeenCalledWith(expect.objectContaining({ reviewers: ['chen@example.com'] }));
+    expect(bridge.submitBatch).toHaveBeenCalledWith(expect.objectContaining({ reviewers: ['design@example.com'] }));
   });
 
-  it('preselects program collaborators by email and keeps the selection cleared when reopened', async () => {
+  it('preselects collaborators of any discipline by email and keeps the selection cleared when reopened', async () => {
     collab.access = {
       ...collab.access,
       accessMode: 'free',
@@ -2155,25 +2156,29 @@ describe('MekaReviewSubmitDialog', () => {
     };
     const { user } = renderDialog();
     const editReviewers = await screen.findByRole('button', { name: '修改' });
-    expect(screen.queryByText('请至少选择 1 位程序评审人')).toBeNull();
+    expect(screen.queryByText('请至少选择 1 位评审人')).toBeNull();
     await selectJira(user);
     await selectLocalFile(user);
     await fillMissingReviewText(user);
     expect(screen.getByRole<HTMLButtonElement>('button', { name: '发起提审' }).disabled).toBe(false);
     expect(screen.getByRole('button', { name: /林岚/ })).toBeTruthy();
-    expect(screen.queryByRole('button', { name: /登录用户|丁宁/ })).toBeNull();
+    expect(screen.getByRole('button', { name: /丁宁/ })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /登录用户/ })).toBeNull();
     await user.click(editReviewers);
     const checked = screen.getByRole<HTMLInputElement>('checkbox', { name: '林岚' });
     expect(checked.checked).toBe(true);
     expect(within(checked.closest('li')!).getByText('协作中')).toBeTruthy();
-    expect(screen.queryByRole('checkbox', { name: '丁宁' })).toBeNull();
+    const checkedDesigner = screen.getByRole<HTMLInputElement>('checkbox', { name: '丁宁' });
+    expect(checkedDesigner.checked).toBe(true);
+    expect(within(checkedDesigner.closest('li')!).getByText('协作中')).toBeTruthy();
     expect(screen.getByRole<HTMLInputElement>('checkbox', { name: '登录用户' }).checked).toBe(false);
     await user.click(screen.getByRole('button', { name: '清空' }));
     await user.click(screen.getByRole('button', { name: '确定' }));
     expect(screen.getByRole<HTMLButtonElement>('button', { name: '发起提审' }).disabled).toBe(true);
-    expect(screen.getByText('请至少选择 1 位程序评审人')).toBeTruthy();
+    expect(screen.getByText('请至少选择 1 位评审人')).toBeTruthy();
     await user.click(screen.getByRole('button', { name: '选择评审人' }));
     expect(screen.getByRole<HTMLInputElement>('checkbox', { name: '林岚' }).checked).toBe(false);
+    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: '丁宁' }).checked).toBe(false);
     expect(bridge.listReviewers).toHaveBeenCalledOnce();
   });
 
@@ -2257,6 +2262,24 @@ describe('MekaReviewSubmitDialog', () => {
     saveReviewSubmitSessionDraft(scope(51), { analysisHint: '' });
     draftTesting.reset();
     expect(readReviewSubmitSessionDraft(scope(51))).toBeUndefined();
+  });
+
+  it('persists and restores non-program and discipline-less reviewers in session drafts', async () => {
+    const scope = JSON.stringify([collab.email, 'session-1', 'local']);
+    const draft = {
+      jira,
+      analysisHint: '美术和策划评审',
+      reviewers: [
+        { id: '3', name: '丁宁', email: 'design@example.com', disciplines: ['design'] },
+        { id: '5', name: '林美', email: 'art@example.com' },
+      ],
+    };
+    saveReviewSubmitSessionDraft(scope, draft);
+    draftTesting.reset();
+    expect(readReviewSubmitSessionDraft(scope)).toEqual(draft);
+    render(<MekaReviewSubmitDialog open sessionId="session-1" onClose={vi.fn()} />);
+    expect(await screen.findByRole('button', { name: /丁宁/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /林美/ })).toBeTruthy();
   });
 
   it('loads collaboration details for the app-level host outside the layout provider', async () => {

@@ -103,3 +103,49 @@ it('reports the first three invalid field paths with a version check suggestion'
   fetch.mockResolvedValueOnce(Response.json({ data: { run: { id: context.runId }, selection: null } }));
   await expect(client.save([], signal)).rejects.toMatchObject({ message: expect.stringContaining('data.selection:') });
 });
+
+it('forwards takeoverAssignee, mode, and trimmed reason through bridge and PSB PUT', async () => {
+  const bridge = new MekaReviewJiraContextBridge();
+  const open = vi.fn<(request: MekaReviewJiraContextRequest) => void>();
+  const target = { id: 12, open, dismiss: vi.fn(), onClosed: () => vi.fn() };
+  const controller = new AbortController();
+  const port = { load: vi.fn(async () => context), save: vi.fn(async () => ({ run: { id: context.runId }, claimed: true })) };
+  const pending = bridge.request(target, {
+    runId: context.runId, takeoverAssignee: true, mode: 'restart', resumeIfPaused: true,
+  }, controller.signal, port);
+  expect(open).toHaveBeenCalledWith(expect.objectContaining({
+    kind: 'jira-context', takeoverAssignee: true, mode: 'restart',
+  }));
+  const { requestId } = open.mock.calls[0][0];
+  await bridge.respond(target.id, { requestId, jiraContextAction: 'load' });
+  await expect(bridge.respond(target.id, {
+    requestId, jiraContextAction: 'save', selectedKeys: ['candidate'], reason: 'x'.repeat(513),
+  })).rejects.toThrow();
+  await bridge.respond(target.id, {
+    requestId, jiraContextAction: 'save', selectedKeys: ['candidate'], reason: '  重新核验新增接口  ',
+  });
+  expect(port.save).toHaveBeenCalledWith(['candidate'], expect.any(AbortSignal), { reason: '重新核验新增接口' });
+  await expect(pending).resolves.toMatchObject({ confirmed: true, selectedKeys: ['candidate'], claimed: true });
+
+  const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValueOnce(Response.json({
+    data: { run: { id: context.runId }, selection: { mode: 'explicit', selectedKeys: ['candidate'], updatedAt: 1, updatedBy: { email: '', name: '' } } },
+  }));
+  const deps = {
+    getAuthState: () => ({ mode: 'cloud', isAuthenticated: true, dataOwnerId: 'account', ownerGeneration: 1,
+      user: { id: 'person', orgSlug: 'studio', membershipKind: 'org' } }) as AuthState,
+    getPsbOrigin: () => 'https://psb.example.invalid',
+    isOwnerTransitioning: () => false,
+    tokens: { getToken: vi.fn(async () => 'test-token'), invalidate: vi.fn() },
+    fetch,
+  };
+  const client = createMekaPsbReviewClient(deps, {
+    runId: context.runId, expectedRevision: 7, takeoverAssignee: true, resumeIfPaused: true, mode: 'restart',
+  }, () => true);
+  await client.save(['candidate'], controller.signal, { reason: '  补充验证边界  ' });
+  expect(fetch.mock.calls[0][1]).toMatchObject({
+    method: 'PUT',
+    body: JSON.stringify({
+      selectedKeys: ['candidate'], expectedRevision: 7, takeoverAssignee: true, resumeIfPaused: true, reason: '补充验证边界',
+    }),
+  });
+});

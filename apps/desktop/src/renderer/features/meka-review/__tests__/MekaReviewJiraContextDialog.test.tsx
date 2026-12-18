@@ -102,3 +102,41 @@ it('formats Unix seconds and milliseconds as the same local date', async () => {
   expect(times.map(time => time.dateTime)).toEqual([expected.toISOString(), expected.toISOString()]);
   expect(times.map(time => time.textContent)).toEqual([localDate, localDate]);
 });
+
+it('renders optional restart reason with counter, waits for ACK, and submits trimmed reason', async () => {
+  const props = fixture();
+  const ack = Promise.withResolvers<MekaReviewJiraContextResult>();
+  props.save.mockReturnValue(ack.promise);
+  render(<MekaReviewJiraContextDialog {...props} request={{ kind: 'jira-context', requestId: 'pending', mode: 'restart' }} />);
+  await screen.findByText(key('count') + ' 1 (0 / 32)');
+  const reasonInput = screen.getByRole<HTMLTextAreaElement>('textbox', { name: key('restartReason') });
+  expect(reasonInput.maxLength).toBe(512);
+  expect(screen.getByText('0 / 512')).toBeTruthy();
+  fireEvent.change(reasonInput, { target: { value: '  新增接口变更  ' } });
+  expect(screen.getByText('10 / 512')).toBeTruthy();
+  fireEvent.click(button('restart'));
+  expect(props.save).toHaveBeenCalledWith('pending', [], { reason: '新增接口变更' });
+  expect(button('restart').disabled).toBe(true);
+  expect(reasonInput.disabled).toBe(true);
+  expect(props.onClose).not.toHaveBeenCalled();
+  await act(async () => { ack.resolve({ confirmed: true, selectedKeys: [], selectedCount: 0 }); });
+  expect(props.onClose).toHaveBeenCalledTimes(1);
+  expect(toast.success).toHaveBeenCalledWith(key('saved'));
+});
+
+it.each([
+  { mode: 'takeover' as const, takeoverAssignee: undefined },
+  { mode: undefined, takeoverAssignee: true },
+])('shows takeover confirm button without restart reason input ($mode / $takeoverAssignee)', async ({ mode, takeoverAssignee }) => {
+  const props = fixture();
+  props.save.mockRejectedValueOnce(new Error('network error'));
+  render(<MekaReviewJiraContextDialog {...props}
+    request={{ kind: 'jira-context', requestId: 'pending', mode, takeoverAssignee }} />);
+  await screen.findByText(key('count') + ' 1 (0 / 32)');
+  expect(screen.queryByRole('textbox', { name: key('restartReason') })).toBeNull();
+  fireEvent.click(button('takeover'));
+  await act(async () => { await Promise.resolve(); });
+  expect(props.save).toHaveBeenCalledWith('pending', []);
+  expect(props.onClose).not.toHaveBeenCalled();
+  expect(toast.error).toHaveBeenCalledOnce();
+});

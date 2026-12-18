@@ -341,7 +341,7 @@ it.each(['initial', 'fix', 're-review'] as const)('uses PSB context for the %s p
       expect(prompt).toContain('When verdict is "passed", include riskLevel as "low", "medium", or "high"');
       expect(prompt).toContain('"low": PSB defaults to automatic merge');
       expect(prompt).toContain('"medium": The submitter confirms the merge');
-      expect(prompt).toContain('"high": A programming reviewer performs the final review');
+      expect(prompt).toContain('"high": A reviewer performs the final review');
       expect(prompt).toContain('key risks that cannot be fully verified');
       expect(prompt).toContain('Omit riskLevel for other verdicts');
       expect(prompt).toContain('If an older PSB tool schema has no riskLevel field');

@@ -24,7 +24,7 @@ const reviewerSchema = z.strictObject({
   name: z.string(),
   email: z.email(),
   assignee: z.string().nullish(),
-  disciplines: z.array(z.string()).refine((disciplines) => disciplines.includes('program')),
+  disciplines: z.array(z.string()).optional(),
 });
 const draftSchema = z.strictObject({
   jira: jiraSchema.optional(),

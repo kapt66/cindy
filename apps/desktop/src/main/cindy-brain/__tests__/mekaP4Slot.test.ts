@@ -347,4 +347,23 @@ describe('Meka P4 host capability', () => {
       .toMatchObject({ ok: true, result: { status: 'blocked', blocker: 'Host review guards did not pass' } });
     expect(execP4).not.toHaveBeenCalled();
   });
+
+  it('validates and forwards select_jira_review_context with optional takeoverAssignee and mode', async () => {
+    const selectJiraReviewContext = vi.fn(async () => ({ confirmed: false as const }));
+    const deps = { authorize: vi.fn(), selectJiraReviewContext };
+    await expect(handleMekaP4HostRequest(deps, 'meka-workspace', { action: 'select_jira_review_context', runId: 'review:1', mode: 'invalid' }))
+      .resolves.toMatchObject({ code: 'INVALID_REQUEST' });
+    await expect(handleMekaP4HostRequest(deps, 'meka-workspace', { action: 'select_jira_review_context', runId: 'review:1', takeoverAssignee: 'yes' }))
+      .resolves.toMatchObject({ code: 'INVALID_REQUEST' });
+    await expect(handleMekaP4HostRequest(deps, 'meka-workspace', {
+      action: 'select_jira_review_context', runId: 'review:1', resumeIfPaused: true,
+    })).resolves.toEqual({ ok: true, result: { confirmed: false } });
+    expect(selectJiraReviewContext).toHaveBeenLastCalledWith({ runId: 'review:1', resumeIfPaused: true });
+    await expect(handleMekaP4HostRequest(deps, 'meka-workspace', {
+      action: 'select_jira_review_context', runId: 'review:2', takeoverAssignee: true, resumeIfPaused: true, mode: 'restart', expectedRevision: 7,
+    })).resolves.toEqual({ ok: true, result: { confirmed: false } });
+    expect(selectJiraReviewContext).toHaveBeenLastCalledWith({
+      runId: 'review:2', takeoverAssignee: true, resumeIfPaused: true, mode: 'restart', expectedRevision: 7,
+    });
+  });
 });

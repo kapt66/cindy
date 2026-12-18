@@ -4711,7 +4711,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     fetchMergePreview: (request) => invokeMekaReview('meka-review-submit:fetch-merge-preview', request),
     submitReviewAction: (request) => invokeMekaReview('meka-review-submit:submit-review-action', request),
     loadJiraContext: (requestId) => invokeMekaReview('meka-review-submit:submit-review-action', { requestId, jiraContextAction: 'load' }),
-    saveJiraContext: (requestId, selectedKeys) => invokeMekaReview('meka-review-submit:submit-review-action', { requestId, selectedKeys, jiraContextAction: 'save' }),
+    saveJiraContext: (requestId, selectedKeys, options) => invokeMekaReview('meka-review-submit:submit-review-action', {
+      requestId, selectedKeys, jiraContextAction: 'save', ...(options?.reason !== undefined && { reason: options.reason }),
+    }),
     cancelJiraContext: (requestId) => invokeMekaReview('meka-review-submit:submit-review-action', { requestId, jiraContextAction: 'cancel' }),
     fetchFileDiff: (request) => invokeMekaReview('meka-review-submit:fetch-file-diff', request),
     onReviewActionConfirmRequested: (callback) => {

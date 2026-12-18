@@ -72,7 +72,7 @@ it.each(['session', 'settings', 'first'])('routes the request to the %s window w
   const [target, other] = mode === 'settings' ? [second, first] : [first, second];
   expect(other.webContents.send).not.toHaveBeenCalled();
   expect(target.webContents.send).toHaveBeenCalledExactlyOnceWith('meka-review-submit:person-picker-requested',
-    expect.objectContaining({ sessionId: 'task', discipline: 'program', reviewInfo: { vcsKind: 'p4_review', scope: {}, needJira: true, needReviewers: false } }), account.stamp);
+    expect.objectContaining({ sessionId: 'task', discipline: 'all', reviewInfo: { vcsKind: 'p4_review', scope: {}, needJira: true, needReviewers: false } }), account.stamp);
   const { requestId } = target.webContents.send.mock.calls[0][1];
   expect(picker.respond(target.webContents.id, { requestId, people, jira, revertAfterSubmit: false })).toBe(true);
   await expect(result).resolves.toEqual({ cancelled: false, jiraKey: jira.key, jiraTitle: jira.summary, reviewers: [people[0].email], revertAfterSubmit: false });

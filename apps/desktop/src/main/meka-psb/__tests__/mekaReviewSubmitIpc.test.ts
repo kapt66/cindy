@@ -320,7 +320,7 @@ it.each([
       .resolves.toMatchObject({ items: [{ email: 'kai@example.invalid' }] });
     expect(fetch.mock.calls.map(([url]) => url.pathname)).toEqual(['/api/submissions/jira/issues', '/api/people']);
     expect(fetch.mock.calls[0][0].search).toBe('');
-    expect(fetch.mock.calls[1][0].searchParams.get('discipline')).toBe('program');
+    expect(fetch.mock.calls[1][0].search).toBe('');
     if (shared) {
       await expect(invoke('list-reviewers', { deviceId, sessionId: ' ' })).rejects.toMatchObject({ code: 'MEKA_REVIEW_UNAVAILABLE' });
       expect(mocks.remoteInvoke).toHaveBeenCalledTimes(3);
@@ -696,7 +696,7 @@ it('publishes a local review and wakes PSB without an installed workspace plugin
     .toEqual({ targetType: 'local_p4', projectKey: 'SAGA', reviewId: '35' });
 });
 
-it.for(['publish', 'unopened', 'non-program', 'subdirectory'] as const)('uses program reviewers and validates selected files in Agent P4 review (%s)', async (scenario, { onTestFinished }) => {
+it.for(['publish', 'unopened', 'non-program', 'unknown-reviewer', 'subdirectory'] as const)('allows directory reviewers of any discipline and validates selected files in Agent P4 review (%s)', async (scenario, { onTestFinished }) => {
   const sessionId = 'native-review-session';
   const temp = scenario === 'subdirectory' ? await mkdtemp(path.join(os.tmpdir(), 'meka-p4-review-scope-')) : undefined;
   if (temp) onTestFinished(() => rm(temp, { recursive: true, force: true }));
@@ -712,6 +712,7 @@ it.for(['publish', 'unopened', 'non-program', 'subdirectory'] as const)('uses pr
     targetType: 'local_p4', repoKey: 'p4:game', displayName: 'Game', vcsState: 'local_pending', depotRoot: '//depot/game' };
   const reviewer = { id: 'person', name: 'Wenkang', email: 'zhouwenkang@xd.com', disciplines: ['program'] };
   const designer = { id: 'designer', name: 'Designer', email: 'designer@example.invalid', disciplines: ['design'] };
+  const outsider = { id: 'outsider', name: 'Outsider', email: 'outsider@example.invalid', disciplines: ['art'] };
   mocks.auth.mockReturnValue({ isAuthenticated: true, dataOwnerId: 'owner', user: { id: 'member', membershipKind: 'org', orgSlug: 'test-org' } });
   mocks.readOrigin.mockResolvedValue({ originScope });
   mocks.workspaces.mockResolvedValue({ originSessionId: sessionId, originScope, localCandidates: [candidate], linkedRemoteWorkspaces: [] });
@@ -730,16 +731,16 @@ it.for(['publish', 'unopened', 'non-program', 'subdirectory'] as const)('uses pr
       : { projectKey: 'SAGA', jiraKey: 'SAGA-101', batchId: 'batch-1', candidates: [candidate] } }));
   vi.stubGlobal('fetch', fetch);
   const ports = await mocks.setNativePorts.mock.lastCall![0]!.open({ sessionId, workingDir: directory }, new AbortController().signal);
-  await expect(ports.reviewers()).resolves.toMatchObject({ items: [reviewer] });
-  expect(fetch.mock.lastCall?.[0].searchParams.get('discipline')).toBe('program');
-  const selected = scenario === 'non-program' ? designer : reviewer;
+  await expect(ports.reviewers()).resolves.toMatchObject({ items: [reviewer, designer] });
+  expect(fetch.mock.lastCall?.[0].search).toBe('');
+  const selected = scenario === 'non-program' ? designer : scenario === 'unknown-reviewer' ? outsider : reviewer;
   const beginPublication = vi.fn();
   const request = ports.p4Review({ jiraKey: 'SAGA-101', summary: 'Game update', description: 'Details',
     reviewers: [selected.email], workspacePath, files: [scenario === 'unopened' ? 'new.ts' : 'game.ts'], revertAfterShelve: true,
     allowReopenFromChangelists: ['6646816'] },
   { jiraKey: 'SAGA-101', jiraTitle: 'Game update', reviewers: [selected] }, beginPublication);
-  if (scenario === 'non-program') {
-    await expect(request).rejects.toThrow('请选择程序评审人。');
+  if (scenario === 'unknown-reviewer') {
+    await expect(request).rejects.toThrow('请选择项目人员目录中的评审人。');
     expect(mocks.publishP4).not.toHaveBeenCalled();
   } else if (scenario === 'unopened') {
     await expect(request).rejects.toMatchObject({ details: {
@@ -760,7 +761,7 @@ it.for(['publish', 'unopened', 'non-program', 'subdirectory'] as const)('uses pr
     expect(mocks.scan).toHaveBeenCalledOnce();
     expect(mocks.workspaces.mock.calls.every(([, , , includeRemote]) => includeRemote === false)).toBe(true);
     expect(fetch.mock.calls.filter(([url]) => url.pathname.endsWith('/candidates/resolve'))).toHaveLength(1);
-    const metadata = 'Meka-Meta: jira=SAGA-101 | reviewers=zhouwenkang@xd.com ---';
+    const metadata = `Meka-Meta: jira=SAGA-101 | reviewers=${selected.email} ---`;
     expect(mocks.publishP4).toHaveBeenCalledExactlyOnceWith(expect.anything(), expect.objectContaining({
       description: expect.stringContaining(metadata), reviewDescription: expect.stringContaining(metadata),
       allowReopenFromChangelists: [6646816], paths: [changedPath],

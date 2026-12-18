@@ -3495,7 +3495,7 @@ export async function pickDesktopMekaReviewInfo(
   if (!contents) return { cancelled: true, reason: 'NO_DESKTOP_WINDOW' };
   const available = () => !contents.isDestroyed() && isMainShellWindowUrl(contents.getURL());
   if (!available()) return { cancelled: true };
-  const result = await mekaPersonPicker.request(desktopPersonPickerTarget(contents, stamp), { sessionId, reviewInfo, discipline: 'program' }, signal);
+  const result = await mekaPersonPicker.request(desktopPersonPickerTarget(contents, stamp), { sessionId, reviewInfo, discipline: 'all' }, signal);
   if (result.cancelled || !result.jira || !current() || !available()) return { cancelled: true };
   return {
     cancelled: false,
@@ -3675,8 +3675,8 @@ function routeMekaP4PluginRequest(id: string, payload: unknown, senderCurrent: (
         },
       }, input, signal, {
         load: client.load,
-        async save(keys, cancel) {
-          const receipt = await client.save(keys, cancel);
+        async save(keys, cancel, options) {
+          const receipt = await client.save(keys, cancel, options);
           nudgeMekaAutoReviewScheduler();
           const { activeSlots, maxConcurrency, schedulerState, lastSchedulerError } = getMekaAutoReviewRuntimeSnapshot();
           notifyMekaWorkspaceReviewSubmitted(current, { activeSlots, maxConcurrency, schedulerState, lastSchedulerError });

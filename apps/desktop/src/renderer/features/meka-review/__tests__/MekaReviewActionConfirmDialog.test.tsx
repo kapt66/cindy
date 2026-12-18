@@ -150,22 +150,24 @@ it.each([
   expect(onFinish).not.toHaveBeenCalled();
 });
 
-it.each([['program', undefined], ['all', 'local_check_assignee']] as const)('reuses the single picker for %s and leaves the reason optional', async (discipline, purpose) => {
+it.each(['program', 'all'] as const)('reuses the single picker across all disciplines for %s and leaves the reason optional', async discipline => {
+  const designer = { id: 'member-2', email: 'design@example.test', name: 'Bo', disciplines: ['design'] };
   const { bridge, onFinish } = setup({
     title: '申请介入', confirmLabel: '申请介入', reviewAction: 'escalate_to_program_intervention',
     assigneePicker: { required: true, discipline, placeholder: '未选择', pickerTitle: '选择经办人', pickerConfirmLabel: '选中此人' },
     reason: { visible: true, required: false },
   });
+  bridge.listReviewers.mockResolvedValueOnce({ items: [ada, designer] });
   const user = userEvent.setup();
   expect(screen.getByRole<HTMLButtonElement>('button', { name: '申请介入' }).disabled).toBe(true);
   await user.click(screen.getByRole('button', { name: /未选择/ }));
   const picker = within(await screen.findByRole('dialog', { name: '选择经办人' }));
-  expect(bridge.listReviewers).toHaveBeenCalledExactlyOnceWith({ sessionId: 'task-1', requestId: expect.any(String), ...(purpose && { purpose }) });
-  await user.click(await picker.findByRole('button', { name: /Ada/ }));
+  expect(bridge.listReviewers).toHaveBeenCalledExactlyOnceWith({ sessionId: 'task-1', requestId: expect.any(String), purpose: 'local_check_assignee' });
+  await user.click(await picker.findByRole('button', { name: /Bo/ }));
   await user.click(picker.getByRole('button', { name: '选中此人' }));
-  expect(screen.getByRole('button', { name: /Ada.*ada@example.test/ })).toBeDefined();
+  expect(screen.getByRole('button', { name: /Bo.*design@example.test/ })).toBeDefined();
   await user.click(screen.getByRole('button', { name: '申请介入' }));
-  expect(onFinish).toHaveBeenCalledExactlyOnceWith({ cancelled: false, assignee: { name: ada.name, email: ada.email } });
+  expect(onFinish).toHaveBeenCalledExactlyOnceWith({ cancelled: false, assignee: { name: designer.name, email: designer.email } });
 });
 
 it('starts a reassignment without an assignee and rejects the original assignee before submitting', async () => {

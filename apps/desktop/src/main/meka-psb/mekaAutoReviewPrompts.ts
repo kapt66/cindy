@@ -18,7 +18,7 @@ export const autoReviewResultGuidance = [
   'When verdict is "passed", include riskLevel as "low", "medium", or "high". Apply the highest level that fits the change and explain the assessment briefly in summary.',
   '- "low": PSB defaults to automatic merge. Use for comments, documentation, log wording, formatting, or a tiny deterministic safe change with no external behavior or public contract changes, sufficient verification, and no remaining concerns.',
   '- "medium": The submitter confirms the merge. Use for routine business changes or single-module fixes with contained impact and no changes to core architecture, shared protocols, persisted data, security, or permissions.',
-  '- "high": A programming reviewer performs the final review. Use for changes to core frameworks, public interfaces, cross-module contracts, concurrency or state machines, persistent storage or configuration schemas, build pipelines, security or permissions, broad changes, or key risks that cannot be fully verified in this environment.',
+  '- "high": A reviewer performs the final review. Use for changes to core frameworks, public interfaces, cross-module contracts, concurrency or state machines, persistent storage or configuration schemas, build pipelines, security or permissions, broad changes, or key risks that cannot be fully verified in this environment.',
   'Omit riskLevel for other verdicts. If an older PSB tool schema has no riskLevel field, include the assessment in summary for a passed review and follow the advertised schema.',
 ].join('\n');
 

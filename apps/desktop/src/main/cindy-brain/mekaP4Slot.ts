@@ -2,10 +2,10 @@ import { toStructuredSubmitError, type StructuredSubmitError } from '../../share
 import path from 'node:path';
 import { z } from 'zod';
 import type { GhostPsbWorkspaceBinding } from '@cindy/plugin-protocol';
-import { MEKA_REVIEW_CONFIRM_ACTIONS, MEKA_REVIEW_CONFIRM_REASON_MAX_LENGTH, MEKA_REVIEW_MERGE_ACTIONS, MEKA_REVIEW_TOAST_VARIANTS,
-  MEKA_PERSON_PICKER_PREFILL_MAX, type MekaPersonPickerOptions, type MekaPersonPickerResult, type MekaReviewActionConfirmOptions,
-  type MekaReviewActionConfirmResult, type MekaReviewChangedFile, type MekaReviewJiraContextOptions, type MekaReviewJiraContextResult,
-  type MekaReviewToast } from '../../shared/meka-review-submit.js';
+import { MEKA_REVIEW_CONFIRM_ACTIONS, MEKA_REVIEW_CONFIRM_REASON_MAX_LENGTH, MEKA_REVIEW_JIRA_CONTEXT_MODES, MEKA_REVIEW_MERGE_ACTIONS,
+  MEKA_REVIEW_TOAST_VARIANTS, MEKA_PERSON_PICKER_PREFILL_MAX, type MekaPersonPickerOptions, type MekaPersonPickerResult,
+  type MekaReviewActionConfirmOptions, type MekaReviewActionConfirmResult, type MekaReviewChangedFile,
+  type MekaReviewJiraContextOptions, type MekaReviewJiraContextResult, type MekaReviewToast } from '../../shared/meka-review-submit.js';
 import type { MekaReviewDiagnosticsReport, MekaReviewDiagnosticsRequest } from '../../shared/meka-review-diagnostics.js';
 import type { MekaAutoReviewEnableResult, MekaAutoReviewPanelReadiness, MekaAutoReviewSessionOpenResult, MekaAutoReviewSettingsFocus } from '../../shared/meka-automation-readiness.js';
 import { mekaReviewMergeOptionsEditorSchema, mekaReviewMergePreviewTargetSchema, mekaReviewSubmitTargetSchema } from './mekaReviewActionConfirmBridge.js';
@@ -172,7 +172,9 @@ const requestSchema = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('enable_auto_review'), callId }),
   z.strictObject({ action: z.literal('configure_auto_review'), callId }),
   z.strictObject({ action: z.literal('select_jira_review_context'), runId, claimIfUnassigned: z.boolean().optional(),
-    resumeIfPaused: z.boolean().optional(), expectedRevision: z.int().positive().optional(), titleHint: reviewTitle.optional(),
+    takeoverAssignee: z.boolean().optional(), resumeIfPaused: z.boolean().optional(),
+    mode: z.enum(MEKA_REVIEW_JIRA_CONTEXT_MODES).optional(), expectedRevision: z.int().positive().optional(),
+    titleHint: reviewTitle.optional(),
     jiraKeyHint: z.string().max(80).regex(/^[A-Z][A-Z0-9_]*-[1-9]\d*$/iu).optional() }),
   z.strictObject({ action: z.literal('open_auto_review_settings'), focus: z.enum(['enable', 'model']), callId }),
   z.strictObject({ action: z.literal('open_auto_review_session'), sessionId }),

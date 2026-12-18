@@ -1096,8 +1096,8 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
     return { ...(projectKey && { projectKey }), batchId, warnings, candidates: candidates.map(visibleCandidate), ...(remoteScanPending ? { remoteScanPending } : {}) };
   }
 
-  async function reviewPeople(ctx: RequestContext, sessionId?: string | null, allDisciplines = false) {
-    const raw = await deps.request(allDisciplines ? '/api/people' : '/api/people?discipline=program', ctx);
+  async function reviewPeople(ctx: RequestContext, sessionId?: string | null) {
+    const raw = await deps.request('/api/people', ctx);
     ctx.beforeDispatch();
     return readPsbReviewResponse('psb_review_people', sessionId, reader => {
       const { items } = reader.require(peopleSchema, raw);
@@ -1106,7 +1106,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
         if (!person) return;
         const metadata = reader.optionalFields(personMetadata, item as Record<string, unknown>, field);
         const disciplines = reader.items(metadata?.disciplines, field + '.disciplines', (raw, key) => reader.value(z.string(), raw, key));
-        if (allDisciplines || disciplines.includes('program')) return { ...person, assignee: metadata?.assignee, ...(metadata?.swarmUsername ? { swarmUsername: metadata.swarmUsername } : {}), ...(metadata?.gitlabUsername ? { gitlabUsername: metadata.gitlabUsername } : {}), disciplines };
+        return { ...person, assignee: metadata?.assignee, ...(metadata?.swarmUsername ? { swarmUsername: metadata.swarmUsername } : {}), ...(metadata?.gitlabUsername ? { gitlabUsername: metadata.gitlabUsername } : {}), disciplines };
       });
     });
   }
@@ -1266,10 +1266,10 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
       return result;
     }),
     listReviewers: params => withRequest('list-reviewers', params?.requestId, async ctx => ({
-      items: await reviewPeople(ctx, params?.sessionId, params?.purpose === 'local_check_assignee'),
+      items: await reviewPeople(ctx, params?.sessionId),
     })),
     listNativeReviewers: params => withRequest('list-reviewers', undefined, async ctx => ({
-      items: await reviewPeople(ctx, params.sessionId, false),
+      items: await reviewPeople(ctx, params.sessionId),
     })),
     async listAddableRepos(params) {
       if (params.deviceId != null || (options?.shared && !sharedContext)) return { supported: false, items: [] };
@@ -1472,7 +1472,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
         }
         const emails = [...new Set(params.reviewers?.map(email => email.trim().toLowerCase()))];
         if (!emails.length || emails.some(email => !z.email().max(254).safeParse(email).success)) {
-          throw createIpcError('MEKA_REVIEW_INVALID_INPUT', '请选择至少 1 位程序评审人');
+          throw createIpcError('MEKA_REVIEW_INVALID_INPUT', '请选择至少 1 位评审人');
         }
         const updating = params.items.some(item => item.submissionMode === 'update');
         const prepare = async (ctx: ReturnType<typeof context>) => {
@@ -1480,8 +1480,8 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
             await deps.assertCanSubmit?.();
             ctx.beforeDispatch();
           }
-          const allowed = new Map((await reviewPeople(ctx, params.originSessionId, false)).map(person => [person.email.trim().toLowerCase(), person]));
-          if (emails.some(email => !allowed.has(email))) throw createIpcError('MEKA_REVIEW_INVALID_INPUT', '请选择程序评审人。');
+          const allowed = new Map((await reviewPeople(ctx, params.originSessionId)).map(person => [person.email.trim().toLowerCase(), person]));
+          if (emails.some(email => !allowed.has(email))) throw createIpcError('MEKA_REVIEW_INVALID_INPUT', '请选择项目人员目录中的评审人。');
           let jira;
           if (exclusive || native) {
             const query = new URLSearchParams({ q: jiraKey, projectKey: jiraKey.slice(0, jiraKey.lastIndexOf('-')) });

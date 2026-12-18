@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { createIpcError } from '../../shared/ipc-errors.js';
-import type { MekaReviewJiraContext, MekaReviewJiraContextOptions, MekaReviewJiraContextRequest,
-  MekaReviewJiraContextResult } from '../../shared/meka-review-submit.js';
+import { MEKA_REVIEW_JIRA_CONTEXT_REASON_MAX_LENGTH, type MekaReviewJiraContext, type MekaReviewJiraContextOptions,
+  type MekaReviewJiraContextRequest, type MekaReviewJiraContextResult } from '../../shared/meka-review-submit.js';
 import { jiraContextKeys } from '../meka-psb/mekaPsbReviewClient.js';
 
 interface ContextWindow {
@@ -14,14 +14,15 @@ interface ContextWindow {
 
 interface ContextPort {
   load(signal: AbortSignal): Promise<MekaReviewJiraContext>;
-  save(keys: string[], signal: AbortSignal): Promise<{ run: unknown; claimed?: boolean }>;
+  save(keys: string[], signal: AbortSignal, options?: { reason?: string }): Promise<{ run: unknown; claimed?: boolean }>;
 }
 
 const requestId = z.uuid();
+const reason = z.string().max(MEKA_REVIEW_JIRA_CONTEXT_REASON_MAX_LENGTH).optional();
 const response = z.discriminatedUnion('jiraContextAction', [
   z.strictObject({ jiraContextAction: z.literal('load'), requestId }),
   z.strictObject({ jiraContextAction: z.literal('cancel'), requestId }),
-  z.strictObject({ jiraContextAction: z.literal('save'), requestId, selectedKeys: jiraContextKeys }),
+  z.strictObject({ jiraContextAction: z.literal('save'), requestId, selectedKeys: jiraContextKeys, reason }),
 ]);
 const cancelled = { confirmed: false } as const;
 const unavailable = () => createIpcError('MEKA_REVIEW_UNAVAILABLE', '此审查范围窗口已失效，请重新打开。');
@@ -66,7 +67,8 @@ export class MekaReviewJiraContextBridge {
       try {
         stopWatching = target.onClosed(cancel);
         if (this.pending.get(target.id)?.id === id) target.open({
-          kind: 'jira-context', requestId: id, claimIfUnassigned: input.claimIfUnassigned, jiraKeyHint: input.jiraKeyHint, titleHint: input.titleHint,
+          kind: 'jira-context', requestId: id, claimIfUnassigned: input.claimIfUnassigned,
+          takeoverAssignee: input.takeoverAssignee, mode: input.mode, jiraKeyHint: input.jiraKeyHint, titleHint: input.titleHint,
         });
         else stopWatching();
       } catch {
@@ -95,13 +97,14 @@ export class MekaReviewJiraContextBridge {
       return entry.loading;
     }
     const { selectedKeys } = reply;
+    const trimmedReason = reply.reason?.trim() || undefined;
     const candidates = entry.candidates;
     if (!candidates || selectedKeys.some(key => !candidates.has(key))) {
       throw createIpcError('MEKA_REVIEW_SELECTION_CHANGED', '选中的提审已不在候选范围内，请重新加载。');
     }
     entry.saving = true;
     try {
-      const { run, claimed } = await entry.port.save(selectedKeys, signal);
+      const { run, claimed } = await entry.port.save(selectedKeys, signal, trimmedReason ? { reason: trimmedReason } : undefined);
       signal.throwIfAborted();
       const result = { confirmed: true as const, selectedKeys, selectedCount: selectedKeys.length, claimed, run };
       entry.finish(result, true);
