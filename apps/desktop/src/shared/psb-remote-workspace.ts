@@ -715,6 +715,7 @@ function readNumber(value: unknown): number | null {
 
 export const PSB_TEXT_LIMITS = {
   identity: 128,
+  engine: 64,
   providerId: 128,
   model: 160,
   name: 256,
@@ -724,7 +725,7 @@ export const PSB_TEXT_LIMITS = {
 } as const;
 
 const PSB_MODEL_META_SECRET_PATTERN =
-  /(?:^sk-[A-Za-z0-9_-]{8,}|^pk-[A-Za-z0-9_-]{8,}|^gh[pousr]_[A-Za-z0-9]{8,}|^glpat-[A-Za-z0-9_-]{8,}|^xox[baprs]-[A-Za-z0-9-]{8,}|^AKIA[0-9A-Z]{12,}|^AIza[0-9A-Za-z_-]{16,}|^bearer\s+|^[A-Za-z0-9+/_-]*token[A-Za-z0-9+/_-]*=|(?:api[_-]?key|secret|password|passwd|credential|access[_-]?token|auth[_-]?token)\s*[:=]|\/\/[^/\s]+@)/iu;
+  /(?:(?:^|[/:=])sk-[A-Za-z0-9_-]{8,}|(?:^|[/:=])pk-[A-Za-z0-9_-]{8,}|(?:^|[/:=])gh[pousr]_[A-Za-z0-9]{8,}|(?:^|[/:=])glpat-[A-Za-z0-9_-]{8,}|(?:^|[/:=])xox[baprs]-[A-Za-z0-9-]{8,}|(?:^|[/:=])AKIA[0-9A-Z]{12,}|(?:^|[/:=])AIza[0-9A-Za-z_-]{16,}|^[A-Za-z0-9+/_-]*token[A-Za-z0-9+/_-]*=|(?:api[_-]?key|secret|password|passwd|credential|access[_-]?token|auth[_-]?token)\s*[:=]|\/\/[^/\s]+@)/iu;
 
 export function sanitizePsbSessionModelMetadata(
   value: unknown,
@@ -736,6 +737,27 @@ export function sanitizePsbSessionModelMetadata(
   if (/[\u0000-\u001F\u007F\s]/u.test(trimmed)) return undefined;
   if (PSB_MODEL_META_SECRET_PATTERN.test(trimmed)) return undefined;
   return trimmed;
+}
+
+export interface PsbRuntimeMeta {
+  readonly engine?: string;
+  readonly providerId?: string;
+  readonly model?: string;
+}
+
+export function sanitizePsbRuntimeMeta(
+  meta?: { readonly engine?: unknown; readonly providerId?: unknown; readonly model?: unknown },
+): PsbRuntimeMeta | undefined {
+  if (!meta) return undefined;
+  const engine = sanitizePsbSessionModelMetadata(meta.engine, PSB_TEXT_LIMITS.engine);
+  const providerId = sanitizePsbSessionModelMetadata(meta.providerId, PSB_TEXT_LIMITS.providerId);
+  const model = sanitizePsbSessionModelMetadata(meta.model, PSB_TEXT_LIMITS.model);
+  if (engine === undefined && providerId === undefined && model === undefined) return undefined;
+  return {
+    ...(engine !== undefined ? { engine } : {}),
+    ...(providerId !== undefined ? { providerId } : {}),
+    ...(model !== undefined ? { model } : {}),
+  };
 }
 
 export function readBoundedString(value: unknown, max: number): string | null {

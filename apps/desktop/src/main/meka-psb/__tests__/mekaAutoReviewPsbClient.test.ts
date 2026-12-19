@@ -550,3 +550,129 @@ it('rejects account changes, redirects and unsafe request paths', async () => {
   await expect(port.releaseLease(review, lease, signal)).rejects.toThrow('PSB automation request failed');
   expect(fetch).toHaveBeenCalledTimes(1);
 });
+
+it('forwards sanitized runtime metadata on issueMcpToken, heartbeat and reportFallbackFailure', async () => {
+  const { port, fetch, calls } = setup();
+  fetch
+    .mockResolvedValueOnce(json({ token, mcpUrl: '/api/auto-review/mcp', attemptId: lease.attemptId, phase: 'review', reviewRound: 1, context: { sessionPrompts: [] } }))
+    .mockResolvedValueOnce(noContent())
+    .mockResolvedValueOnce(json({ workspaceDisposition: 'release' }))
+    .mockResolvedValueOnce(noContent());
+  const runtimeMeta = { engine: ' codex ', providerId: 'openai', model: 'gpt-5.4' };
+  await port.issueMcpToken(review, 'review', lease.attemptId, lease, signal, runtimeMeta);
+  await port.heartbeat(review, lease, signal, 'ai_first_review', { liveDetail: 'Codex · 分析', liveActivityAt: 1_800_000_000 }, runtimeMeta);
+  await port.reportFallbackFailure(review, lease, { reason: 'timeout' }, signal, runtimeMeta);
+  await port.heartbeat(review, lease, signal, 'starting_session', undefined, {
+    engine: 'x'.repeat(65),
+    providerId: 'openai/sk-1234567890abcdef',
+    model: 'has space',
+  });
+  expect(calls()).toEqual([
+    ['/api/auto-review/runs/run-1/automation/token', 'POST', {
+      phase: 'review', attemptId: lease.attemptId, leaseToken, engine: 'codex', providerId: 'openai', model: 'gpt-5.4',
+    }],
+    ['/api/auto-review/runs/run-1/heartbeat', 'POST', {
+      deviceId: 'device-1', leaseToken, ttlSeconds: 90, liveStep: 'ai_first_review',
+      liveDetail: 'Codex · 分析', liveActivityAt: 1_800_000_000,
+      engine: 'codex', providerId: 'openai', model: 'gpt-5.4',
+    }],
+    ['/api/auto-review/runs/run-1/automation/fallback', 'POST', {
+      leaseToken, attemptId: lease.attemptId, reason: 'timeout',
+      engine: 'codex', providerId: 'openai', model: 'gpt-5.4',
+    }],
+    ['/api/auto-review/runs/run-1/heartbeat', 'POST', {
+      deviceId: 'device-1', leaseToken, ttlSeconds: 90, liveStep: 'starting_session',
+    }],
+  ]);
+});
+
+it.each([
+  {
+    name: 'parseAutoReviewRequest generic unrecognized key error',
+    body: { error: { code: 'BAD_REQUEST', message: 'body: 包含未定义的字段' } },
+  },
+  {
+    name: 'structured details.unknownKeys subset',
+    body: { error: { code: 'BAD_REQUEST', message: 'invalid body', details: { unknownKeys: ['engine', 'providerId', 'model'] } } },
+  },
+  {
+    name: 'Zod Unrecognized key(s) message',
+    body: { error: { code: 'BAD_REQUEST', message: "Unrecognized key(s) in object: 'engine', 'providerId', 'model'" } },
+  },
+])('retries once without runtime metadata on legacy HTTP 400 ($name)', async ({ body }) => {
+  const { port, fetch, calls } = setup();
+  const runtimeMeta = { engine: 'codex', providerId: 'openai', model: 'gpt-5.4' };
+  const tokenPayload = { token, mcpUrl: '/api/auto-review/mcp', attemptId: lease.attemptId, phase: 'review', reviewRound: 1, context: { sessionPrompts: [] } };
+  fetch
+    .mockResolvedValueOnce(Response.json(body, { status: 400 }))
+    .mockResolvedValueOnce(json(tokenPayload))
+    .mockResolvedValueOnce(Response.json(body, { status: 400 }))
+    .mockResolvedValueOnce(noContent())
+    .mockResolvedValueOnce(Response.json(body, { status: 400 }))
+    .mockResolvedValueOnce(json({ workspaceDisposition: 'release' }));
+  await port.issueMcpToken(review, 'review', lease.attemptId, lease, signal, runtimeMeta);
+  await expect(port.heartbeat(review, lease, signal, 'starting_session', undefined, runtimeMeta)).resolves.toBe(true);
+  await expect(port.reportFallbackFailure(review, lease, { reason: 'timeout' }, signal, runtimeMeta)).resolves.toBe('release');
+  expect(calls()).toEqual([
+    ['/api/auto-review/runs/run-1/automation/token', 'POST', {
+      phase: 'review', attemptId: lease.attemptId, leaseToken, ...runtimeMeta,
+    }],
+    ['/api/auto-review/runs/run-1/automation/token', 'POST', {
+      phase: 'review', attemptId: lease.attemptId, leaseToken,
+    }],
+    ['/api/auto-review/runs/run-1/heartbeat', 'POST', {
+      deviceId: 'device-1', leaseToken, ttlSeconds: 90, liveStep: 'starting_session', ...runtimeMeta,
+    }],
+    ['/api/auto-review/runs/run-1/heartbeat', 'POST', {
+      deviceId: 'device-1', leaseToken, ttlSeconds: 90, liveStep: 'starting_session',
+    }],
+    ['/api/auto-review/runs/run-1/automation/fallback', 'POST', {
+      leaseToken, attemptId: lease.attemptId, reason: 'timeout', ...runtimeMeta,
+    }],
+    ['/api/auto-review/runs/run-1/automation/fallback', 'POST', {
+      leaseToken, attemptId: lease.attemptId, reason: 'timeout',
+    }],
+  ]);
+});
+
+it('does not loop when legacy HTTP 400 persists after omitting runtime metadata', async () => {
+  const { port, fetch } = setup();
+  const body = { error: { code: 'BAD_REQUEST', message: 'body: 包含未定义的字段' } };
+  fetch
+    .mockResolvedValueOnce(Response.json(body, { status: 400 }))
+    .mockResolvedValueOnce(Response.json(body, { status: 400 }));
+  await expect(
+    port.issueMcpToken(review, 'review', lease.attemptId, lease, signal, { engine: 'codex', providerId: 'openai', model: 'gpt-5.4' }),
+  ).rejects.toThrow('HTTP 400');
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+it.each([
+  { status: 400, body: { error: { code: 'BAD_REQUEST', message: 'phase: 可选值为 review、fix' } } },
+  { status: 400, body: { error: { code: 'BAD_REQUEST', message: 'body: 包含未定义的字段；phase: 可选值为 review、fix' } } },
+  { status: 400, body: { error: { code: 'BAD_REQUEST', message: 'invalid', details: { unknownKeys: ['engine', 'bogus'] } } } },
+  { status: 400, body: { error: { code: 'BAD_REQUEST', message: "Unrecognized key(s) in object: 'foo'" } } },
+  { status: 403, body: { error: { code: 'FORBIDDEN', message: 'body: 包含未定义的字段' } } },
+  { status: 409, body: { error: { code: 'CONFLICT', message: 'body: 包含未定义的字段' } } },
+  { status: 500, body: { error: { code: 'INTERNAL', message: 'body: 包含未定义的字段' } } },
+])('rethrows non-matching HTTP $status without retrying', async ({ status, body }) => {
+  const { port, fetch } = setup();
+  fetch.mockResolvedValueOnce(Response.json(body, { status }));
+  await expect(
+    port.issueMcpToken(review, 'review', lease.attemptId, lease, signal, { engine: 'codex', providerId: 'openai', model: 'gpt-5.4' }),
+  ).rejects.toThrow(`HTTP ${status}`);
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it('does not retry HTTP 401 token refresh errors as legacy unrecognized keys', async () => {
+  const { port, fetch, tokens } = setup();
+  fetch
+    .mockResolvedValueOnce(Response.json({ error: { code: 'UNAUTHORIZED', message: 'body: 包含未定义的字段' } }, { status: 401 }))
+    .mockResolvedValueOnce(Response.json({ error: { code: 'UNAUTHORIZED', message: 'expired' } }, { status: 401 }));
+  tokens.getToken.mockResolvedValueOnce(bearer).mockResolvedValueOnce('fixture-rotated');
+  await expect(
+    port.reportFallbackFailure(review, lease, { reason: 'timeout' }, signal, { engine: 'codex' }),
+  ).rejects.toThrow('HTTP 401');
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(fetch.mock.calls.every(([, init]) => JSON.parse(String(init?.body)).engine === 'codex')).toBe(true);
+});

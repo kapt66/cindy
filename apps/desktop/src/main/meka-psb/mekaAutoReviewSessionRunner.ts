@@ -25,6 +25,8 @@ import { classifyAutoReviewFault, faultReport, isRetryablePsbError, withAutoRevi
 
 export type MekaAutoReviewSessionMeta = Pick<MekaAutoReviewRunSessionEntry, 'sessionId' | 'phase' | 'round' | 'title' | 'startedAt'> & {
   readonly engine: EngineKind;
+  readonly providerId?: string;
+  readonly model?: string;
 };
 export type MekaAutoReviewSessionRegistrationContext = { readonly turnPrompt: string };
 export type MekaAutoReviewLiveActivity = Pick<MekaAutoReviewRunSessionEntry, 'subAction' | 'lastActiveAt'>;
@@ -360,7 +362,16 @@ export async function runMekaAutoReviewSession<S extends RunnerSession>(
     }
     session = opened;
     sessionTitle = title;
-    const meta = { sessionId: opened.id, phase: input.phase, round, title, engine: input.engine, startedAt };
+    const meta: MekaAutoReviewSessionMeta = {
+      sessionId: opened.id,
+      phase: input.phase,
+      round,
+      title,
+      engine: input.engine,
+      startedAt,
+      ...(typeof execution.providerId === 'string' ? { providerId: execution.providerId } : {}),
+      ...(typeof execution.model === 'string' ? { model: execution.model } : {}),
+    };
     registration = (await deps.registerAutoReviewSession?.(opened, meta, signal, { turnPrompt: input.turnPrompt })) ?? undefined;
     signal.throwIfAborted();
     if (registration?.touchHeartbeat) {

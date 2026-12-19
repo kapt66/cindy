@@ -127,7 +127,16 @@ describe('runMekaAutoReviewSession', () => {
     await expect(runMekaAutoReviewSession({ ...deps, registerAutoReviewSession }, {
       ...input, ...stage, onSessionCreated, onLiveActivity,
     })).resolves.toMatchObject({ exitKind: 'completed' });
-    const meta = { sessionId: session.id, phase: stage.phase, round: stage.round === 2 ? 2 : 1, title, engine: 'codex', startedAt: expect.any(Number) };
+    const meta = {
+      sessionId: session.id,
+      phase: stage.phase,
+      round: stage.round === 2 ? 2 : 1,
+      title,
+      engine: 'codex',
+      startedAt: expect.any(Number),
+      providerId: 'openai',
+      model: 'fixture-model',
+    };
     expect(registerAutoReviewSession).toHaveBeenCalledExactlyOnceWith(session, meta, expect.any(AbortSignal), { turnPrompt: input.turnPrompt });
     expect(session.send).toHaveBeenCalledExactlyOnceWith(input.turnPrompt, { signal: expect.any(AbortSignal) });
     expect(onSessionCreated).toHaveBeenCalledExactlyOnceWith(meta);

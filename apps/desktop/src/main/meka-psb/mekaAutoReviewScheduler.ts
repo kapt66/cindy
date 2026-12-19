@@ -6,7 +6,7 @@ import {
   type MekaAutoReviewSettings,
 } from '../../shared/meka-automation-readiness.js';
 import type { ResolvedAutoReviewExecution } from './mekaAutoReviewRouteAdmission.js';
-import { isPsbSessionHeaderTransport } from '../../shared/psb-remote-workspace.js';
+import { isPsbSessionHeaderTransport, sanitizePsbRuntimeMeta, type PsbRuntimeMeta } from '../../shared/psb-remote-workspace.js';
 import { MekaAutoReviewPsbHttpError, mekaOperationErrorDetail } from './mekaAutoReviewPsbClient.js';
 import type {
   AutomationReviewConfirmationTarget,
@@ -80,13 +80,31 @@ type Failure = {
 export interface MekaAutoReviewPsbPort {
   listClaimable(signal: AbortSignal): Promise<readonly MekaAutoReviewCandidate[]>;
   claim(candidate: MekaAutoReviewCandidate, signal: AbortSignal): Promise<MekaAutoReviewClaim | null>;
-  heartbeat(run: MekaAutoReviewRun, lease: MekaAutoReviewLease, signal: AbortSignal, liveStep?: LiveStep, activity?: LiveActivity): Promise<boolean>;
+  heartbeat(
+    run: MekaAutoReviewRun,
+    lease: MekaAutoReviewLease,
+    signal: AbortSignal,
+    liveStep?: LiveStep,
+    activity?: LiveActivity,
+    runtimeMeta?: PsbRuntimeMeta,
+  ): Promise<boolean>;
   prepareWorkspace(run: MekaAutoReviewRun, lease: MekaAutoReviewLease, signal: AbortSignal): Promise<MekaAutoReviewWorkspace>;
-  issueMcpToken(run: SessionRun, phase: SessionPhase, attemptId: string, lease: MekaAutoReviewLease, signal: AbortSignal):
-    Promise<SessionLaunch>;
+  issueMcpToken(
+    run: SessionRun,
+    phase: SessionPhase,
+    attemptId: string,
+    lease: MekaAutoReviewLease,
+    signal: AbortSignal,
+    runtimeMeta?: PsbRuntimeMeta,
+  ): Promise<SessionLaunch>;
   readAttemptResult(run: SessionRun, lease: MekaAutoReviewLease, signal: AbortSignal): Promise<AttemptResult>;
-  reportFallbackFailure(run: MekaAutoReviewRun, lease: { token: string; attemptId?: string }, failure: Failure, signal: AbortSignal):
-    Promise<WorkspaceDisposition>;
+  reportFallbackFailure(
+    run: MekaAutoReviewRun,
+    lease: { token: string; attemptId?: string },
+    failure: Failure,
+    signal: AbortSignal,
+    runtimeMeta?: PsbRuntimeMeta,
+  ): Promise<WorkspaceDisposition>;
   reportPublishResult(run: PublishRun, lease: MekaAutoReviewLease, receipt: MekaAutoReviewPublishReceipt, signal: AbortSignal):
     Promise<void>;
   releaseWorkspace(run: MekaAutoReviewRun, lease: MekaAutoReviewLease, workspace: MekaAutoReviewWorkspace | undefined,
@@ -147,9 +165,12 @@ function statusSignal(): AbortSignal {
 }
 
 async function reportLiveStep(psb: MekaAutoReviewPsbPort, run: MekaAutoReviewRun, lease: MekaAutoReviewLease,
-  signal: AbortSignal, step: LiveStep): Promise<void> {
+  signal: AbortSignal, step: LiveStep, runtimeMeta?: PsbRuntimeMeta): Promise<void> {
   if (signal.aborted) return;
-  await psb.heartbeat(run, lease, AbortSignal.any([signal, AbortSignal.timeout(1_000)]), step).catch(() => {});
+  const call = runtimeMeta
+    ? psb.heartbeat(run, lease, AbortSignal.any([signal, AbortSignal.timeout(1_000)]), step, undefined, runtimeMeta)
+    : psb.heartbeat(run, lease, AbortSignal.any([signal, AbortSignal.timeout(1_000)]), step);
+  await call.catch(() => {});
 }
 
 function writeStatus<T>(write: (signal: AbortSignal) => Promise<T>, onRetry: (error: unknown) => void): Promise<T> {
@@ -222,6 +243,7 @@ export function startMekaAutoReviewScheduler(deps: MekaAutoReviewSchedulerDeps) 
   async function runSessionStep(
     psb: MekaAutoReviewPsbPort, run: SessionRun, workspace: MekaAutoReviewWorkspace, lease: MekaAutoReviewLease,
     settings: MekaAutoReviewSettings, signal: AbortSignal, assertCurrent: () => void, accountKey: string,
+    onRuntimeMeta: (meta: PsbRuntimeMeta | undefined) => void,
   ): Promise<{ disposition: WorkspaceDisposition } | Failure> {
     const phase = run.action === 'pending_review' ? 'review' : 'fix';
     const group = settings.modelSelection?.modelGroup;
@@ -233,9 +255,21 @@ export function startMekaAutoReviewScheduler(deps: MekaAutoReviewSchedulerDeps) 
     }
     const execution = await deps.resolveSessionExecution(settings, signal, avoid.size ? avoid : undefined);
     assertCurrent();
-    const launch = await psb.issueMcpToken(run, phase, lease.attemptId, lease, signal);
+    let stepRuntimeMeta = sanitizePsbRuntimeMeta({
+      engine: execution.engine,
+      providerId: execution.providerId,
+      model: execution.model,
+    });
+    const setRuntimeMeta = (next: PsbRuntimeMeta | undefined) => {
+      stepRuntimeMeta = next;
+      onRuntimeMeta(next);
+    };
+    setRuntimeMeta(stepRuntimeMeta);
+    const launch = await (stepRuntimeMeta
+      ? psb.issueMcpToken(run, phase, lease.attemptId, lease, signal, stepRuntimeMeta)
+      : psb.issueMcpToken(run, phase, lease.attemptId, lease, signal));
     assertCurrent();
-    await reportLiveStep(psb, run, lease, signal, 'starting_session');
+    await reportLiveStep(psb, run, lease, signal, 'starting_session', stepRuntimeMeta);
     assertCurrent();
     const omitted = workspace.omittedContextCount ?? 0;
     const mounted = workspace.includedContextCount;
@@ -254,10 +288,14 @@ export function startMekaAutoReviewScheduler(deps: MekaAutoReviewSchedulerDeps) 
           activity.lastActiveAt - lastHeartbeat.lastActiveAt < 5_000)) return;
       lastHeartbeat = activity;
       sending = true;
-      void psb.heartbeat(run, lease, AbortSignal.any([activitySignal, statusSignal()]), liveStep, {
+      const liveActivity: LiveActivity = {
         liveDetail: (engineLabels[execution.engine] + ' · ' + activity.subAction).slice(0, 80),
         liveActivityAt: Math.floor(activity.lastActiveAt / 1000),
-      }).catch(() => {}).finally(() => {
+      };
+      const call = stepRuntimeMeta
+        ? psb.heartbeat(run, lease, AbortSignal.any([activitySignal, statusSignal()]), liveStep, liveActivity, stepRuntimeMeta)
+        : psb.heartbeat(run, lease, AbortSignal.any([activitySignal, statusSignal()]), liveStep, liveActivity);
+      void call.catch(() => {}).finally(() => {
         sending = false;
         if (entry !== activity) sendActivity();
       });
@@ -273,12 +311,18 @@ export function startMekaAutoReviewScheduler(deps: MekaAutoReviewSchedulerDeps) 
         if (execution.providerId) throw new Error('Incomplete auto-review execution route');
         const defaults = await deps.sessionRunnerDeps.resolveExecution(engine, executionSignal);
         const agentDeviceId = execution.agentDeviceId !== undefined ? execution.agentDeviceId : defaults.agentDeviceId;
-        return {
+        const resolved = {
           ...defaults,
           agentDeviceId: agentDeviceId ?? undefined,
           effort: execution.reasoningEffort ?? defaults.effort,
           fastMode: execution.fastMode ?? defaults.fastMode,
         };
+        setRuntimeMeta(sanitizePsbRuntimeMeta({
+          engine,
+          providerId: resolved.providerId ?? stepRuntimeMeta?.providerId,
+          model: resolved.model ?? stepRuntimeMeta?.model,
+        }));
+        return resolved;
       },
     }, {
       runId: run.runId,
@@ -293,7 +337,7 @@ export function startMekaAutoReviewScheduler(deps: MekaAutoReviewSchedulerDeps) 
       mcpServer,
       systemPrompt,
       turnPrompt: turnPrompt + contextNote,
-      ...(liveStep && { onStarted: (sessionSignal: AbortSignal) => reportLiveStep(psb, run, lease, sessionSignal, liveStep) }),
+      ...(liveStep && { onStarted: (sessionSignal: AbortSignal) => reportLiveStep(psb, run, lease, sessionSignal, liveStep, stepRuntimeMeta) }),
       timeoutMs: SESSION_TIMEOUT_MS,
       signal,
       onFault: (code, detail) => {
@@ -304,7 +348,13 @@ export function startMekaAutoReviewScheduler(deps: MekaAutoReviewSchedulerDeps) 
         }
       },
       onSessionCreated(meta) {
-        entry = { ...meta, status: 'running', lastActiveAt: meta.startedAt, subAction: '等待模型输出' };
+        const { providerId, model, ...sessionMeta } = meta;
+        setRuntimeMeta(sanitizePsbRuntimeMeta({
+          engine: sessionMeta.engine,
+          providerId: providerId ?? stepRuntimeMeta?.providerId,
+          model: model ?? stepRuntimeMeta?.model,
+        }));
+        entry = { ...sessionMeta, status: 'running', lastActiveAt: sessionMeta.startedAt, subAction: '等待模型输出' };
         deps.onSessionChanged?.(accountKey, run.runId, entry, 'created');
       },
       onLiveActivity(activity) {
@@ -356,6 +406,7 @@ export function startMekaAutoReviewScheduler(deps: MekaAutoReviewSchedulerDeps) 
     const { run, lease } = claim;
     const secrets = new Set([lease.token]);
     let workspace: MekaAutoReviewWorkspace | undefined;
+    let runtimeMeta: PsbRuntimeMeta | undefined;
     let releaseWorkspace = false;
     let leaseReleased = false;
     let leaseLost = false;
@@ -380,7 +431,13 @@ export function startMekaAutoReviewScheduler(deps: MekaAutoReviewSchedulerDeps) 
         leaseLost = true;
         controller.abort();
       };
-      void withAutoReviewDeadline(LEASE_REQUEST_TIMEOUT_MS, renewSignal => psb.heartbeat(run, lease, renewSignal), renewalSignal)
+      void withAutoReviewDeadline(
+        LEASE_REQUEST_TIMEOUT_MS,
+        renewSignal => runtimeMeta
+          ? psb.heartbeat(run, lease, renewSignal, undefined, undefined, runtimeMeta)
+          : psb.heartbeat(run, lease, renewSignal),
+        renewalSignal,
+      )
         .then(owned => {
           if (!owned) return loseLease();
           renewalFailures = 0;
@@ -447,7 +504,17 @@ export function startMekaAutoReviewScheduler(deps: MekaAutoReviewSchedulerDeps) 
           }
         } else {
           failingStep = '启动 AI 审查会话失败';
-          const outcome = await runSessionStep(psb, run, workspace, lease, settings, signal, assertCurrent, account.key);
+          const outcome = await runSessionStep(
+            psb,
+            run,
+            workspace,
+            lease,
+            settings,
+            signal,
+            assertCurrent,
+            account.key,
+            next => { runtimeMeta = next; },
+          );
           if ('disposition' in outcome) releaseWorkspace = outcome.disposition === 'release';
           else failure = outcome;
         }
@@ -466,9 +533,12 @@ export function startMekaAutoReviewScheduler(deps: MekaAutoReviewSchedulerDeps) 
         if (failure) {
           const report: Failure = leaseLost && failure.reason === 'aborted'
             ? { reason: 'lease_lost', ...(leaseError && { errorMessage: leaseError }) } : failure;
-          const disposition = await writeStatus(writeSignal => psb.reportFallbackFailure(
-            run, lease, report, writeSignal,
-          ), error => warn('Retrying automatic review outcome', error, secrets));
+          const disposition = await writeStatus(
+            writeSignal => runtimeMeta
+              ? psb.reportFallbackFailure(run, lease, report, writeSignal, runtimeMeta)
+              : psb.reportFallbackFailure(run, lease, report, writeSignal),
+            error => warn('Retrying automatic review outcome', error, secrets),
+          );
           leaseReleased = report.transientInfra === true || report.keepPending === true;
           releaseWorkspace ||= !leaseReleased && disposition === 'release';
         }

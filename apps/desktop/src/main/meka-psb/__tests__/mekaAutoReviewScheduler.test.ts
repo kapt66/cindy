@@ -261,6 +261,7 @@ it('renews at 30 seconds, avoids overlapping renewals and aborts if the lease is
   await vi.advanceTimersByTimeAsync(0);
   expect(f.psb.reportFallbackFailure).toHaveBeenCalledWith(
     step('review'), expect.anything(), { reason: 'lease_lost' }, expect.any(AbortSignal),
+    { engine: 'codex', model: 'chosen-model' },
   );
   expect(f.closeSession).toHaveBeenCalledTimes(1);
   expect(f.psb.releaseLease).toHaveBeenCalledTimes(1);
@@ -315,7 +316,7 @@ it.each(['retry exhaustion', 'retry denied', 'first renewal denied'] as const)('
       reason: 'lease_lost', ...(outcome !== 'first renewal denied' && {
         errorMessage: outcome === 'retry exhaustion' ? 'Network still disconnected' : 'Network disconnected',
       }),
-    }, expect.any(AbortSignal),
+    }, expect.any(AbortSignal), { engine: 'codex', model: 'chosen-model' },
   );
   expect(f.psb.releaseLease).toHaveBeenCalledTimes(1);
   await vi.advanceTimersByTimeAsync(HEARTBEAT_RETRY_MS);
@@ -463,7 +464,7 @@ it.each(['missing_report', 'timeout', 'crashed'] as const)('records %s when the 
   expect(f.psb.reportFallbackFailure).toHaveBeenCalledExactlyOnceWith(
     step('failed'), expect.anything(), { reason, errorMessage: expect.stringContaining(
       reason === 'crashed' ? 'Agent crashed' : reason === 'timeout' ? '超过 15 分钟' : '尚未收到结果',
-    ) }, expect.any(AbortSignal),
+    ) }, expect.any(AbortSignal), { engine: 'codex', model: 'chosen-model' },
   );
   expect(f.closeSession).toHaveBeenCalledTimes(1);
   expect(f.psb.releaseWorkspace).toHaveBeenCalledTimes(1);
@@ -479,9 +480,15 @@ it.each(['prepareWorkspace', 'issueMcpToken'] as const)('logs and reports a reda
   const scheduler = f.start();
   await vi.advanceTimersByTimeAsync(0);
   expect(f.deps.sessionRunnerDeps.log.warn).toHaveBeenCalledWith('Automatic review step failed · EACCES · Request rejected [redacted]');
-  expect(f.psb.reportFallbackFailure).toHaveBeenCalledExactlyOnceWith(run, expect.anything(), {
-    reason: 'crashed', errorMessage: expect.stringContaining('EACCES · Request rejected [redacted] · 检查服务连接和本次执行记录后重试'),
-  }, expect.any(AbortSignal));
+  if (method === 'issueMcpToken') {
+    expect(f.psb.reportFallbackFailure).toHaveBeenCalledExactlyOnceWith(run, expect.anything(), {
+      reason: 'crashed', errorMessage: expect.stringContaining('EACCES · Request rejected [redacted] · 检查服务连接和本次执行记录后重试'),
+    }, expect.any(AbortSignal), { engine: 'codex', model: 'chosen-model' });
+  } else {
+    expect(f.psb.reportFallbackFailure).toHaveBeenCalledExactlyOnceWith(run, expect.anything(), {
+      reason: 'crashed', errorMessage: expect.stringContaining('EACCES · Request rejected [redacted] · 检查服务连接和本次执行记录后重试'),
+    }, expect.any(AbortSignal));
+  }
   expect(f.psb.releaseLease).toHaveBeenCalledTimes(1);
   await scheduler.stop();
 });
@@ -524,7 +531,9 @@ it('starts the session even when optional heartbeat fails and tells the agent ho
   f.liveHeartbeat.mockRejectedValueOnce(new Error('Optional field unavailable'));
   const scheduler = f.start();
   await vi.advanceTimersByTimeAsync(0);
-  expect(f.liveHeartbeat).toHaveBeenCalledWith(step('review'), expect.anything(), expect.any(AbortSignal), 'starting_session');
+  expect(f.liveHeartbeat).toHaveBeenCalledWith(
+    step('review'), expect.anything(), expect.any(AbortSignal), 'starting_session', undefined, { engine: 'codex', model: 'chosen-model' },
+  );
   const session = await f.createSession.mock.results[0].value;
   expect(session.send).toHaveBeenCalledWith(expect.stringContaining('contains 3 related submissions as read-only reference. 2 were omitted'), expect.anything());
   expect(f.psb.reportFallbackFailure).not.toHaveBeenCalled();
@@ -559,7 +568,7 @@ it.each(['disable', 'stop'] as const)('aborts and drains an in-flight attempt on
   expect(signal.aborted).toBe(true);
   await vi.advanceTimersByTimeAsync(30_000);
   expect(f.psb.reportFallbackFailure).toHaveBeenCalledWith(
-    step('in-flight'), expect.anything(), { reason: 'aborted' }, expect.any(AbortSignal),
+    step('in-flight'), expect.anything(), { reason: 'aborted' }, expect.any(AbortSignal), { engine: 'codex', model: 'chosen-model' },
   );
   expect(f.psb.reportFallbackFailure.mock.calls[0][3].aborted).toBe(false);
   expect(f.psb.releaseLease).toHaveBeenCalledTimes(1);
@@ -703,7 +712,7 @@ it.each(['cooldown', 'recovery signal'] as const)('preserves the queue during a 
   expect(f.psb.reportFallbackFailure).toHaveBeenCalledExactlyOnceWith(step('quota'), expect.anything(), {
     reason: 'crashed', failureCode: 'quota_exhausted', keepPending: true,
     errorMessage: expect.stringContaining('补充额度或更换模型'),
-  }, expect.any(AbortSignal));
+  }, expect.any(AbortSignal), { engine: 'codex', model: 'chosen-model' });
   expect(f.psb.claim).toHaveBeenCalledOnce();
   expect(scheduler.getWorkspaceError('scope-1')).toContain('模型余额或额度不足');
   if (recovery === 'recovery signal') scheduler.recover({ model: true });
@@ -726,7 +735,7 @@ it('reports a rate limit as transient and deprioritizes that model on the next g
   await vi.advanceTimersByTimeAsync(0);
   expect(f.psb.reportFallbackFailure).toHaveBeenCalledWith(step('limited'), expect.anything(), {
     reason: 'crashed', failureCode: 'rate_limited', transientInfra: true, errorMessage: expect.stringContaining('模型服务已限流'),
-  }, expect.any(AbortSignal));
+  }, expect.any(AbortSignal), { engine: 'codex', model: 'chosen-model' });
   f.addRun(step('retry'));
   await vi.advanceTimersByTimeAsync(SCAN_MS);
   expect(f.deps.resolveSessionExecution).toHaveBeenLastCalledWith(expect.anything(), expect.any(AbortSignal),
@@ -747,7 +756,7 @@ it('aborts after five minutes without events and returns the slot with a transie
   expect(f.deps.onActiveSlotsChanged.mock.calls).toEqual([[1], [0]]);
   expect(f.psb.reportFallbackFailure).toHaveBeenCalledExactlyOnceWith(step('silent'), expect.anything(), {
     reason: 'timeout', failureCode: 'no_output_timeout', transientInfra: true, errorMessage: expect.stringContaining('连续 5 分钟无输出'),
-  }, expect.any(AbortSignal));
+  }, expect.any(AbortSignal), { engine: 'codex', model: 'chosen-model' });
   await scheduler.stop();
 });
 
@@ -764,9 +773,56 @@ it('reports remote_runtime_unavailable without transientInfra or model circuit b
     reason: 'crashed',
     failureCode: 'remote_runtime_unavailable',
     errorMessage: expect.stringMatching(/远端审查节点的 AI 运行时准备失败.*\[PSB_AT_BUNDLE_UNAVAILABLE\].*切换其他引擎后重试/),
-  }, expect.any(AbortSignal));
+  }, expect.any(AbortSignal), { engine: 'codex', model: 'chosen-model' });
   expect(f.psb.reportFallbackFailure.mock.calls[0]?.[2]).not.toHaveProperty('transientInfra');
   expect(f.psb.reportFallbackFailure.mock.calls[0]?.[2]).not.toHaveProperty('keepPending');
   expect(scheduler.getWorkspaceError('scope-1')).toBeNull();
+  await scheduler.stop();
+});
+
+it('tracks resolved default-route providerId and model across token, heartbeats and fallback', async () => {
+  const f = setup();
+  f.deps.resolveSessionExecution.mockReturnValueOnce({ engine: 'pi' });
+  f.deps.sessionRunnerDeps.resolveExecution = () => ({ model: 'default-pi-model', effort: 'low' as const, providerId: 'anthropic' });
+  f.onSend.mockImplementation(() => {});
+  f.psb.readAttemptResult.mockResolvedValueOnce({ reported: false });
+  f.addRun(step('default-route'));
+  const scheduler = f.start();
+  await vi.advanceTimersByTimeAsync(HEARTBEAT_MS);
+  expect(f.psb.issueMcpToken).toHaveBeenCalledWith(
+    step('default-route'), 'review', 'attempt-1', expect.anything(), expect.any(AbortSignal),
+    { engine: 'pi' },
+  );
+  const resolvedMeta = { engine: 'pi', providerId: 'anthropic', model: 'default-pi-model' };
+  expect(f.liveHeartbeat.mock.calls.some(call => call[3] === 'starting_session' && call[5]?.engine === 'pi' && !call[5]?.model)).toBe(true);
+  expect(f.liveHeartbeat.mock.calls.some(call => call[4] && call[5]?.providerId === 'anthropic' && call[5]?.model === 'default-pi-model')).toBe(true);
+  expect(f.psb.heartbeat).toHaveBeenCalledWith(
+    step('default-route'), expect.anything(), expect.any(AbortSignal), undefined, undefined, resolvedMeta,
+  );
+  f.settingsChanged({ enabled: false });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.psb.reportFallbackFailure).toHaveBeenCalledWith(
+    step('default-route'), expect.anything(), { reason: 'aborted' }, expect.any(AbortSignal), resolvedMeta,
+  );
+  await scheduler.stop();
+});
+
+it('reports resolved default-route metadata when createSession throws before onSessionCreated', async () => {
+  const f = setup();
+  f.deps.resolveSessionExecution.mockReturnValueOnce({ engine: 'claude-code' });
+  f.deps.sessionRunnerDeps.resolveExecution = () => ({ model: 'claude-opus-4-6', effort: 'low' as const, providerId: 'anthropic' });
+  f.createSession.mockRejectedValueOnce(new Error('sandbox unavailable'));
+  f.psb.readAttemptResult.mockResolvedValueOnce({ reported: false });
+  f.addRun(step('create-failed'));
+  const scheduler = f.start();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.psb.issueMcpToken).toHaveBeenCalledWith(
+    step('create-failed'), 'review', 'attempt-1', expect.anything(), expect.any(AbortSignal),
+    { engine: 'claude-code' },
+  );
+  expect(f.psb.reportFallbackFailure).toHaveBeenCalledWith(
+    step('create-failed'), expect.anything(), expect.objectContaining({ reason: 'crashed' }), expect.any(AbortSignal),
+    { engine: 'claude-code', providerId: 'anthropic', model: 'claude-opus-4-6' },
+  );
   await scheduler.stop();
 });

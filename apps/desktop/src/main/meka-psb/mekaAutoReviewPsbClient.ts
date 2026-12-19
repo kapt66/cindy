@@ -2,7 +2,12 @@ import { createHash, randomUUID } from 'node:crypto';
 import { isPsbAutoReportMcpUrl } from '@cindy/maker-core';
 import { z } from 'zod';
 import { readSubmitErrorBody, redactSubmitCredentials, redactSubmitErrorText, submitErrorBodyRecord, submitErrorRecord } from '../../shared/meka-submit-error.js';
-import { buildPsbRemoteHostId, isPsbSessionHeaderTransport } from '../../shared/psb-remote-workspace.js';
+import {
+  buildPsbRemoteHostId,
+  isPsbSessionHeaderTransport,
+  sanitizePsbRuntimeMeta,
+  type PsbRuntimeMeta,
+} from '../../shared/psb-remote-workspace.js';
 import { redact } from '../log-upload/redact.js';
 import { mekaSessionPrompt } from '../meka-injection/mekaPrompts.js';
 import type { AutomationReviewConfirmationTarget } from '../mcp-integrations/mekaReviewConfirmationStore.js';
@@ -173,13 +178,50 @@ export function mekaValidationIssues(issues: readonly z.ZodIssue[]): string {
   return issues.slice(0, 8).map(issue => `${issue.path.join('.') || '(root)'} (${issue.code})`).join(', ');
 }
 
+const RUNTIME_META_KEYS = new Set(['engine', 'providerId', 'model']);
+
+function readUnrecognizedBodyKeys(
+  status: number,
+  fields: Record<string, unknown> | undefined,
+  rawMessage: unknown,
+): 'generic' | readonly string[] | undefined {
+  if (status !== 400) return undefined;
+  const unknownKeys = fields?.unknownKeys;
+  if (Array.isArray(unknownKeys) && unknownKeys.length > 0 && unknownKeys.every(item => typeof item === 'string')) {
+    return unknownKeys;
+  }
+  if (typeof rawMessage !== 'string') return undefined;
+  const trimmed = rawMessage.trim();
+  if (trimmed === 'body: 包含未定义的字段') return 'generic';
+  const zodMatch = /^(?:body:\s*)?Unrecognized key\(s\) in object:\s*(['"][^'"]+['"](?:\s*,\s*['"][^'"]+['"])*)$/u.exec(trimmed);
+  if (!zodMatch) return undefined;
+  const extracted = [...zodMatch[1].matchAll(/['"]([^'"]+)['"]/gu)].map(match => match[1]);
+  return extracted.length > 0 ? extracted : undefined;
+}
+
+function isLegacyRuntimeMetaRejected(error: unknown): boolean {
+  if (!(error instanceof MekaAutoReviewPsbHttpError) || error.responseStatus !== 400) return false;
+  const keys = error.unrecognizedBodyKeys;
+  if (keys === 'generic') return true;
+  return Array.isArray(keys) && keys.length > 0 && keys.every(key => RUNTIME_META_KEYS.has(key));
+}
+
 export class MekaAutoReviewPsbHttpError extends Error {
-  constructor(readonly responseStatus: number, readonly failureCode: string | undefined, detail: string, readonly userDetail = detail) {
+  constructor(
+    readonly responseStatus: number,
+    readonly failureCode: string | undefined,
+    detail: string,
+    readonly userDetail = detail,
+    readonly unrecognizedBodyKeys?: 'generic' | readonly string[],
+  ) {
     super(`PSB automation request failed · ${detail}`);
   }
 }
 
-async function readPsbHttpFailure(response: Response, secrets: Iterable<string>): Promise<{ detail: string; failureCode?: string; userDetail?: string }> {
+async function readPsbHttpFailure(
+  response: Response,
+  secrets: Iterable<string>,
+): Promise<{ detail: string; failureCode?: string; userDetail?: string; unrecognizedBodyKeys?: 'generic' | readonly string[] }> {
   const status = `HTTP ${response.status}`;
   try {
     const raw = await readSubmitErrorBody(response, ERROR_BODY_LIMIT + 1);
@@ -193,15 +235,21 @@ async function readPsbHttpFailure(response: Response, secrets: Iterable<string>)
       && /^[A-Z][A-Z0-9_]{0,127}$/u.test(value) && mekaOperationErrorDetail(value, secrets, 128) === value);
     const detail = mekaOperationErrorDetail(body ?? (/^[\[{]/u.test(text) ? undefined : text), secrets);
     const fields = submitErrorRecord(body?.details);
+    const rawMessage = fields?.message ?? body?.message ?? (/^[\[{]/u.test(text) ? undefined : text);
+    const unrecognizedBodyKeys = readUnrecognizedBodyKeys(response.status, fields, rawMessage);
     const suggestion = fields?.suggestedActions ?? body?.suggestedActions;
     const message = mekaOperationErrorDetail([
-      fields?.message ?? body?.message ?? (/^[\[{]/u.test(text) ? undefined : text),
+      rawMessage,
       fields?.nextStepHint ?? body?.nextStepHint,
       ...(Array.isArray(suggestion) ? suggestion : [suggestion]),
     ].filter((item): item is string => typeof item === 'string').join('\n'), secrets, 1600);
     const codeLabel = [status, failureCode].filter(Boolean).join(' ');
-    return { detail: [status, failureCode !== code ? failureCode : undefined, detail].filter(Boolean).join(' · '), failureCode,
-      userDetail: message ? `${message} (${codeLabel})` : codeLabel };
+    return {
+      detail: [status, failureCode !== code ? failureCode : undefined, detail].filter(Boolean).join(' · '),
+      failureCode,
+      userDetail: message ? `${message} (${codeLabel})` : codeLabel,
+      unrecognizedBodyKeys,
+    };
   } catch (error) {
     const detail = mekaOperationErrorDetail(error, secrets);
     return { detail: detail ? `${status} · ${detail}` : status };
@@ -508,9 +556,9 @@ export function createMekaAutoReviewPsbPort(deps: MekaAutoReviewPsbClientDeps):
         if (failure === 'redirect') throw new Error(`PSB automation redirect rejected (HTTP ${response.status})`);
         return { ok: false };
       }
-      const { detail, failureCode, userDetail } = await readPsbHttpFailure(response, secrets);
+      const { detail, failureCode, userDetail, unrecognizedBodyKeys } = await readPsbHttpFailure(response, secrets);
       if (!usedSnapshot) assertCurrent(signal);
-      throw new MekaAutoReviewPsbHttpError(response.status, failureCode, detail, userDetail);
+      throw new MekaAutoReviewPsbHttpError(response.status, failureCode, detail, userDetail, unrecognizedBodyKeys);
     }
     if (!readData) {
       mekaCancelResponse(response);
@@ -525,6 +573,28 @@ export function createMekaAutoReviewPsbPort(deps: MekaAutoReviewPsbClientDeps):
     });
     if (!usedSnapshot) assertCurrent(signal);
     return { ok: true, data: parse(envelope, json).data, secrets: [...secrets], bearer };
+  }
+
+  async function requestWithRuntimeMeta(
+    path: string,
+    signal: AbortSignal,
+    options: {
+      body: object;
+      runtimeMeta?: PsbRuntimeMeta;
+      ignored?: number[];
+      readData?: boolean;
+      cleanup?: { runId: string; lease: Pick<MekaAutoReviewLease, 'token'> };
+    },
+  ) {
+    const { runtimeMeta, body, ...rest } = options;
+    const sanitized = sanitizePsbRuntimeMeta(runtimeMeta);
+    if (!sanitized) return request(path, signal, { body, ...rest });
+    try {
+      return await request(path, signal, { body: { ...body, ...sanitized }, ...rest });
+    } catch (error) {
+      if (!isLegacyRuntimeMetaRejected(error)) throw error;
+      return request(path, signal, { body, ...rest });
+    }
   }
 
   function leaseBody(lease: Pick<MekaAutoReviewLease, 'token'>) {
@@ -588,9 +658,10 @@ export function createMekaAutoReviewPsbPort(deps: MekaAutoReviewPsbClientDeps):
         throw new Error(['Invalid PSB automation claim', detail, cleanupError].filter(Boolean).join(' · '));
       }
     },
-    async heartbeat(run, lease, signal, liveStep, activity) {
-      const result = await request(runPath(run.runId, '/heartbeat'), signal, {
+    async heartbeat(run, lease, signal, liveStep, activity, runtimeMeta) {
+      const result = await requestWithRuntimeMeta(runPath(run.runId, '/heartbeat'), signal, {
         body: { deviceId, ...leaseBody(lease), ttlSeconds: LEASE_TTL_SECONDS, ...(liveStep && { liveStep }), ...activity },
+        runtimeMeta,
         ignored: LOST_LEASE_STATUSES,
         readData: false,
       });
@@ -616,10 +687,11 @@ export function createMekaAutoReviewPsbPort(deps: MekaAutoReviewPsbClientDeps):
       }
       return workspace;
     },
-    async issueMcpToken(run, phase, attemptId, lease, signal) {
+    async issueMcpToken(run, phase, attemptId, lease, signal, runtimeMeta) {
       if (attemptId !== lease.attemptId) throw new Error('Invalid PSB automation attempt');
-      const response = await request(runPath(run.runId, '/automation/token'), signal, {
+      const response = await requestWithRuntimeMeta(runPath(run.runId, '/automation/token'), signal, {
         body: { phase, attemptId: parse(id, attemptId), ...leaseBody(lease) },
+        runtimeMeta,
       });
       if (!response.ok) throw new Error('PSB automation token request rejected');
       const result = parse(tokenData, response.data);
@@ -653,19 +725,24 @@ export function createMekaAutoReviewPsbPort(deps: MekaAutoReviewPsbClientDeps):
         ? { reported: true, workspaceDisposition: attempt.workspaceDisposition }
         : { reported: false };
     },
-    async reportFallbackFailure(run, lease, failure, signal) {
+    async reportFallbackFailure(run, lease, failure, signal, runtimeMeta) {
       const attemptId = lease.attemptId?.trim();
-      const result = await data(runPath(run.runId, '/automation/fallback'), signal, {
-        ...leaseBody(lease),
-        attemptId: attemptId ? parse(id, attemptId) : undefined,
-        reason: failure.reason,
-        failureCode: failure.failureCode,
-        transientInfra: failure.transientInfra,
-        keepPending: failure.keepPending,
-        errorMessage: mekaOperationErrorDetail(failure.errorMessage, [lease.token]) || undefined,
-        receipt: failure.receipt && publishReceiptBody(failure.receipt, lease.token),
-      }, { runId: run.runId, lease });
-      return parse(z.object({ workspaceDisposition: disposition }), result).workspaceDisposition;
+      const response = await requestWithRuntimeMeta(runPath(run.runId, '/automation/fallback'), signal, {
+        body: {
+          ...leaseBody(lease),
+          attemptId: attemptId ? parse(id, attemptId) : undefined,
+          reason: failure.reason,
+          failureCode: failure.failureCode,
+          transientInfra: failure.transientInfra,
+          keepPending: failure.keepPending,
+          errorMessage: mekaOperationErrorDetail(failure.errorMessage, [lease.token]) || undefined,
+          receipt: failure.receipt && publishReceiptBody(failure.receipt, lease.token),
+        },
+        runtimeMeta,
+        cleanup: { runId: run.runId, lease },
+      });
+      if (!response.ok) throw new Error('PSB automation request rejected');
+      return parse(z.object({ workspaceDisposition: disposition }), response.data).workspaceDisposition;
     },
     async reportPublishResult(run, lease, receipt, signal) {
       await send(runPath(run.runId, '/automation/submission-updated'), signal, {

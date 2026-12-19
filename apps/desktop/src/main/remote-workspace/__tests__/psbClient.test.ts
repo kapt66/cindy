@@ -2091,6 +2091,26 @@ describe('工作区级串流订阅（stream/subscribe）与 purpose', () => {
     });
     expect(bodies[3]).not.toHaveProperty('providerId');
     expect(bodies[3]).not.toHaveProperty('model');
+
+    await api.createSession({
+      workspaceId: 'ws-1',
+      agentKind: 'codex',
+      clientRequestId: 'req-meta-prefixed-secret',
+      providerId: 'openai/sk-1234567890abcdef',
+      model: 'prefix:ghp_1234567890abcd',
+    });
+    expect(bodies[4]).not.toHaveProperty('providerId');
+    expect(bodies[4]).not.toHaveProperty('model');
+
+    await api.createSession({
+      workspaceId: 'ws-1',
+      agentKind: 'codex',
+      clientRequestId: 'req-meta-eq-secret',
+      providerId: 'k=AIzaSy1234567890abcdef',
+      model: 'openai/gpt-5.4',
+    });
+    expect(bodies[5]).not.toHaveProperty('providerId');
+    expect(bodies[5]).toMatchObject({ model: 'openai/gpt-5.4' });
   });
 
   it('createSession does not retry when 400 rejects a non-metadata unknown key', async () => {
