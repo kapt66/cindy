@@ -898,8 +898,21 @@ function createNativeVcsRuntime() {
         },
         async unity(input) {
           if (remoteHostId && !psb) execFailure('MEKA_UNITY_REMOTE_UNSUPPORTED', '当前远程会话不支持 PSB Unity 工具。');
-          return executeMekaUnity(input, { workspacePath: boundPath(), signal: executionSignal,
-            assertCurrent: beforeDispatch, resolvePlugin: findUnity, remote, headless: Boolean(automation) });
+          const workspaceId = origin?.originScope.kind === 'remote_workspace' ? origin.originScope.workspaceId : undefined;
+          return executeMekaUnity(input, {
+            workspacePath: boundPath(),
+            signal: executionSignal,
+            assertCurrent: beforeDispatch,
+            resolvePlugin: findUnity,
+            remote,
+            headless: Boolean(automation),
+            ...(psb && workspaceId
+              ? {
+                  workspaceId,
+                  ensureWorkspaceAccess: id => getPsbRemoteService().ensureWorkspaceAccess(id),
+                }
+              : {}),
+          });
         },
         async exec(input) {
           const session = getSession(sessionId);

@@ -92,6 +92,157 @@ describe('meka_unity', () => {
     expect(mekaUnityTool.schema.safeParse({ mode: 'inspect', action: 'build' }).success).toBe(false);
     expect(mekaUnityTool.schema.safeParse({ mode: 'execute', action: 'build', arguments: ['--runtime=other'] }).success).toBe(false);
   });
+
+  it('rejects remote action=open in headless review mode or without an interactive workspace binding', async () => {
+    const openInput = mekaUnityTool.schema.parse({ mode: 'execute', action: 'open' });
+    const ensureWorkspaceAccess = vi.fn();
+    const remote = vi.fn<WorkspaceExec>();
+    const resolvePlugin = vi.fn(async () => ({ status: 'missing' as const }));
+
+    await expect(executeMekaUnity(openInput, {
+      ...context, remote, resolvePlugin, headless: true, workspaceId: 'ws-1', ensureWorkspaceAccess,
+    })).resolves.toMatchObject({
+      ok: false,
+      error: {
+        code: 'UNITY_OPEN_UNSUPPORTED_HEADLESS',
+        message: expect.stringContaining('无头审查沙箱不支持图形界面启动 Unity Editor'),
+      },
+    });
+    await expect(executeMekaUnity(openInput, {
+      ...context, remote, resolvePlugin, headless: false,
+    })).resolves.toMatchObject({
+      ok: false,
+      error: { code: 'UNITY_OPEN_UNSUPPORTED_HEADLESS' },
+    });
+    expect(ensureWorkspaceAccess).not.toHaveBeenCalled();
+    expect(remote).not.toHaveBeenCalled();
+  });
+
+  it('bridges interactive remote action=open through ensureWorkspaceAccess and polls status until ready', async () => {
+    const openInput = mekaUnityTool.schema.parse({ mode: 'execute', action: 'open', timeoutMs: 5_000 });
+    const ensureWorkspaceAccess = vi.fn(async () => ({ ok: true as const, state: 'running' as const, startedByThisCall: true }));
+    const remote = vi.fn<WorkspaceExec>()
+      .mockResolvedValueOnce({ ...success, stdout: JSON.stringify({ ok: true, stdout: JSON.stringify({ state: 'starting' }) }) })
+      .mockResolvedValueOnce({ ...success, stdout: JSON.stringify({ ok: true, stdout: JSON.stringify({ ready: true, state: 'ready' }) }) });
+    const resolvePlugin = vi.fn(async () => ({ status: 'missing' as const }));
+
+    const result = await executeMekaUnity(openInput, {
+      ...context, remote, resolvePlugin, workspaceId: 'ws-1', ensureWorkspaceAccess, openPollIntervalMs: 1,
+    });
+    expect(ensureWorkspaceAccess).toHaveBeenCalledExactlyOnceWith('ws-1');
+    expect(remote).toHaveBeenCalledTimes(2);
+    for (const [req] of remote.mock.calls) {
+      expect(req).toMatchObject({ cmd: 'psb-unity', args: ['--unity-tool'] });
+      expect(JSON.parse(req.stdin!)).toMatchObject({ mode: 'inspect', action: 'status', format: 'json' });
+    }
+    expect(result).toMatchObject({
+      ok: true,
+      streamAccess: { state: 'running', startedByThisCall: true },
+      unityState: 'ready',
+    });
+  });
+
+  it('surfaces workspace occupancy errors from ensureWorkspaceAccess without invoking remote psb-unity', async () => {
+    const openInput = mekaUnityTool.schema.parse({ mode: 'execute', action: 'open', timeoutMs: 5_000 });
+    const ensureWorkspaceAccess = vi.fn(async () => ({
+      ok: false as const,
+      reason: 'occupied-by-other' as const,
+      failure: {
+        code: 'WORKSPACE_OCCUPIED_BY_OTHER',
+        messageKey: 'remoteWorkspace.error.occupiedByOther',
+        message: '工作区正被其他同事占用。',
+      },
+    }));
+    const remote = vi.fn<WorkspaceExec>();
+    const resolvePlugin = vi.fn(async () => ({ status: 'missing' as const }));
+
+    await expect(executeMekaUnity(openInput, {
+      ...context, remote, resolvePlugin, workspaceId: 'ws-1', ensureWorkspaceAccess,
+    })).resolves.toMatchObject({
+      ok: false,
+      reason: 'occupied-by-other',
+      error: {
+        code: 'WORKSPACE_OCCUPIED_BY_OTHER',
+        message: '工作区正被其他同事占用。',
+      },
+    });
+    expect(remote).not.toHaveBeenCalled();
+  });
+
+  it('returns an actionable still-starting response when open timeout elapses before Unity is ready', async () => {
+    const openInput = mekaUnityTool.schema.parse({ mode: 'execute', action: 'open', timeoutMs: 40 });
+    const ensureWorkspaceAccess = vi.fn(async () => ({ ok: true as const, state: 'running' as const, startedByThisCall: false }));
+    const remote = vi.fn<WorkspaceExec>().mockResolvedValue({
+      ...success,
+      stdout: JSON.stringify({ ok: true, stdout: JSON.stringify({ state: 'loading' }) }),
+    });
+    const resolvePlugin = vi.fn(async () => ({ status: 'missing' as const }));
+
+    await expect(executeMekaUnity(openInput, {
+      ...context, remote, resolvePlugin, workspaceId: 'ws-1', ensureWorkspaceAccess, openPollIntervalMs: 15,
+    })).resolves.toMatchObject({
+      ok: false,
+      unityState: 'starting',
+      streamAccess: { state: 'running', startedByThisCall: false },
+      error: {
+        code: 'UNITY_OPEN_STILL_STARTING',
+        message: expect.stringContaining('串流桌面已打开，Unity 正在启动中'),
+      },
+    });
+    expect(ensureWorkspaceAccess).toHaveBeenCalledExactlyOnceWith('ws-1');
+    expect(remote).toHaveBeenCalled();
+  });
+
+  it('aborts open polling promptly when AbortSignal fires', async () => {
+    vi.useFakeTimers();
+    try {
+      const controller = new AbortController();
+      const openInput = mekaUnityTool.schema.parse({ mode: 'execute', action: 'open', timeoutMs: 60_000 });
+      const ensureWorkspaceAccess = vi.fn(async () => ({ ok: true as const, state: 'running' as const, startedByThisCall: true }));
+      const remote = vi.fn<WorkspaceExec>().mockResolvedValue({
+        ...success,
+        stdout: JSON.stringify({ ok: true, stdout: JSON.stringify({ state: 'loading' }) }),
+      });
+      const resolvePlugin = vi.fn(async () => ({ status: 'missing' as const }));
+
+      const pending = executeMekaUnity(openInput, {
+        workspacePath: '/workspace',
+        signal: controller.signal,
+        assertCurrent: () => controller.signal.throwIfAborted(),
+        resolvePlugin,
+        remote,
+        workspaceId: 'ws-1',
+        ensureWorkspaceAccess,
+        openPollIntervalMs: 30_000,
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(remote).toHaveBeenCalledTimes(1);
+      controller.abort(new Error('cancelled-by-user'));
+      await expect(pending).rejects.toThrow('cancelled-by-user');
+      expect(remote).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    { mode: 'inspect', action: 'status' },
+    { mode: 'execute', action: 'command' },
+    { mode: 'execute', action: 'build' },
+    { mode: 'execute', action: 'test' },
+  ] as const)('keeps remote $mode/$action passing straight through without ensureWorkspaceAccess', async ({ mode, action }) => {
+    const actionInput = mekaUnityTool.schema.parse({ mode, action });
+    const ensureWorkspaceAccess = vi.fn();
+    const remote = vi.fn<WorkspaceExec>().mockResolvedValue({ ...success, stdout: '{"ok":true}' });
+    const resolvePlugin = vi.fn(async () => ({ status: 'missing' as const }));
+
+    await expect(executeMekaUnity(actionInput, {
+      ...context, remote, resolvePlugin, workspaceId: 'ws-1', ensureWorkspaceAccess,
+    })).resolves.toMatchObject({ ok: true, exitCode: 0 });
+    expect(ensureWorkspaceAccess).not.toHaveBeenCalled();
+    expect(remote).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(remote.mock.calls[0][0].stdin!)).toMatchObject({ mode, action });
+  });
 });
 
 describe('workspace VCS execution', () => {
