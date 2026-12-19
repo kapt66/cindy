@@ -2495,7 +2495,8 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
         body: input,
         parse: (data) => {
           if (typeof data !== 'object' || data === null) return null;
-          return parsePsbRemoteWorkspace((data as Record<string, unknown>)['workspace']);
+          const row = data as Record<string, unknown>;
+          return parsePsbRemoteWorkspace(row['workspace'] ?? row);
         },
       });
     },

@@ -2809,4 +2809,39 @@ describe('resolvePsbUrl 与 readArray：外部路径与列表契约的安全边�
     expect(result.session.id).toBe('psb-1');
     expect(result.workspace.id).toBe('ws-1');
   });
+
+  it('createWorkspace 同时兼容直接返回工作区行与 workspace 包装形态，缺 id 仍报协议错', async () => {
+    const tokens = makeTokens();
+    const request = { clientId: 'client-1', templateKey: 'p4-1' };
+    const fetch = vi.fn<(url: string, options: RequestInit) => Promise<Response>>()
+      .mockResolvedValueOnce(jsonResponse(201, {
+        data: { id: 'ws-direct', title: 'saga2', state: 'planned', clientId: 'client-1', templateKey: 'p4-1' },
+      }))
+      .mockResolvedValueOnce(jsonResponse(201, {
+        data: {
+          workspace: { id: 'ws-wrapped', title: 'saga2', state: 'ready', clientId: 'client-1', templateKey: 'p4-1' },
+        },
+      }))
+      .mockResolvedValueOnce(jsonResponse(201, { data: {} }));
+    const api = makeApi(fetch, tokens.port);
+
+    await expect(api.createWorkspace(request)).resolves.toMatchObject({
+      id: 'ws-direct',
+      title: 'saga2',
+      state: 'planned',
+      clientId: 'client-1',
+      templateKey: 'p4-1',
+    });
+    await expect(api.createWorkspace(request)).resolves.toMatchObject({
+      id: 'ws-wrapped',
+      title: 'saga2',
+      state: 'ready',
+      clientId: 'client-1',
+      templateKey: 'p4-1',
+    });
+    const invalid = await api.createWorkspace(request).catch((cause: unknown) => cause);
+    expect(invalid).toBeInstanceOf(PsbClientError);
+    expect((invalid as PsbClientError).failure.code).toBe('PSB_PROTOCOL');
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
 });
