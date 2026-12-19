@@ -1,8 +1,15 @@
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import * as esbuild from 'esbuild';
 import { describe, expect, it, vi, afterEach, beforeEach } from 'vitest';
 
 const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
 
 import {
+  isDirectExecution,
   parseArgs,
   splitFlag,
   printVersion,
@@ -156,5 +163,68 @@ describe('stripSensitiveEnv', () => {
 
     expect(stripped).not.toContain('PATH');
     expect(stripped).not.toContain('LANG');
+  });
+});
+
+describe('isDirectExecution', () => {
+  it('matches direct paths, paths with spaces, symlinked dirs, and rejects mismatches or invalid inputs', () => {
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pi manager entry '));
+    try {
+      const realDir = path.join(tempRoot, 'real dir');
+      const linkDir = path.join(tempRoot, 'linked dir');
+      fs.mkdirSync(realDir, { recursive: true });
+      const entryFile = path.join(realDir, 'pi manager.mjs');
+      const otherFile = path.join(realDir, 'other.mjs');
+      fs.writeFileSync(entryFile, '');
+      fs.writeFileSync(otherFile, '');
+      fs.symlinkSync(realDir, linkDir, process.platform === 'win32' ? 'junction' : 'dir');
+      const linkedEntry = path.join(linkDir, 'pi manager.mjs');
+      const realUrl = pathToFileURL(fs.realpathSync(entryFile)).href;
+
+      expect(isDirectExecution(realUrl, entryFile)).toBe(true);
+      expect(isDirectExecution(realUrl, linkedEntry)).toBe(true);
+      expect(isDirectExecution(realUrl, otherFile)).toBe(false);
+      expect(isDirectExecution(realUrl, undefined)).toBe(false);
+      expect(isDirectExecution(realUrl, '')).toBe(false);
+      expect(isDirectExecution('not-a-file-url', entryFile)).toBe(false);
+
+      const missingA = path.join(tempRoot, 'missing one', 'entry.mjs');
+      const missingB = path.join(tempRoot, 'missing one', 'sub', '..', 'entry.mjs');
+      expect(isDirectExecution(pathToFileURL(missingA).href, missingB)).toBe(true);
+      expect(isDirectExecution(pathToFileURL(missingA).href, otherFile)).toBe(false);
+    } finally {
+      fs.rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('executes main when the bundled CLI is invoked through a symlinked path containing spaces', async () => {
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pi manager bundle '));
+    try {
+      const realDir = path.join(tempRoot, 'real dir');
+      const linkDir = path.join(tempRoot, 'linked dir');
+      fs.mkdirSync(realDir, { recursive: true });
+      const outfile = path.join(realDir, 'pi-manager.mjs');
+      const entrySource = fileURLToPath(new URL('../bin/pi-manager.ts', import.meta.url));
+      await esbuild.build({
+        entryPoints: [entrySource],
+        bundle: true,
+        platform: 'node',
+        target: 'node20',
+        format: 'esm',
+        outfile,
+        external: [],
+        legalComments: 'none',
+      });
+      fs.symlinkSync(realDir, linkDir, process.platform === 'win32' ? 'junction' : 'dir');
+      const linkedScript = path.join(linkDir, 'pi-manager.mjs');
+      const result = spawnSync(process.execPath, [linkedScript, '--version'], { encoding: 'utf8' });
+      expect(result.error).toBeUndefined();
+      expect(result.status).toBe(0);
+      const parsed = JSON.parse(result.stdout);
+      expect(parsed.managerVersion).toBeTruthy();
+      expect(typeof parsed.protocolVersion).toBe('number');
+    } finally {
+      fs.rmSync(tempRoot, { recursive: true, force: true });
+    }
   });
 });

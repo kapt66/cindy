@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { ManagerServer } from '../server.js';
 import { PiSessionRegistry, resolvePiEnsureChildCwd, scrubCredentialText } from '../session-registry.js';
@@ -432,6 +433,26 @@ async function main(): Promise<void> {
   }
 }
 
-if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href) {
+function normalizeEntryPath(filePath: string): string {
+  const resolved = path.resolve(filePath);
+  try {
+    return fs.realpathSync(resolved);
+  } catch {
+    return resolved;
+  }
+}
+
+export function isDirectExecution(moduleUrl: string, argv1?: string): boolean {
+  if (!argv1) return false;
+  let modulePath: string;
+  try {
+    modulePath = fileURLToPath(moduleUrl);
+  } catch {
+    return false;
+  }
+  return normalizeEntryPath(modulePath) === normalizeEntryPath(argv1);
+}
+
+if (isDirectExecution(import.meta.url, process.argv[1])) {
   void main();
 }
