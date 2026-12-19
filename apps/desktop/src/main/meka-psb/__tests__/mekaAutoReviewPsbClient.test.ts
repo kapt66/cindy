@@ -599,6 +599,33 @@ it.each([
     name: 'Zod Unrecognized key(s) message',
     body: { error: { code: 'BAD_REQUEST', message: "Unrecognized key(s) in object: 'engine', 'providerId', 'model'" } },
   },
+  {
+    name: 'Zod Unrecognized key(s) message with <query>: prefix',
+    body: { error: { code: 'BAD_REQUEST', message: "<query>: Unrecognized key(s) in object: 'engine', 'providerId', 'model'" } },
+  },
+  {
+    name: 'legacy heartbeat ZodError details array',
+    body: {
+      error: {
+        code: 'BAD_REQUEST',
+        message: '请求参数不合法。',
+        details: ["<query>: Unrecognized key(s) in object: 'engine', 'providerId', 'model'"],
+      },
+    },
+  },
+  {
+    name: 'legacy heartbeat multi-entry ZodError details array',
+    body: {
+      error: {
+        code: 'BAD_REQUEST',
+        message: '请求参数不合法。',
+        details: [
+          "<query>: Unrecognized key(s) in object: 'engine'",
+          "body: Unrecognized key(s) in object: 'providerId', 'model'",
+        ],
+      },
+    },
+  },
 ])('retries once without runtime metadata on legacy HTTP 400 ($name)', async ({ body }) => {
   const { port, fetch, calls } = setup();
   const runtimeMeta = { engine: 'codex', providerId: 'openai', model: 'gpt-5.4' };
@@ -652,6 +679,49 @@ it.each([
   { status: 400, body: { error: { code: 'BAD_REQUEST', message: 'body: 包含未定义的字段；phase: 可选值为 review、fix' } } },
   { status: 400, body: { error: { code: 'BAD_REQUEST', message: 'invalid', details: { unknownKeys: ['engine', 'bogus'] } } } },
   { status: 400, body: { error: { code: 'BAD_REQUEST', message: "Unrecognized key(s) in object: 'foo'" } } },
+  {
+    status: 400,
+    body: {
+      error: {
+        code: 'BAD_REQUEST',
+        message: '请求参数不合法。',
+        details: [
+          "<query>: Unrecognized key(s) in object: 'engine'",
+          'ttlSeconds: Expected number, received string',
+        ],
+      },
+    },
+  },
+  {
+    status: 400,
+    body: {
+      error: {
+        code: 'BAD_REQUEST',
+        message: '请求参数不合法。',
+        details: ["<query>: Unrecognized key(s) in object: 'engine', 'bogus'"],
+      },
+    },
+  },
+  {
+    status: 400,
+    body: {
+      error: {
+        code: 'BAD_REQUEST',
+        message: '请求参数不合法。',
+        details: ["<query>: Unrecognized key(s) in object: 'engine'", 42],
+      },
+    },
+  },
+  {
+    status: 400,
+    body: {
+      error: {
+        code: 'BAD_REQUEST',
+        message: '请求参数不合法。',
+        details: [],
+      },
+    },
+  },
   { status: 403, body: { error: { code: 'FORBIDDEN', message: 'body: 包含未定义的字段' } } },
   { status: 409, body: { error: { code: 'CONFLICT', message: 'body: 包含未定义的字段' } } },
   { status: 500, body: { error: { code: 'INTERNAL', message: 'body: 包含未定义的字段' } } },

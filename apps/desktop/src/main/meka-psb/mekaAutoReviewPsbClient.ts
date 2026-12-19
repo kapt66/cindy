@@ -179,24 +179,41 @@ export function mekaValidationIssues(issues: readonly z.ZodIssue[]): string {
 }
 
 const RUNTIME_META_KEYS = new Set(['engine', 'providerId', 'model']);
+const UNRECOGNIZED_ZOD_KEYS_PATTERN =
+  /^(?:(?:<query>|body):\s*)?Unrecognized key\(s\) in object:\s*(['"][^'"]+['"](?:\s*,\s*['"][^'"]+['"])*)$/u;
+
+function extractUnrecognizedZodKeys(text: string): readonly string[] | undefined {
+  const match = UNRECOGNIZED_ZOD_KEYS_PATTERN.exec(text.trim());
+  if (!match) return undefined;
+  const extracted = [...match[1].matchAll(/['"]([^'"]+)['"]/gu)].map(item => item[1]);
+  return extracted.length > 0 ? extracted : undefined;
+}
 
 function readUnrecognizedBodyKeys(
   status: number,
-  fields: Record<string, unknown> | undefined,
+  details: unknown,
   rawMessage: unknown,
 ): 'generic' | readonly string[] | undefined {
   if (status !== 400) return undefined;
+  if (Array.isArray(details)) {
+    if (details.length === 0) return undefined;
+    const keys: string[] = [];
+    for (const item of details) {
+      if (typeof item !== 'string') return undefined;
+      const extracted = extractUnrecognizedZodKeys(item);
+      if (!extracted) return undefined;
+      keys.push(...extracted);
+    }
+    return keys.length > 0 ? keys : undefined;
+  }
+  const fields = submitErrorRecord(details);
   const unknownKeys = fields?.unknownKeys;
   if (Array.isArray(unknownKeys) && unknownKeys.length > 0 && unknownKeys.every(item => typeof item === 'string')) {
     return unknownKeys;
   }
   if (typeof rawMessage !== 'string') return undefined;
-  const trimmed = rawMessage.trim();
-  if (trimmed === 'body: 包含未定义的字段') return 'generic';
-  const zodMatch = /^(?:body:\s*)?Unrecognized key\(s\) in object:\s*(['"][^'"]+['"](?:\s*,\s*['"][^'"]+['"])*)$/u.exec(trimmed);
-  if (!zodMatch) return undefined;
-  const extracted = [...zodMatch[1].matchAll(/['"]([^'"]+)['"]/gu)].map(match => match[1]);
-  return extracted.length > 0 ? extracted : undefined;
+  if (rawMessage.trim() === 'body: 包含未定义的字段') return 'generic';
+  return extractUnrecognizedZodKeys(rawMessage);
 }
 
 function isLegacyRuntimeMetaRejected(error: unknown): boolean {
@@ -236,7 +253,7 @@ async function readPsbHttpFailure(
     const detail = mekaOperationErrorDetail(body ?? (/^[\[{]/u.test(text) ? undefined : text), secrets);
     const fields = submitErrorRecord(body?.details);
     const rawMessage = fields?.message ?? body?.message ?? (/^[\[{]/u.test(text) ? undefined : text);
-    const unrecognizedBodyKeys = readUnrecognizedBodyKeys(response.status, fields, rawMessage);
+    const unrecognizedBodyKeys = readUnrecognizedBodyKeys(response.status, body?.details, rawMessage);
     const suggestion = fields?.suggestedActions ?? body?.suggestedActions;
     const message = mekaOperationErrorDetail([
       rawMessage,
