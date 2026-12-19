@@ -214,6 +214,29 @@ describe('psb 会话发送前重建（决策矩阵）', () => {
     expect(h.stopCalls).toEqual([]);
   });
 
+  it('重建时透传脱敏后的 providerId 与 model，并丢弃疑似密钥值', async () => {
+    const h = makeHarness({
+      row: makeRow({ providerId: ' xd ', model: 'claude-opus-4-6' }),
+      lookup: {
+        kind: 'found',
+        result: { session: makeSession({ status: 'stopped' }), workspace: makeWorkspace() },
+      },
+    });
+    await createPsbSessionRebindCoordinator(h.deps).prepareForSend('local-1');
+    expect(h.createCalls[0]).toMatchObject({ providerId: 'xd', model: 'claude-opus-4-6' });
+
+    const secretHarness = makeHarness({
+      row: makeRow({ providerId: 'sk-1234567890abcdef', model: 'invalid model' }),
+      lookup: {
+        kind: 'found',
+        result: { session: makeSession({ status: 'stopped' }), workspace: makeWorkspace() },
+      },
+    });
+    await createPsbSessionRebindCoordinator(secretHarness.deps).prepareForSend('local-1');
+    expect(secretHarness.createCalls[0]).not.toHaveProperty('providerId');
+    expect(secretHarness.createCalls[0]).not.toHaveProperty('model');
+  });
+
   it('失败态同样重建（failed 与 stopped 是同一类终态）', async () => {
     const h = makeHarness({
       lookup: {

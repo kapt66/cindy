@@ -38,6 +38,7 @@ import {
   PSB_FAILURE_UNKNOWN_MESSAGE_KEY,
   PSB_LOCAL_DIAGNOSTIC_CODES,
   PSB_NO_RUNNING_SESSION_CODE,
+  PSB_TEXT_LIMITS,
   isPsbWorkspaceAccessState,
   parsePsbProjectTemplate,
   parsePsbRemoteClient,
@@ -53,6 +54,7 @@ import {
   readPsbFailureFields,
   readPsbWorkspaceAccessState, readMekaWorkspaceStreamSubscribers,
   resolvePsbFailureCode,
+  sanitizePsbSessionModelMetadata,
 } from '../../shared/psb-remote-workspace.js';
 import { parseWorkspaceVcsNotice, readAdvisoryWorkspaceVcs } from '../../shared/psb-workspace-vcs.js';
 import type { WorkspaceVcsNotice } from '../../shared/psb-workspace-vcs.js';
@@ -230,12 +232,33 @@ export class PsbClientError extends Error {
     readonly detailsCode: string | null = null,
     readonly retryAfterMs?: number,
     details?: unknown,
+    readonly rejectedUnknownKeys?: readonly string[],
   ) {
     super(failure.message ?? '');
     this.name = 'PsbClientError';
     this.details = safeFailureDetails(details);
   }
   readonly details?: Record<string, unknown>;
+}
+
+function readRejectedUnknownKeys(details: unknown): readonly string[] | undefined {
+  if (!isRecord(details) || !Array.isArray(details['unknownKeys'])) return undefined;
+  const keys = details['unknownKeys'].filter((entry): entry is string => typeof entry === 'string');
+  return keys.length > 0 ? keys : undefined;
+}
+
+function isModelMetaUnknownKeysError(error: unknown): boolean {
+  if (!(error instanceof PsbClientError) || error.status !== 400) return false;
+  if (error.rejectedUnknownKeys && error.rejectedUnknownKeys.length > 0) {
+    return error.rejectedUnknownKeys.every((key) => key === 'providerId' || key === 'model');
+  }
+  const message = error.failure.message ?? '';
+  if (!message.includes('不认识的字段')) return false;
+  const head = message.split('。')[0] ?? message;
+  return (
+    /\b(?:providerId|model)\b/.test(head) &&
+    !/\b(?:agentKind|title|clientRequestId|purpose)\b/.test(head)
+  );
 }
 
 function safeFailureDetails(value: unknown): Record<string, unknown> | undefined {
@@ -1749,6 +1772,7 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
           readFailureDetailsCode(fields.details),
           status === 429 ? retryAfterDelayMs(outcome.response) ?? undefined : undefined,
           isPsbProjectErrorCode(code) || isPsbProjectErrorCode(readFailureDetailsCode(fields.details)) ? fields.details : undefined,
+          status === 400 ? readRejectedUnknownKeys(fields.details) : undefined,
         );
       }
 
@@ -3022,16 +3046,39 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
     },
     async createSession(input) {
       const workspace = await requireWorkspaceById(input.workspaceId, 'create-session-preflight');
-      const session = await call('create-session', PSB_CINDY_ROUTES.sessions(input.workspaceId), {
-        method: 'POST',
-        body: {
-          agentKind: input.agentKind satisfies PsbAgentKind,
-          ...(input.title === undefined ? {} : { title: input.title }),
-          clientRequestId: input.clientRequestId,
-          ...(input.purpose === undefined ? {} : { purpose: input.purpose }),
-        },
-        parse: parseSessionRow,
-      });
+      const providerId = sanitizePsbSessionModelMetadata(
+        input.providerId,
+        PSB_TEXT_LIMITS.providerId,
+      );
+      const model = sanitizePsbSessionModelMetadata(input.model, PSB_TEXT_LIMITS.model);
+      const baseBody = {
+        agentKind: input.agentKind satisfies PsbAgentKind,
+        ...(input.title === undefined ? {} : { title: input.title }),
+        clientRequestId: input.clientRequestId,
+        ...(input.purpose === undefined ? {} : { purpose: input.purpose }),
+      };
+      const hasModelMetadata = providerId !== undefined || model !== undefined;
+      const postSession = (includeModelMetadata: boolean) =>
+        call('create-session', PSB_CINDY_ROUTES.sessions(input.workspaceId), {
+          method: 'POST',
+          body: {
+            ...baseBody,
+            ...(includeModelMetadata && providerId !== undefined ? { providerId } : {}),
+            ...(includeModelMetadata && model !== undefined ? { model } : {}),
+          },
+          parse: parseSessionRow,
+        });
+      let session: PsbRemoteSession;
+      try {
+        session = await postSession(hasModelMetadata);
+      } catch (error) {
+        if (!hasModelMetadata || !isModelMetaUnknownKeysError(error)) throw error;
+        deps.logger.info(
+          'psb server rejected session model metadata as unknown fields; retrying without metadata',
+          { workspaceId: input.workspaceId },
+        );
+        session = await postSession(false);
+      }
       if (session.workspaceId !== workspace.id) {
         deps.logger.warn('psb returned a session for a workspace other than requested', {
           requestedWorkspaceId: workspace.id,

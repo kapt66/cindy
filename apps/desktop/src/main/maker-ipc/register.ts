@@ -22943,6 +22943,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             agentKind: string;
             title: string | null;
             sdkSessionId: string | null;
+            providerId: string | null;
+            model: string | null;
           }
         | undefined;
       try {
@@ -22953,6 +22955,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             agentKind: sessions.agentKind,
             title: sessions.title,
             sdkSessionId: sessions.sdkSessionId,
+            providerId: sessions.providerId,
+            model: sessions.model,
           })
           .from(sessions)
           .where(eq(sessions.id, sessionId))

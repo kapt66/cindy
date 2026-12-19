@@ -6,10 +6,12 @@ import {
   PSB_AGENT_KINDS,
   PSB_REMOTE_CHANNELS,
   PSB_SESSION_RELEASE_REASONS,
+  PSB_TEXT_LIMITS,
   PSB_UNITY_PLAYMODE_ACTIONS,
   PSB_WORKSPACE_NOTE_MAX_CODE_POINTS,
   isPsbWorkspaceNoteWithinLimit,
   psbIpcCodeForFailure,
+  sanitizePsbSessionModelMetadata,
   type PsbCreateWorkspaceResult,
   type PsbListClientsResult,
   type PsbListTemplatesResult,
@@ -539,11 +541,18 @@ export function registerPsbRemoteIpc(
   handleInvoke(PSB_REMOTE_CHANNELS.CREATE_SESSION, (_event, payload) => {
     const body = requireObject(payload);
     const title = optionalString(body['title']);
+    const providerId = sanitizePsbSessionModelMetadata(
+      body['providerId'],
+      PSB_TEXT_LIMITS.providerId,
+    );
+    const model = sanitizePsbSessionModelMetadata(body['model'], PSB_TEXT_LIMITS.model);
     return service().createSession({
       workspaceId: requireString(body['workspaceId'], 'workspaceId'),
       agentKind: requireEnum(body['agentKind'], PSB_AGENT_KINDS, 'agentKind'),
       clientRequestId: requireString(body['clientRequestId'], 'clientRequestId'),
       ...(title === undefined ? {} : { title }),
+      ...(providerId === undefined ? {} : { providerId }),
+      ...(model === undefined ? {} : { model }),
     });
   });
 

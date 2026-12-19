@@ -1,11 +1,13 @@
 import { createHash } from 'node:crypto';
 
 import {
+  PSB_TEXT_LIMITS,
   buildPsbRemoteHostId,
   parsePsbRemoteHostId,
   psbIpcCodeForFailure,
   psbSessionNeedsRebind,
   psbWorkspaceWritable,
+  sanitizePsbSessionModelMetadata,
   type PsbCreateSessionRequest,
   type PsbCreateSessionResult,
   type PsbIpcFailureCode,
@@ -21,6 +23,8 @@ export interface PsbSessionRebindRow {
   readonly agentKind: string | null;
   readonly title: string | null;
   readonly sdkSessionId: string | null;
+  readonly providerId?: string | null;
+  readonly model?: string | null;
   readonly workspaceId: null;
 }
 
@@ -183,11 +187,15 @@ export function createPsbSessionRebindCoordinator(
     assertWorkspaceStartable(workspace, deps.log, sessionId);
 
     const title = (row.title ?? '').trim() || (remote?.session.title ?? '').trim() || undefined;
+    const providerId = sanitizePsbSessionModelMetadata(row.providerId, PSB_TEXT_LIMITS.providerId);
+    const model = sanitizePsbSessionModelMetadata(row.model, PSB_TEXT_LIMITS.model);
     const created = await deps.createRemoteSession({
       workspaceId,
       agentKind: psbAgentKindFromDb(row.agentKind),
       clientRequestId: deriveRebindRequestId(sessionId, previousPsbSessionId),
       ...(title === undefined ? {} : { title }),
+      ...(providerId === undefined ? {} : { providerId }),
+      ...(model === undefined ? {} : { model }),
     });
     if (created.kind === 'failed') throw failureToIpcError(created.failure);
 

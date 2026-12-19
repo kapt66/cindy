@@ -2,8 +2,10 @@ import { psbDraftProjectId, psbDraftWorkingDir, type NewMakerDraftPsbTarget } fr
 import type { PsbRemoteProjectBridge } from '../../../../shared/psb-remote-project';
 
 import {
+  PSB_TEXT_LIMITS,
   buildPsbRemoteHostId,
   isPsbSessionHeaderTransport,
+  sanitizePsbSessionModelMetadata,
   type PsbAgentKind,
 } from '../../../../shared/psb-remote-workspace';
 import type { PsbRemoteBridge } from '../bridge';
@@ -47,6 +49,8 @@ export interface PsbSessionEnsureInput {
   target: NewMakerDraftPsbTarget;
   agentKind: PsbAgentKind;
   title?: string | null;
+  providerId?: string | null;
+  model?: string | null;
   getBridge: () => PsbRemoteBridge | null;
   projectBridge?: Pick<PsbRemoteProjectBridge, 'createProjectAgentSession'>;
   isCurrentTarget: () => boolean;
@@ -67,6 +71,11 @@ export function createPsbSessionGate(): PsbSessionGate {
   return {
     async ensure(input) {
       const { target, agentKind, title, getBridge, isCurrentTarget, onSessionCreated } = input;
+      const providerId = sanitizePsbSessionModelMetadata(
+        input.providerId,
+        PSB_TEXT_LIMITS.providerId,
+      );
+      const model = sanitizePsbSessionModelMetadata(input.model, PSB_TEXT_LIMITS.model);
       if (target.sessionId) {
         return { ok: true, session: psbSessionOfTarget(target, target.sessionId) };
       }
@@ -89,6 +98,8 @@ export function createPsbSessionGate(): PsbSessionGate {
             agentKind,
             clientRequestId: requestId,
             ...(title?.trim() ? { title: title.trim() } : {}),
+            ...(providerId === undefined ? {} : { providerId }),
+            ...(model === undefined ? {} : { model }),
           });
         } catch (error) {
           if (!retrying && isPsbOccupyRequiredFailure(error)) {

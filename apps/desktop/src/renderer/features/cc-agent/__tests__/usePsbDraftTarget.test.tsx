@@ -127,7 +127,10 @@ describe('usePsbDraftTarget lazy session creation', () => {
 
     let first: Awaited<ReturnType<typeof hook.result.current.ensureSessionForSend>> = null;
     await act(async () => {
-      first = await hook.result.current.ensureSessionForSend('claude-code', '首条消息');
+      first = await hook.result.current.ensureSessionForSend('claude-code', '首条消息', {
+        providerId: 'xd',
+        model: 'claude-opus-4-6',
+      });
     });
     expect(first).toMatchObject({ ok: true, session: { sessionId: 'psb-session-1' } });
     expect(bridge.createSession).toHaveBeenCalledWith(
@@ -135,6 +138,8 @@ describe('usePsbDraftTarget lazy session creation', () => {
         workspaceId: 'ws-1',
         agentKind: 'claude-code',
         title: '首条消息',
+        providerId: 'xd',
+        model: 'claude-opus-4-6',
       }),
     );
     expect(getDraft().psbTarget?.sessionId).toBe('psb-session-1');

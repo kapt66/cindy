@@ -55,6 +55,7 @@ export interface PsbDraftTargetController {
   ensureSessionForSend: (
     agentKind: PsbAgentKind,
     title?: string | null,
+    metadata?: { readonly providerId?: string | null; readonly model?: string | null },
   ) => Promise<PsbEnsureResult | null>;
   commit: () => void;
   isCommitted: () => boolean;
@@ -173,7 +174,11 @@ export function usePsbDraftTarget(options: UsePsbDraftTargetOptions): PsbDraftTa
   );
 
   const ensureSessionForSend = useCallback(
-    async (agentKind: PsbAgentKind, title?: string | null): Promise<PsbEnsureResult | null> => {
+    async (
+      agentKind: PsbAgentKind,
+      title?: string | null,
+      metadata?: { readonly providerId?: string | null; readonly model?: string | null },
+    ): Promise<PsbEnsureResult | null> => {
       const target = getDraft().psbTarget;
       if (!target) return null;
       const owner = getDataOwnerGeneration();
@@ -181,6 +186,8 @@ export function usePsbDraftTarget(options: UsePsbDraftTargetOptions): PsbDraftTa
         target,
         agentKind,
         title: title ?? null,
+        providerId: metadata?.providerId ?? null,
+        model: metadata?.model ?? null,
         getBridge: bridgeOf,
         projectBridge: window.electronAPI?.psbRemote,
         isCurrentTarget: () => {

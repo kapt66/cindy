@@ -7349,6 +7349,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 const ensured = await psb.ensureSessionForSend(
                   vendorToPsbAgentKind(normalizeDbAgentKind(persistedAgentKind)),
                   optimisticFirstMessageTitle(message, files, mentions, opts, autoTitleLabels),
+                  { providerId, model },
                 );
                 if (!ensured || !ensured.ok) {
                   if (!ensured || ensured.reason === 'unavailable') {
@@ -8961,6 +8962,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               const ensured = await psb.ensureSessionForSend(
                 vendorToPsbAgentKind(normalizeDbAgentKind(persistedAgentKind)),
                 normalizeAutoTitle(objective),
+                { providerId: chatInitialProviderId, model: draftInitialModel },
               );
               if (!ensured || !ensured.ok) {
                 if (ensured?.reason === 'failed') {

@@ -2034,6 +2034,93 @@ describe('工作区级串流订阅（stream/subscribe）与 purpose', () => {
       title: 'Cindy 观看端 · 内部串流订阅',
     });
   });
+
+  it('createSession forwards sanitized providerId/model and retries without them on legacy 400 unknownKeys', async () => {
+    const tokens = makeTokens();
+    const bodies: Array<Record<string, unknown>> = [];
+    let postAttempt = 0;
+    const api = makeApi(async (_input, init) => {
+      if (String(init.method) === 'POST') {
+        postAttempt += 1;
+        bodies.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+        if (postAttempt === 2) {
+          return jsonResponse(400, {
+            error: {
+              code: 'BAD_REQUEST',
+              message: '不认识的字段：providerId、model。',
+              details: { unknownKeys: ['providerId', 'model'] },
+            },
+          });
+        }
+        return jsonResponse(200, { data: sessionRowJson() });
+      }
+      return jsonResponse(200, { data: { workspaces: [{ id: 'ws-1' }] } });
+    }, tokens.port);
+
+    await api.createSession({
+      workspaceId: 'ws-1',
+      agentKind: 'codex',
+      clientRequestId: 'req-meta-ok',
+      providerId: ' openai ',
+      model: 'gpt-5.4',
+    });
+    expect(bodies[0]).toMatchObject({ providerId: 'openai', model: 'gpt-5.4' });
+
+    await api.createSession({
+      workspaceId: 'ws-1',
+      agentKind: 'codex',
+      clientRequestId: 'req-meta-legacy',
+      providerId: 'openai',
+      model: 'gpt-5.4',
+    });
+    expect(bodies[1]).toMatchObject({
+      clientRequestId: 'req-meta-legacy',
+      providerId: 'openai',
+      model: 'gpt-5.4',
+    });
+    expect(bodies[2]).toMatchObject({ clientRequestId: 'req-meta-legacy' });
+    expect(bodies[2]).not.toHaveProperty('providerId');
+    expect(bodies[2]).not.toHaveProperty('model');
+
+    await api.createSession({
+      workspaceId: 'ws-1',
+      agentKind: 'pi',
+      clientRequestId: 'req-meta-secret',
+      providerId: 'sk-1234567890abcdef',
+      model: 'bad model with space',
+    });
+    expect(bodies[3]).not.toHaveProperty('providerId');
+    expect(bodies[3]).not.toHaveProperty('model');
+  });
+
+  it('createSession does not retry when 400 rejects a non-metadata unknown key', async () => {
+    const tokens = makeTokens();
+    let posts = 0;
+    const api = makeApi(async (_input, init) => {
+      if (String(init.method) === 'POST') {
+        posts += 1;
+        return jsonResponse(400, {
+          error: {
+            code: 'BAD_REQUEST',
+            message: '不认识的字段：providerId、bogus。',
+            details: { unknownKeys: ['providerId', 'bogus'] },
+          },
+        });
+      }
+      return jsonResponse(200, { data: { workspaces: [{ id: 'ws-1' }] } });
+    }, tokens.port);
+
+    await expect(
+      api.createSession({
+        workspaceId: 'ws-1',
+        agentKind: 'codex',
+        clientRequestId: 'req-other-400',
+        providerId: 'openai',
+        model: 'gpt-5.4',
+      }),
+    ).rejects.toMatchObject({ status: 400 });
+    expect(posts).toBe(1);
+  });
 });
 
 describe('订阅串流 409 NO_RUNNING_SESSION：state → 可行动失败码', () => {
