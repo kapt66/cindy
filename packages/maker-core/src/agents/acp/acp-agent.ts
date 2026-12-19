@@ -611,7 +611,7 @@ export class AcpAgent extends BaseAgent {
               : hosted
                 ? [DEVICE_HOSTED_EXEC_MCP_SERVER]
                 : remoteWorkspace
-                  ? [remoteWorkspace.mcpServer.name]
+                  ? [remoteWorkspace.mcpServer.name, ...sessionHttpMcpServers.map((server) => server.name)]
                   : []),
             ...requiredRoleServers,
           ],

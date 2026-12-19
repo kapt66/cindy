@@ -77,6 +77,12 @@ type Failure = {
   receipt?: MekaAutoReviewPublishReceipt;
 };
 
+export interface MekaAutoReviewPrepareRuntime {
+  readonly agentKind?: 'claude-code' | 'codex' | 'pi';
+  readonly providerId?: string;
+  readonly model?: string;
+}
+
 export interface MekaAutoReviewPsbPort {
   listClaimable(signal: AbortSignal): Promise<readonly MekaAutoReviewCandidate[]>;
   claim(candidate: MekaAutoReviewCandidate, signal: AbortSignal): Promise<MekaAutoReviewClaim | null>;
@@ -88,7 +94,12 @@ export interface MekaAutoReviewPsbPort {
     activity?: LiveActivity,
     runtimeMeta?: PsbRuntimeMeta,
   ): Promise<boolean>;
-  prepareWorkspace(run: MekaAutoReviewRun, lease: MekaAutoReviewLease, signal: AbortSignal): Promise<MekaAutoReviewWorkspace>;
+  prepareWorkspace(
+    run: MekaAutoReviewRun,
+    lease: MekaAutoReviewLease,
+    signal: AbortSignal,
+    prepareRuntime?: MekaAutoReviewPrepareRuntime,
+  ): Promise<MekaAutoReviewWorkspace>;
   issueMcpToken(
     run: SessionRun,
     phase: SessionPhase,
@@ -240,12 +251,11 @@ export function startMekaAutoReviewScheduler(deps: MekaAutoReviewSchedulerDeps) 
     return report;
   }
 
-  async function runSessionStep(
-    psb: MekaAutoReviewPsbPort, run: SessionRun, workspace: MekaAutoReviewWorkspace, lease: MekaAutoReviewLease,
-    settings: MekaAutoReviewSettings, signal: AbortSignal, assertCurrent: () => void, accountKey: string,
-    onRuntimeMeta: (meta: PsbRuntimeMeta | undefined) => void,
-  ): Promise<{ disposition: WorkspaceDisposition } | Failure> {
-    const phase = run.action === 'pending_review' ? 'review' : 'fix';
+  function resolveExecutionForRun(
+    settings: MekaAutoReviewSettings,
+    signal: AbortSignal,
+    accountKey: string,
+  ) {
     const group = settings.modelSelection?.modelGroup;
     const groupKey = JSON.stringify([accountKey, group]);
     const avoid = new Set<string>();
@@ -253,8 +263,35 @@ export function startMekaAutoReviewScheduler(deps: MekaAutoReviewSchedulerDeps) 
       if (expiresAt <= Date.now()) degraded.delete(key);
       else if (group && key.startsWith(groupKey + ':')) avoid.add(key.slice(groupKey.length + 1));
     }
-    const execution = await deps.resolveSessionExecution(settings, signal, avoid.size ? avoid : undefined);
-    assertCurrent();
+    return deps.resolveSessionExecution(settings, signal, avoid.size ? avoid : undefined);
+  }
+
+  function toPrepareRuntime(execution: SessionExecution): MekaAutoReviewPrepareRuntime | undefined {
+    const agentKind = execution.engine === 'claude-code' || execution.engine === 'codex' || execution.engine === 'pi'
+      ? execution.engine
+      : undefined;
+    const sanitized = sanitizePsbRuntimeMeta({
+      engine: agentKind,
+      providerId: execution.providerId,
+      model: execution.model,
+    });
+    if (!sanitized) return undefined;
+    return {
+      ...(sanitized.engine ? { agentKind: sanitized.engine as 'claude-code' | 'codex' | 'pi' } : {}),
+      ...(sanitized.providerId ? { providerId: sanitized.providerId } : {}),
+      ...(sanitized.model ? { model: sanitized.model } : {}),
+    };
+  }
+
+  async function runSessionStep(
+    psb: MekaAutoReviewPsbPort, run: SessionRun, workspace: MekaAutoReviewWorkspace, lease: MekaAutoReviewLease,
+    settings: MekaAutoReviewSettings, signal: AbortSignal, assertCurrent: () => void, accountKey: string,
+    execution: SessionExecution,
+    onRuntimeMeta: (meta: PsbRuntimeMeta | undefined) => void,
+  ): Promise<{ disposition: WorkspaceDisposition } | Failure> {
+    const phase = run.action === 'pending_review' ? 'review' : 'fix';
+    const group = settings.modelSelection?.modelGroup;
+    const groupKey = JSON.stringify([accountKey, group]);
     let stepRuntimeMeta = sanitizePsbRuntimeMeta({
       engine: execution.engine,
       providerId: execution.providerId,
@@ -460,8 +497,19 @@ export function startMekaAutoReviewScheduler(deps: MekaAutoReviewSchedulerDeps) 
       if (run.runId !== candidate.runId) {
         failure = { reason: 'invalid_claim', errorMessage: warn('Invalid automatic review claim', 'Claimed run ID does not match the queued run') };
       } else {
+        let execution: SessionExecution | undefined;
+        let prepareRuntime: MekaAutoReviewPrepareRuntime | undefined;
+        if (run.action !== 'updating_submission') {
+          failingStep = '启动 AI 审查会话失败';
+          execution = await resolveExecutionForRun(settings, signal, account.key);
+          assertCurrent();
+          prepareRuntime = toPrepareRuntime(execution);
+        }
+        failingStep = '准备审查工作区失败';
         try {
-          workspace = await psb.prepareWorkspace(run, lease, signal);
+          workspace = await (prepareRuntime
+            ? psb.prepareWorkspace(run, lease, signal, prepareRuntime)
+            : psb.prepareWorkspace(run, lease, signal));
         } catch (error) {
           const failureCode = workspaceUnavailableCode(error);
           if (!failureCode || signal.aborted) throw error;
@@ -513,6 +561,7 @@ export function startMekaAutoReviewScheduler(deps: MekaAutoReviewSchedulerDeps) 
             signal,
             assertCurrent,
             account.key,
+            execution!,
             next => { runtimeMeta = next; },
           );
           if ('disposition' in outcome) releaseWorkspace = outcome.disposition === 'release';

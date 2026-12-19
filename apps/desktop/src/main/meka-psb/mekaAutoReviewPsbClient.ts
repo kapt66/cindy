@@ -179,8 +179,29 @@ export function mekaValidationIssues(issues: readonly z.ZodIssue[]): string {
 }
 
 const RUNTIME_META_KEYS = new Set(['engine', 'providerId', 'model']);
+const PREPARE_RUNTIME_KEYS = new Set(['agentKind', 'providerId', 'model']);
+const PREPARE_AGENT_KINDS = new Set(['claude-code', 'codex', 'pi']);
 const UNRECOGNIZED_ZOD_KEYS_PATTERN =
   /^(?:(?:<query>|body):\s*)?Unrecognized key\(s\) in object:\s*(['"][^'"]+['"](?:\s*,\s*['"][^'"]+['"])*)$/u;
+
+function sanitizePrepareRuntime(
+  input?: { readonly agentKind?: string; readonly providerId?: string; readonly model?: string },
+): Record<string, string> | undefined {
+  if (!input) return undefined;
+  const meta = sanitizePsbRuntimeMeta({
+    engine: input.agentKind,
+    providerId: input.providerId,
+    model: input.model,
+  });
+  if (!meta) return undefined;
+  const agentKind = meta.engine && PREPARE_AGENT_KINDS.has(meta.engine) ? meta.engine : undefined;
+  if (!agentKind && !meta.providerId && !meta.model) return undefined;
+  return {
+    ...(agentKind ? { agentKind } : {}),
+    ...(meta.providerId ? { providerId: meta.providerId } : {}),
+    ...(meta.model ? { model: meta.model } : {}),
+  };
+}
 
 function extractUnrecognizedZodKeys(text: string): readonly string[] | undefined {
   const match = UNRECOGNIZED_ZOD_KEYS_PATTERN.exec(text.trim());
@@ -216,11 +237,11 @@ function readUnrecognizedBodyKeys(
   return extractUnrecognizedZodKeys(rawMessage);
 }
 
-function isLegacyRuntimeMetaRejected(error: unknown): boolean {
+function isLegacyRuntimeMetaRejected(error: unknown, allowedKeys: ReadonlySet<string>): boolean {
   if (!(error instanceof MekaAutoReviewPsbHttpError) || error.responseStatus !== 400) return false;
   const keys = error.unrecognizedBodyKeys;
   if (keys === 'generic') return true;
-  return Array.isArray(keys) && keys.length > 0 && keys.every(key => RUNTIME_META_KEYS.has(key));
+  return Array.isArray(keys) && keys.length > 0 && keys.every(key => allowedKeys.has(key));
 }
 
 export class MekaAutoReviewPsbHttpError extends Error {
@@ -592,6 +613,28 @@ export function createMekaAutoReviewPsbPort(deps: MekaAutoReviewPsbClientDeps):
     return { ok: true, data: parse(envelope, json).data, secrets: [...secrets], bearer };
   }
 
+  async function requestWithOptionalFields(
+    path: string,
+    signal: AbortSignal,
+    options: {
+      body: object;
+      extraFields?: Record<string, string>;
+      allowedKeys: ReadonlySet<string>;
+      ignored?: number[];
+      readData?: boolean;
+      cleanup?: { runId: string; lease: Pick<MekaAutoReviewLease, 'token'> };
+    },
+  ) {
+    const { extraFields, allowedKeys, body, ...rest } = options;
+    if (!extraFields) return request(path, signal, { body, ...rest });
+    try {
+      return await request(path, signal, { body: { ...body, ...extraFields }, ...rest });
+    } catch (error) {
+      if (!isLegacyRuntimeMetaRejected(error, allowedKeys)) throw error;
+      return request(path, signal, { body, ...rest });
+    }
+  }
+
   async function requestWithRuntimeMeta(
     path: string,
     signal: AbortSignal,
@@ -603,15 +646,13 @@ export function createMekaAutoReviewPsbPort(deps: MekaAutoReviewPsbClientDeps):
       cleanup?: { runId: string; lease: Pick<MekaAutoReviewLease, 'token'> };
     },
   ) {
-    const { runtimeMeta, body, ...rest } = options;
+    const { runtimeMeta, ...rest } = options;
     const sanitized = sanitizePsbRuntimeMeta(runtimeMeta);
-    if (!sanitized) return request(path, signal, { body, ...rest });
-    try {
-      return await request(path, signal, { body: { ...body, ...sanitized }, ...rest });
-    } catch (error) {
-      if (!isLegacyRuntimeMetaRejected(error)) throw error;
-      return request(path, signal, { body, ...rest });
-    }
+    return requestWithOptionalFields(path, signal, {
+      ...rest,
+      extraFields: sanitized ? { ...sanitized } : undefined,
+      allowedKeys: RUNTIME_META_KEYS,
+    });
   }
 
   function leaseBody(lease: Pick<MekaAutoReviewLease, 'token'>) {
@@ -687,10 +728,14 @@ export function createMekaAutoReviewPsbPort(deps: MekaAutoReviewPsbClientDeps):
       }
       return result.ok;
     },
-    async prepareWorkspace(run, lease, signal) {
-      const row = parse(workspaceData, await data(runPath(run.runId, '/workspace/prepare'), signal, {
-        ...leaseBody(lease), deviceId,
-      }));
+    async prepareWorkspace(run, lease, signal, prepareRuntime) {
+      const response = await requestWithOptionalFields(runPath(run.runId, '/workspace/prepare'), signal, {
+        body: { ...leaseBody(lease), deviceId },
+        extraFields: sanitizePrepareRuntime(prepareRuntime),
+        allowedKeys: PREPARE_RUNTIME_KEYS,
+      });
+      if (!response.ok) throw new Error('PSB automation request rejected');
+      const row = parse(workspaceData, response.data);
       const psbRemoteHostId = buildPsbRemoteHostId(row.psbSessionId ?? row.workspaceId);
       if (!isPsbSessionHeaderTransport(psbRemoteHostId)) throw new Error('Invalid PSB automation workspace');
       const workspace: MekaAutoReviewWorkspace = { workspaceId: row.workspaceId, psbRemoteHostId, workingDir: row.workingDir,

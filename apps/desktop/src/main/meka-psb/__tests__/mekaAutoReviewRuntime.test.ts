@@ -417,7 +417,7 @@ it('revokes the admission and aborts claimed work after route revalidation fails
   const f = fixture();
   f.patch({ maxConcurrency: 1 });
   const revalidation = Promise.withResolvers<typeof execution>();
-  f.resolve.mockResolvedValueOnce(execution).mockReturnValueOnce(revalidation.promise);
+  f.resolve.mockResolvedValueOnce(execution).mockResolvedValueOnce(execution).mockReturnValueOnce(revalidation.promise);
   const store = confirmations.createMekaReviewConfirmationStore();
   const reset = vi.spyOn(store, 'reset');
   vi.spyOn(confirmations, 'createMekaReviewConfirmationStore').mockReturnValue(store);

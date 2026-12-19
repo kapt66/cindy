@@ -826,3 +826,30 @@ it('reports resolved default-route metadata when createSession throws before onS
   );
   await scheduler.stop();
 });
+
+it('forwards resolved prepareRuntime on review/fix once without drifting, omits agentKind for acp and skips it for publish', async () => {
+  const f = setup();
+  const reviewRun = step('prep-claude');
+  const acpRun = step('prep-acp', 'pending_fix');
+  const publishRun = { runId: 'prep-publish', action: 'updating_submission', jiraKey: 'TEST-42', reviewers: ['reviewer@example.test'] } as const;
+  f.deps.resolveSessionExecution
+    .mockReturnValueOnce({ engine: 'claude-code', providerId: 'anthropic', model: 'claude-opus-4-6' })
+    .mockReturnValueOnce({ engine: 'acp', providerId: 'acp-plugin:fixture:agy', model: 'agy-model' });
+  f.addRun(reviewRun);
+  f.addRun(acpRun);
+  f.addRun(publishRun);
+  const scheduler = f.start();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.deps.resolveSessionExecution).toHaveBeenCalledTimes(2);
+  expect(f.psb.prepareWorkspace).toHaveBeenCalledTimes(3);
+  expect(f.psb.prepareWorkspace.mock.calls).toEqual(expect.arrayContaining([
+    [reviewRun, expect.anything(), expect.any(AbortSignal), {
+      agentKind: 'claude-code', providerId: 'anthropic', model: 'claude-opus-4-6',
+    }],
+    [acpRun, expect.anything(), expect.any(AbortSignal), {
+      providerId: 'acp-plugin:fixture:agy', model: 'agy-model',
+    }],
+    [publishRun, expect.anything(), expect.any(AbortSignal)],
+  ]));
+  await scheduler.stop();
+});

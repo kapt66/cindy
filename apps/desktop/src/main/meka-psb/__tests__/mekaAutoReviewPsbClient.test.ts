@@ -746,3 +746,80 @@ it('does not retry HTTP 401 token refresh errors as legacy unrecognized keys', a
   expect(fetch).toHaveBeenCalledTimes(2);
   expect(fetch.mock.calls.every(([, init]) => JSON.parse(String(init?.body)).engine === 'codex')).toBe(true);
 });
+
+it('forwards sanitized prepareRuntime on workspace/prepare and filters unsupported agentKind', async () => {
+  const { port, fetch, calls } = setup();
+  const payload = { workspaceId: 'workspace-1', psbSessionId: 'tunnel-1', workingDir: '/sandbox' };
+  fetch
+    .mockResolvedValueOnce(json(payload))
+    .mockResolvedValueOnce(json(payload))
+    .mockResolvedValueOnce(json(payload));
+  await port.prepareWorkspace(review, lease, signal, { agentKind: 'claude-code', providerId: ' anthropic ', model: 'claude-opus-4-6' });
+  await port.prepareWorkspace(review, lease, signal, {
+    agentKind: 'acp' as 'codex',
+    providerId: 'openai/sk-1234567890abcdef',
+    model: 'has space',
+  });
+  await port.prepareWorkspace(review, lease, signal, {
+    agentKind: 'acp' as 'codex',
+    providerId: 'acp-plugin:fixture:agy',
+    model: 'agy-model',
+  });
+  expect(calls()).toEqual([
+    ['/api/auto-review/runs/run-1/workspace/prepare', 'POST', {
+      leaseToken, deviceId: 'device-1', agentKind: 'claude-code', providerId: 'anthropic', model: 'claude-opus-4-6',
+    }],
+    ['/api/auto-review/runs/run-1/workspace/prepare', 'POST', {
+      leaseToken, deviceId: 'device-1',
+    }],
+    ['/api/auto-review/runs/run-1/workspace/prepare', 'POST', {
+      leaseToken, deviceId: 'device-1', providerId: 'acp-plugin:fixture:agy', model: 'agy-model',
+    }],
+  ]);
+});
+
+it.each([
+  { name: 'generic unrecognized key', body: { error: { code: 'BAD_REQUEST', message: 'body: 包含未定义的字段' } } },
+  { name: 'details.unknownKeys', body: { error: { code: 'BAD_REQUEST', message: 'invalid', details: { unknownKeys: ['agentKind', 'providerId', 'model'] } } } },
+  { name: 'ZodError details array', body: { error: { code: 'BAD_REQUEST', message: '请求参数不合法。', details: ["<query>: Unrecognized key(s) in object: 'agentKind', 'providerId', 'model'"] } } },
+])('retries workspace/prepare once without prepareRuntime on legacy HTTP 400 ($name)', async ({ body }) => {
+  const { port, fetch, calls } = setup();
+  const payload = { workspaceId: 'workspace-1', psbSessionId: 'tunnel-1', workingDir: '/sandbox' };
+  fetch
+    .mockResolvedValueOnce(Response.json(body, { status: 400 }))
+    .mockResolvedValueOnce(json(payload));
+  await expect(port.prepareWorkspace(review, lease, signal, {
+    agentKind: 'pi', providerId: 'openai', model: 'gpt-5.4',
+  })).resolves.toEqual({ workspaceId: 'workspace-1', psbRemoteHostId: 'psb:tunnel-1', workingDir: '/sandbox' });
+  expect(calls()).toEqual([
+    ['/api/auto-review/runs/run-1/workspace/prepare', 'POST', {
+      leaseToken, deviceId: 'device-1', agentKind: 'pi', providerId: 'openai', model: 'gpt-5.4',
+    }],
+    ['/api/auto-review/runs/run-1/workspace/prepare', 'POST', {
+      leaseToken, deviceId: 'device-1',
+    }],
+  ]);
+});
+
+it.each([
+  { status: 400, body: { error: { code: 'BAD_REQUEST', message: 'invalid', details: { unknownKeys: ['agentKind', 'bogus'] } } } },
+  { status: 400, body: { error: { code: 'BAD_REQUEST', message: 'invalid', details: { unknownKeys: ['engine'] } } } },
+  { status: 400, body: { error: { code: 'BAD_REQUEST', message: '请求参数不合法。', details: ["<query>: Unrecognized key(s) in object: 'agentKind'", 'deviceId: Required'] } } },
+  { status: 409, body: { error: { code: 'CONFLICT', message: 'body: 包含未定义的字段' } } },
+  { status: 503, body: { error: { code: 'UNAVAILABLE', message: 'body: 包含未定义的字段' } } },
+])('does not retry workspace/prepare on non-matching HTTP $status', async ({ status, body }) => {
+  const { port, fetch } = setup();
+  fetch.mockResolvedValueOnce(Response.json(body, { status }));
+  await expect(port.prepareWorkspace(review, lease, signal, { agentKind: 'claude-code' })).rejects.toThrow(`HTTP ${status}`);
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it('does not loop workspace/prepare when legacy HTTP 400 persists after omitting prepareRuntime', async () => {
+  const { port, fetch } = setup();
+  const body = { error: { code: 'BAD_REQUEST', message: 'body: 包含未定义的字段' } };
+  fetch
+    .mockResolvedValueOnce(Response.json(body, { status: 400 }))
+    .mockResolvedValueOnce(Response.json(body, { status: 400 }));
+  await expect(port.prepareWorkspace(review, lease, signal, { agentKind: 'claude-code' })).rejects.toThrow('HTTP 400');
+  expect(fetch).toHaveBeenCalledTimes(2);
+});

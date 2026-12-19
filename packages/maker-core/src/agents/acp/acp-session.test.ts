@@ -3105,6 +3105,46 @@ describe('AcpAgent (the acp engine)', () => {
     })).rejects.toThrow("'remoteSession' not supported");
   });
 
+  it('fails fast when an ACP plugin drops a required remote auto-review HTTP MCP server', async () => {
+    const disposed = vi.fn(async () => {});
+    const fakeAgent = createFakeAgent({ agentCapabilities: { mcpCapabilities: { http: false } } });
+    const engine = new AcpAgent({
+      auth: { getState: async () => ({ authenticated: true }), triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
+      runtimeConfig: {}, binaryPath: '', logger: silentLogger,
+      clientInfo: { name: 'cindy', version: 'test' },
+      endpoints: { connect: async () => fakeAgent.transport },
+      prepareRemoteWorkspace: async () => ({
+        localCwd: '/tmp/cindy-mcpr-local-cwd',
+        remoteWorkingDir: '/home/dev/saga2-server',
+        platform: 'linux',
+        shell: 'bash',
+        isGitRepo: true,
+        mcpServer: {
+          type: 'http',
+          name: 'cindy_exec',
+          url: 'http://127.0.0.1:43210/mcp/cindy_exec',
+          headers: [{ name: 'Authorization', value: 'Bearer secret-token' }],
+        },
+        dispose: disposed,
+      }),
+    });
+
+    await expect(engine.startSession({
+      workingDir: '/home/dev/saga2-server',
+      model: '',
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      remoteHostId: 'psb:review-1',
+      mcpServers: [{ name: 'meka_auto_report', type: 'http', url: 'https://psb.example.test/api/auto-review/mcp', headers: { Authorization: 'Bearer fixture' } }],
+    })).rejects.toMatchObject({
+      name: 'AgentStartupStoppedError',
+      cause: {
+        name: 'AcpRequiredMcpUnavailableError',
+        servers: ['cindy_exec', 'meka_auto_report'],
+      },
+    });
+    expect(disposed).toHaveBeenCalledTimes(1);
+  });
+
   it('starts the engine on the account the host picked, and a taken-out provider on its engine', async () => {
     const connects: Array<{ key: string; options: unknown }> = [];
     const engine = new AcpAgent({
