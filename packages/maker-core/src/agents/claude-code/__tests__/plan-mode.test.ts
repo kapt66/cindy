@@ -1266,6 +1266,51 @@ describe('ClaudeCodeAgent plan mode', () => {
     await handle.close();
   });
 
+  it('disables ENABLE_TOOL_SEARCH only for Meka PSB auto-review remote sessions', async () => {
+    const configDir = await makeTempDir();
+    process.env.CLAUDE_CONFIG_DIR = configDir;
+    const workingDir = await makeTempDir();
+    const starts: Array<Record<string, unknown>> = [];
+    const fakeQuery = createFakeQuery();
+    const remoteCcQueryFactory: NonNullable<AgentDeps['remoteCcQueryFactory']> = async (args) => {
+      starts.push(args.startParams);
+      return fakeQuery as never;
+    };
+    const behaviorFlags = vi.fn(() => ({ ENABLE_TOOL_SEARCH: 'auto' }));
+    const agent = new ClaudeCodeAgent(createDeps({
+      runtimeConfig: { remoteEndpoint: '', behaviorFlags },
+      remoteCcQueryFactory,
+      resolveRemoteClaudeRoute: vi.fn(async () => ({
+        endpoint: 'https://provider.example/v1',
+        env: { ANTHROPIC_API_KEY: 'k-route', ENABLE_TOOL_SEARCH: 'auto' },
+      })),
+    }));
+
+    const autoReview = await agent.startSession({
+      sessionId: 'session-remote-auto-review',
+      model: 'claude-opus-4-6',
+      providerId: 'anthropic',
+      workingDir,
+      remoteHostId: 'psb:review-1',
+      permissionMode: 'bypassPermissions',
+      vendorOptions: { source: 'scheduler' },
+      mcpServers: [{ name: 'meka_auto_report', type: 'http', url: 'https://psb.example.test/api/auto-review/mcp', headers: { Authorization: 'Bearer fixture' } }],
+    });
+    const interactive = await agent.startSession({
+      sessionId: 'session-remote-interactive',
+      model: 'claude-opus-4-6',
+      providerId: 'anthropic',
+      workingDir,
+      remoteHostId: 'psb:interactive-1',
+      permissionMode: 'auto',
+    });
+
+    expect((starts[0]?.env as Record<string, string> | undefined)?.ENABLE_TOOL_SEARCH).toBe('false');
+    expect((starts[1]?.env as Record<string, string> | undefined)?.ENABLE_TOOL_SEARCH).toBe('auto');
+    await autoReview.close();
+    await interactive.close();
+  });
+
   it('keeps remote OAuth Auto when every local MCP is filtered before transport', async () => {
     const configDir = await makeTempDir();
     process.env.CLAUDE_CONFIG_DIR = configDir;

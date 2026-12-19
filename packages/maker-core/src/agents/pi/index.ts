@@ -43,6 +43,7 @@ import {
   AgentStartupStoppedError,
   BaseAgent,
   LOCAL_AGENT_CLIENT,
+  isPsbAutoReportMcpServer,
   remoteSessionHttpMcpServers,
   MAIN_OWNED_SEND_CONTEXT,
   MODEL_REQUEST_CONTROL,
@@ -4970,6 +4971,10 @@ export class PiAgent extends BaseAgent {
           : {}),
         [PI_SESSION_ID_ENV]: opts.sessionId ?? '',
         CINDY_PI_MEKA_GIT_REVIEW: mekaGitReviewRequired(opts.remoteHostId, mutableVendorOptions) ? '1' : '',
+        ...(mutableVendorOptions.source === 'scheduler'
+          && sessionHttpMcpServers.some((server) => isPsbAutoReportMcpServer(opts.remoteHostId, server))
+          ? { CINDY_PI_AUTO_REVIEW_BASH_TIMEOUT_SECONDS: '45' }
+          : {}),
         ...(proxySessionToken !== undefined ? { [PI_SESSION_TOKEN_ENV]: proxySessionToken } : {}),
         [PI_SECRET_ENV_NAMES_ENV]: JSON.stringify(piSecretEnvNames),
         PI_CODING_AGENT_DIR: configHome,

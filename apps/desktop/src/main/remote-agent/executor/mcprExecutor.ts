@@ -29,6 +29,7 @@ import type { LocalBackgroundJobReconnectSummary } from './shell.js';
 import { ExecutorPathError, ExecutorWorkspace } from './workspace.js';
 
 const FOREGROUND_DEFAULT_TIMEOUT_MS = 120_000;
+export const AUTO_REVIEW_FOREGROUND_DEFAULT_TIMEOUT_MS = 45_000;
 const FOREGROUND_MAX_TIMEOUT_MS = 600_000;
 const FILE_OP_TIMEOUT_MS = 30_000;
 const MAX_BASH_OUTPUT_CHARS = 30_000;
@@ -64,6 +65,7 @@ export interface McprRemoteExecutorOptions {
   remoteHostId: string;
   workspace: ExecutorWorkspace;
   compactToolCatalog?: boolean | (() => boolean);
+  foregroundDefaultTimeoutMs?: number;
   exec: McprExecRunner;
 }
 
@@ -297,6 +299,7 @@ export class McprRemoteExecutor implements ExecMcpExecutor {
   private readonly remoteHostId: string;
   private readonly exec: McprExecRunner;
   private readonly compactToolCatalog: () => boolean;
+  private readonly foregroundDefaultTimeoutMs: number;
   private readonly readMtimes = new Map<string, number>();
   private readonly bgJobs = new Map<string, RemoteBackgroundJob>();
   private readonly bgDir: string;
@@ -310,6 +313,10 @@ export class McprRemoteExecutor implements ExecMcpExecutor {
     this.exec = opts.exec;
     const compact = opts.compactToolCatalog;
     this.compactToolCatalog = typeof compact === 'function' ? compact : () => compact === true;
+    const defaultTimeout = opts.foregroundDefaultTimeoutMs;
+    this.foregroundDefaultTimeoutMs = typeof defaultTimeout === 'number' && Number.isFinite(defaultTimeout) && defaultTimeout > 0
+      ? Math.min(Math.floor(defaultTimeout), FOREGROUND_MAX_TIMEOUT_MS)
+      : FOREGROUND_DEFAULT_TIMEOUT_MS;
     this.currentCwd = opts.workspace.workingDir;
     this.bgDir = `/tmp/cindy-mcpr-bg-${crypto.randomBytes(6).toString('hex')}`;
   }
@@ -571,7 +578,7 @@ export class McprRemoteExecutor implements ExecMcpExecutor {
 
     const timeoutMs = requestedTimeout && requestedTimeout > 0
       ? Math.min(Math.floor(requestedTimeout), FOREGROUND_MAX_TIMEOUT_MS)
-      : FOREGROUND_DEFAULT_TIMEOUT_MS;
+      : this.foregroundDefaultTimeoutMs;
     const sentinel = `__CINDY_MCPR_CWD_${crypto.randomBytes(8).toString('hex')}__`;
     const script = [
       '__cindy_emit_cwd() { printf "\\n%s:%s\\n" "$CINDY_CWD_SENTINEL" "$(pwd -P)"; }',

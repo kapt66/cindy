@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import type { McprExecRequest, McprExecResult } from '../../../maker-host/mcpr-tunnel.js';
-import { McprRemoteExecutor, probeMcprGitRepo, probeRemoteTunnelWorkspace } from '../mcprExecutor.js';
+import { McprRemoteExecutor, probeMcprGitRepo, probeRemoteTunnelWorkspace, type McprExecRunner } from '../mcprExecutor.js';
 import { ExecutorWorkspace } from '../workspace.js';
 
 interface FakeFsEntry {
@@ -186,6 +186,29 @@ describe('McprRemoteExecutor', () => {
     expect(failRes.isError).toBe(true);
     expect(failRes.content[0]).toMatchObject({ type: 'text' });
     expect((failRes.content[0] as { text: string }).text).toContain('Exit code 2');
+  });
+
+  it('uses configured foregroundDefaultTimeoutMs without changing the 120s interactive default', async () => {
+    const recordedTimeouts: Array<number | undefined> = [];
+    const exec: McprExecRunner = async (_hostId, req) => {
+      recordedTimeouts.push(req.timeoutMs);
+      return { exitCode: 0, stdout: 'ok', stderr: '', durationMs: 1, timedOut: false, truncated: false };
+    };
+    const ws = new ExecutorWorkspace({ workingDir: '/workspace', remotePosix: true });
+    const interactive = new McprRemoteExecutor({ remoteHostId: 'psb:interactive', workspace: ws, exec });
+    const autoReview = new McprRemoteExecutor({
+      remoteHostId: 'psb:review',
+      workspace: ws,
+      foregroundDefaultTimeoutMs: 45_000,
+      exec,
+    });
+
+    await interactive.callTool('Bash', { command: 'echo interactive' });
+    await autoReview.callTool('Bash', { command: 'echo review' });
+    await autoReview.callTool('Bash', { command: 'echo explicit', timeout: 90_000 });
+    await autoReview.callTool('Bash', { command: 'echo capped', timeout: 999_999 });
+
+    expect(recordedTimeouts).toEqual([120_000, 45_000, 90_000, 600_000]);
   });
 
   it('supports background Bash, BashOutput with filter, KillShell, and close cleanup', async () => {

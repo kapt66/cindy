@@ -5391,8 +5391,12 @@ export default async function cindyBridge(piApi: any) {
 
   // 覆盖内置 bash：保持 Pi 原生执行/截断/取消语义，在 spawn 边界剥离 Cindy
   // 私密变量，并给模型可调路径加一个 bounded timeout。不自己起 timer；超时/Stop 仍走 Pi 原生路径。
-  const CINDY_PI_BASH_DEFAULT_TIMEOUT_SECONDS = 300;
-  const CINDY_PI_BASH_MAX_TIMEOUT_SECONDS = 1800;
+  const CINDY_PI_AUTO_REVIEW_BASH_DEFAULT_SECONDS = (() => {
+    const raw = Number(process.env.CINDY_PI_AUTO_REVIEW_BASH_TIMEOUT_SECONDS);
+    return Number.isInteger(raw) && raw > 0 ? Math.min(raw, 120) : 0;
+  })();
+  const CINDY_PI_BASH_DEFAULT_TIMEOUT_SECONDS = CINDY_PI_AUTO_REVIEW_BASH_DEFAULT_SECONDS || 300;
+  const CINDY_PI_BASH_MAX_TIMEOUT_SECONDS = CINDY_PI_AUTO_REVIEW_BASH_DEFAULT_SECONDS ? 120 : 1800;
   function resolveCindyBashTimeout(params) {
     var raw = params && typeof params === 'object' ? params.timeout : undefined;
     if (raw === undefined || raw === null) return CINDY_PI_BASH_DEFAULT_TIMEOUT_SECONDS;

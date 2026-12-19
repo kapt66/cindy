@@ -50,11 +50,13 @@ import {
 import { credentialGrantPermission, type CredentialGrantRecord } from '../executor/credentialGrants';
 import { RemoteExecutor, type ExecutorCaptureHooks, type ExecutorTaskMedia } from '../executor/executor';
 import {
+  AUTO_REVIEW_FOREGROUND_DEFAULT_TIMEOUT_MS,
   McprRemoteExecutor,
   probeMcprGitRepo,
   probeRemoteTunnelWorkspace,
   type McprExecRunner,
 } from '../executor/mcprExecutor';
+import { findMekaAutoReviewWorkspaceBinding } from '../../meka-psb/mekaAutoReviewWorkspaceBinding';
 import type { PdfTextExtractor } from '../executor/files';
 import { ExecutorGate, executorGateModeFor, type ExecutorAction } from '../executor/gate';
 import { GitCredentialHistory } from '../executor/gitCredentials';
@@ -645,6 +647,9 @@ async function prepareAndStartRemoteAgentSession(
     remoteHostId: tunnel.hostId,
     workspace,
     compactToolCatalog: () => isAntigravityProviderId(providerId),
+    ...(opts.sessionId && findMekaAutoReviewWorkspaceBinding(opts.sessionId)
+      ? { foregroundDefaultTimeoutMs: AUTO_REVIEW_FOREGROUND_DEFAULT_TIMEOUT_MS }
+      : {}),
     exec: tunnel.exec,
   }) : localExecutor!;
   const attachmentRoots = !hostToolsOnly && !tunnelRemoteHostId ? deps.attachmentStorageRoots?.(opts.sessionId!) : undefined;

@@ -9,11 +9,13 @@ import type { AcpRemoteWorkspaceHandle } from '@cindy/maker-core';
 import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import { CINDY_EXEC_MCP_SERVER, handleExecMcpRequest } from '../remote-agent/executor/ccMcp.js';
 import {
+  AUTO_REVIEW_FOREGROUND_DEFAULT_TIMEOUT_MS,
   McprRemoteExecutor,
   probeMcprGitRepo,
   probeRemoteTunnelWorkspace,
   type McprExecRunner,
 } from '../remote-agent/executor/mcprExecutor.js';
+import { findMekaAutoReviewWorkspaceBinding } from '../meka-psb/mekaAutoReviewWorkspaceBinding.js';
 import { ExecutorWorkspace } from '../remote-agent/executor/workspace.js';
 import {
   isTunnelRemoteSessionTransport,
@@ -92,6 +94,9 @@ export async function prepareMcprAcpWorkspace(
     remoteHostId: opts.remoteHostId,
     workspace,
     compactToolCatalog: isAntigravityProviderId(opts.providerId),
+    ...(opts.sessionId && findMekaAutoReviewWorkspaceBinding(opts.sessionId)
+      ? { foregroundDefaultTimeoutMs: AUTO_REVIEW_FOREGROUND_DEFAULT_TIMEOUT_MS }
+      : {}),
     exec,
   });
 

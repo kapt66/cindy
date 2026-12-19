@@ -1523,6 +1523,11 @@ export class ClaudeCodeAgent extends BaseAgent {
         : localGhostRoster();
 
     const vo: Record<string, unknown> = { ...(opts.vendorOptions ?? {}) };
+    const isMekaAutoReview = vo.source === 'scheduler'
+      && sessionHttpMcpServers.some((server) => isPsbAutoReportMcpServer(opts.remoteHostId, server));
+    if (isMekaAutoReview && remoteEnv) {
+      remoteEnv.ENABLE_TOOL_SEARCH = 'false';
+    }
     const requireNativeResume = vo._cindyRequireNativeResume === true && !!opts.resumeSessionId;
 
     log.info('startSession', {
@@ -1549,6 +1554,7 @@ export class ClaudeCodeAgent extends BaseAgent {
     const modelCapabilitiesKey = 'CLAUDE_CODE_MODEL_CAPABILITIES';
     let appliedMidConversationSystemFallback: string | undefined;
     const toolSearchNeedsRebuild = async (model: string, providerId: string | null) => {
+      if (isMekaAutoReview) return false;
       const resolve = this.deps.runtimeConfig.resolveClaudeToolSearch;
       if (!resolve) return false;
       const target = await resolve({

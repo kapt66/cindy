@@ -167,6 +167,34 @@ it('registers model routing only after the first selected RPC input', async () =
   expect(setModel).not.toHaveBeenCalled();
 });
 
+it.each([
+  { envValue: undefined, expectedDefault: 300, expectedMax: 1800 },
+  { envValue: '0', expectedDefault: 300, expectedMax: 1800 },
+  { envValue: 'invalid', expectedDefault: 300, expectedMax: 1800 },
+  { envValue: '45', expectedDefault: 45, expectedMax: 120 },
+  { envValue: '999', expectedDefault: 120, expectedMax: 120 },
+])('bounds Pi bash timeout only when CINDY_PI_AUTO_REVIEW_BASH_TIMEOUT_SECONDS is $envValue', ({ envValue, expectedDefault, expectedMax }) => {
+  const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+  const start = source.indexOf('const CINDY_PI_AUTO_REVIEW_BASH_DEFAULT_SECONDS =');
+  const end = source.indexOf('const bashTool = createBashTool(', start);
+  const code = source.slice(start, end)
+    + '\nexport { CINDY_PI_BASH_DEFAULT_TIMEOUT_SECONDS, CINDY_PI_BASH_MAX_TIMEOUT_SECONDS, resolveCindyBashTimeout, cindyBashTimeoutDescription };';
+  const compiled = ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText;
+  const exports: Record<string, any> = {};
+  runInNewContext(compiled, {
+    exports,
+    process: { env: envValue === undefined ? {} : { CINDY_PI_AUTO_REVIEW_BASH_TIMEOUT_SECONDS: envValue } },
+  });
+  expect(exports.CINDY_PI_BASH_DEFAULT_TIMEOUT_SECONDS).toBe(expectedDefault);
+  expect(exports.CINDY_PI_BASH_MAX_TIMEOUT_SECONDS).toBe(expectedMax);
+  expect(exports.resolveCindyBashTimeout({})).toBe(expectedDefault);
+  expect(exports.resolveCindyBashTimeout({ timeout: 0 })).toBe(expectedDefault);
+  expect(exports.resolveCindyBashTimeout({ timeout: expectedMax })).toBe(expectedMax);
+  expect(() => exports.resolveCindyBashTimeout({ timeout: expectedMax + 1 })).toThrow(`maximum is ${expectedMax}`);
+  expect(exports.cindyBashTimeoutDescription()).toContain(`default is ${expectedDefault}`);
+  expect(exports.cindyBashTimeoutDescription()).toContain(`Maximum is ${expectedMax}`);
+});
+
 it('lets a shared user\'s Pi call only tools that Cindy extensions registered', async () => {
   const source = CINDY_BRIDGE_EXTENSION_SOURCE;
   const gateStart = source.indexOf('function createCindyGuestToolGate');
@@ -535,7 +563,7 @@ function loadBashTimeoutHelpers(): {
   applyCindyBashTimeoutParams: (params: unknown) => Record<string, unknown>;
 } {
   const source = CINDY_BRIDGE_EXTENSION_SOURCE;
-  const start = source.indexOf('const CINDY_PI_BASH_DEFAULT_TIMEOUT_SECONDS =');
+  const start = source.indexOf('const CINDY_PI_AUTO_REVIEW_BASH_DEFAULT_SECONDS =');
   const end = source.indexOf('function cindyBashTimeoutDescription');
   if (start < 0 || end <= start) {
     throw new Error('bash timeout helpers were not found in the generated bridge');
@@ -1827,10 +1855,10 @@ describe('cindy-bridge extension source', () => {
   it('normalizes bash timeout at the execute boundary without a host-side timer', () => {
     const source = CINDY_BRIDGE_EXTENSION_SOURCE;
     expect(source).toContain(
-      `const CINDY_PI_BASH_DEFAULT_TIMEOUT_SECONDS = ${CINDY_PI_BASH_DEFAULT_TIMEOUT_SECONDS};`,
+      `const CINDY_PI_BASH_DEFAULT_TIMEOUT_SECONDS = CINDY_PI_AUTO_REVIEW_BASH_DEFAULT_SECONDS || ${CINDY_PI_BASH_DEFAULT_TIMEOUT_SECONDS};`,
     );
     expect(source).toContain(
-      `const CINDY_PI_BASH_MAX_TIMEOUT_SECONDS = ${CINDY_PI_BASH_MAX_TIMEOUT_SECONDS};`,
+      `const CINDY_PI_BASH_MAX_TIMEOUT_SECONDS = CINDY_PI_AUTO_REVIEW_BASH_DEFAULT_SECONDS ? 120 : ${CINDY_PI_BASH_MAX_TIMEOUT_SECONDS};`,
     );
     expect(source).toContain('const nextParams = applyCindyBashTimeoutParams(params);');
     expect(source).toContain(
