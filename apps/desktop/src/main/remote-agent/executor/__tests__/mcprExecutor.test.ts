@@ -192,7 +192,7 @@ describe('McprRemoteExecutor', () => {
     const recordedTimeouts: Array<number | undefined> = [];
     const exec: McprExecRunner = async (_hostId, req) => {
       recordedTimeouts.push(req.timeoutMs);
-      return { exitCode: 0, stdout: 'ok', stderr: '', durationMs: 1, timedOut: false, truncated: false };
+      return { exitCode: 0, signal: null, stdout: 'ok', stderr: '', durationMs: 1, timedOut: false, truncated: false };
     };
     const ws = new ExecutorWorkspace({ workingDir: '/workspace', remotePosix: true });
     const interactive = new McprRemoteExecutor({ remoteHostId: 'psb:interactive', workspace: ws, exec });
