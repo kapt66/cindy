@@ -36,6 +36,9 @@ const runResultLimit = 500;
 const runErrorLimit = 1000;
 const runHeartbeatIntervalMs = 15_000;
 const noOutputTimeoutMs = 5 * 60_000;
+const softWrapUpToolCallLimit = 20;
+const softWrapUpElapsedMs = 120_000;
+const softWrapUpPrompt = '已达探索预算上限，请立即停止读取新文件并基于现有证据调用 meka_report_review_result，未验证项如实写入 summary。';
 const closeTimeoutMs = 10_000;
 const deviceOfflineGraceMs = 8_000;
 const credentialSyntax = /(?:\b(?:bearer|basic)\s|(?:authorization|cookie|pass(?:word|wd|phrase)?|token|secret|api[_-]?key|credential|private[_-]?key|密码|口令|令牌)["']?\s*[:：=]|--[\w-]*(?:token|pass(?:word|wd|phrase)?|secret|api[-_]?key|auth|credential|user|header)[\w-]*\b|(?:^|\s)-[uUHpP]\S*|[a-z][\w+.-]*:\/\/|(?:^|[\s;$])[\w.:-]+\s*=\s*\S)/iu;
@@ -138,6 +141,23 @@ function toolAction(data: unknown, bearerToken: string): string {
   return name ? ['调用 ' + name, file ?? knownAction(genericActions, ...actions)].filter(Boolean).join(' ') : '调用工具';
 }
 
+function eventToolName(value: unknown): string {
+  const row = submitErrorRecord(value);
+  const candidate = row?.toolName ?? row?.name ?? row?.tool;
+  return typeof candidate === 'string' ? candidate : '';
+}
+
+function isReviewReportToolCall(value: unknown): boolean {
+  const name = eventToolName(value);
+  if (/(?:^|__|[:/])meka_report_review_result$/u.test(name)) return true;
+  if (/(?:^|__|[_:/])call_tool$/u.test(name)) {
+    const args = toolInput(submitErrorRecord(value)?.input ?? submitErrorRecord(value)?.args);
+    const inner = args.tool ?? args.name;
+    return typeof inner === 'string' && /(?:^|__|[:/])meka_report_review_result$/u.test(inner);
+  }
+  return false;
+}
+
 export interface MekaAutoReviewSessionInput {
   runId: string;
   phase: 'review' | 'fix';
@@ -160,7 +180,10 @@ export interface MekaAutoReviewSessionInput {
   checkReported: () => Promise<boolean>;
 }
 
-type RunnerSession = ObservableSession & Pick<Session, 'send' | 'abort' | 'getStatus'>;
+type RunnerSession = ObservableSession & Pick<Session, 'send' | 'abort' | 'getStatus'> & {
+  readonly steer?: Session['steer'];
+  readonly capabilities?: Pick<Session['capabilities'], 'sameTurnSteer'>;
+};
 type Execution = Pick<CreateSessionOptions, 'model' | 'providerId' | 'effort' | 'fastMode' | 'agentDeviceId'>;
 
 export interface MekaAutoReviewSessionRunnerDeps<S extends RunnerSession = RunnerSession>
@@ -212,6 +235,10 @@ export async function runMekaAutoReviewSession<S extends RunnerSession>(
   let stopActivity: (() => void) | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let idleTimer: ReturnType<typeof setTimeout> | undefined;
+  let softWrapUpTimer: ReturnType<typeof setTimeout> | undefined;
+  let toolUseCount = 0;
+  let reportToolCalled = false;
+  let softWrapUpSent = false;
   let deviceTimer: ReturnType<typeof setInterval> | undefined;
   let offlineSince: number | undefined;
   let pendingDisconnect: Exit | undefined;
@@ -416,10 +443,34 @@ export async function runMekaAutoReviewSession<S extends RunnerSession>(
     signal.throwIfAborted();
     const onActivity = input.onLiveActivity;
     if (onActivity) onActivity({ subAction, lastActiveAt: Date.now() });
+    const canSoftSteer = input.phase === 'review'
+      && typeof opened.steer === 'function'
+      && opened.capabilities?.sameTurnSteer?.supported === true;
+    const maybeSendSoftWrapUp = (): void => {
+      if (!canSoftSteer || softWrapUpSent || reportToolCalled || settled || signal.aborted) return;
+      softWrapUpSent = true;
+      if (softWrapUpTimer !== undefined) clearTimeout(softWrapUpTimer);
+      try {
+        void opened.steer!(softWrapUpPrompt, { signal }).catch(error => {
+          log.warn(`Could not send auto-review wrap-up guidance: ${safeError(error)}`);
+        });
+      } catch (error) {
+        log.warn(`Could not send auto-review wrap-up guidance: ${safeError(error)}`);
+      }
+    };
     stopActivity = opened.onEvent(event => {
         if (signal.aborted) return;
         resetIdleTimer();
         const type: string = event.type;
+        if (input.phase === 'review' && (type === 'tool_use' || type === 'tool_call')) {
+          if (isReviewReportToolCall(event.data)) {
+            reportToolCalled = true;
+            if (softWrapUpTimer !== undefined) clearTimeout(softWrapUpTimer);
+          } else {
+            toolUseCount += 1;
+            if (toolUseCount >= softWrapUpToolCallLimit) maybeSendSoftWrapUp();
+          }
+        }
         if (type === 'text') {
           const row = submitErrorRecord(event.data);
           if (typeof row?.text === 'string') {
@@ -451,6 +502,10 @@ export async function runMekaAutoReviewSession<S extends RunnerSession>(
         }
         onActivity({ subAction, lastActiveAt: Date.now() });
     });
+    if (canSoftSteer) {
+      softWrapUpTimer = setTimeout(maybeSendSoftWrapUp, softWrapUpElapsedMs);
+      softWrapUpTimer.unref();
+    }
     void opened.send(input.turnPrompt, { signal })
       .then(result => assertSendDispatched(result, `Meka auto-review ${input.phase}`))
       .catch(error => fail(crashed(error)));
@@ -468,6 +523,7 @@ export async function runMekaAutoReviewSession<S extends RunnerSession>(
   } finally {
     if (timer !== undefined) clearTimeout(timer);
     clearTimeout(idleTimer);
+    if (softWrapUpTimer !== undefined) clearTimeout(softWrapUpTimer);
     clearInterval(deviceTimer);
     if (runHeartbeatTimer !== undefined) clearInterval(runHeartbeatTimer);
     input.signal?.removeEventListener('abort', abort);

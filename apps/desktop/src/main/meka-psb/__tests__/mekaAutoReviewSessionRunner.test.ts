@@ -502,4 +502,103 @@ describe('runMekaAutoReviewSession', () => {
     expect(result.errorMessage).not.toContain('模型连接中断或超时');
     expect(onFault).toHaveBeenCalledExactlyOnceWith('remote_runtime_unavailable', expect.stringContaining(detail));
   });
+
+  it('steers a review session once at 20 tool calls and never repeats', async () => {
+    const { deps, input, session, emit } = setup();
+    const steer = vi.fn(async () => {});
+    Object.assign(session, { steer, capabilities: { sameTurnSteer: { supported: true } } });
+    session.send.mockImplementationOnce(async () => {
+      for (let i = 0; i < 19; i++) emit({ type: 'tool_use', data: { toolName: 'Read', input: {} } });
+      expect(steer).not.toHaveBeenCalled();
+      emit({ type: 'tool_use', data: { toolName: 'Read', input: {} } });
+      emit({ type: 'tool_call' as AgentEvent['type'], data: { toolName: 'Grep', input: {} } });
+      emit(DONE);
+      return { accepted: true };
+    });
+    await expect(runMekaAutoReviewSession(deps, input)).resolves.toMatchObject({ exitKind: 'completed' });
+    expect(steer).toHaveBeenCalledTimes(1);
+    expect(steer).toHaveBeenCalledWith(expect.stringContaining('meka_report_review_result'), { signal: expect.any(AbortSignal) });
+  });
+
+  it('steers a review session once at 120 seconds elapsed', async () => {
+    vi.useFakeTimers();
+    const { deps, input, session, emit } = setup();
+    const steer = vi.fn(async () => {});
+    Object.assign(session, { steer, capabilities: { sameTurnSteer: { supported: true } } });
+    session.send.mockImplementationOnce(async () => ({ accepted: true }));
+    const run = runMekaAutoReviewSession(deps, { ...input, timeoutMs: 300_000 });
+    await vi.advanceTimersByTimeAsync(119_999);
+    expect(steer).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(steer).toHaveBeenCalledTimes(1);
+    emit({ type: 'tool_use', data: { toolName: 'Read', input: {} } });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(steer).toHaveBeenCalledTimes(1);
+    emit(DONE);
+    await expect(run).resolves.toMatchObject({ exitKind: 'completed' });
+  });
+
+  it.each([
+    { name: 'direct report tool', data: { toolName: 'mcp__meka_auto_report__meka_report_review_result', input: {} } },
+    { name: 'gateway call_tool wrapper', data: { toolName: 'cindy_mcp_call_tool', input: { tool: 'meka_report_review_result' } } },
+  ])('does not steer after $name has been called', async ({ data }) => {
+    vi.useFakeTimers();
+    const { deps, input, session, emit } = setup();
+    const steer = vi.fn(async () => {});
+    Object.assign(session, { steer, capabilities: { sameTurnSteer: { supported: true } } });
+    session.send.mockImplementationOnce(async () => {
+      emit({ type: 'tool_use', data });
+      for (let i = 0; i < 25; i++) emit({ type: 'tool_use', data: { toolName: 'Read', input: {} } });
+      return { accepted: true };
+    });
+    const run = runMekaAutoReviewSession(deps, { ...input, timeoutMs: 300_000 });
+    await vi.advanceTimersByTimeAsync(180_000);
+    expect(steer).not.toHaveBeenCalled();
+    emit(DONE);
+    await expect(run).resolves.toMatchObject({ exitKind: 'completed' });
+  });
+
+  it('skips soft steering during fix phase or when sameTurnSteer is unsupported', async () => {
+    const fixCase = setup();
+    const fixSteer = vi.fn(async () => {});
+    Object.assign(fixCase.session, { steer: fixSteer, capabilities: { sameTurnSteer: { supported: true } } });
+    fixCase.session.send.mockImplementationOnce(async () => {
+      for (let i = 0; i < 25; i++) fixCase.emit({ type: 'tool_use', data: { toolName: 'Read', input: {} } });
+      fixCase.emit(DONE);
+      return { accepted: true };
+    });
+    await expect(runMekaAutoReviewSession(fixCase.deps, { ...fixCase.input, phase: 'fix' })).resolves.toMatchObject({ exitKind: 'completed' });
+    expect(fixSteer).not.toHaveBeenCalled();
+
+    const acpCase = setup();
+    const acpSteer = vi.fn(async () => {});
+    Object.assign(acpCase.session, { steer: acpSteer, capabilities: { sameTurnSteer: { supported: false } } });
+    acpCase.session.send.mockImplementationOnce(async () => {
+      for (let i = 0; i < 25; i++) acpCase.emit({ type: 'tool_use', data: { toolName: 'Read', input: {} } });
+      acpCase.emit(DONE);
+      return { accepted: true };
+    });
+    await expect(runMekaAutoReviewSession(acpCase.deps, acpCase.input)).resolves.toMatchObject({ exitKind: 'completed' });
+    expect(acpSteer).not.toHaveBeenCalled();
+    expect(acpCase.session.send).toHaveBeenCalledTimes(1);
+  });
+
+  it('swallows async rejections and synchronous errors from soft steer without failing the review', async () => {
+    for (const failSteer of [
+      () => Promise.reject(new Error('no active turn')),
+      () => { throw new Error('sync steer failure'); },
+    ]) {
+      const { deps, input, session, emit } = setup();
+      const steer = vi.fn(failSteer);
+      Object.assign(session, { steer, capabilities: { sameTurnSteer: { supported: true } } });
+      session.send.mockImplementationOnce(async () => {
+        for (let i = 0; i < 20; i++) emit({ type: 'tool_use', data: { toolName: 'Read', input: {} } });
+        emit(DONE);
+        return { accepted: true };
+      });
+      await expect(runMekaAutoReviewSession(deps, input)).resolves.toMatchObject({ exitKind: 'completed' });
+      expect(steer).toHaveBeenCalledTimes(1);
+      expect(deps.log.warn).toHaveBeenCalledWith(expect.stringContaining('Could not send auto-review wrap-up guidance'));
+    }
+  });
 });
