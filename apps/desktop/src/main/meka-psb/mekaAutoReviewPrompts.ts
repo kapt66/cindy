@@ -1,9 +1,18 @@
 export const autoReviewUnityGuidance = [
-  'Use the built-in meka_submit:meka_unity over the PSB workspace tunnel only when changed files include Unity scripts or assets (such as .cs, .asmdef, or Assets/ files) and compilation or project state needs verification.',
+  'Headless isolated review sandboxes do not include a Unity Editor (meka_unity) or .NET SDK (dotnet) by default. Do not waste turns probing meka_unity or running doomed dotnet build commands unless the prompt context explicitly provides them.',
   'Never call cindy:ghost_call for meka-unity during automated review. Skip Unity tools for backend-only and documentation-only changes.',
-  'For a targeted C# compilation check that needs no Unity Editor, run dotnet or csc from the PSB capability bundle on the sandbox PATH with meka_submit:meka_exec. If neither compiler is available, report which tools were missing and which checks you could run.',
-  'Never write ad-hoc Python, Shell, or Node scripts to parse .csproj files or build custom compiler drivers. If an environment tool (meka_unity, dotnet, csc, or rg) fails because it is missing or no project is bound, try at most once, stop immediately without retrying or workarounds, and record the unchecked item honestly.',
+  'Only when the prompt context explicitly provides a Unity or C# toolchain, run the narrowest targeted check. Never write ad-hoc Python, Shell, or Node scripts to parse .csproj files or build custom compiler drivers.',
+  'If an environment tool (meka_unity, dotnet, csc, or rg) fails because it is missing or no project is bound, try at most once, stop immediately without retrying or workarounds, and record the unchecked item honestly.',
 ].join('\n');
+
+export function autoReviewBudgetGuidance(reportTool: 'meka_report_review_result' | 'meka_report_fix_result'): string {
+  return [
+    '## Convergence budget and read discipline',
+    `Aim to finish inspecting changed code and direct callers within <=12 tool calls and <=2 minutes, then immediately call ${reportTool} with your conclusion.`,
+    'Batch reads of multiple relevant file slices into a single command when practical.',
+    'When calling Read, always pass explicit offset and limit <= 150 to avoid remote 8 KB truncation and repeated re-reads.',
+  ].join('\n');
+}
 
 export const autoReviewCommentOnlyFastPathGuidance = [
   '## Comment, documentation, or formatting fast path',

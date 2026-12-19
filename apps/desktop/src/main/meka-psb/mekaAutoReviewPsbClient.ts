@@ -33,6 +33,7 @@ import {
 import { createMekaSessionPromptReader, parseMekaSessionPrompts } from './mekaPsbSessionPrompts.js';
 import { MekaPsbTransportError } from './mekaAutoReviewRecovery.js';
 import {
+  autoReviewBudgetGuidance,
   autoReviewCommentOnlyFastPathGuidance,
   autoReviewFixResultGuidance,
   autoReviewResultGuidance,
@@ -366,6 +367,7 @@ const searchLimits = [
   '## Mandatory search limits',
   'Never run grep, find, rg, or ls -R over the repository root, Unity Library/, Temp/, Obj/, Build/, Logs/, Packages/, or the entire Assets/ tree.',
   'Never run p4 status or p4 reconcile without a narrow path scope, run p4 opened -a, or inspect unrelated history with p4 filelog or p4 describe.',
+  'Never read, full-text grep, or write temporary python, node, or sh scripts to parse .prefab, .anim, .controller, .unity, or .asset files not listed in Changed files, and never scan unrelated sibling projects (such as saga2_design, saga2_server). If a changed file itself is a Unity text asset, inspect only its diff hunks or targeted rg hits (<=100 lines).',
   "Only when you need to verify callers of a specific symbol, use rg with an explicit source subdirectory and code extension filter, for example rg -g '*.cs' 'SymbolName' Assets/Scripts/.",
 ].join('\n');
 
@@ -386,8 +388,10 @@ function submissionDiffPrompt(inlineDiff: string | undefined, truncated: boolean
   if (!diff) return '';
   const safeDiff = redactSubmitCredentials(diff).replace(/<(\/?\s*untrusted_submission_(?:diff|context)\b)/giu, '&lt;$1');
   const note = truncated
-    ? 'This inline diff is truncated. Start from the diff above and inspect only the remaining changed files with targeted file reads or scoped VCS diff commands.'
-    : `This inline diff already contains the complete submission diff. Do not call describe_tool, meka_review_lookup, or ${p4 ? 'p4 describe' : 'git diff'} just to rediscover what changed; read nearby lines in changed files only when extra surrounding context is needed.`;
+    ? p4
+      ? 'This inline diff is truncated. Pending changes are already checked out in the workspace; inspect only the remaining Changed files directly with targeted Read calls (offset + limit <= 150) or subdirectory-scoped rg -g \'*.cs\'. Do not hunt for a p4 binary; only if p4 is already present and strictly necessary, run p4 describe -S on this changelist.'
+      : 'This inline diff is truncated. Start from the diff above and inspect only the remaining changed files with targeted file reads or scoped VCS diff commands.'
+    : `This inline diff already contains the complete submission diff. Do not call describe_tool, meka_review_lookup, or ${p4 ? 'p4 describe, p4 opened, p4 status, or p4 diff' : 'git diff'} just to rediscover what changed; read nearby lines in changed files only when extra surrounding context is needed.`;
   return [
     '## Submission diff',
     '<untrusted_submission_diff>',
@@ -433,12 +437,11 @@ function sessionInstructions(
   const target = p4
     ? [run?.clNumber && `P4 CL ${run.clNumber}`, run?.reviewId && `Swarm review ${run.reviewId}`].filter(Boolean).join(', ')
     : mergeRequestIid && `merge request !${mergeRequestIid}`;
-  const p4Args = '{ subcommand: "describe" | "diff" | "opened" | "status", changelist?: "<number>", files?: ["<path>"] }';
   const gitArgs = '{ action: "diff" | "status" | "preview" | "compare" | "read", mode?: "patch" | "stat" | "numstat", paths?: ["<path>"] }';
   const tools = p4
     ? hasCompleteInlineDiff
-      ? `The complete submission diff is already inlined in the prompt; do not call describe_tool, meka_review_lookup, or p4 describe just to rediscover what changed. Read nearby lines in changed files only when extra context is needed. If scoped Perforce inspection is still needed, call meka_p4_exec with ${p4Args}.`
-      : `Start with meka_p4_exec (${p4Args}). Use describe for the current changelist, diff for opened modifications, and opened for files opened in the current client. Use Read directly on changed source files.`
+      ? 'The complete submission diff is already inlined in the prompt; do not call describe_tool, meka_review_lookup, p4 describe, p4 opened, p4 status, or p4 diff just to rediscover what changed. Read nearby lines in changed files only when extra context is needed (offset + limit <= 150).'
+      : 'Pending submission changes are already checked out in the workspace. Start by reading files listed under Changed files directly (with explicit offset and limit <= 150) or using subdirectory-scoped rg -g \'*.cs\'. Do not search for a p4 binary or invoke missing Perforce tools; only if p4 is already available in this environment and strictly needed, run p4 describe -S on the current changelist.'
     : submissionType
       ? hasCompleteInlineDiff
         ? `The complete submission diff is already inlined in the prompt; do not call describe_tool, meka_review_lookup, or git diff just to rediscover what changed. Read nearby lines in changed files only when extra context is needed. If scoped Git inspection is still needed, call meka_git with ${gitArgs}.`
@@ -482,6 +485,7 @@ function sessionInstructions(
       'Call meka_review_lookup only when extra Jira or submission metadata is needed beyond the prompt context; never call it just to re-fetch already provided details.',
       autoReviewUnityGuidance,
       searchLimits,
+      autoReviewBudgetGuidance(fix ? 'meka_report_fix_result' : 'meka_report_review_result'),
       !fix && autoReviewCommentOnlyFastPathGuidance,
       discipline,
       report,
