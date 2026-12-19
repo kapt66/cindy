@@ -268,6 +268,7 @@ describe('PSB Codex capability control', () => {
     expect(header.extraArgs).toContain(
       'mcp_servers.lizi_capabilities.bearer_token_env_var="LIZI_MCP_TOKEN"',
     );
+    expect(header.extraArgs).toContain('sandbox_mode="danger-full-access"');
 
     await buildTunnelRemoteCodexBridgeHeader({ remoteHostId: 'psb:session-1', openControlStream });
     expect(openControlStream).toHaveBeenCalledTimes(1);
@@ -487,6 +488,7 @@ describe('explicit Provider route bridge header', () => {
     expect(args).toContain('model_providers.cindy_gateway.name="Cindy Provider"');
     expect(args.join(' ')).not.toContain('chatgpt.com');
     expect(args.join(' ')).not.toContain('Bearer');
+    expect(args.join(' ')).not.toContain('sandbox_mode');
     expect(args.join(' ')).not.toContain('access_token');
     await expect(buildTunnelRemoteCodexBridgeHeader({
       remoteHostId: 'mcpr:instance-1',
@@ -513,7 +515,17 @@ describe('explicit Provider route bridge header', () => {
       openControlStream,
     });
 
-    expect(routed.extraArgs).toEqual(legacy.extraArgs);
+    const sandboxIndex = routed.extraArgs!.indexOf('sandbox_mode="danger-full-access"');
+    expect(sandboxIndex).toBeGreaterThan(0);
+    expect(routed.extraArgs!.slice(sandboxIndex - 1, sandboxIndex + 1)).toEqual([
+      '-c',
+      'sandbox_mode="danger-full-access"',
+    ]);
+    const withoutPsbSandbox = [
+      ...routed.extraArgs!.slice(0, sandboxIndex - 1),
+      ...routed.extraArgs!.slice(sandboxIndex + 1),
+    ];
+    expect(withoutPsbSandbox).toEqual(legacy.extraArgs);
     expect(routed.env).toEqual({
       XDT_CODEX_API_KEY: 'gateway-route-fixture-key',
       LIZI_MCP_TOKEN: 'daemon-token',

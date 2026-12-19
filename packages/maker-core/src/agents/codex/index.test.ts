@@ -4634,6 +4634,77 @@ describe('CodexAgent reference directories', () => {
     await handle.close();
   });
 
+  it.each([
+    { permissionMode: 'ask' as const, userAgent: 'codex/0.166.0', approvalPolicy: 'on-request' },
+    { permissionMode: 'auto' as const, userAgent: 'codex/0.166.0', approvalPolicy: 'on-request' },
+    { permissionMode: 'bypassPermissions' as const, userAgent: 'codex/0.140.0', approvalPolicy: 'never' },
+  ])('keeps PSB remote sessions on danger-full-access without loosening approvalPolicy ($permissionMode, $userAgent)', async ({ permissionMode, userAgent, approvalPolicy }) => {
+    const agent = new CodexAgent(createDeps());
+    const host = installFakeHost(agent, (method) => {
+      if (method === Method.TurnStart) return { turn: { id: 'psb-turn-1' } };
+      return undefined;
+    }, { userAgent });
+    const handle = await agent.startSession({
+      sessionId: 'psb-no-nested-bwrap',
+      model: 'gpt-5.4',
+      workingDir: '.',
+      remoteHostId: 'psb:session-1',
+      remoteHostOwnsCwd: true,
+      permissionMode,
+    });
+    const [, startParams] = host.request.mock.calls.find(([method]) => method === Method.ThreadStart)!;
+    expect(startParams).toMatchObject({
+      approvalPolicy,
+      sandbox: 'danger-full-access',
+      config: { sandbox_mode: 'danger-full-access' },
+    });
+    await handle.send({ type: 'user', content: 'check status' });
+    const [, turnParams] = host.request.mock.calls.find(([method]) => method === Method.TurnStart)!;
+    expect(turnParams).toMatchObject({
+      approvalPolicy,
+      sandboxPolicy: { type: 'dangerFullAccess' },
+    });
+    if (permissionMode !== 'bypassPermissions') {
+      await handle.send(
+        { type: 'user', content: 'run restricted check' },
+        {
+          turnPermissionPolicy: {
+            origin: { kind: 'im', channel: 'wechat', taskId: 'psb-policy' },
+            confirmationSurface: 'desktop',
+            forceConfirmToolCall: () => false,
+          },
+        },
+      );
+      const turnCalls = host.request.mock.calls.filter(([method]) => method === Method.TurnStart);
+      expect(turnCalls[1]?.[1]).toMatchObject({
+        approvalPolicy: 'untrusted',
+        sandboxPolicy: { type: 'dangerFullAccess' },
+      });
+    }
+    await handle.close();
+  });
+
+  it('keeps local and MCPR Codex sessions on workspace-write sandbox when not bypassing permissions', async () => {
+    for (const remoteHostId of [undefined, 'mcpr:instance-1']) {
+      const agent = new CodexAgent(createDeps());
+      const host = installFakeHost(agent, undefined, { userAgent: 'codex/0.166.0' });
+      const handle = await agent.startSession({
+        sessionId: `non-psb-${remoteHostId ?? 'local'}`,
+        model: 'gpt-5.4',
+        workingDir: '/repo',
+        ...(remoteHostId ? { remoteHostId } : {}),
+        permissionMode: 'ask',
+      });
+      const [, startParams] = host.request.mock.calls.find(([method]) => method === Method.ThreadStart)!;
+      expect(startParams).toMatchObject({
+        approvalPolicy: 'on-request',
+        sandbox: 'workspace-write',
+        config: { sandbox_mode: 'workspace-write' },
+      });
+      await handle.close();
+    }
+  });
+
   it('marks only explicitly writable additional roots as write in the thread profile', async () => {
     const agent = new CodexAgent(createDeps());
     const host = installFakeHost(agent, undefined, { codexHome: '/tmp/mock-codex-home' });

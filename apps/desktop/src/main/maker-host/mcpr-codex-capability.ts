@@ -539,6 +539,10 @@ function buildMekaTunnelCodexSpawnHeader(
 ): CodexBridgeSpawnHeader {
   const { route } = input;
   const capabilityToken = hello.capabilityMcpToken!;
+  const psbSandboxArgs =
+    input.remoteHostId.startsWith('psb:') && input.remoteHostId.length > 'psb:'.length
+      ? ['-c', 'sandbox_mode="danger-full-access"']
+      : [];
   const common = {
     version: 1 as const,
     ...(input.cwd === undefined ? {} : { cwd: input.cwd }),
@@ -556,6 +560,7 @@ function buildMekaTunnelCodexSpawnHeader(
           route ? route.endpoint : buildCodexGatewayBaseUrl(),
           'env-key',
         ),
+        ...psbSandboxArgs,
         ...buildCapabilityMcpArgs(hello),
       ],
     };
@@ -575,6 +580,7 @@ function buildMekaTunnelCodexSpawnHeader(
       },
       extraArgs: [
         ...buildCodexEgressSpawnArgs(input.egressEndpoint),
+        ...psbSandboxArgs,
         ...buildCapabilityMcpArgs(hello),
       ],
     };
@@ -589,6 +595,7 @@ function buildMekaTunnelCodexSpawnHeader(
     },
     extraArgs: [
       ...buildCodexRouteSpawnArgs(route),
+      ...psbSandboxArgs,
       ...buildCapabilityMcpArgs(hello),
     ],
   };

@@ -3518,6 +3518,10 @@ assertRouteCurrent();
     const remoteHostOwnsCwd = opts.remoteHostOwnsCwd === true;
     const appServerCwd = remoteHostOwnsCwd ? '.' : opts.workingDir;
     const hardReadOnly = reviewMode || opts.readOnlyTools === true;
+    const psbRemoteHost = Boolean(
+      opts.remoteHostId?.startsWith('psb:') && opts.remoteHostId.length > 'psb:'.length,
+    );
+    const psbRemoteSandbox = psbRemoteHost && !opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly && !hardReadOnly;
     if (opts.readOnlyTools && (opts.remoteHostId || opts.deviceHosted)) {
       throw new AgentStartupStoppedError(new Error('Read-only project access requires a local Codex runtime'));
     }
@@ -6274,7 +6278,7 @@ assertRouteCurrent();
         approvalsReviewerProtocolSupported,
         approvalsReviewerRouteSupported,
       );
-      return config;
+      return psbRemoteSandbox ? { ...config, sandbox: 'danger-full-access' } : config;
     }
 
     function currentWorkspacePermissionProfile(): string | undefined {
@@ -6436,11 +6440,13 @@ assertRouteCurrent();
           ? readonlyReferencesConfig()
           : {}),
         ...(hardReadOnly ? reviewPermissionsConfig : {}),
-        ...(readonlyReferenceDirsSupported
-          ? permissionProfile
-            ? { default_permissions: permissionProfile }
-            : { sandbox_mode: sandbox }
-          : {}),
+        ...(psbRemoteSandbox
+          ? { sandbox_mode: sandbox }
+          : readonlyReferenceDirsSupported
+            ? permissionProfile
+              ? { default_permissions: permissionProfile }
+              : { sandbox_mode: sandbox }
+            : {}),
         ...(hardReadOnly
           ? {
               ...(process.platform === 'win32' ? {} : { project_root_markers: [] }),
@@ -6514,7 +6520,7 @@ assertRouteCurrent();
         : activeTurnPermissionPolicy && mutablePermissionMode !== 'bypassPermissions'
           ? {
             approvalPolicy: 'untrusted',
-            sandbox: 'read-only',
+            sandbox: psbRemoteSandbox ? 'danger-full-access' : 'read-only',
           }
           : currentApprovalConfig();
       const { approvalPolicy, approvalsReviewer, sandbox } = turnApprovalConfig;
