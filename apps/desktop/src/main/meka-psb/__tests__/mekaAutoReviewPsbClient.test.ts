@@ -325,10 +325,13 @@ it.each(['initial', 'fix', 're-review'] as const)('uses PSB context for the %s p
     expect(systemPrompt).toContain('Run only targeted compilation, tests, or static checks');
     expect(turnPrompt).toContain('meka_report_fix_result');
     expect(turnPrompt).toContain('actual outcome, changedFiles');
+    expect(turnPrompt).toContain('Write summary in concise Chinese (1-2 sentences, ideally <= 120 Chinese characters)');
     expect(turnPrompt).toContain('outcome: "fixed", changedFiles: []');
     expect(turnPrompt).toContain('do not hesitate or report "blocked"');
     expect(turnPrompt).not.toContain('riskLevel');
+    expect(turnPrompt).not.toContain('riskReason');
     expect(systemPrompt).not.toContain('riskLevel');
+    expect(systemPrompt).not.toContain('riskReason');
   } else {
     expect(turnPrompt).toContain('Review the submitted changes for correctness and regressions.');
     expect(systemPrompt).toContain('Leave the workspace unchanged');
@@ -341,13 +344,16 @@ it.each(['initial', 'fix', 're-review'] as const)('uses PSB context for the %s p
     for (const prompt of [systemPrompt, turnPrompt]) {
       expect(prompt).toContain('actual verdict, summary, issues, and hasCodeChanges');
       expect(prompt).toContain('Core arguments: { verdict: "passed" | "needs_fix" | "blocked"');
+      expect(prompt).toContain('riskReason?: string');
+      expect(prompt).toContain('Write summary in concise Chinese (1-2 sentences, ideally <= 120 Chinese characters)');
       expect(prompt).toContain('When verdict is "passed", include riskLevel as "low", "medium", or "high"');
+      expect(prompt).toContain('provide a concise Chinese riskReason (1 sentence naming the affected module, scope, or regression risk behind the rating)');
       expect(prompt).toContain('"low": PSB defaults to automatic merge');
       expect(prompt).toContain('"medium": The submitter confirms the merge');
       expect(prompt).toContain('"high": A reviewer performs the final review');
       expect(prompt).toContain('key risks that cannot be fully verified');
-      expect(prompt).toContain('Omit riskLevel for other verdicts');
-      expect(prompt).toContain('If an older PSB tool schema has no riskLevel field');
+      expect(prompt).toContain('Omit riskLevel and riskReason for other verdicts');
+      expect(prompt).toContain('If an older PSB tool schema has no riskLevel or riskReason field, omit the unsupported field');
     }
     if (!initial) {
       expect(turnPrompt).toContain('Round 2 / 4 review');
