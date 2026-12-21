@@ -206,7 +206,7 @@ export function startMekaAutomationReadinessService(deps: ReadinessDeps) {
     const next = Number.isFinite(count) ? Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, Math.floor(count))) : 0;
     if (disposed || activeSlots === next) return;
     activeSlots = next;
-    schedule(CHANGE_DEBOUNCE_MS);
+    if (snapshot.lastError !== 'rateLimited') schedule(CHANGE_DEBOUNCE_MS);
   }
 
   function notifyServerReachable() {

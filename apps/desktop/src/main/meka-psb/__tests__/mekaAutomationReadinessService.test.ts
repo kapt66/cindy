@@ -362,6 +362,23 @@ it('still sends slot updates while lastError is present', async () => {
   service.dispose();
 });
 
+it('updates activeSlots without bypassing rateLimited backoff', async () => {
+  const { service, fetch, body } = setup();
+  fetch.mockResolvedValueOnce(Response.json({ error: { code: 'RATE_LIMIT', message: 'slow down' } }, { status: 429 }));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(service.getStatus().lastError).toBe('rateLimited');
+  service.setActiveSlots(2);
+  await vi.advanceTimersByTimeAsync(250);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(9_749);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(body(1)).toMatchObject({ activeSlots: 2 });
+  expect(service.getStatus().lastSyncOk).toBe(true);
+  service.dispose();
+});
+
 it('refreshes immediately on notifyServerReachable when failing, throttles duplicates, and respects rate limits and freshness', async () => {
   const { service, fetch } = setup();
   await vi.advanceTimersByTimeAsync(0);

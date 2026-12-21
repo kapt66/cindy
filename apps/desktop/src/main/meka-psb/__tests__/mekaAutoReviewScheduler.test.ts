@@ -847,6 +847,56 @@ it('releases workspace and lease without reporting crashed when issueMcpToken re
   await scheduler.stop();
 });
 
+it('cools down per-runId HTTP 409 conflicts (30s then 60s), clears on token success, and clears when leaving the queue', async () => {
+  const f = setup();
+  const conflict = () => new MekaAutoReviewPsbHttpError(
+    409, 'INVALID_STATE', 'HTTP 409 · INVALID_STATE · run paused', 'run paused',
+  );
+  const run = step('conflict-cooldown');
+  f.addRun(run);
+  f.psb.issueMcpToken
+    .mockRejectedValueOnce(conflict())
+    .mockRejectedValueOnce(conflict());
+  const scheduler = f.start();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.psb.claim).toHaveBeenCalledTimes(1);
+  expect(f.psb.prepareWorkspace).toHaveBeenCalledTimes(1);
+
+  await vi.advanceTimersByTimeAsync(29_999);
+  expect(f.psb.claim).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(f.psb.claim).toHaveBeenCalledTimes(2);
+  expect(f.psb.prepareWorkspace).toHaveBeenCalledTimes(2);
+
+  await vi.advanceTimersByTimeAsync(59_999);
+  expect(f.psb.claim).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(f.psb.claim).toHaveBeenCalledTimes(3);
+  expect(f.psb.issueMcpToken).toHaveBeenCalledTimes(3);
+
+  f.addRun(run);
+  f.psb.issueMcpToken.mockRejectedValueOnce(conflict());
+  await vi.advanceTimersByTimeAsync(SCAN_MS);
+  expect(f.psb.claim).toHaveBeenCalledTimes(4);
+
+  await vi.advanceTimersByTimeAsync(29_999);
+  expect(f.psb.claim).toHaveBeenCalledTimes(4);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(f.psb.claim).toHaveBeenCalledTimes(5);
+
+  f.addRun(run);
+  f.psb.issueMcpToken.mockRejectedValueOnce(conflict());
+  await vi.advanceTimersByTimeAsync(SCAN_MS);
+  expect(f.psb.claim).toHaveBeenCalledTimes(6);
+
+  f.runs.delete(run.runId);
+  await vi.advanceTimersByTimeAsync(SCAN_MS);
+  f.addRun(run);
+  await vi.advanceTimersByTimeAsync(SCAN_MS);
+  expect(f.psb.claim).toHaveBeenCalledTimes(7);
+  await scheduler.stop();
+});
+
 it('notifies server reachability after successful listClaimable and claim calls without breaking on listener errors', async () => {
   const f = setup();
   const onServerReachable = vi.fn()

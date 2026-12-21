@@ -29,6 +29,7 @@ const LEASE_HEARTBEAT_MS = 30_000;
 const LEASE_RETRY_DELAYS_MS = [2_000, 4_000, 8_000, 15_000, 15_000];
 const LEASE_REQUEST_TIMEOUT_MS = 2_500;
 const CIRCUIT_DELAYS_MS = [30_000, 60_000, 120_000, 300_000];
+const TOKEN_CONFLICT_DELAYS_MS = [30_000, 60_000] as const;
 const STATUS_REQUEST_TIMEOUT_MS = 5_000;
 const SESSION_TIMEOUT_MS = 15 * 60_000;
 
@@ -215,6 +216,7 @@ export function startMekaAutoReviewScheduler(deps: MekaAutoReviewSchedulerDeps) 
   let circuitTimer: ReturnType<typeof setTimeout> | undefined;
   const wakeRenewals = new Set<() => void>();
   const degraded = new Map<string, number>();
+  const tokenConflictBackoff = new Map<string, { failures: number; retryAt: number }>();
   let stopped = false;
   const log = deps.sessionRunnerDeps.log;
 
@@ -322,6 +324,7 @@ export function startMekaAutoReviewScheduler(deps: MekaAutoReviewSchedulerDeps) 
       }
       throw error;
     }
+    tokenConflictBackoff.delete(run.runId);
     assertCurrent();
     await reportLiveStep(psb, run, lease, signal, 'starting_session', stepRuntimeMeta);
     assertCurrent();
@@ -587,6 +590,11 @@ export function startMekaAutoReviewScheduler(deps: MekaAutoReviewSchedulerDeps) 
           else if ('tokenConflict' in outcome) {
             tokenConflict = true;
             releaseWorkspace = true;
+            if (!stopped) {
+              const failures = (tokenConflictBackoff.get(run.runId)?.failures ?? 0) + 1;
+              const delay = TOKEN_CONFLICT_DELAYS_MS[Math.min(failures - 1, TOKEN_CONFLICT_DELAYS_MS.length - 1)];
+              tokenConflictBackoff.set(run.runId, { failures, retryAt: Date.now() + delay });
+            }
             warn('Automatic review token rejected with HTTP 409', outcome.error, secrets);
           } else failure = outcome;
         }
@@ -678,11 +686,17 @@ export function startMekaAutoReviewScheduler(deps: MekaAutoReviewSchedulerDeps) 
       const candidates = await account.psb.listClaimable(currentScan.controller.signal);
       if (currentScan.controller.signal.aborted || workspaceBackoff !== backoff || circuit !== modelProbe) return;
       if (!stopped) notifyServerReachable();
+      const candidateIds = new Set(candidates.map(candidate => candidate.runId));
+      for (const runId of tokenConflictBackoff.keys()) {
+        if (!candidateIds.has(runId)) tokenConflictBackoff.delete(runId);
+      }
       for (const candidate of candidates) {
         const latestSettings = deps.readSettings();
         if (stopped || !latestSettings.enabled || currentScan.controller.signal.aborted
           || deps.readAccountScope()?.key !== account.key || active.size >= slotLimit(latestSettings)) break;
         if (active.has(candidate.runId)) continue;
+        const conflict = tokenConflictBackoff.get(candidate.runId);
+        if (conflict && Date.now() < conflict.retryAt) continue;
         const controller = new AbortController();
         const settled = Promise.resolve()
           .then(() => runCandidate(account, candidate, latestSettings, controller, backoff))
@@ -737,6 +751,7 @@ export function startMekaAutoReviewScheduler(deps: MekaAutoReviewSchedulerDeps) 
       if (rescanTimer) clearImmediate(rescanTimer);
       unsubscribe();
       scanning?.controller.abort();
+      tokenConflictBackoff.clear();
       for (const job of active.values()) job.controller.abort();
     }
     await Promise.all([...active.values()].map(job => job.settled));
