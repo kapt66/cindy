@@ -37,6 +37,7 @@ import {
   autoReviewBudgetGuidance,
   autoReviewCommentOnlyFastPathGuidance,
   autoReviewFixResultGuidance,
+  autoReviewPriorUnresolvedIssuesGuidance,
   autoReviewResultGuidance,
   autoReviewUnityGuidance,
 } from './mekaAutoReviewPrompts.js';
@@ -86,6 +87,7 @@ const stepContext = reviewContext.extend({
   lastIssues: priorIssues,
   issues: priorIssues,
   previousFindings: priorIssues,
+  priorUnresolvedIssueTitles: z.array(z.string().max(512)).max(64).nullish(),
   inlineDiff: z.string().nullish(),
   inlineDiffTruncated: z.boolean().nullish(),
   sessionPrompts: z.unknown(),
@@ -96,6 +98,7 @@ const queueEntry = z.object({
   revision: z.number().int().positive().safe(),
   ...reviewRounds,
   lastIssues: z.array(issue).max(256).optional(),
+  priorUnresolvedIssueTitles: z.array(z.string().max(512)).max(64).optional(),
 });
 const leasedRun = reviewContext.extend({
   id,
@@ -495,6 +498,12 @@ function sessionInstructions(
   const previousGuidance = fix
     ? 'Address each item from the prior review or human feedback. Report any item you cannot fix within scope.'
     : 'Verify each previous finding individually and check for new regressions introduced by the fixes. Report unresolved findings and material regressions.';
+  const suppliedPriorTitles = [step.priorUnresolvedIssueTitles, context?.priorUnresolvedIssueTitles]
+    .filter(value => value != null);
+  const priorIssueTitles = (suppliedPriorTitles.find(value => value.length > 0)
+    ?? (suppliedPriorTitles.length ? [] : queued?.priorUnresolvedIssueTitles ?? []))
+    .map(item => redactSubmitCredentials(item));
+  const priorIssuesReference = !fix ? autoReviewPriorUnresolvedIssuesGuidance(priorIssueTitles) : '';
   const report = fix ? autoReviewFixResultGuidance : autoReviewResultGuidance;
   return {
     liveStep,
@@ -524,6 +533,7 @@ function sessionInstructions(
       submissionDiffPrompt(inlineDiff, inlineDiffTruncated, p4),
       findings.length > 0 && `## Previous findings\n${previousGuidance}\n${JSON.stringify(findings)}`,
       report,
+      priorIssuesReference,
     ].filter(Boolean).join('\n\n'),
   };
 }

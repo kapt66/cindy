@@ -873,3 +873,53 @@ it('does not loop workspace/prepare when legacy HTTP 400 persists after omitting
   await expect(port.prepareWorkspace(review, lease, signal, { agentKind: 'claude-code' })).rejects.toThrow('HTTP 400');
   expect(fetch).toHaveBeenCalledTimes(2);
 });
+
+it('appends up to 3 redacted priorUnresolvedIssueTitles in review prompts and stays identical when omitted or empty', async () => {
+  const { port, fetch } = setup();
+  const baseTokenPayload = (extra: object) => json({
+    token,
+    mcpUrl: '/api/auto-review/mcp',
+    attemptId: lease.attemptId,
+    phase: 'review',
+    reviewRound: 1,
+    context: { sessionPrompts: [], ...extra },
+  });
+  fetch
+    .mockResolvedValueOnce(baseTokenPayload({}))
+    .mockResolvedValueOnce(baseTokenPayload({ priorUnresolvedIssueTitles: [] }))
+    .mockResolvedValueOnce(baseTokenPayload({
+      priorUnresolvedIssueTitles: [
+        '   ',
+        '  空值检查\n缺失  ',
+        `鉴权头未校验 ${bearer}`,
+        '状态机回退遗漏',
+        '第四条不应出现',
+      ],
+    }))
+    .mockResolvedValueOnce(json({
+      token,
+      mcpUrl: '/api/auto-review/mcp',
+      attemptId: lease.attemptId,
+      phase: 'fix',
+      reviewRound: 1,
+      context: { sessionPrompts: [], priorUnresolvedIssueTitles: ['修复阶段不应追加'] },
+    }));
+  const withoutField = await port.issueMcpToken(review, 'review', lease.attemptId, lease, signal);
+  const withEmpty = await port.issueMcpToken(review, 'review', lease.attemptId, lease, signal);
+  const withTitles = await port.issueMcpToken(review, 'review', lease.attemptId, lease, signal);
+  const fixLaunch = await port.issueMcpToken({ runId: 'run-1', action: 'pending_fix' }, 'fix', lease.attemptId, lease, signal);
+  expect(withEmpty.turnPrompt).toBe(withoutField.turnPrompt);
+  expect(withoutField.turnPrompt).not.toContain('上一轮未闭环问题参考');
+  expect(withTitles.turnPrompt).toBe([
+    withoutField.turnPrompt,
+    [
+      '上一轮未闭环问题参考（请仍基于当前完整最新变更独立审查）：',
+      '- 空值检查 缺失',
+      '- 鉴权头未校验 [redacted]',
+      '- 状态机回退遗漏',
+    ].join('\n'),
+  ].join('\n\n'));
+  expect(withTitles.turnPrompt).not.toContain('第四条不应出现');
+  expect(withTitles.turnPrompt).not.toContain(bearer);
+  expect(fixLaunch.turnPrompt).not.toContain('上一轮未闭环问题参考');
+});

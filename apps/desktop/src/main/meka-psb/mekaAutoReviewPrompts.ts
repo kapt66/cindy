@@ -38,3 +38,17 @@ export const autoReviewFixResultGuidance = [
   'Write summary in concise Chinese (1-2 sentences, ideally <= 120 Chinese characters) stating what was changed and the verification result, avoiding verbose English.',
   'If after checking the diff and prior findings the code already satisfies the requirements and needs no edits, do not hesitate or report "blocked"; immediately call meka_report_fix_result({ outcome: "fixed", changedFiles: [], summary: "..." }) so the next review step can re-verify.',
 ].join('\n');
+
+const MAX_PRIOR_UNRESOLVED_ISSUE_TITLES = 3;
+
+export function autoReviewPriorUnresolvedIssuesGuidance(titles?: readonly string[]): string {
+  const items = (titles ?? [])
+    .map(title => title.trim().replace(/\s+/gu, ' '))
+    .filter(Boolean)
+    .slice(0, MAX_PRIOR_UNRESOLVED_ISSUE_TITLES);
+  if (items.length === 0) return '';
+  return [
+    '上一轮未闭环问题参考（请仍基于当前完整最新变更独立审查）：',
+    ...items.map(title => `- ${title}`),
+  ].join('\n');
+}
