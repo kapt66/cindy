@@ -101,16 +101,21 @@ it('returns live scheduler diagnostics through the authorized readiness response
   const evaluate = vi.fn(async () => route);
   const { registration } = setup({ evaluateAutoReviewReadiness: evaluate });
   onTestFinished(() => registration.dispose());
-  getStatus.mockReturnValueOnce({ ...status, settings: { ...settings, enabled: true }, lastSyncOk: true });
+  getStatus.mockReturnValueOnce({ ...status, settings: { ...settings, enabled: true }, lastSyncOk: true })
+    .mockReturnValueOnce({ ...status, settings: { ...settings, enabled: true }, lastSyncOk: true });
   const failure = { schedulerState: 'error', activeSlots: 1, maxConcurrency: 3, lastSchedulerError: 'HTTP 500 · Queue unavailable' };
-  readRuntime.mockReturnValueOnce({ ...failure, lastPollAt: 12, modelLabel: 'selected-model' });
+  readRuntime.mockReturnValueOnce({ ...failure, lastPollAt: 12, preferredEngine: 'pi', modelLabel: 'selected-model' });
   await expect(registration.inspectReadiness(current, controlSignal())).resolves.toEqual({ available: true, enabled: true,
-    routeReady: true, lastSyncOk: true, ...failure });
+    routeReady: true, lastSyncOk: true, preferredEngine: 'pi', modelLabel: 'selected-model', ...failure });
+
+  readRuntime.mockReturnValueOnce({ ...failure, lastPollAt: 13, preferredEngine: 'claude-code', modelLabel: null });
+  await expect(registration.inspectReadiness(current, controlSignal())).resolves.toEqual({ available: true, enabled: true,
+    routeReady: true, lastSyncOk: true, preferredEngine: 'claude-code', modelLabel: null, ...failure });
 
   let authorized = true;
   evaluate.mockImplementationOnce(async () => { authorized = false; return route; });
   await expect(registration.inspectReadiness(() => authorized, controlSignal())).resolves.toBeNull();
-  expect(readRuntime).toHaveBeenCalledTimes(1);
+  expect(readRuntime).toHaveBeenCalledTimes(2);
 });
 
 it('identifies each invalid field and returns readiness diagnostics over IPC', async () => {

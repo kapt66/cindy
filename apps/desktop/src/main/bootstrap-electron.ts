@@ -865,7 +865,7 @@ import { SESSION_DISCUSSION_IPC, type CollabAccessMode, type SessionDiscussionSt
 import { registerMekaPsbCollabIpc } from './meka-psb/mekaPsbCollabIpc.js';
 import { registerMekaAutomationReadinessIpc } from './meka-psb/mekaAutomationReadinessIpc.js';
 import { evaluateAutoReviewReadiness, resolveAutoReviewExecution, subscribeAutoReviewRouteChanges } from './meka-psb/mekaAutoReviewRouteAdmission.js';
-import { getMekaAutoReviewRuntimeSnapshot, startMekaAutoReviewRuntime } from './meka-psb/mekaAutoReviewRuntime.js';
+import { getMekaAutoReviewRuntimeSnapshot, startMekaAutoReviewRuntime, toMekaAutoReviewPanelReadinessUpdate } from './meka-psb/mekaAutoReviewRuntime.js';
 import { reconcileInterruptedMekaAutoReviewRuns, registerMekaAutoReviewSession } from './meka-psb/mekaAutoReviewSessionsCore.js';
 import { emitSessionCreated } from './localDb/ipc/sessionCreatedBroadcast.js';
 import { backfillSessionMeta } from './scheduler-host/runners/_shared.js';
@@ -8095,8 +8095,11 @@ const registerIpcHandlers = () => {
           openMainWindowSession(sessionId, { focus: true });
           return 'opened';
         },
-        onSessionOverviewChanged({ activeSlots, maxConcurrency, schedulerState, lastSchedulerError, sessionsByRunId }, isCurrent) {
-          notifyMekaWorkspaceReviewSubmitted(isCurrent, { activeSlots, maxConcurrency, schedulerState, lastSchedulerError, sessionsByRunId });
+        onSessionOverviewChanged(snapshot, isCurrent) {
+          notifyMekaWorkspaceReviewSubmitted(isCurrent, {
+            ...toMekaAutoReviewPanelReadinessUpdate(snapshot),
+            ...(snapshot.sessionsByRunId && { sessionsByRunId: snapshot.sessionsByRunId }),
+          });
         },
       });
       setMekaAutoReviewHostControl({

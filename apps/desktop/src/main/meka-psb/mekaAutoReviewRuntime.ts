@@ -69,6 +69,25 @@ export function subscribeMekaAutoReviewStatus(listener: (status: MekaAutoReviewR
   return () => { statusListeners.delete(listener); };
 }
 
+export function toMekaAutoReviewPanelReadinessUpdate(snapshot: MekaAutoReviewRuntimeSnapshot) {
+  const {
+    enabled, ready, reason, lastSyncOk, preferredEngine, modelLabel,
+    activeSlots, maxConcurrency, schedulerState, lastSchedulerError,
+  } = snapshot;
+  return {
+    enabled,
+    ...(enabled && reason !== 'route_checking' && { routeReady: ready }),
+    reason,
+    lastSyncOk,
+    preferredEngine,
+    modelLabel,
+    activeSlots,
+    maxConcurrency,
+    schedulerState,
+    lastSchedulerError,
+  };
+}
+
 export function getMekaAutoReviewRuntimeSnapshot(): MekaAutoReviewRuntimeSnapshot {
   return readSnapshot?.() ?? {
     enabled: false, running: false, ready: false, reason: 'stopped',
@@ -104,6 +123,7 @@ export function startMekaAutoReviewRuntime(deps: RuntimeDeps) {
   let sessionPushScope: string | undefined;
   let lastSessionPush = 0;
   let reconciledOwnerScope: string | undefined;
+  let lastEmittedStatusKey: string | undefined;
   const activeSessionIds = new Set<string>();
   const lastWarnings = new Map<string, { message: string; at: number }>();
 
@@ -173,6 +193,20 @@ export function startMekaAutoReviewRuntime(deps: RuntimeDeps) {
       confirmations.reset();
       resetSchedulerStatus();
     }
+  }
+
+  function emitStatus() {
+    const scope = currentScope();
+    if (stopped || !scope) return;
+    const status = getSnapshot();
+    const key = JSON.stringify([
+      scope.key, status.enabled, status.ready, status.reason, status.preferredEngine, status.modelLabel,
+      status.activeSlots, status.maxConcurrency, status.schedulerState, status.lastSchedulerError,
+      status.lastSyncOk,
+    ]);
+    if (key === lastEmittedStatusKey) return;
+    lastEmittedStatusKey = key;
+    for (const listener of statusListeners) listener(status);
   }
 
   function resetSchedulerStatus() {
@@ -280,11 +314,15 @@ export function startMekaAutoReviewRuntime(deps: RuntimeDeps) {
     }
     if (!settings.enabled || !scope) {
       notifyScheduler();
+      emitStatus();
       return;
     }
     const pending = { key: scope.key, route, controller: new AbortController() };
     checking = pending;
-    if (!retainAdmission) notifyScheduler();
+    if (!retainAdmission) {
+      notifyScheduler();
+      emitStatus();
+    }
     void Promise.resolve().then(() => {
       pending.controller.signal.throwIfAborted();
       return deps.resolveAutoReviewExecution(settings, pending.controller.signal);
@@ -295,6 +333,7 @@ export function startMekaAutoReviewRuntime(deps: RuntimeDeps) {
       waitingForDevice = undefined;
       if (modelRecovery) scheduler.recover({ model: true });
       else notifyScheduler();
+      emitStatus();
     }, error => {
       if (checking !== pending || currentScope()?.key !== pending.key || routeKey(readiness.readSettings()) !== pending.route) return;
       checking = undefined;
@@ -310,6 +349,7 @@ export function startMekaAutoReviewRuntime(deps: RuntimeDeps) {
         : redactMekaReviewDiagnosticText(mekaOperationErrorDetail(error), undefined, 512);
       log.warn(`Automatic review route unavailable${routeError ? ` · ${routeError}` : ''}`);
       notifyScheduler();
+      emitStatus();
       retryTimer = setTimeout(refresh, ROUTE_RETRY_MS);
       retryTimer.unref();
     });
@@ -370,10 +410,7 @@ export function startMekaAutoReviewRuntime(deps: RuntimeDeps) {
     onActiveSlotsChanged(count) {
       activeSlots = count;
       readiness.setActiveSlots(count);
-      if (!stopped && currentScope()) {
-        const status = getSnapshot();
-        for (const listener of statusListeners) listener(status);
-      }
+      emitStatus();
     },
     onServerReachable() {
       readiness.notifyServerReachable?.();

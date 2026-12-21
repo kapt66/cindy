@@ -83,6 +83,8 @@ export interface MekaAutoReviewPanelReadiness {
   lastSyncOk: boolean;
   reason?: string;
   lastErrorDetail?: string;
+  readonly preferredEngine?: string | null;
+  readonly modelLabel?: string | null;
   readonly schedulerState?: MekaAutoReviewSchedulerState;
   readonly activeSlots?: number;
   readonly maxConcurrency?: number;

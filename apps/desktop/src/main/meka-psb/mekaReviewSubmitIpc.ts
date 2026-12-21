@@ -74,7 +74,7 @@ import {
   readMekaPsbModelScope, readMekaPsbModelToken, requestMekaPsbWithRefresh, type MekaPsbModelAccessDeps,
 } from './mekaPsbModelAccess.js';
 import { fetchMekaReviewFileDiff, fetchMekaReviewMergePreview, mergeFilePathSchema, mergeRunIdSchema, submitMekaReviewAction } from './mekaPsbMergePreview.js';
-import { subscribeMekaAutoReviewStatus } from './mekaAutoReviewRuntime.js';
+import { subscribeMekaAutoReviewStatus, toMekaAutoReviewPanelReadinessUpdate } from './mekaAutoReviewRuntime.js';
 import { createMekaReviewSubmitService, readPsbReviewResponse, runMekaReviewRequest, type MekaReviewSubmitServiceDeps } from './mekaReviewSubmitService.js';
 import { createMcprReviewProvider } from './mcprReviewProvider.js';
 import { createMekaReviewDiagnosticsService, mekaDiagnosticPluginId } from './mekaReviewDiagnosticsService.js';
@@ -1320,10 +1320,10 @@ export function registerMekaReviewSubmitIpc({ getAutoReviewRuntimeSnapshot }: {
   getAutoReviewRuntimeSnapshot?: () => MekaAutoReviewDiagnosticStatus | null;
 } = {}): void {
   const disposeNativeVcs = createNativeVcsRuntime();
-  const unsubscribeAutomationStatus = subscribeMekaAutoReviewStatus(({ activeSlots, maxConcurrency, schedulerState, lastSchedulerError }) => {
+  const unsubscribeAutomationStatus = subscribeMekaAutoReviewStatus(status => {
     const scope = activeOwnerScopeKey();
     notifyMekaWorkspaceReviewSubmitted(() => !isAppSessionBoundaryPending() && activeOwnerScopeKey() === scope,
-      { activeSlots, maxConcurrency, schedulerState, lastSchedulerError });
+      toMekaAutoReviewPanelReadinessUpdate(status));
   });
   setMekaReviewDiagnosticsCollector((input, authorized, options) =>
     collectMekaReviewDiagnostics(input, authorized, { ...options, getAutoReviewRuntimeSnapshot }));

@@ -47,8 +47,18 @@ function hasStableOwner(): boolean {
 }
 
 function readSchedulerReadiness() {
-  const { schedulerState, activeSlots, maxConcurrency, lastSchedulerError, sessionsByRunId } = getMekaAutoReviewRuntimeSnapshot();
-  return { schedulerState, activeSlots, maxConcurrency, lastSchedulerError, ...(sessionsByRunId && { sessionsByRunId }) };
+  const {
+    schedulerState, activeSlots, maxConcurrency, lastSchedulerError, preferredEngine, modelLabel, sessionsByRunId,
+  } = getMekaAutoReviewRuntimeSnapshot();
+  return {
+    schedulerState,
+    activeSlots,
+    maxConcurrency,
+    lastSchedulerError,
+    ...(preferredEngine !== undefined && { preferredEngine }),
+    ...(modelLabel !== undefined && { modelLabel }),
+    ...(sessionsByRunId && { sessionsByRunId }),
+  };
 }
 
 export function registerMekaAutomationReadinessIpc(ipc: Pick<IpcMain, 'handle' | 'removeHandler'>) {

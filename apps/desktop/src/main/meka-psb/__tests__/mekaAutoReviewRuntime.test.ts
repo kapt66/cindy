@@ -16,7 +16,7 @@ import * as confirmations from '../../mcp-integrations/mekaReviewConfirmationSto
 import { publicSchedule } from '../../scheduler-host/scheduleUnread.js';
 import { DrizzleScheduleStorage as CoreDrizzleScheduleStorage, type SchedulerDrizzleDb } from '../../scheduler-host/storage.js';
 import * as client from '../mekaAutoReviewPsbClient.js';
-import { getMekaAutoReviewRuntimeSnapshot, nudgeMekaAutoReviewScheduler, startMekaAutoReviewRuntime, subscribeMekaAutoReviewStatus } from '../mekaAutoReviewRuntime.js';
+import { getMekaAutoReviewRuntimeSnapshot, nudgeMekaAutoReviewScheduler, startMekaAutoReviewRuntime, subscribeMekaAutoReviewStatus, toMekaAutoReviewPanelReadinessUpdate } from '../mekaAutoReviewRuntime.js';
 import {
   MEKA_AUTO_REVIEW_INTERRUPTED_ERROR,
   MEKA_AUTO_REVIEW_SCHEDULE_ID,
@@ -34,8 +34,8 @@ vi.mock('../../logger.js', async importOriginal => {
 });
 
 const origin = 'https://psb.example.test';
-const execution = { engine: 'pi', providerId: 'byok', model: 'selected-model', reasoningEffort: undefined,
-  fastMode: undefined, agentDeviceId: null } as const;
+const execution: { engine: 'claude-code' | 'codex' | 'pi' | 'acp'; providerId: string; model: string; reasoningEffort: undefined; fastMode: undefined; agentDeviceId: null } = { engine: 'pi', providerId: 'byok', model: 'selected-model', reasoningEffort: undefined,
+  fastMode: undefined, agentDeviceId: null };
 const json = (data: unknown) => Response.json({ data });
 const ok = () => new Response(null, { status: 204 });
 const unavailable = (code: string, message: string) => Response.json({ error: { code, message } }, { status: 500 });
@@ -177,10 +177,10 @@ it('restores old histories with the latest session first and keeps the newest 32
 it('nudges the admitted queue and pushes the occupied and released slot snapshots before the polling interval', async ({ onTestFinished }) => {
   const f = fixture();
   const runtime = f.start();
+  await vi.advanceTimersByTimeAsync(0);
   const status = vi.fn();
   const unsubscribe = subscribeMekaAutoReviewStatus(status);
   onTestFinished(async () => { unsubscribe(); await runtime.stop(); });
-  await vi.advanceTimersByTimeAsync(0);
   f.fetch.mockResolvedValueOnce(json([{ runId: 'queued-review', step: 'review', revision: 1 }]))
     .mockResolvedValueOnce(json({ run: { id: 'queued-review' }, lease: { leaseToken: 'fixture-lease' } }))
     .mockResolvedValueOnce(unavailable('NODE_OFFLINE', 'Node offline'))
@@ -713,4 +713,58 @@ it.each(['disable', 'stop'] as const)('drains claimed work on %s and releases it
   expect(runtime.hasActiveWork()).toBe(false);
   await runtime.stop();
   expect(Object.values(f.listeners).every(listeners => listeners.size === 0)).toBe(true);
+});
+
+it('pushes deduplicated panel readiness updates when enabled, engine, model, or route readiness changes', async ({ onTestFinished }) => {
+  const f = fixture(false);
+  const status = vi.fn();
+  const unsubscribe = subscribeMekaAutoReviewStatus(status);
+  const runtime = f.start();
+  onTestFinished(async () => { unsubscribe(); await runtime.stop(); });
+
+  await vi.advanceTimersByTimeAsync(0);
+  expect(status).toHaveBeenCalledTimes(1);
+  expect(toMekaAutoReviewPanelReadinessUpdate(status.mock.calls[0]![0])).toEqual({
+    enabled: false,
+    reason: 'disabled',
+    lastSyncOk: false,
+    preferredEngine: 'claude-code',
+    modelLabel: null,
+    activeSlots: 0,
+    maxConcurrency: 5,
+    schedulerState: 'disabled',
+    lastSchedulerError: null,
+  });
+
+  f.patch({ enabled: true });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(status.mock.calls.slice(1).map(([snapshot]) => toMekaAutoReviewPanelReadinessUpdate(snapshot))).toEqual([
+    expect.objectContaining({ enabled: true, reason: 'route_checking', preferredEngine: 'claude-code', modelLabel: null }),
+    expect.objectContaining({ enabled: true, routeReady: true, reason: null, preferredEngine: 'pi', modelLabel: 'selected-model' }),
+  ]);
+  expect(status.mock.calls[1]![0]).not.toBeUndefined();
+  expect(toMekaAutoReviewPanelReadinessUpdate(status.mock.calls[1]![0])).not.toHaveProperty('routeReady');
+
+  f.resolve.mockResolvedValueOnce({ ...execution, engine: 'claude-code', model: 'claude-opus-4-6' });
+  f.patch({ preferredEngine: 'claude-code', modelSelection: { model: 'claude-opus-4-6' } });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(toMekaAutoReviewPanelReadinessUpdate(status.mock.lastCall![0])).toMatchObject({
+    enabled: true, routeReady: true, reason: null, preferredEngine: 'claude-code', modelLabel: 'claude-opus-4-6',
+  });
+
+  f.resolve.mockRejectedValueOnce(new Error('Provider offline'));
+  f.refreshRoute();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(toMekaAutoReviewPanelReadinessUpdate(status.mock.lastCall![0])).toMatchObject({
+    enabled: true, routeReady: false, reason: 'route_unavailable', preferredEngine: 'claude-code', modelLabel: 'claude-opus-4-6',
+  });
+
+  const countBeforeNoop = status.mock.calls.length;
+  f.patch({ enabled: false });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(status.mock.calls.length).toBe(countBeforeNoop + 1);
+  expect(toMekaAutoReviewPanelReadinessUpdate(status.mock.lastCall![0])).toMatchObject({
+    enabled: false, reason: 'disabled', preferredEngine: 'claude-code', modelLabel: 'claude-opus-4-6',
+  });
+  expect(toMekaAutoReviewPanelReadinessUpdate(status.mock.lastCall![0])).not.toHaveProperty('routeReady');
 });

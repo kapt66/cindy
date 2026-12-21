@@ -717,7 +717,7 @@ import { MekaPersonPickerBridge } from './mekaPersonPickerBridge.js';
 import { MekaReviewActionConfirmBridge } from './mekaReviewActionConfirmBridge.js';
 import { MekaReviewJiraContextBridge } from './mekaReviewJiraContextBridge.js';
 import { createMekaPsbReviewClient } from '../meka-psb/mekaPsbReviewClient.js';
-import { getMekaAutoReviewRuntimeSnapshot, nudgeMekaAutoReviewScheduler } from '../meka-psb/mekaAutoReviewRuntime.js';
+import { getMekaAutoReviewRuntimeSnapshot, nudgeMekaAutoReviewScheduler, toMekaAutoReviewPanelReadinessUpdate } from '../meka-psb/mekaAutoReviewRuntime.js';
 import { MekaAutoReviewQuickSetupBridge } from './mekaAutoReviewQuickSetupBridge.js';
 import { cancelledMekaPersonPicker } from '../../shared/meka-review-submit.js';
 import { formatMekaReviewDiagnosticsForAgent, type MekaReviewDiagnosticsRequest, type MekaReviewDiagnosticsReport } from '../../shared/meka-review-diagnostics.js';
@@ -3678,8 +3678,7 @@ function routeMekaP4PluginRequest(id: string, payload: unknown, senderCurrent: (
         async save(keys, cancel, options) {
           const receipt = await client.save(keys, cancel, options);
           nudgeMekaAutoReviewScheduler();
-          const { activeSlots, maxConcurrency, schedulerState, lastSchedulerError } = getMekaAutoReviewRuntimeSnapshot();
-          notifyMekaWorkspaceReviewSubmitted(current, { activeSlots, maxConcurrency, schedulerState, lastSchedulerError });
+          notifyMekaWorkspaceReviewSubmitted(current, toMekaAutoReviewPanelReadinessUpdate(getMekaAutoReviewRuntimeSnapshot()));
           return receipt;
         },
       });
@@ -3916,6 +3915,8 @@ export function createMekaReviewWorkspaceHost(isCurrent: () => boolean, db = get
 }
 
 export function notifyMekaWorkspaceReviewSubmitted(isCurrent: () => boolean, automationReadiness?: {
+  enabled?: boolean; routeReady?: boolean; reason?: string | null; lastSyncOk?: boolean;
+  preferredEngine?: string | null; modelLabel?: string | null;
   activeSlots: number; maxConcurrency: number; schedulerState: string; lastSchedulerError: string | null;
   sessionsByRunId?: MekaAutoReviewSessionsByRunId;
 }) {
