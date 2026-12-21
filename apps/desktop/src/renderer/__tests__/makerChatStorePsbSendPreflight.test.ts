@@ -148,6 +148,8 @@ function psbSession(): PsbRemoteSession {
 let currentWorkspace: PsbRemoteWorkspace;
 let callOrder: string[];
 let projectionHandler: ((projection: AgentInputProjection) => void) | null = null;
+let sessionsPatchedHandler: ((data: unknown, ownerStamp?: unknown) => void) | null = null;
+let sessionsReboundHandler: ((data: unknown) => void) | null = null;
 
 const enqueue = vi.fn(async (sessionId: string, item: AgentInputQueuedMessage) => {
   callOrder.push('send');
@@ -179,6 +181,8 @@ const adminContext = vi.fn(async () => ({ context: null }));
 
 function installElectronBridge(): void {
   projectionHandler = null;
+  sessionsPatchedHandler = null;
+  sessionsReboundHandler = null;
   const w = globalThis as unknown as { window?: Record<string, unknown> };
   if (!w.window) w.window = {};
   w.window.electronAPI = {
@@ -203,6 +207,12 @@ function installElectronBridge(): void {
       messages: {
         onCreated: vi.fn(() => vi.fn()),
       },
+      sessionsPush: {
+        onPatched: vi.fn((cb: (data: unknown, ownerStamp?: unknown) => void) => {
+          sessionsPatchedHandler = cb;
+          return vi.fn();
+        }),
+      },
     },
     deviceLink: { invoke: vi.fn().mockResolvedValue(undefined) },
     psbRemote: {
@@ -210,6 +220,10 @@ function installElectronBridge(): void {
       occupyWorkspace,
       adminContext,
       releaseWorkspace: vi.fn(async () => ({ workspace: currentWorkspace })),
+      onSessionsRebound: vi.fn((cb: (data: unknown) => void) => {
+        sessionsReboundHandler = cb;
+        return vi.fn();
+      }),
     },
   };
 }
@@ -498,5 +512,29 @@ describe('队列 / 重发路径同样预检', () => {
 
     expect(confirm).not.toHaveBeenCalled();
     expect(retryLastError).not.toHaveBeenCalled();
+  });
+});
+
+describe('makerChatStore syncs remoteHostId on patch and rebind pushes', () => {
+  it('updates in-memory remoteHostId from localDb.sessionsPush.onPatched and psbRemote.onSessionsRebound', () => {
+    const sid = newSessionId('rebind-sync');
+    makerChatStore.initGlobalListeners();
+    seedPsbSession(sid);
+    expect(makerChatStore.getSnapshot(sid).remoteHostId).toBe(`psb:${PSB_SESSION_ID}`);
+    expect(sessionsPatchedHandler).toBeTypeOf('function');
+    expect(sessionsReboundHandler).toBeTypeOf('function');
+
+    sessionsPatchedHandler!({ sessionId: sid, patch: { remoteHostId: 'psb:867abde7' } });
+    expect(makerChatStore.getSnapshot(sid).remoteHostId).toBe('psb:867abde7');
+
+    sessionsReboundHandler!({
+      localSessionId: sid,
+      previousRemoteHostId: 'psb:867abde7',
+      remoteHostId: 'psb:99999999',
+    });
+    expect(makerChatStore.getSnapshot(sid).remoteHostId).toBe('psb:99999999');
+
+    sessionsPatchedHandler!({ sessionId: sid, patch: { remoteHostId: null } });
+    expect(makerChatStore.getSnapshot(sid).remoteHostId).toBeNull();
   });
 });

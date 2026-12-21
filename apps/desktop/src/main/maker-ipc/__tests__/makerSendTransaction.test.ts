@@ -1,4 +1,5 @@
 import { buildTaskDeepLink } from '@cindy/maker-shared/brand-identity';
+import { createSessionOptionsReconciler } from '../sessionOptionsReconciler.js';
 import { createOrcaTeamRosterNotes, type OrcaRosterMember } from '../orcaTeamRosterNote.js';
 import Database from 'better-sqlite3';
 import { createDbClient } from '../../localDb/client/DbClient.js';
@@ -8329,5 +8330,57 @@ describe('Orca roster notes at new turn dispatch', () => {
     });
     expect(h.lastInput()).toContain('当前名单（尚未完整确认）及已确认成员的变化');
     expect(h.lastInput()).toContain(first.workerId);
+  });
+});
+
+describe('lazy-create reconciles stale frontend remoteHostId after an earlier rebind', () => {
+  it('passes the rebound DB remoteHostId downstream even when preparePsbRemoteRebind returns null', async () => {
+    const bootstrapSession = vi.fn(async (opts: MakerSessionCreateOpts) => ({
+      session: createSession({
+        id: opts.id,
+        agentKind: opts.agentKind as AgentKind,
+        workDir: opts.workingDir,
+        remoteHostId: opts.remoteHostId ?? null,
+      }),
+      didInjectOrcaInstructions: false,
+      didInjectProjectContext: false,
+    }));
+    const reconcileCreateOptsWithDb = createSessionOptionsReconciler({
+      log: { warn: vi.fn() },
+      readSession: async () => ({
+        agentKind: 'codex',
+        model: 'gpt-5.4',
+        sdkSessionId: null,
+        providerId: 'meka',
+        effort: undefined,
+        fastMode: false,
+        permissionMode: 'ask',
+        planModeEnabled: false,
+        agentDeviceId: null,
+        remoteHostId: 'psb:867abde7',
+      }),
+    });
+    const { deps } = createDeps({
+      getSession: () => undefined,
+      bootstrapSession,
+      preparePsbRemoteRebind: async () => null,
+      reconcileCreateOptsWithDb,
+    });
+    const result = await createMakerSendTransaction(deps).sendToAgentAccepted(
+      'session-1',
+      'hello after restart',
+      {
+        id: 'session-1',
+        agentKind: 'codex',
+        workingDir: '/psb-remote/demo',
+        remoteHostId: 'psb:76ef452a',
+      },
+    );
+    expect(result).toMatchObject({ accepted: true });
+    expect(bootstrapSession).toHaveBeenCalledOnce();
+    expect(bootstrapSession.mock.calls[0][0]).toMatchObject({
+      id: 'session-1',
+      remoteHostId: 'psb:867abde7',
+    });
   });
 });

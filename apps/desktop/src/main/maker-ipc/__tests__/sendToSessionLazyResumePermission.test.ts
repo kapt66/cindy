@@ -2889,3 +2889,66 @@ it('queues a host refusal receipt once and absorbs a replay after it is persiste
   expect(await h.sendToSessionInternal(receipt)).toMatchObject({ok:true, wakeKind:'queued'});
   expect(enqueue).toHaveBeenCalledTimes(1);
 });
+
+describe('lazy-create reconciles persisted remoteHostId', () => {
+  it('overwrites stale remoteHostId from DB across all engines and logs a warning', async () => {
+    const warn = vi.fn();
+    const reconcile = createSessionOptionsReconciler({
+      log: { warn },
+      readSession: async () => ({
+        agentKind: 'codex',
+        model: 'gpt-5.4',
+        sdkSessionId: null,
+        providerId: 'meka',
+        effort: 'high',
+        fastMode: false,
+        permissionMode: 'ask',
+        planModeEnabled: false,
+        agentDeviceId: null,
+        remoteHostId: 'psb:867abde7',
+      }),
+    });
+    const co: Record<string, unknown> = {
+      agentKind: 'codex',
+      remoteHostId: 'psb:76ef452a',
+    };
+    await reconcile('task-rebound', co as MakerSessionCreateOpts);
+    expect(co.remoteHostId).toBe('psb:867abde7');
+    expect(warn).toHaveBeenCalledWith(
+      'lazy-create: createOpts remoteHostId drifted from DB; reconciling',
+      {
+        sessionId: 'task-rebound',
+        staleRemoteHostId: 'psb:76ef452a',
+        dbRemoteHostId: 'psb:867abde7',
+      },
+    );
+  });
+
+  it('preserves initial remoteHostId when the row is absent or has no persisted remoteHostId', async () => {
+    const warn = vi.fn();
+    const missing = createSessionOptionsReconciler({ log: { warn }, readSession: async () => undefined });
+    const coMissing: Record<string, unknown> = { agentKind: 'claude-code', remoteHostId: 'psb:initial' };
+    await missing('task-new', coMissing as MakerSessionCreateOpts);
+    expect(coMissing.remoteHostId).toBe('psb:initial');
+
+    const nullRow = createSessionOptionsReconciler({
+      log: { warn },
+      readSession: async () => ({
+        agentKind: 'pi',
+        model: 'model-1',
+        sdkSessionId: null,
+        providerId: 'xd',
+        effort: undefined,
+        fastMode: false,
+        permissionMode: 'ask',
+        planModeEnabled: false,
+        agentDeviceId: null,
+        remoteHostId: null,
+      }),
+    });
+    const coNull: Record<string, unknown> = { agentKind: 'pi', remoteHostId: 'psb:initial' };
+    await nullRow('task-local-null', coNull as MakerSessionCreateOpts);
+    expect(coNull.remoteHostId).toBe('psb:initial');
+    expect(warn).not.toHaveBeenCalled();
+  });
+});

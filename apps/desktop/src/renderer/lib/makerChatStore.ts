@@ -9358,6 +9358,49 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
     },
     'session-background-activity-reconcile',
   );
+
+  bindOptionalIpc(
+    window.electronAPI?.localDb?.sessionsPush?.onPatched,
+    window.electronAPI?.localDb?.sessionsPush,
+    (raw, ownerStamp) => {
+      if (
+        !isCurrentLiveIngress({
+          ownerStamp,
+          ownerStampPresent: ownerStamp !== undefined,
+        })
+      ) {
+        return;
+      }
+      const payload = raw as { sessionId?: unknown; patch?: Record<string, unknown> } | null;
+      if (typeof payload?.sessionId !== 'string' || !payload.sessionId) return;
+      if (!payload.patch || !Object.hasOwn(payload.patch, 'remoteHostId')) return;
+      if (!sessions.has(payload.sessionId)) return;
+      mirrorSessionFields(payload.sessionId, { remoteHostId: payload.patch.remoteHostId });
+    },
+    'local-db-sessions-patched-remote-host',
+  );
+
+  const psbBridge = tryGetPsbRemoteBridge();
+  bindOptionalIpc(
+    psbBridge?.onSessionsRebound,
+    psbBridge,
+    (raw, ownerStamp) => {
+      if (
+        !isCurrentLiveIngress({
+          ownerStamp,
+          ownerStampPresent: ownerStamp !== undefined,
+        })
+      ) {
+        return;
+      }
+      const event = raw as { localSessionId?: unknown; remoteHostId?: unknown } | null;
+      const localSessionId = typeof event?.localSessionId === 'string' ? event.localSessionId.trim() : '';
+      const remoteHostId = typeof event?.remoteHostId === 'string' ? event.remoteHostId.trim() : '';
+      if (!localSessionId || !remoteHostId || !sessions.has(localSessionId)) return;
+      mirrorSessionFields(localSessionId, { remoteHostId });
+    },
+    'psb-sessions-rebound',
+  );
 }
 
 function __teardownGlobalListeners(): void {
@@ -17493,6 +17536,7 @@ function mirrorSessionFields(
         agentKind?: unknown;
         runtimeEffective?: unknown;
         providerId?: unknown;
+        remoteHostId?: unknown;
         agentSwitchIntent?: unknown;
         agentSwitchIntentCanceled?: unknown;
       }
@@ -17534,6 +17578,19 @@ function mirrorSessionFields(
     if (nextProviderId !== undefined) {
       setState(sessionId, (s) =>
         s.sessionProviderId === nextProviderId ? s : { ...s, sessionProviderId: nextProviderId },
+      );
+    }
+  }
+  if ('remoteHostId' in patch) {
+    const nextRemoteHostId =
+      typeof patch.remoteHostId === 'string'
+        ? patch.remoteHostId.trim() || null
+        : patch.remoteHostId === null
+          ? null
+          : undefined;
+    if (nextRemoteHostId !== undefined) {
+      setState(sessionId, (s) =>
+        s.remoteHostId === nextRemoteHostId ? s : { ...s, remoteHostId: nextRemoteHostId },
       );
     }
   }

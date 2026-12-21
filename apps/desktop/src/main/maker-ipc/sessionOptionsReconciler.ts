@@ -62,6 +62,14 @@ export function createSessionOptionsReconciler(deps: {
       failClosedOnReadError: options.failClosedOnReadError ?? true,
       readRow: () => loadSession(sessionId),
       applyRow: async (row) => {
+        if (row.remoteHostId && co.remoteHostId !== row.remoteHostId) {
+          log.warn('lazy-create: createOpts remoteHostId drifted from DB; reconciling', {
+            sessionId,
+            staleRemoteHostId: co.remoteHostId,
+            dbRemoteHostId: row.remoteHostId,
+          });
+          co.remoteHostId = row.remoteHostId;
+        }
         if (!co.remoteHostId && !row.remoteHostId) {
           co.agentDeviceId = row.agentDeviceId ?? undefined;
         }
