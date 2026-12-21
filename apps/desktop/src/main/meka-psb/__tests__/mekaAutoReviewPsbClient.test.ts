@@ -1013,6 +1013,17 @@ it('handles conflict_sync update_submission with empty metadata and preserves wr
   await port.reportPublishResult(claimed.run, claimed.lease, receipt, signal);
 });
 
+it.each([
+  { name: '409 details.code', status: 409, body: { error: { code: 'CONFLICT', message: 'Unity binary conflict', details: { code: 'CONFLICT_SYNC_BLOCKED' } } } },
+  { name: '409 error.code', status: 409, body: { error: { code: 'CONFLICT_SYNC_BLOCKED', message: 'Delete-modify conflict' } } },
+  { name: '422 top-level code', status: 422, body: { code: 'CONFLICT_SYNC_BLOCKED', message: 'Binary asset conflict' } },
+])('preserves CONFLICT_SYNC_BLOCKED ($name) on prepareWorkspace', async ({ status, body }) => {
+  const { port, fetch } = setup();
+  fetch.mockResolvedValueOnce(Response.json(body, { status }));
+  await expect(port.prepareWorkspace({ runId: 'run-sync', action: 'pending_fix', taskKind: 'conflict_sync' }, lease, signal))
+    .rejects.toMatchObject({ responseStatus: status, failureCode: 'CONFLICT_SYNC_BLOCKED' });
+});
+
 
 it('appends up to 3 redacted priorUnresolvedIssueTitles in review prompts and stays identical when omitted or empty', async () => {
   const { port, fetch } = setup();

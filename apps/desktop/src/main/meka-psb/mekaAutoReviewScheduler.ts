@@ -221,6 +221,18 @@ function isInvalidClaimError(error: unknown): boolean {
   return error instanceof Error && error.message.startsWith('Invalid PSB automation claim');
 }
 
+function isCapabilityRequiredError(error: unknown): boolean {
+  return error instanceof MekaAutoReviewPsbHttpError
+    && error.responseStatus === 409
+    && error.failureCode === 'CAPABILITY_REQUIRED';
+}
+
+function isConflictSyncBlockedError(error: unknown): boolean {
+  return error instanceof MekaAutoReviewPsbHttpError
+    && (error.responseStatus === 409 || error.responseStatus === 422)
+    && error.failureCode === 'CONFLICT_SYNC_BLOCKED';
+}
+
 function supersededLabel(reason?: string): string {
   if (reason === 'manual_cancel') return '已取消';
   if (reason === 'reassigned') return '已改派';
@@ -497,7 +509,7 @@ export function startMekaAutoReviewScheduler(deps: MekaAutoReviewSchedulerDeps) 
     try {
       claim = await psb.claim(candidate, signal);
     } catch (error) {
-      if (!stopped && isInvalidClaimError(error)) {
+      if (!stopped && (isInvalidClaimError(error) || isCapabilityRequiredError(error))) {
         const failures = (invalidClaimBackoff.get(candidate.runId)?.failures ?? 0) + 1;
         const delay = INVALID_CLAIM_DELAYS_MS[Math.min(failures - 1, INVALID_CLAIM_DELAYS_MS.length - 1)];
         invalidClaimBackoff.set(candidate.runId, { failures, retryAt: Date.now() + delay });
@@ -517,6 +529,7 @@ export function startMekaAutoReviewScheduler(deps: MekaAutoReviewSchedulerDeps) 
     let leaseSuperseded = false;
     let leaseSupersededReason: string | undefined;
     let tokenConflict = false;
+    let conflictSyncBlocked = false;
     let leaseError: string | undefined;
     const disableHeartbeatAbort = run.action === 'updating_submission';
     const renewal = new AbortController();
@@ -594,6 +607,14 @@ export function startMekaAutoReviewScheduler(deps: MekaAutoReviewSchedulerDeps) 
             ? psb.prepareWorkspace(run, lease, signal, prepareRuntime)
             : psb.prepareWorkspace(run, lease, signal));
         } catch (error) {
+          if (isConflictSyncBlockedError(error)) {
+            conflictSyncBlocked = true;
+            leaseReleased = true;
+            releaseWorkspace = false;
+            warn('Automatic conflict sync blocked by server during workspace prepare',
+              error instanceof MekaAutoReviewPsbHttpError ? error.userDetail : error, secrets);
+            return;
+          }
           const failureCode = workspaceUnavailableCode(error);
           if (!failureCode || signal.aborted) throw error;
           const errorMessage = warn('Automatic review workspace temporarily unavailable', error, secrets) ?? failureCode;
@@ -715,7 +736,7 @@ export function startMekaAutoReviewScheduler(deps: MekaAutoReviewSchedulerDeps) 
         }
       }
     }
-    return !failure && !tokenConflict && !leaseSuperseded && !signal.aborted;
+    return !failure && !tokenConflict && !leaseSuperseded && !conflictSyncBlocked && !signal.aborted;
   }
 
   function scheduleRescan() {

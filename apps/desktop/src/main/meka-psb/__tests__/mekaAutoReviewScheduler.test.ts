@@ -1078,3 +1078,60 @@ it('backs off a poisoned invalid-claim runId without blocking healthy runs and c
   expect(badClaims).toBe(7);
   await scheduler.stop();
 });
+
+it.each([409, 422] as const)('exits gracefully on HTTP %i CONFLICT_SYNC_BLOCKED without fallback crash report or workspace backoff', async status => {
+  const f = setup();
+  const blocked = { runId: `sync-blocked-${status}`, action: 'pending_fix' as const, taskKind: 'conflict_sync' as const };
+  const healthy = step(`healthy-after-${status}`);
+  f.addRun(blocked);
+  f.addRun(healthy);
+  f.psb.prepareWorkspace.mockImplementation(async (run) => {
+    if (run.runId === blocked.runId) {
+      throw new MekaAutoReviewPsbHttpError(status, 'CONFLICT_SYNC_BLOCKED', 'Unity binary asset conflict', 'Unity binary asset conflict (HTTP ' + status + ')');
+    }
+    return { workspaceId: 'ws-' + run.runId, psbRemoteHostId: 'psb:ws-' + run.runId, workingDir: '/sandbox' };
+  });
+  const scheduler = f.start();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.psb.reportFallbackFailure).not.toHaveBeenCalled();
+  expect(f.psb.releaseWorkspace.mock.calls.map(([run]) => run.runId)).not.toContain(blocked.runId);
+  expect(f.psb.releaseLease.mock.calls.map(([run]) => run.runId)).not.toContain(blocked.runId);
+  expect(f.deps.sessionRunnerDeps.log.warn).toHaveBeenCalledWith(expect.stringContaining('Automatic conflict sync blocked by server during workspace prepare'));
+  expect(f.deps.sessionRunnerDeps.log.warn).toHaveBeenCalledWith(expect.stringContaining('Unity binary asset conflict'));
+  expect(scheduler.getWorkspaceError('scope-1')).toBeNull();
+  expect(f.createSession).toHaveBeenCalledTimes(1);
+  await scheduler.stop();
+});
+
+it('backs off a runId whose claim returns HTTP 409 CAPABILITY_REQUIRED without blocking healthy runs', async () => {
+  const f = setup();
+  const incompatible = { runId: 'cap-blocked', action: 'pending_fix' as const, taskKind: 'conflict_sync' as const };
+  const healthy = step('healthy-cap');
+  f.addRun(incompatible);
+  f.addRun(healthy);
+  let blockedClaims = 0;
+  let healthyClaims = 0;
+  f.psb.claim.mockImplementation(async ({ runId }) => {
+    if (runId === incompatible.runId) {
+      blockedClaims++;
+      throw new MekaAutoReviewPsbHttpError(409, 'CAPABILITY_REQUIRED', 'Client upgrade required', 'Client upgrade required (HTTP 409 CAPABILITY_REQUIRED)');
+    }
+    healthyClaims++;
+    const run = f.runs.get(runId);
+    return run ? { run, lease: { token: 'lease-' + runId, attemptId: 'attempt-cap-' + healthyClaims } } : null;
+  });
+  const scheduler = f.start();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(blockedClaims).toBe(1);
+  expect(healthyClaims).toBe(1);
+  expect(f.createSession).toHaveBeenCalledTimes(1);
+
+  f.addRun(healthy);
+  await vi.advanceTimersByTimeAsync(SCAN_MS);
+  expect(blockedClaims).toBe(1);
+  expect(healthyClaims).toBe(2);
+
+  await vi.advanceTimersByTimeAsync(SCAN_MS);
+  expect(blockedClaims).toBe(2);
+  await scheduler.stop();
+});
