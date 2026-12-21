@@ -27039,6 +27039,9 @@
   "mekaAutoReview": {
     "quickSetupTitle": "Configurer la revue automatique",
     "quickSetupDescription": "Choisissez un modèle pour activer les revues automatiques sur cet appareil.",
+    "settingsDialogTitle": "Paramètres de relecture automatique par IA",
+    "settingsDialogDescription": "Configurez l’activation, le modèle et la concurrence maximale de la relecture automatique sur cet appareil.",
+    "settingsDialogClose": "Terminé",
     "quickSetupSave": "Enregistrer et activer la revue automatique",
     "title": "Relecture automatique par IA",
     "enable": "Activer les relectures automatiques",

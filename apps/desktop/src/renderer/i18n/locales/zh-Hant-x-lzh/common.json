@@ -28871,6 +28871,9 @@
   "mekaAutoReview": {
     "quickSetupTitle": "設 AI 自動審查",
     "quickSetupDescription": "擇模型，即可於此機啟自動審查。",
+    "settingsDialogTitle": "AI 自審設定",
+    "settingsDialogDescription": "設此器自審啟閉、模型及至多並發數。",
+    "settingsDialogClose": "成",
     "quickSetupSave": "存設並啟自動審查",
     "title": "AI 自審",
     "enable": "啟用自審",

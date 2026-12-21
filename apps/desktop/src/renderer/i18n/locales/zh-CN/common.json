@@ -27016,6 +27016,9 @@
   "mekaAutoReview": {
     "quickSetupTitle": "配置 AI 自动审查",
     "quickSetupDescription": "选择模型后，即可在此设备上开启自动审查。",
+    "settingsDialogTitle": "AI 自动审查设置",
+    "settingsDialogDescription": "配置此设备的自动审查开关、模型与最大并发数。",
+    "settingsDialogClose": "完成",
     "quickSetupSave": "保存并开启自动审查",
     "title": "AI 自动审查",
     "enable": "启用自动审查",

@@ -27039,6 +27039,9 @@
   "mekaAutoReview": {
     "quickSetupTitle": "Configurar la revisión automática",
     "quickSetupDescription": "Elige un modelo para activar las revisiones automáticas en este dispositivo.",
+    "settingsDialogTitle": "Ajustes de revisión automática con IA",
+    "settingsDialogDescription": "Configura la activación, el modelo y la concurrencia máxima de la revisión automática en este dispositivo.",
+    "settingsDialogClose": "Listo",
     "quickSetupSave": "Guardar y activar la revisión automática",
     "title": "Revisión automática con IA",
     "enable": "Activar las revisiones automáticas",

@@ -27024,6 +27024,9 @@
   "mekaAutoReview": {
     "quickSetupTitle": "Set up AI auto-review",
     "quickSetupDescription": "Choose a model to turn on automatic reviews on this device.",
+    "settingsDialogTitle": "AI auto-review settings",
+    "settingsDialogDescription": "Configure auto-review enablement, model, and maximum concurrency on this device.",
+    "settingsDialogClose": "Done",
     "quickSetupSave": "Save and enable auto-review",
     "title": "AI auto-review",
     "enable": "Enable automatic reviews",

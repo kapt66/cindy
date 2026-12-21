@@ -27016,6 +27016,9 @@
   "mekaAutoReview": {
     "quickSetupTitle": "AI 自動レビューを設定",
     "quickSetupDescription": "このデバイスで自動レビューを有効にするモデルを選択します。",
+    "settingsDialogTitle": "AI 自動レビュー設定",
+    "settingsDialogDescription": "この端末の自動レビューの有効化、モデル、最大同時実行数を設定します。",
+    "settingsDialogClose": "完了",
     "quickSetupSave": "保存して自動レビューを有効にする",
     "title": "AI 自動レビュー",
     "enable": "自動レビューを有効にする",

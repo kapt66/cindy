@@ -4,6 +4,7 @@ import { PluginTaskPrefs } from '@/cindy-brain/PluginTaskPrefs';
 import { Select } from '@/components/ui/select';
 import { SettingsCard, SettingsField, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
 import { Switch } from '@/components/ui/switch';
+import { isDataOwnerPushCurrent } from '@/contexts/dataOwnerGeneration';
 import { extractIpcError } from '@/utils/ipcError';
 import { redactSubmitErrorText } from '../../../shared/meka-submit-error';
 import {
@@ -12,6 +13,7 @@ import {
   MEKA_AUTO_REVIEW_MODEL_PREFS_ID,
   type MekaAutomationReadinessStatus,
   type MekaAutoReviewSettings,
+  type MekaAutoReviewSettingsDialogFocus,
 } from '../../../shared/meka-automation-readiness';
 import { mekaAssistantSettings } from './MekaAssistantSettingsSection.settings-search';
 import { useSettingDefinition } from './useSettingDefinition';
@@ -22,7 +24,13 @@ function settingsErrorDetail(error: unknown): string {
   return redactSubmitErrorText(extractIpcError(error)?.message || (error instanceof Error ? error.message : ''));
 }
 
-export function MekaAutoReviewSettingsSection() {
+export function MekaAutoReviewSettingsForm({
+  variant = 'settings',
+  focus,
+}: {
+  variant?: 'settings' | 'dialog';
+  focus?: MekaAutoReviewSettingsDialogFocus;
+}) {
   const { t } = useTranslation();
   const enabledSetting = useSettingDefinition(mekaAssistantSettings.autoReviewEnabled);
   const modelSetting = useSettingDefinition(mekaAssistantSettings.autoReviewModel);
@@ -34,6 +42,15 @@ export function MekaAutoReviewSettingsSection() {
   const [saving, setSaving] = useState(false);
   const updateVersion = useRef(0);
   const savingRef = useRef(false);
+  const focusedRef = useRef(false);
+  const enableContainerRef = useRef<HTMLDivElement>(null);
+  const modelContainerRef = useRef<HTMLDivElement>(null);
+  const concurrencyContainerRef = useRef<HTMLDivElement>(null);
+  const isDialog = variant === 'dialog';
+
+  useEffect(() => {
+    focusedRef.current = false;
+  }, [focus, variant]);
 
   useEffect(() => {
     if (!bridge) return;
@@ -52,18 +69,45 @@ export function MekaAutoReviewSettingsSection() {
           if (!disposed && version === updateVersion.current) setReadError(settingsErrorDetail(error));
         }
       }
-      if (!disposed) timer = setTimeout(() => void refresh(), 3_000);
+      if (!disposed) {
+        clearTimeout(timer);
+        timer = setTimeout(() => void refresh(), 3_000);
+      }
     };
+    const offPrefs = window.electronAPI?.ghosts?.onErrandPrefsChanged?.((payload, ownerStamp) => {
+      if (payload?.ghostId === MEKA_AUTO_REVIEW_MODEL_PREFS_ID && isDataOwnerPushCurrent(ownerStamp)) {
+        clearTimeout(timer);
+        void refresh();
+      }
+    });
     void refresh();
     return () => {
       disposed = true;
       clearTimeout(timer);
+      offPrefs?.();
     };
   }, [bridge]);
 
-  if (!bridge) return null;
   const settings = status?.settings ?? DEFAULT_MEKA_AUTO_REVIEW_SETTINGS;
   const disabled = saving || readError !== null || !status;
+
+  useEffect(() => {
+    if (!isDialog || !focus || disabled || focusedRef.current) return;
+    const container = focus === 'enable'
+      ? enableContainerRef.current
+      : focus === 'model'
+        ? modelContainerRef.current
+        : concurrencyContainerRef.current;
+    const target = container?.querySelector<HTMLElement>(
+      'button:not(:disabled), [role="switch"]:not(:disabled), [role="combobox"]:not(:disabled), [tabindex]:not([tabindex="-1"]):not([aria-disabled="true"])',
+    );
+    if (target) {
+      focusedRef.current = true;
+      target.focus();
+    }
+  }, [disabled, focus, isDialog]);
+
+  if (!bridge) return null;
 
   const save = async (patch: Partial<MekaAutoReviewSettings>) => {
     if (disabled || savingRef.current) return;
@@ -93,37 +137,65 @@ export function MekaAutoReviewSettingsSection() {
   }
 
   const errorDetail = saveError ?? readError ?? (settings.enabled ? redactSubmitErrorText(status?.lastErrorDetail) : '');
+  const statusNode = (
+    <span role="status" className={isDialog ? 'text-12 text-[var(--text-secondary)]' : 'max-w-[60%] text-right text-12 text-[var(--text-secondary)]'}>
+      {statusText()}
+      {errorDetail && <span className="block whitespace-pre-line break-words">{errorDetail}</span>}
+    </span>
+  );
+
+  const card = (
+    <SettingsCard>
+      <div ref={enableContainerRef}>
+        <SettingsRow
+          {...(isDialog ? {} : enabledSetting.anchorProps)}
+          title={enabledSetting.title}
+          trailing={<Switch {...(isDialog ? {} : enabledSetting.controlProps)} aria-label={enabledSetting.title} checked={settings.enabled} disabled={disabled}
+            onCheckedChange={enabled => void save({ enabled })} />}
+        />
+      </div>
+      <div ref={modelContainerRef}>
+        <SettingsField {...(isDialog ? {} : modelSetting.anchorProps)} title={modelSetting.title} hint={modelSetting.description}>
+          <PluginTaskPrefs ghostId={MEKA_AUTO_REVIEW_MODEL_PREFS_ID} showTaskRows={false} disabled={disabled}
+            embeddedModel={{
+              title: modelSetting.title,
+              settingId: isDialog ? '' : modelSetting.controlProps['data-setting-id'],
+              ...(isDialog && { toastErrorsOnly: true }),
+            }} />
+        </SettingsField>
+      </div>
+      <div ref={concurrencyContainerRef}>
+        <SettingsRow
+          {...(isDialog ? {} : concurrencySetting.anchorProps)}
+          title={concurrencySetting.title}
+          trailing={<Select {...(isDialog ? {} : concurrencySetting.controlProps)} label={concurrencySetting.title} value={String(settings.maxConcurrency)} options={concurrencyOptions}
+            size="compact" width="xs" disabled={disabled}
+            onValueChange={value => void save({ maxConcurrency: Number(value) })} />}
+        />
+      </div>
+    </SettingsCard>
+  );
+
+  if (isDialog) {
+    return (
+      <div className="space-y-3" aria-busy={saving}>
+        <div className="flex items-start justify-end">{statusNode}</div>
+        {card}
+      </div>
+    );
+  }
 
   return (
     <SettingsSection
       headingLevel={3}
       title={t('mekaAutoReview.title')}
-      action={
-        <span role="status" className="max-w-[60%] text-right text-12 text-[var(--text-secondary)]">
-          {statusText()}
-          {errorDetail && <span className="block whitespace-pre-line break-words">{errorDetail}</span>}
-        </span>
-      }
+      action={statusNode}
     >
-      <SettingsCard>
-        <SettingsRow
-          {...enabledSetting.anchorProps}
-          title={enabledSetting.title}
-          trailing={<Switch {...enabledSetting.controlProps} aria-label={enabledSetting.title} checked={settings.enabled} disabled={disabled}
-            onCheckedChange={enabled => void save({ enabled })} />}
-        />
-        <SettingsField {...modelSetting.anchorProps} title={modelSetting.title} hint={modelSetting.description}>
-          <PluginTaskPrefs ghostId={MEKA_AUTO_REVIEW_MODEL_PREFS_ID} showTaskRows={false} disabled={disabled}
-            embeddedModel={{ title: modelSetting.title, settingId: modelSetting.controlProps['data-setting-id'] }} />
-        </SettingsField>
-        <SettingsRow
-          {...concurrencySetting.anchorProps}
-          title={concurrencySetting.title}
-          trailing={<Select {...concurrencySetting.controlProps} label={concurrencySetting.title} value={String(settings.maxConcurrency)} options={concurrencyOptions}
-            size="compact" width="xs" disabled={disabled}
-            onValueChange={value => void save({ maxConcurrency: Number(value) })} />}
-        />
-      </SettingsCard>
+      {card}
     </SettingsSection>
   );
+}
+
+export function MekaAutoReviewSettingsSection() {
+  return <MekaAutoReviewSettingsForm variant="settings" />;
 }

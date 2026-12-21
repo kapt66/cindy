@@ -27024,6 +27024,9 @@
   "mekaAutoReview": {
     "quickSetupTitle": "Automatische Prüfung einrichten",
     "quickSetupDescription": "Wähle ein Modell aus, um die automatische Prüfung auf diesem Gerät einzuschalten.",
+    "settingsDialogTitle": "Einstellungen für automatische KI-Prüfung",
+    "settingsDialogDescription": "Aktivierung, Modell und maximale Parallelität für automatische Prüfungen auf diesem Gerät konfigurieren.",
+    "settingsDialogClose": "Fertig",
     "quickSetupSave": "Speichern und automatische Prüfung einschalten",
     "title": "Automatische KI-Prüfung",
     "enable": "Automatische Prüfungen aktivieren",

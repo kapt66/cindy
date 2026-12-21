@@ -10,9 +10,10 @@ import { extractIpcError } from '@/utils/ipcError';
 import { MEKA_PERSON_PICKER_PREFILL_MAX, type MekaPersonPickerRequest, type MekaPickedPerson, type MekaPersonPickerResponse,
   type MekaReviewActionConfirmRequest, type MekaReviewActionConfirmResult, type MekaReviewDesktopSubmitBridge,
   type MekaReviewJiraContextRequest, type MekaReviewOwnerApprovalRequest } from '../../../shared/meka-review-submit';
-import type { MekaAutoReviewQuickSetupRequest } from '../../../shared/meka-automation-readiness';
+import type { MekaAutoReviewQuickSetupRequest, MekaAutoReviewSettingsDialogFocus } from '../../../shared/meka-automation-readiness';
 import { redactSubmitErrorText } from '../../../shared/meka-submit-error';
 import { MekaAutoReviewQuickSetupDialog } from './MekaAutoReviewQuickSetupDialog';
+import { MekaAutoReviewSettingsDialog } from './MekaAutoReviewSettingsDialog';
 import { MekaReviewConfirmDialog } from './MekaReviewConfirmDialog';
 import { MekaReviewActionConfirmDialog } from './MekaReviewActionConfirmDialog';
 import { MekaReviewJiraContextDialog } from './MekaReviewJiraContextDialog';
@@ -223,6 +224,8 @@ export function MekaReviewSubmitDialogHost({ navigation }: { navigation?: MekaRe
 
   const pendingQuickSetup = useRef<string | null>(null);
   const [quickSetup, setQuickSetup] = useState<MekaAutoReviewQuickSetupRequest | null>(null);
+  const settingsDialogOpenId = useRef(0);
+  const [settingsDialog, setSettingsDialog] = useState<{ openId: number; focus?: MekaAutoReviewSettingsDialogFocus } | null>(null);
   const dismissQuickSetup = useCallback((requestId: string) => {
     if (pendingQuickSetup.current !== requestId) return;
     pendingQuickSetup.current = null;
@@ -241,12 +244,17 @@ export function MekaReviewSubmitDialogHost({ navigation }: { navigation?: MekaRe
       setQuickSetup(request);
     });
     const offDismissed = bridge?.onAutoReviewQuickSetupDismissed?.(({ requestId }) => dismissQuickSetup(requestId));
+    const offSettingsDialog = bridge?.onAutoReviewSettingsRequested?.((request, ownerStamp) => {
+      if (!isDataOwnerPushStampCurrent(ownerStamp) || !getDataOwnerGeneration().dataOwnerId) return;
+      setSettingsDialog({ openId: ++settingsDialogOpenId.current, focus: request?.focus });
+    });
     const cancel = () => {
       const requestId = pendingQuickSetup.current;
       if (requestId) { dismissQuickSetup(requestId); cancelRequest(requestId); }
+      setSettingsDialog(null);
     };
     const offOwner = subscribeDataOwnerGeneration(cancel);
-    return () => { offRequested?.(); offDismissed?.(); offOwner(); cancel(); };
+    return () => { offRequested?.(); offDismissed?.(); offSettingsDialog?.(); offOwner(); cancel(); };
   }, [bridge, dismissQuickSetup]);
 
   const [approval, setApproval] = useState<MekaReviewOwnerApprovalRequest | null>(null);
@@ -356,6 +364,8 @@ export function MekaReviewSubmitDialogHost({ navigation }: { navigation?: MekaRe
     {approval && <OwnerApprovalDialog key={approval.approvalId} request={approval} onDismiss={dismissApproval} />}
     {quickSetup && bridge?.respondAutoReviewQuickSetup && <MekaAutoReviewQuickSetupDialog key={quickSetup.requestId}
       request={quickSetup} respond={bridge.respondAutoReviewQuickSetup} onClose={dismissQuickSetup} />}
+    {settingsDialog && <MekaAutoReviewSettingsDialog key={settingsDialog.openId}
+      focus={settingsDialog.focus} onClose={() => setSettingsDialog(null)} />}
     {jiraContext && bridge?.loadJiraContext && bridge.saveJiraContext && bridge.cancelJiraContext &&
       <MekaReviewJiraContextDialog key={jiraContext.requestId} request={jiraContext} load={bridge.loadJiraContext}
         save={bridge.saveJiraContext} cancel={bridge.cancelJiraContext}

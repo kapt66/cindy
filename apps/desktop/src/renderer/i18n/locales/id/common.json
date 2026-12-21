@@ -27013,6 +27013,9 @@
   "mekaAutoReview": {
     "quickSetupTitle": "Siapkan peninjauan otomatis",
     "quickSetupDescription": "Pilih model untuk mengaktifkan peninjauan otomatis di perangkat ini.",
+    "settingsDialogTitle": "Pengaturan peninjauan otomatis AI",
+    "settingsDialogDescription": "Atur pengaktifan, model, dan konkurensi maksimum peninjauan otomatis di perangkat ini.",
+    "settingsDialogClose": "Selesai",
     "quickSetupSave": "Simpan dan aktifkan peninjauan otomatis",
     "title": "Peninjauan otomatis AI",
     "enable": "Aktifkan peninjauan otomatis",
