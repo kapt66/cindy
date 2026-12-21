@@ -37,9 +37,10 @@ import { redactSharedSubmitText, sharedSubmitError } from './mekaReviewErrorText
 
 const log = createLogger('meka-review-submit');
 
-type RepoIdentity = Pick<MekaReviewCandidateRepo, 'targetType' | 'repoKey' | 'targetKey'>;
+type RepoIdentity = Pick<MekaReviewCandidateRepo, 'targetType' | 'repoKey' | 'targetKey' | 'repositoryId'>;
 type WireCandidate = RepoIdentity & Pick<MekaReviewCandidateRepo, 'sourceKind' | 'sessionId' | 'workspaceId' | 'repositoryId'>;
 type Candidate = MekaReviewCandidateRepo & { submodulePath?: string; mcprPolicy?: RemoteProjectReviewScan['policy']; workspaceBusy?: boolean };
+type RemoteReviewReceipt = Omit<RemoteProjectReviewReceipt, 'remoteProjectId'> & { remoteProjectId?: string };
 type McprProvider = Omit<RemoteProjectReviewProvider<'mcpr_remote_git'>, 'publishReview'> & {
   publishReview(items: readonly McprReviewPublishItem[]): Promise<RemoteProjectReviewReceipt[]>;
 };
@@ -451,7 +452,19 @@ const maxDiffBytes = 128 * 1024;
 const approvalText = (text: string, limit: number) => text.replace(/[\p{Cc}\p{Cf}]+/gu, ' ').slice(0, limit).trim();
 const aborted = (): MekaReviewScopeAnalyzeResult => ({ ok: false, cancelled: true, errorCode: 'ABORTED', repos: [] });
 const repoIdentity = (row: RepoIdentity) =>
-  JSON.stringify([row.targetType, row.repoKey, row.targetKey]);
+  JSON.stringify([row.targetType, row.repoKey, row.targetKey, row.repositoryId ?? null]);
+function psbSubmodulePath(candidate: Pick<MekaReviewCandidateRepo, 'rootCheckout' | 'repositoryId'>): string | undefined {
+  return !candidate.rootCheckout && candidate.repositoryId?.startsWith('git:') && candidate.repositoryId !== 'git:.'
+    ? candidate.repositoryId.slice(4) : undefined;
+}
+const psbGitPublishReceiptSchema = z.object({
+  repoKey: responseId.max(512),
+  mergeRequestIid: z.number().int().positive(),
+  mergeRequestUrl: z.string().min(1).max(2048),
+  sourceBranch: z.string().min(1).max(120),
+  targetBranch: z.string().min(1).max(120),
+  commitSha: z.string().regex(/^[0-9a-fA-F]{40}$/u).transform(value => value.toLowerCase()),
+});
 function projectIdOfCandidate(row: RepoIdentity) {
   const id = row.targetType === 'psb_remote_git' ? /^psb-proj:(.+)$/u.exec(row.targetKey)?.[1] : undefined;
   return isPsbProjectId(id) ? id : undefined;
@@ -564,7 +577,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
     ? 'p4:' + createHash('sha256').update(repoIdentity({ ...row, targetKey: directoryKey(row.targetKey) })).digest('hex') : row.targetKey;
   const selectionIdentity = (row: RepoIdentity) => repoIdentity({ ...row, targetKey: visibleTarget(row) });
   async function sendIngestHint(input: { projectKey: string } & (
-    { targetType: 'local_p4'; reviewId: string } | { targetType: 'mcpr_remote_git'; repoKey: string; mrIid: number; mrUrl: string }
+    { targetType: 'local_p4'; reviewId: string } | { targetType: 'psb_remote_git' | 'mcpr_remote_git'; repoKey: string; mrIid: number; mrUrl: string }
   ), scope: string) {
     const signal = AbortSignal.any([lifecycle.signal, AbortSignal.timeout(8_000)]);
     try {
@@ -1457,7 +1470,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
       if (exclusive) requireApprovalIntent(input);
       const params = exclusive ? structuredClone(input) : input;
       const revertP4AfterShelve = params.revertP4AfterShelve === true;
-      const nativeGit = native && params.items.some(item => item.targetType === 'mcpr_remote_git');
+      const nativeGit = native && params.items.some(item => item.targetType === 'mcpr_remote_git' || item.targetType === 'psb_remote_git');
       const publishBudget = nativeGit ? MCPR_GIT_LONG_TIMEOUT_MS + 5_000 : 75_000;
       const requestBudget = sharedContext ? 127_000 : nativeGit ? publishBudget + 30_000 : reviewTimeouts['submit-batch'];
       const started = performance.now();
@@ -1607,14 +1620,14 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
           const submitTitle = titleFor(params.submitSummary, params.items[0]?.description);
           const localReviews = new Map<string, LocalP4Publication>();
           const failedChangelists = new Map<string, number>();
-          const remoteReviews = new Map<string, RemoteProjectReviewReceipt>();
+          const remoteReviews = new Map<string, RemoteReviewReceipt>();
           const publishErrors = new Map<string, StructuredSubmitError>();
           const localDirectories = options?.shared ? selections.flatMap(({ candidate }) => candidate.targetType === 'local_p4'
             ? [wireDirectory(candidate.canonicalDir || candidate.targetKey).toLowerCase()] : []) : [];
           const visibleText = (value: string | undefined) => options?.shared ? sharedReceiptText(value, localDirectories) : value;
           const visibleError = (details: StructuredSubmitError | undefined) =>
             options?.shared ? sharedSubmitError(details) : details;
-          const recordFailure = (phase: 'publish-mcpr', message: string) => recordMekaReviewEvent({
+          const recordFailure = (phase: 'publish-mcpr' | 'publish-psb', message: string) => recordMekaReviewEvent({
             ts: new Date().toISOString(), source: 'ipc', action: phase, sessionId: params.originSessionId, ok: false, message,
             errorCode: 'MEKA_REVIEW_UNAVAILABLE',
           });
@@ -1628,6 +1641,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
             log.warn('review submit failed to publish local P4 review', { errorCode, message: redactMekaReviewDiagnosticText(message) });
           };
           const localSelections = selections.filter(({ candidate }) => candidate.targetType === 'local_p4');
+          const psbSelections = selections.filter(({ candidate }) => candidate.targetType === 'psb_remote_git');
           const mcprProjects = new Map<string, typeof selections>();
           for (const row of selections) {
             const id = row.candidate.targetType === 'mcpr_remote_git' ? row.candidate.remoteProjectId : undefined;
@@ -1670,6 +1684,58 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
                 recordLocalPublicationFailure(identity, localP4PublicationFailure(error));
               }
             }),
+            ...(psbSelections.length ? [async (publishCtx: RequestContext) => {
+              const depth = (row: typeof psbSelections[number]) => psbSubmodulePath(row.candidate)?.split('/').length ?? 0;
+              for (const { candidate, selectedPaths, itemSummary, item, identity, updateTarget } of [...psbSelections].sort((a, b) => depth(b) - depth(a))) {
+                publishCtx.beforeDispatch();
+                const submodulePath = psbSubmodulePath(candidate);
+                if (native?.targetBranch && candidate.targetBranch && !submodulePath && native.targetBranch !== candidate.targetBranch) {
+                  publishErrors.set(identity, toStructuredSubmitError(undefined, {
+                    code: 'PSB_TARGET_BRANCH_POLICY', layer: 'scope_policy', stage: 'preflight',
+                    summary: '当前 PSB 仓库配置的目标分支为 ' + candidate.targetBranch + '，请保持一致或改用子仓库目标分支。',
+                  }));
+                  continue;
+                }
+                const gitText = textFor(itemSummary, item.description).git(authorEmail ?? '');
+                try {
+                  publishCtx.beforeDispatch();
+                  native?.beginPublication?.();
+                  const raw = await deps.request('/api/auto-review/psb-git/publish', publishCtx, {
+                    projectKey,
+                    workspaceId: candidate.targetKey,
+                    ...(candidate.repositoryId ? { repositoryId: candidate.repositoryId } : {}),
+                    repoKey: candidate.repoKey,
+                    selectedPaths,
+                    submitTitle: gitText.title,
+                    submitDescription: gitText.description,
+                    submissionId: batchId + ':' + createHash('sha256').update(identity).digest('hex').slice(0, 24),
+                    ...(native?.targetBranch ? { targetBranch: native.targetBranch } : {}),
+                  });
+                  const parsed = psbGitPublishReceiptSchema.safeParse(raw);
+                  if (!parsed.success || !parsed.data.repoKey.startsWith('gitlab:') || !receiptUrl(parsed.data.mergeRequestUrl) ||
+                      (updateTarget && (parsed.data.repoKey !== updateTarget.repoKey || parsed.data.sourceBranch !== updateTarget.sourceBranch ||
+                        parsed.data.mergeRequestUrl !== updateTarget.mergeRequestUrl ||
+                        (updateTarget.targetBranch && parsed.data.targetBranch !== updateTarget.targetBranch)))) {
+                    throw new Error('Invalid PSB Git publication receipt');
+                  }
+                  remoteReviews.set(identity, parsed.data);
+                } catch (error) {
+                  const existing = toStructuredSubmitError(error, {
+                    code: 'PSB_GIT_PUBLISH_FAILED', layer: 'psb', stage: 'publish',
+                    summary: 'PSB 未返回可核对的合并请求。', recoveryStrategy: 'readonly_reconcile',
+                  });
+                  const details = existing.cause?.httpStatus === 404
+                    ? toStructuredSubmitError(undefined, {
+                      code: 'PSB_GIT_PUBLISH_UNSUPPORTED', layer: 'psb', stage: 'publish',
+                      summary: '当前 PSB 服务端版本尚未支持远程工作区 Git 提审，请升级 PSB 服务端。',
+                      cause: existing.cause, recoveryStrategy: 'user_action',
+                    })
+                    : existing;
+                  publishErrors.set(identity, details);
+                  recordFailure('publish-psb', details.summary);
+                }
+              }
+            }] : []),
             ...[...mcprProjects].map(([remoteProjectId, rows]) => async (publishCtx: RequestContext) => {
               const publishedSubmodules = new Map<string, string>();
               const depth = (row: typeof rows[number]) => row.candidate.submodulePath?.split('/').length ?? 0;
@@ -1730,12 +1796,15 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
               });
           }
           ctx.beforeDispatch();
-          const ingestHints = selections.flatMap(({ identity }) => {
+          const ingestHints = selections.flatMap(({ candidate, identity }) => {
             const shelf = localReviews.get(identity)?.externalP4Review;
             if (shelf) return [sendIngestHint({ targetType: 'local_p4', projectKey, reviewId: shelf.reviewId }, ctx.scope)];
             const remote = remoteReviews.get(identity);
-            return remote ? [sendIngestHint({ targetType: 'mcpr_remote_git', projectKey, repoKey: remote.repoKey,
-              mrIid: remote.mergeRequestIid, mrUrl: remote.mergeRequestUrl }, ctx.scope)] : [];
+            return remote ? [sendIngestHint({
+              targetType: candidate.targetType === 'psb_remote_git' ? 'psb_remote_git' : 'mcpr_remote_git',
+              projectKey, repoKey: remote.repoKey,
+              mrIid: remote.mergeRequestIid, mrUrl: remote.mergeRequestUrl,
+            }, ctx.scope)] : [];
           });
           if (ingestHints.length) {
             const notificationContext = context();
@@ -1754,9 +1823,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
             const publishStatus = remote || shelf ? 'created' : 'failed';
             const publishErrorDetails = visibleError(publishStatus === 'failed' ? publishErrors.get(identity) ??
               toStructuredSubmitError(undefined, { code: 'REVIEW_PUBLICATION_UNCONFIRMED', layer: 'scope_policy', stage: 'publish',
-                summary: candidate.targetType === 'psb_remote_git'
-                  ? '此远程工作区的提审需要 MCPRouter 项目。'
-                  : '发布结束前未收到上游评审回执，请核对 Swarm 或 GitLab 后再尝试。', recoveryStrategy: 'readonly_reconcile' }) : undefined);
+                summary: '发布结束前未收到上游评审回执，请核对 Swarm 或 GitLab 后再尝试。', recoveryStrategy: 'readonly_reconcile' }) : undefined);
             let localRevert: MekaReviewLocalRevertReceipt | undefined;
             if (shelf && revertP4AfterShelve) {
               const revert = local?.revertAfterShelve;

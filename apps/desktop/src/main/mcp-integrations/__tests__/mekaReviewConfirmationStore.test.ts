@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { isValidMekaGitTargetId } from '../../../shared/meka-review-submit.js';
 import { createMekaReviewConfirmationStore, targetScopeHash } from '../mekaReviewConfirmationStore.js';
 
 const target = { vcsKind: 'p4_review', scope: { workspacePath: 'C:\\Repo', files: ['b.ts', 'a.ts'] } } as const;
@@ -132,5 +133,32 @@ describe('review confirmation store', () => {
     expect(claim).toEqual({ token, revertAfterSubmit: false });
     expect(store.consume(claim, false)).toBe(true);
     expect(store.claim(token, bound, { jiraKey: '', reviewers: [] }, false)).toBeUndefined();
+  });
+
+  it('validates MCPR and PSB Git target IDs up to 512 characters and rejects traversal or control characters', () => {
+    const store = createMekaReviewConfirmationStore();
+    const maxPsb = 'psb:ws-1::git:' + 'a'.repeat(512 - 'psb:ws-1::git:'.length);
+    expect(isValidMekaGitTargetId('repo-1.a_b')).toBe(true);
+    expect(isValidMekaGitTargetId('a'.repeat(129))).toBe(false);
+    expect(isValidMekaGitTargetId(maxPsb)).toBe(true);
+    expect(isValidMekaGitTargetId(maxPsb + 'a')).toBe(false);
+    expect(isValidMekaGitTargetId('psb:ws-1::git:pkg/a..b')).toBe(true);
+    expect(isValidMekaGitTargetId('psb-proj:p1::git:sub/pkg')).toBe(true);
+    for (const invalid of ['', 'psb:', 'psb:ws-1::', 'psb:ws-1::sub/../other', 'psb:ws-1::..', 'psb:ws-1\\sub', 'psb:ws 1', 'psb:ws\u0007']) {
+      expect(isValidMekaGitTargetId(invalid)).toBe(false);
+    }
+    const token = store.issueAutomationConfirmation({
+      dataOwnerId: 'account',
+      sessionId: 'attempt-session',
+      vcsKind: 'gitlab_mr',
+      scope: { instanceId: 'psb-proj:p1::git:sub/pkg', paths: ['src/a.ts'] },
+    }, { ...selection, runId: 'run-psb' });
+    expect(token).toMatch(/^[\w-]{32}$/u);
+    expect(() => store.issueAutomationConfirmation({
+      dataOwnerId: 'account',
+      sessionId: 'attempt-session',
+      vcsKind: 'gitlab_mr',
+      scope: { instanceId: 'psb-proj:p1::git:../escape', paths: ['src/a.ts'] },
+    }, { ...selection, runId: 'run-bad' })).toThrow('Invalid automation review confirmation scope');
   });
 });

@@ -529,4 +529,63 @@ describe('Meka native VCS server', () => {
       await expect(call(client, 'meka_review_lookup', input)).resolves.toMatchObject({ error: { code: 'MEKA_VCS_INVALID_INPUT' } });
     }
   }));
+
+  it('distinguishes PSB zero-repo and multi-repo selection errors from MCPRouter', () => withClient(async ({ client, ports }) => {
+    const instances = [
+      { instanceId: 'psb:ws-1', name: 'Root', repoKey: 'gitlab:team/root', source: 'psb' as const },
+      { instanceId: 'psb:ws-1::git:sub/pkg', name: 'Sub', repoKey: 'gitlab:team/sub', submodulePath: 'sub/pkg', source: 'psb' as const },
+    ];
+    ports.resolveGitInstance.mockResolvedValueOnce({ instances, source: 'psb' });
+    await expect(call(client, 'meka_git_exec', { action: 'preview' })).resolves.toMatchObject({
+      ok: false,
+      instances,
+      error: { code: 'PSB_GIT_REPO_AMBIGUOUS' },
+    });
+    ports.resolveGitInstance.mockResolvedValueOnce({ instances: [] });
+    await expect(call(client, 'meka_git_exec', { action: 'preview' })).resolves.toMatchObject({
+      ok: false,
+      instances: [],
+      error: {
+        code: 'PSB_GIT_REPO_REQUIRED',
+        summary: '当前 PSB 远程工作区未检测到可提审的 Git 仓库（若为 Perforce 远程工作区，当前暂不支持经 Agent 直接发起 P4 提审）。',
+      },
+    });
+  }, { ...context, remoteHostId: 'psb:ws-1' }));
+
+  it('normalizes PSB instanceId and submodulePath across pick, exec confirmation, and MR publication', () => withClient(async ({ client, ports }) => {
+    const canonicalId = 'psb-proj:p1::git:sub/pkg';
+    const resolveGitExecInstance = vi.fn<NonNullable<MekaVcsSessionPorts['resolveGitExecInstance']>>()
+      .mockResolvedValue({ instanceId: 'psb-proj:p1', submodulePath: 'sub/pkg' });
+    Object.assign(ports, { resolveGitExecInstance });
+    ports.prepareReviewTarget.mockImplementation(async target => target.vcsKind === 'gitlab_mr'
+      ? { vcsKind: 'gitlab_mr', scope: { ...target.scope, instanceId: canonicalId, submodulePath: 'sub/pkg', instanceName: 'Sub' } }
+      : target);
+    ports.pickReviewInfo.mockResolvedValue({ cancelled: false, jiraKey: 'GAME-12', jiraTitle: 'Startup issue', reviewers: [person.email] });
+
+    const command = { instanceId: canonicalId, action: 'write', subcommand: 'reset', args: ['--hard'] };
+    await expect(call(client, 'meka_git_exec', command)).resolves.toMatchObject({ executed: true });
+    expect(resolveGitExecInstance).toHaveBeenCalledExactlyOnceWith(canonicalId, undefined);
+    expect(ports.confirmGitWrite).toHaveBeenCalledExactlyOnceWith({ ...command, instanceId: 'psb-proj:p1', submodulePath: 'sub/pkg' });
+    expect(ports.gitExec).toHaveBeenCalledExactlyOnceWith({ ...command, instanceId: 'psb-proj:p1', submodulePath: 'sub/pkg' }, true);
+
+    const picked = await call(client, 'meka_pick_review_info', {
+      vcsKind: 'gitlab_mr', instanceId: 'psb-proj:p1', submodulePath: 'sub/pkg', paths: ['a.ts'], summary: draft.summary,
+    }) as { ok: boolean; confirmationToken: string };
+    expect(picked.ok).toBe(true);
+    const issued = await call(client, 'meka_git_request_mr', {
+      ...draft, instanceId: canonicalId, paths: ['a.ts'], confirmationToken: picked.confirmationToken,
+    });
+    expect(issued).toMatchObject({ ok: true, submodulePath: 'sub/pkg', mrIid: '12' });
+    expect(ports.gitReview).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ instanceId: canonicalId, submodulePath: 'sub/pkg', paths: ['a.ts'] }),
+      expect.anything(),
+      expect.any(Function),
+    );
+    await expect(call(client, 'meka_git_exec', { instanceId: 'psb:ws-1::../escape', action: 'status' })).resolves.toMatchObject({
+      error: { code: 'MEKA_VCS_INVALID_INPUT' },
+    });
+    await expect(call(client, 'meka_git_exec', { instanceId: 'psb:' + 'a'.repeat(509), action: 'status' })).resolves.toMatchObject({
+      error: { code: 'MEKA_VCS_INVALID_INPUT' },
+    });
+  }, { ...context, remoteHostId: 'psb:ws-1' }));
 });

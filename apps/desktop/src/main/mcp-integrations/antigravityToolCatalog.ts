@@ -52,7 +52,7 @@ const PREFERRED: Record<string, Array<[name: string, summary?: string]>> = {
   meka_submit: [
     ['meka_p4_exec', 'Run a scoped Perforce command (diff/opened/status/add/edit/reopen).'],
     ['meka_p4_request_review', 'Publish a Swarm review with a confirmationToken from meka_pick_review_info.'],
-    ['meka_git_exec', 'Run a remote MCPRouter Git read/write/diff/status command.'],
+    ['meka_git_exec', 'Run a remote MCPRouter or PSB Git read/write/diff/status command.'],
     ['meka_git_request_mr', 'Publish a GitLab MR with a confirmationToken from meka_pick_review_info.'],
     ['meka_review_lookup', 'Look up Jira issues, reviewers, review status, or bindings.'],
     ['meka_pick_review_info', 'Confirm the scope, Jira and reviewers for every submission.'],

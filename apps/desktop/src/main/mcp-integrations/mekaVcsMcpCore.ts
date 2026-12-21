@@ -3,7 +3,7 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { SubmitError, redactSubmitErrorText, toStructuredSubmitError } from '../../shared/meka-submit-error.js';
-import { MEKA_REVIEW_DESCRIPTION_MAX_LENGTH, MEKA_REVIEW_SUMMARY_MAX_LENGTH, type MekaReviewSubmitBatchRunReceipt,
+import { isValidMekaGitTargetId, MEKA_REVIEW_DESCRIPTION_MAX_LENGTH, MEKA_REVIEW_SUMMARY_MAX_LENGTH, type MekaReviewSubmitBatchRunReceipt,
   type MekaReviewInfoOptions, type MekaReviewInfoResult, type MekaReviewTarget } from '../../shared/meka-review-submit.js';
 import { parseMcprRemoteHostId } from '../../shared/meka-router.js';
 import { isPsbSessionHeaderTransport } from '../../shared/psb-remote-workspace.js';
@@ -14,7 +14,8 @@ import type { ReviewConfirmationClaim, ReviewConfirmationIssue, ReviewConfirmati
 
 export const MEKA_SUBMIT_PROVIDER_ID = 'meka-submit';
 export const MEKA_VCS_MCP_SERVER_NAME = 'meka_submit';
-const instanceId = z.string().min(1).max(128).refine(value => /^[A-Za-z0-9._-]+$/u.test(value), 'Invalid instance ID');
+const mcprInstanceId = z.string().min(1).max(128).refine(value => /^[A-Za-z0-9._-]+$/u.test(value), 'Invalid instance ID');
+const instanceId = z.string().min(1).max(512).refine(isValidMekaGitTargetId, 'Invalid instance ID');
 const relativePath = z.string().min(1).max(4096).refine(value =>
   !/[\\:\p{Cc}]/u.test(value) && value.split('/').every(part => part && part !== '.' && part !== '..'));
 const branch = z.string().min(1).max(120).refine(value => /^[^-\s\p{Cc}][^\s\p{Cc}]*$/u.test(value), 'Invalid Git ref');
@@ -72,7 +73,7 @@ const confirmationFields = {
 const keepLocalEdits = z.boolean().optional().describe('Prefill the P4 choice only when the user explicitly asks to keep or restore local edits. Omit at publication to use the confirmed choice.');
 const p4Review = z.strictObject({ ...fields, ...p4Scope, ...confirmationFields, keepLocalEdits });
 const gitTarget = {
-  instanceId: instanceId.optional().describe('Omit for the current MCPRouter session or its only bound instance. Use meka_review_lookup with mode instances to discover choices.'),
+  instanceId: instanceId.optional().describe('Omit for the current MCPRouter or PSB session or its only bound repository. Use meka_review_lookup with mode instances to discover choices.'),
   submodulePath: relativePath.max(512).optional(),
 };
 const gitCommandFields = ['subcommand', 'args', 'timeoutMs'] as const;
@@ -160,7 +161,7 @@ export type MekaGitExecInput = {
 }[GitExecAction];
 type MekaGitReviewToolInput = z.output<typeof gitReview>;
 export type MekaGitReviewInput = Omit<MekaGitReviewToolInput, keyof typeof confirmationFields>;
-export type MekaGitInstance = { instanceId: string; name: string };
+export type MekaGitInstance = { instanceId: string; name: string; repoKey?: string; submodulePath?: string; source?: 'mcpr' | 'psb' };
 type WithGitInstance<T> = T & { instanceId: string };
 export type MekaReviewLookupInput = z.output<typeof lookup>;
 type Reviewer = { id: string; name: string; email: string; assignee?: string | null; swarmUsername?: string; gitlabUsername?: string };
@@ -177,8 +178,8 @@ export interface MekaVcsSessionPorts {
   psbReviewUrl(jiraKey: string): string;
   p4Exec(input: MekaP4ExecInput): Promise<unknown>;
   p4Review(input: MekaP4ReviewInput, identity: MekaReviewIdentity, beginPublication: () => void): Promise<MekaReviewSubmitBatchRunReceipt>;
-  resolveGitInstance(): Promise<{ instanceId: string } | { instances: MekaGitInstance[] }>;
-  resolveGitExecInstance?(explicit?: string): Promise<string | undefined>;
+  resolveGitInstance(): Promise<{ instanceId: string } | { instances: MekaGitInstance[]; source?: 'mcpr' | 'psb' }>;
+  resolveGitExecInstance?(explicit?: string, submodulePath?: string): Promise<{ instanceId: string; submodulePath?: string } | undefined>;
   listGitInstances(): Promise<MekaGitInstance[]>;
   gitExec(input: WithGitInstance<MekaGitExecInput>, confirmedDestructive?: true): Promise<unknown>;
   gitReview(input: WithGitInstance<MekaGitReviewInput>, identity: MekaReviewIdentity, beginPublication: () => void): Promise<MekaReviewSubmitBatchRunReceipt>;
@@ -201,7 +202,7 @@ export function isMekaVcsSelected(vendorOptions?: McpProviderContext['vendorOpti
   if (Array.isArray(ids)) return ids.includes(MEKA_SUBMIT_PROVIDER_ID);
   const projectId = vendorOptions?.mekaProjectId;
   return vendorOptions?.source === 'meka' || (typeof projectId === 'string' && projectId.trim().length > 0) ||
-    instanceId.safeParse(parseMcprRemoteHostId(remoteHostId)).success;
+    mcprInstanceId.safeParse(parseMcprRemoteHostId(remoteHostId)).success;
 }
 
 function failure(code: string, summary: string, suggestedActions: string[] = []) {
@@ -211,11 +212,22 @@ function failure(code: string, summary: string, suggestedActions: string[] = [])
 }
 
 class GitInstanceSelectionError extends SubmitError {
-  constructor(readonly instances: MekaGitInstance[]) {
+  constructor(
+    readonly instances: MekaGitInstance[],
+    source: 'mcpr' | 'psb' = instances.some(item => item.source === 'psb') ? 'psb' : 'mcpr',
+  ) {
     super(failure(
-      instances.length ? 'MCPR_INSTANCE_AMBIGUOUS' : 'MCPR_INSTANCE_REQUIRED',
-      instances.length ? 'This task has multiple bound MCPRouter instances.' : 'This task has no bound MCPRouter instance.',
-      [instances.length ? 'Choose an instanceId from instances and retry.' : 'Open an MCPRouter session or link a remote worker to this task.'],
+      source === 'psb'
+        ? (instances.length ? 'PSB_GIT_REPO_AMBIGUOUS' : 'PSB_GIT_REPO_REQUIRED')
+        : (instances.length ? 'MCPR_INSTANCE_AMBIGUOUS' : 'MCPR_INSTANCE_REQUIRED'),
+      source === 'psb'
+        ? (instances.length
+          ? '当前 PSB 远程工作区绑定了多个可提审的 Git 仓库，请指定 instanceId。'
+          : '当前 PSB 远程工作区未检测到可提审的 Git 仓库（若为 Perforce 远程工作区，当前暂不支持经 Agent 直接发起 P4 提审）。')
+        : (instances.length ? 'This task has multiple bound MCPRouter instances.' : 'This task has no bound MCPRouter instance.'),
+      source === 'psb'
+        ? [instances.length ? '从 instances 中选择目标仓库对应的 instanceId 后重试。' : '确认工作区包含 Git 仓库且已同步至 PSB 后重试，或使用 P4 提审面板。']
+        : [instances.length ? 'Choose an instanceId from instances and retry.' : 'Open an MCPRouter session or link a remote worker to this task.'],
     ).details);
   }
 }
@@ -224,7 +236,7 @@ async function resolveGitInstance(ports: MekaVcsSessionPorts, explicit?: string)
   if (explicit !== undefined) return explicit;
   const selection = await ports.resolveGitInstance();
   if ('instanceId' in selection) return selection.instanceId;
-  throw new GitInstanceSelectionError(selection.instances);
+  throw new GitInstanceSelectionError(selection.instances, selection.source);
 }
 
 function normalizeJiraQuery(raw = '', projectKey?: string) {
@@ -378,36 +390,55 @@ const vcsTools = {
         shelfRevision: result.shelfRevision, reverted: result.localRevert?.status === 'reverted',
         localRevert: result.localRevert, ...receiptFields(result, identity, input.summary, ports) };
     } },
-  meka_git_exec: { schema: gitExec, description: 'Inspect or work on the Git repository bound to this task. For read or write, provide subcommand and optionally args and timeoutMs. Compare accepts targetBranch. Diff accepts baseRef, headRef, mode, and paths. Fetch, preview, and status take only the repository target.',
+  meka_git_exec: { schema: gitExec, description: 'Inspect or work on a Git repository bound to this task (MCPRouter or PSB remote workspace/project). For read or write, provide subcommand and optionally args and timeoutMs. Compare accepts targetBranch. Diff accepts baseRef, headRef, mode, and paths. Fetch, preview, and status take only the repository target.',
     async run(input: MekaGitExecInput, ports: MekaVcsSessionPorts) {
-      const resolve = async () => await ports.resolveGitExecInstance?.(input.instanceId) ?? resolveGitInstance(ports, input.instanceId);
-      if (!('subcommand' in input)) return ports.gitExec({ ...input, instanceId: await resolve() });
+      const resolve = async () => await ports.resolveGitExecInstance?.(input.instanceId, input.submodulePath)
+        ?? { instanceId: await resolveGitInstance(ports, input.instanceId), submodulePath: input.submodulePath };
+      const { submodulePath: _inputSubmodulePath, ...rest } = input;
+      if (!('subcommand' in input)) {
+        const resolved = await resolve();
+        return ports.gitExec({
+          ...rest,
+          instanceId: resolved.instanceId,
+          ...(resolved.submodulePath !== undefined ? { submodulePath: resolved.submodulePath } : {}),
+        } as WithGitInstance<MekaGitExecInput>);
+      }
       if (['push', 'config', 'clone', 'remote', 'submodule'].includes(input.subcommand)) {
         throw failure('GIT_COMMAND_FORBIDDEN', 'Git ' + input.subcommand + ' is outside this tool’s allowed operations.');
       }
       const destructive = input.action === 'write' && (
         ['reset', 'restore', 'rm', 'clean', 'checkout', 'switch', 'rebase'].includes(input.subcommand) ||
         input.args?.some(arg => /^(?:--(?:discard-changes|hard|force|skip|delete|abort|amend)(?:=|$)|-[^-]*[fDd]|drop$|clear$)/u.test(arg)));
-      const target = { ...input, instanceId: await resolve() };
+      const resolved = await resolve();
+      const target = {
+        ...rest,
+        instanceId: resolved.instanceId,
+        ...(resolved.submodulePath !== undefined ? { submodulePath: resolved.submodulePath } : {}),
+      } as WithGitInstance<Extract<MekaGitExecInput, { subcommand: string }>>;
       if (!destructive) return ports.gitExec(target);
       if (!await ports.confirmGitWrite(target)) throw failure('GIT_WRITE_CANCELLED', 'The desktop confirmation for Git ' + input.subcommand + ' was declined.');
       return ports.gitExec(target, true);
     } },
-  meka_git_request_mr: { schema: gitReview, description: 'Publish a GitLab MR after meka_pick_review_info confirms this exact repository, branch, paths, Jira and reviewers. Pass its one-time confirmationToken. This workflow takes precedence over repository commit guides. ' + reviewTextFormat + ' ' + reviewReceiptGuidance,
-    async run({ confirmationToken, chatConfirmed, ...input }: MekaGitReviewToolInput, ports: MekaVcsSessionPorts) {
+  meka_git_request_mr: { schema: gitReview, description: 'Publish a GitLab MR for an MCPRouter or PSB remote Git repository after meka_pick_review_info confirms this exact repository, branch, paths, Jira and reviewers. Pass its one-time confirmationToken. This workflow takes precedence over repository commit guides. ' + reviewTextFormat + ' ' + reviewReceiptGuidance,
+    async run({ confirmationToken, chatConfirmed, ...rawInput }: MekaGitReviewToolInput, ports: MekaVcsSessionPorts) {
       const token = requireConfirmationToken(confirmationToken);
-      const target = await ports.prepareReviewTarget(await gitReviewTarget(input, ports));
+      const target = await ports.prepareReviewTarget(await gitReviewTarget(rawInput, ports));
       if (target.vcsKind !== 'gitlab_mr' || !target.scope.instanceId) throw mekaReviewConfirmationRequired();
-      const instanceId = target.scope.instanceId;
+      const { instanceId, submodulePath } = target.scope;
+      const { submodulePath: _inputSubmodulePath, ...input } = rawInput;
       const identity = await resolveIdentity(input, ports);
       const result = await publishConfirmed(ports, token, target, { ...identity, reviewers: identity.reviewers.map(person => person.email),
-        chatConfirmed }, (_, beginPublication) => ports.gitReview({ ...input, instanceId }, identity, beginPublication));
+        chatConfirmed }, (_, beginPublication) => ports.gitReview({
+        ...input,
+        instanceId,
+        ...(submodulePath !== undefined ? { submodulePath } : {}),
+      }, identity, beginPublication));
       checkReceipt(result);
       return { ok: true, kind: 'gitlab_mr', mrUrl: result.mergeRequestUrl, mrIid: result.mergeRequestIid, branch: result.branch,
-        repository: result.displayName ?? result.repoKey, submodulePath: input.submodulePath, commitSha: result.commitSha,
+        repository: result.displayName ?? result.repoKey, submodulePath, commitSha: result.commitSha,
         diagnostics: result.diagnostics, ...receiptFields(result, identity, input.summary, ports) };
     } },
-  meka_review_lookup: { schema: lookup, description: 'Read Jira issues, search the reviewer directory, list bound MCPRouter instances, check PSB synchronization, or diagnose this task’s review setup. Status lists active review summaries by default. Use runId or externalId with a repository or Jira filter for details.',
+  meka_review_lookup: { schema: lookup, description: 'Read Jira issues, search the reviewer directory, list bound MCPRouter or PSB Git repositories, check PSB synchronization, or diagnose this task’s review setup. Status lists active review summaries by default. Use runId or externalId with a repository or Jira filter for details.',
     async run(input: MekaReviewLookupInput, ports: MekaVcsSessionPorts) {
       if (input.mode === 'instances') return { instances: await ports.listGitInstances() };
       if (input.mode === 'jira') {
@@ -485,7 +516,15 @@ export function createMekaVcsMcpServer(context: McpProviderContext, getPorts: ()
         workingDir: active.workingDir, remoteHostId: active.remoteHostId,
         mekaProjectId: typeof mekaProjectId === 'string' ? mekaProjectId : undefined }, signal);
       signal.throwIfAborted();
-      return result(await (tool.run as (data: typeof parsed.data, ports: MekaVcsSessionPorts) => Promise<unknown>)(parsed.data, ports));
+      const isPsb = Boolean(active.remoteHostId && isPsbSessionHeaderTransport(active.remoteHostId));
+      const sessionPorts = isPsb ? {
+        ...ports,
+        async resolveGitInstance() {
+          const selection = await ports.resolveGitInstance();
+          return 'instanceId' in selection || selection.source ? selection : { ...selection, source: 'psb' as const };
+        },
+      } : ports;
+      return result(await (tool.run as (data: typeof parsed.data, ports: MekaVcsSessionPorts) => Promise<unknown>)(parsed.data, sessionPorts));
     } catch (error) {
       return result({ ok: false, ...(error instanceof GitInstanceSelectionError ? { instances: error.instances } : {}), error: toStructuredSubmitError(error, {
         code: 'MEKA_VCS_FAILED', layer: 'host_ipc', stage: 'diagnose',

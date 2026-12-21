@@ -1556,4 +1556,117 @@ describe('Meka review submission', () => {
     expect(trace?.message).not.toMatch(/game\.ts|private\.ts|Game startup/u);
     expect(JSON.stringify(listMekaReviewEvents({ sessionId: originSessionId }))).not.toContain(analysisHint);
   });
+
+  it('publishes multiple PSB submodules under one project in descending depth order without colliding', async () => {
+    const { service, deps } = fixture(false, projectScope);
+    const root = { ...personalRoot, remoteProjectId: 'proj-2', branch: 'feat/root', targetBranch: 'main', changedFiles: [{ path: 'root.ts', action: 'edit' }] };
+    const sub = { ...personal, remoteProjectId: 'proj-2', repoKey: 'gitlab:team/sub', repositoryId: 'git:sub', rootCheckout: false,
+      changedFiles: [{ path: 'sub.ts', action: 'edit' }] };
+    const deep = { ...personal, remoteProjectId: 'proj-2', repoKey: 'gitlab:team/deep', repositoryId: 'git:sub/deep', rootCheckout: false,
+      changedFiles: [{ path: 'deep.ts', action: 'edit' }] };
+    const publishCalls: Array<{ route: string; body: Record<string, unknown> }> = [];
+    const events: string[] = [];
+    const baseRequest = deps.request.getMockImplementation()!;
+    deps.request.mockImplementation(async (route, ctx, body) => {
+      if (route.startsWith('/api/submissions/jira/issues')) {
+        return { projectKey: 'SAGA', source: 'live', items: [{ key: jiraKey, summary: 'Game update', status: 'Open' }] };
+      }
+      if (route === '/api/auto-review/candidates/resolve') {
+        return { projectKey: 'SAGA', jiraKey, batchId: 'batch-psb', candidates: [root, sub, deep] };
+      }
+      if (route === '/api/auto-review/psb-git/publish') {
+        events.push('request:' + String((body as Record<string, unknown>).repositoryId));
+        publishCalls.push({ route, body: body as Record<string, unknown> });
+        const repoKey = String((body as Record<string, unknown>).repoKey);
+        return {
+          repoKey,
+          mergeRequestIid: publishCalls.length,
+          mergeRequestUrl: 'https://gitlab.test/team/repo/-/merge_requests/' + publishCalls.length,
+          sourceBranch: 'feat/psb',
+          targetBranch: 'main',
+          commitSha: 'c'.repeat(40),
+        };
+      }
+      if (route === '/api/auto-review/ingest-hint') {
+        publishCalls.push({ route, body: body as Record<string, unknown> });
+        return {};
+      }
+      return baseRequest(route, ctx, body);
+    });
+    const beginPublication = vi.fn(() => { events.push('begin'); });
+    const receipt = await service.submitBatch({
+      originSessionId, jiraKey, reviewers,
+      items: [root, sub, deep].map(candidate => ({
+        targetType: candidate.targetType,
+        targetKey: candidate.targetKey,
+        repoKey: candidate.repoKey,
+        sourceKind: candidate.sourceKind,
+        sessionId: candidate.sessionId,
+        workspaceId: candidate.workspaceId,
+        repositoryId: candidate.repositoryId,
+        selectedPaths: candidate.changedFiles.map(file => file.path),
+      })),
+    }, { signal: new AbortController().signal, beginPublication });
+    expect(receipt.runs.map(run => run.publishStatus)).toEqual(['created', 'created', 'created']);
+    const publishedBodies = publishCalls.filter(call => call.route === '/api/auto-review/psb-git/publish').map(call => call.body);
+    expect(publishedBodies.map(body => body.repositoryId)).toEqual(['git:sub/deep', 'git:sub', 'git:.']);
+    expect(publishedBodies.every(body => body.workspaceId === 'psb-proj:proj-2')).toBe(true);
+    expect(new Set(publishedBodies.map(body => body.submissionId)).size).toBe(3);
+    expect(events).toEqual(['begin', 'request:git:sub/deep', 'begin', 'request:git:sub', 'begin', 'request:git:.']);
+    const hints = publishCalls.filter(call => call.route === '/api/auto-review/ingest-hint').map(call => call.body);
+    expect(hints).toHaveLength(3);
+    expect(hints.every(hint => hint.targetType === 'psb_remote_git')).toBe(true);
+  });
+
+  it('surfaces actionable 404 guidance and preserves 409 structured errors on PSB Git publish', async () => {
+    const { service, deps } = fixture(false, workspaceScope);
+    const baseRequest = deps.request.getMockImplementation()!;
+    deps.request.mockImplementation(async (route, ctx, body) => {
+      if (route === '/api/auto-review/candidates/resolve') return { projectKey: 'SAGA', jiraKey, batchId: 'b-1', candidates: [remote] };
+      if (route === '/api/auto-review/psb-git/publish') {
+        throw Object.assign(createIpcError('MEKA_REVIEW_UNAVAILABLE', 'Not found'), {
+          details: { code: 'NOT_FOUND', layer: 'psb', stage: 'publish', recoverable: true,
+            recoveryStrategy: 'user_action', summary: 'Not found', cause: { httpStatus: 404 }, suggestedActions: [] },
+        });
+      }
+      return baseRequest(route, ctx, body);
+    });
+    const unsupported = await service.submitBatch({
+      originSessionId, jiraKey, reviewers,
+      items: [{ targetType: remote.targetType, targetKey: remote.targetKey, repoKey: remote.repoKey,
+        sourceKind: 'main_session' as const, sessionId: remote.sessionId, workspaceId: remote.workspaceId,
+        repositoryId: remote.repositoryId, selectedPaths: ['game.ts'] }],
+    });
+    expect(unsupported).toMatchObject({
+      ok: false,
+      errorDetails: {
+        code: 'PSB_GIT_PUBLISH_UNSUPPORTED',
+        summary: '当前 PSB 服务端版本尚未支持远程工作区 Git 提审，请升级 PSB 服务端。',
+      },
+    });
+    deps.request.mockImplementation(async (route, ctx, body) => {
+      if (route === '/api/auto-review/candidates/resolve') return { projectKey: 'SAGA', jiraKey, batchId: 'b-2', candidates: [remote] };
+      if (route === '/api/auto-review/psb-git/publish') {
+        throw Object.assign(createIpcError('MEKA_REVIEW_SELECTION_CHANGED', 'Repository state changed'), {
+          details: { code: 'REVISION_CONFLICT', layer: 'psb', stage: 'publish', recoverable: true,
+            recoveryStrategy: 'user_action', summary: 'Repository state changed', cause: { httpStatus: 409 }, suggestedActions: [] },
+        });
+      }
+      return baseRequest(route, ctx, body);
+    });
+    const conflict = await service.submitBatch({
+      originSessionId, jiraKey, reviewers,
+      items: [{ targetType: remote.targetType, targetKey: remote.targetKey, repoKey: remote.repoKey,
+        sourceKind: 'main_session' as const, sessionId: remote.sessionId, workspaceId: remote.workspaceId,
+        repositoryId: remote.repositoryId, selectedPaths: ['game.ts'] }],
+    });
+    expect(conflict).toMatchObject({
+      ok: false,
+      errorDetails: {
+        code: 'REVISION_CONFLICT',
+        summary: 'Repository state changed',
+        cause: { httpStatus: 409 },
+      },
+    });
+  });
 });

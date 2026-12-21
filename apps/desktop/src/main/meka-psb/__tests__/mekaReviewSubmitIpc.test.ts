@@ -134,7 +134,7 @@ it('dispatches PSB Git and Perforce through the authenticated workspace tunnel',
   mocks.tunnelExec.mockResolvedValue({ exitCode: 0, signal: null, stdout: '', stderr: '' });
   const signal = new AbortController().signal;
   const ports = await mocks.setNativePorts.mock.lastCall![0]!.open({ sessionId, remoteHostId, workingDir: '/psb-remote/game' }, signal);
-  await expect(ports.resolveGitExecInstance?.()).resolves.toBe(remoteHostId);
+  await expect(ports.resolveGitExecInstance?.()).resolves.toEqual({ instanceId: remoteHostId });
   await expect(ports.p4Exec({ subcommand: 'client' })).resolves.toMatchObject({ ok: true });
   const invokeGit = ports.gitExec.bind(ports);
   await expect(invokeGit({ instanceId: remoteHostId, action: 'status' })).resolves.toMatchObject({ ok: true });
@@ -191,9 +191,9 @@ it('keeps linked MCPRouter Git as the implicit route from a local Perforce works
   const ports = await mocks.setNativePorts.mock.lastCall![0]!.open({ sessionId: 'local-perforce', workingDir }, new AbortController().signal);
   await expect(ports.resolveGitExecInstance?.()).resolves.toBeUndefined();
   await expect(ports.resolveGitInstance()).resolves.toEqual({ instanceId: 'bound-instance' });
-  await expect(ports.resolveGitExecInstance?.('local')).resolves.toBe('local');
+  await expect(ports.resolveGitExecInstance?.('local')).resolves.toEqual({ instanceId: 'local' });
   mocks.workspaces.mockResolvedValue({ originScope });
-  await expect(ports.resolveGitExecInstance?.()).resolves.toBe('local');
+  await expect(ports.resolveGitExecInstance?.()).resolves.toEqual({ instanceId: 'local' });
 });
 
 it('rechecks a cold local Unity install and rejects unsupported remote Unity routes', async () => {
@@ -627,7 +627,7 @@ it('runs scoped P4 at the bound workspace root and rejects paths outside it', as
   }
 });
 
-it('projects an actionable failure for a PSB workspace without an MCPRouter publication target', async () => {
+it('surfaces actionable 404 guidance when PSB does not yet support psb-git publish', async () => {
   const sessionId = 'receipt-session';
   const originScope = { kind: 'remote_workspace', workspaceId: 'work-1', psbSessionId: 'psb-session' };
   mocks.auth.mockReturnValue({ isAuthenticated: true, dataOwnerId: 'owner', user: { id: 'member', membershipKind: 'org', orgSlug: 'test-org' } });
@@ -638,15 +638,18 @@ it('projects an actionable failure for a PSB workspace without an MCPRouter publ
   const candidate = { sessionId, targetType: 'psb_remote_git', repoKey: 'gitlab:team/game', targetKey: 'psb:work-1', rootCheckout: true,
     displayName: 'Game', sourceKind: 'main_session', workspaceId: originScope.workspaceId, vcsState: 'ready',
     changedFiles: [{ path: 'game.ts', action: 'edit' }] };
-  const fetch = vi.fn(async (url: URL) => Response.json({ data: url.pathname === '/api/people' ? { items: [
-    { id: 'person', name: 'Kai', email: 'kai@example.invalid', disciplines: ['program'] },
-  ] } : { projectKey: 'SAGA', jiraKey: 'SAGA-101', batchId: 'batch-1', candidates: [candidate] } }));
+  const fetch = vi.fn(async (url: URL) => url.pathname === '/api/auto-review/psb-git/publish'
+    ? Response.json({ error: { code: 'NOT_FOUND', message: 'Not found' } }, { status: 404 })
+    : Response.json({ data: url.pathname === '/api/people' ? { items: [
+      { id: 'person', name: 'Kai', email: 'kai@example.invalid', disciplines: ['program'] },
+    ] } : { projectKey: 'SAGA', jiraKey: 'SAGA-101', batchId: 'batch-1', candidates: [candidate] } }));
   vi.stubGlobal('fetch', fetch);
   const receipt = await invoke('submit-batch', { originSessionId: sessionId, jiraKey: 'SAGA-101', jiraTitle: 'Game update',
     reviewers: ['kai@example.invalid'], autoMerge: false, items: [{ sessionId, targetType: candidate.targetType, targetKey: candidate.targetKey,
       repoKey: candidate.repoKey, sourceKind: candidate.sourceKind, selectedPaths: ['game.ts'] }] }) as { runs: unknown[] };
   expect(receipt).toMatchObject({ ok: false, runs: [{ publishStatus: 'failed',
-    publishError: '此远程工作区的提审需要 MCPRouter 项目。' }] });
+    publishError: '当前 PSB 服务端版本尚未支持远程工作区 Git 提审，请升级 PSB 服务端。',
+    publishErrorDetails: { code: 'PSB_GIT_PUBLISH_UNSUPPORTED' } }] });
   expect(fetch.mock.calls.map(([url]) => url.pathname)).not.toContain('/api/auto-review/runs/batch');
 });
 
@@ -1164,13 +1167,13 @@ it('reads both remote VCS diff shapes despite nullable flags and a dirty project
     expect.objectContaining({ repoKey: workspace.repoKey }),
   ] });
   const diffRequest = { sessionId, targetType: 'psb_remote_git', filePath: 'game.ts' };
-  await expect(invoke('read-file-diff', { ...diffRequest, repoKey: workspace.repoKey, targetKey: workspace.targetKey }))
+  await expect(invoke('read-file-diff', { ...diffRequest, repoKey: workspace.repoKey, targetKey: workspace.targetKey, repositoryId: workspace.repositoryId }))
     .resolves.toMatchObject({ diff: '+workspace', truncated: true });
   mocks.readOrigin.mockResolvedValue({ originScope: { kind: 'remote_project', psbSessionId: 'next-session', remoteProjectId: 'project' } });
   await expect(invoke('list-candidates', { sessionId, jiraKey: 'SAGA-101', scope: 'remote' })).resolves.toMatchObject({ candidates: [
     expect.objectContaining({ repoKey: project.repoKey }),
   ] });
-  await expect(invoke('read-file-diff', { ...diffRequest, repoKey: project.repoKey, targetKey: project.targetKey }))
+  await expect(invoke('read-file-diff', { ...diffRequest, repoKey: project.repoKey, targetKey: project.targetKey, repositoryId: project.repositoryId }))
     .resolves.toMatchObject({ diff: '+project' });
   expect(projectVcsRepository).toHaveBeenCalledExactlyOnceWith('project', { action: 'diff', path: 'game.ts', submodulePath: 'submodule' });
   expect(listMekaReviewEvents({ sessionId }).find(event => event.action === 'psb_project_repositories')?.message)
@@ -1247,9 +1250,9 @@ it.each(['project', 'dialogue'] as const)('submits a selected remote repository 
     candidates: workingDir ? [{ targetType: 'local_p4', targetKey: workingDir, scanError: expect.any(String) }] : [] });
   await expect(invoke('list-addable-repos', { sessionId })).resolves.toMatchObject({ supported: true, items: [{ remoteProjectId, alreadyIncluded: false }] });
   await expect(invoke('add-repo', { sessionId, jiraKey, remoteProjectId })).resolves.toMatchObject({ remoteProjectId, candidates: [candidate] });
-  const { targetType, targetKey, repoKey, sourceKind } = candidate;
+  const { targetType, targetKey, repoKey, sourceKind, repositoryId } = candidate;
   await expect(invoke('submit-batch', { originSessionId: sessionId, jiraKey, reviewers: ['kai@example.invalid'], extraRemoteProjectIds: [remoteProjectId],
-    items: [{ sessionId, targetType, targetKey, repoKey, sourceKind, selectedPaths: ['game.ts'] }] }))
+    items: [{ sessionId, targetType, targetKey, repoKey, sourceKind, repositoryId, selectedPaths: ['game.ts'] }] }))
     .resolves.toMatchObject({ ok: false, runs: [{ publishStatus: 'failed' }] });
   expect(fetch.mock.calls.map(([url]) => new URL(url).pathname)).not.toContain('/api/auto-review/runs/batch');
   await expect(invoke('diagnose', { sessionId, jiraKey })).resolves.toMatchObject({ sections: {
@@ -1649,4 +1652,79 @@ it('writes only to the native dialog selection and handles cancellation without 
   await expect(invoke('save-diagnostics', input)).resolves.toEqual({ saved: true });
   expect(mocks.showSaveDialog).toHaveBeenCalledWith(expect.objectContaining({ defaultPath: 'meka-review-diagnostics.json' }));
   expect(mocks.writeFile).toHaveBeenCalledExactlyOnceWith(picked, '{}', 'utf8');
+});
+
+it('resolves, caches, normalizes, and publishes PSB remote_project Git repositories including submodules', async () => {
+  const sessionId = 'psb-project-task';
+  const remoteProjectId = 'proj-1';
+  const remoteHostId = 'psb:psb-sess';
+  const projectTargetKey = 'psb-proj:' + remoteProjectId;
+  const originScope = { kind: 'remote_project', psbSessionId: 'psb-sess', remoteProjectId };
+  const rootCandidate = {
+    sessionId, targetType: 'psb_remote_git', targetKey: projectTargetKey, repoKey: 'gitlab:team/root',
+    sourceKind: 'account_remote_project', workspaceId: 'proj:' + remoteProjectId, remoteProjectId, repositoryId: 'git:.',
+    rootCheckout: true, displayName: 'Root Repo', vcsState: 'ready', changedFiles: [{ path: 'root.ts', action: 'edit' }],
+  };
+  const subCandidate = {
+    sessionId, targetType: 'psb_remote_git', targetKey: projectTargetKey, repoKey: 'gitlab:team/sub',
+    sourceKind: 'account_remote_project', workspaceId: 'proj:' + remoteProjectId, remoteProjectId, repositoryId: 'git:sub/pkg',
+    rootCheckout: false, displayName: 'Sub Repo', vcsState: 'ready', changedFiles: [{ path: 'sub.ts', action: 'edit' }],
+  };
+  const canonicalSubId = projectTargetKey + '::git:sub/pkg';
+  const resolveCalls: Array<Record<string, unknown>> = [];
+  const publishCalls: Array<Record<string, unknown>> = [];
+  mocks.auth.mockReturnValue({ isAuthenticated: true, dataOwnerId: 'owner', user: { id: 'member', membershipKind: 'org', orgSlug: 'test-org' } });
+  mocks.readOrigin.mockResolvedValue({ status: 'active', remoteHostId, workingDir: '/psb/proj', originScope });
+  mocks.workspaces.mockResolvedValue({ originSessionId: sessionId, originScope, localCandidates: [], linkedRemoteWorkspaces: [] });
+  vi.stubGlobal('fetch', vi.fn(async (input: URL | string, init?: RequestInit) => {
+    const url = new URL(input);
+    if (url.pathname === '/api/submissions/jira/issues') {
+      return Response.json({ data: { projectKey: 'GAME', source: 'live', items: [{ key: 'GAME-42', summary: 'Fix', status: 'Open' }] } });
+    }
+    if (url.pathname === '/api/people') {
+      return Response.json({ data: { items: [{ id: 'kai', name: 'Kai', email: 'kai@example.invalid', disciplines: ['program'] }] } });
+    }
+    if (url.pathname === '/api/auto-review/candidates/resolve') {
+      resolveCalls.push(JSON.parse(String(init?.body)));
+      return Response.json({ data: { projectKey: 'GAME', jiraKey: JSON.parse(String(init?.body)).jiraKey ?? null, batchId: 'b-psb', candidates: [rootCandidate, subCandidate] } });
+    }
+    if (url.pathname === '/api/auto-review/psb-git/publish') {
+      const body = JSON.parse(String(init?.body));
+      publishCalls.push(body);
+      return Response.json({ data: {
+        repoKey: body.repoKey, mergeRequestIid: 7, mergeRequestUrl: 'https://gitlab.test/team/sub/-/merge_requests/7',
+        sourceBranch: 'feat/sub', targetBranch: 'main', commitSha: 'd'.repeat(40),
+      } });
+    }
+    if (url.pathname === '/api/auto-review/ingest-hint') return Response.json({ data: {} });
+    throw new Error('Unexpected fixture endpoint ' + url.pathname);
+  }));
+  const ports = await mocks.setNativePorts.mock.lastCall![0]!.open({ sessionId, remoteHostId, workingDir: '/psb/proj' }, new AbortController().signal);
+  const instances = await ports.listGitInstances();
+  expect(instances).toEqual([
+    { instanceId: projectTargetKey, name: 'Root Repo', repoKey: 'gitlab:team/root', source: 'psb' },
+    { instanceId: canonicalSubId, name: 'Sub Repo', repoKey: 'gitlab:team/sub', submodulePath: 'sub/pkg', source: 'psb' },
+  ]);
+  await expect(ports.resolveGitInstance()).resolves.toEqual({ instances, source: 'psb' });
+  expect(resolveCalls).toHaveLength(1);
+  await expect(ports.resolveGitExecInstance?.(canonicalSubId)).resolves.toEqual({ instanceId: remoteHostId, submodulePath: 'sub/pkg' });
+  await expect(ports.resolveGitExecInstance?.(canonicalSubId, 'other')).rejects.toMatchObject({ code: 'MEKA_REVIEW_INVALID_INPUT' });
+  await expect(ports.resolveGitExecInstance?.('psb:other')).rejects.toMatchObject({ code: 'MEKA_REVIEW_SELECTION_CHANGED' });
+  const normalizedFromSub = await ports.prepareReviewTarget({ vcsKind: 'gitlab_mr', scope: { instanceId: canonicalSubId, paths: ['sub.ts'] } });
+  const normalizedFromRoot = await ports.prepareReviewTarget({ vcsKind: 'gitlab_mr', scope: { instanceId: projectTargetKey, submodulePath: 'sub/pkg', paths: ['sub.ts'] } });
+  expect(normalizedFromSub).toEqual({ vcsKind: 'gitlab_mr', scope: { instanceId: canonicalSubId, instanceName: 'Sub Repo', submodulePath: 'sub/pkg', paths: ['sub.ts'] } });
+  expect(normalizedFromRoot).toEqual(normalizedFromSub);
+  await expect(ports.prepareReviewTarget({ vcsKind: 'gitlab_mr', scope: { instanceId: canonicalSubId, submodulePath: 'other', paths: ['sub.ts'] } }))
+    .rejects.toMatchObject({ code: 'MEKA_REVIEW_INVALID_INPUT' });
+  const beginPublication = vi.fn();
+  const receipt = await ports.gitReview(
+    { instanceId: canonicalSubId, submodulePath: 'sub/pkg', jiraKey: 'GAME-42', summary: 'Sub fix', description: 'Details', reviewers: ['kai@example.invalid'], paths: ['sub.ts'] },
+    { jiraKey: 'GAME-42', jiraTitle: 'Fix', reviewers: [{ id: 'kai', name: 'Kai', email: 'kai@example.invalid' }] },
+    beginPublication,
+  );
+  expect(receipt).toMatchObject({ publishStatus: 'created', mergeRequestIid: '7', repoKey: 'gitlab:team/sub' });
+  expect(beginPublication).toHaveBeenCalledOnce();
+  expect(publishCalls).toEqual([expect.objectContaining({
+    projectKey: 'GAME', workspaceId: projectTargetKey, repositoryId: 'git:sub/pkg', repoKey: 'gitlab:team/sub', selectedPaths: ['sub.ts'],
+  })]);
 });

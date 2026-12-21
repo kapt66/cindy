@@ -70,4 +70,14 @@ describe('Meka Git review shell guidance', () => {
     expect(mekaGitReviewRequired('ssh:other', { ...project, mekaMcprReviewBound: true })).toBe(false);
     expect(mekaGitReviewRequired(undefined, { mekaMcprReviewBound: true })).toBe(false);
   });
+
+  it('requires Git review for valid PSB remote hosts and exempts scheduler sessions', () => {
+    expect(mekaGitReviewRequired('psb:ws-1')).toBe(true);
+    expect(mekaGitReviewRequired('psb:ws-1::git:sub/pkg')).toBe(true);
+    expect(mekaGitReviewRequired('psb:')).toBe(false);
+    expect(mekaGitReviewRequired('psb:ws 1')).toBe(false);
+    expect(mekaGitReviewRequired('psb:ws\x7f1')).toBe(false);
+    expect(mekaGitReviewRequired('psb:ws-1', { source: 'scheduler' })).toBe(false);
+    expect(mekaGitReviewRequired('mcpr:game-1', { source: 'scheduler' })).toBe(false);
+  });
 });

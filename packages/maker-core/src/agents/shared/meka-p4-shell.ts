@@ -1,5 +1,6 @@
 export function mekaGitReviewRequired(remoteHostId: string | null | undefined, vendorOptions?: Record<string, unknown>) {
-  return /^mcpr:[A-Za-z0-9._-]+$/u.test(remoteHostId ?? '') ||
+  if (vendorOptions?.source === 'scheduler') return false;
+  return /^(?:mcpr:[A-Za-z0-9._-]+|psb:[^\s\u0000-\u001f\u007f]+)$/u.test(remoteHostId ?? '') ||
     (!remoteHostId && vendorOptions?.source === 'meka' && vendorOptions.mekaMcprReviewBound === true);
 }
 

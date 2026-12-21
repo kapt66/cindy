@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import type { MekaReviewTarget } from '../../shared/meka-review-submit.js';
+import { isValidMekaGitTargetId, type MekaReviewTarget } from '../../shared/meka-review-submit.js';
 
 type Binding = {
   dataOwnerId: string;
@@ -84,7 +84,7 @@ export function createMekaReviewConfirmationStore(now = Date.now) {
       const jiraKey = options.jiraKey.trim();
       const hasScope = target.vcsKind === 'p4_review'
         ? /^[1-9]\d{0,15}$/u.test(target.scope.updateReviewId ?? '') && Number.isSafeInteger(Number(target.scope.updateReviewId))
-        : /^[A-Za-z0-9._-]{1,128}$/u.test(target.scope.instanceId ?? '')
+        : isValidMekaGitTargetId(target.scope.instanceId ?? '')
           && Boolean(target.scope.paths?.length && target.scope.paths.every(path => path.trim()));
       if (!dataOwnerId.trim() || !sessionId.trim() || !runId.trim() || !hasScope
         || (jiraKey && !/^[A-Za-z][A-Za-z0-9_]{0,47}-[1-9]\d{0,14}$/u.test(jiraKey))

@@ -5,6 +5,14 @@ import type {
   MekaReviewDiagnosticsReport, MekaReviewDiagnosticsRequest, MekaReviewSaveDiagnosticsRequest, MekaReviewSaveDiagnosticsResponse,
 } from './meka-review-diagnostics.js';
 
+export function isValidMekaGitTargetId(value: string): boolean {
+  if (value.length < 1 || value.length > 512) return false;
+  if (/[\p{Cc}\s]/u.test(value) || value.includes('\\') || /(?:^|[/:])\.{2}(?:[/:]|$)/u.test(value)) return false;
+  return /^[A-Za-z0-9._-]{1,128}$/u.test(value)
+    || /^psb:[A-Za-z0-9._-]+(?:::[A-Za-z0-9._:/-]+)?$/u.test(value)
+    || /^psb-proj:[A-Za-z0-9._-]+(?:::[A-Za-z0-9._:/-]+)?$/u.test(value);
+}
+
 export function isMekaReviewRemoteHostId(remoteHostId: string | null | undefined): boolean {
   if (remoteHostId == null) return false;
   const instanceId = parseMcprRemoteHostId(remoteHostId);
