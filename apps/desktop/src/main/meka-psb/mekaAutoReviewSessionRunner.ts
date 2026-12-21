@@ -161,6 +161,7 @@ function isReviewReportToolCall(value: unknown): boolean {
 export interface MekaAutoReviewSessionInput {
   runId: string;
   phase: 'review' | 'fix';
+  taskKind?: 'review' | 'conflict_sync';
   jiraKey?: string;
   round?: number;
   submissionTitle?: string;
@@ -354,7 +355,7 @@ export async function runMekaAutoReviewSession<S extends RunnerSession>(
       ownerScope, remoteHostId: input.psbRemoteHostId, signal,
     });
     const round = Math.max(1, input.round ?? 1);
-    const stage = input.phase === 'fix' ? '修改' : '审查';
+    const stage = input.phase === 'fix' ? (input.taskKind === 'conflict_sync' ? '冲突同步' : '修改') : '审查';
     const jira = input.jiraKey?.trim() || '';
     const submissionTitle = input.submissionTitle?.split(/[\r\n\u0085\u2028\u2029]+/u).map(line => line.trim()).filter(Boolean).join(' ') || '';
     const hasJiraPrefix = Boolean(jira)
@@ -497,7 +498,7 @@ export async function runMekaAutoReviewSession<S extends RunnerSession>(
             break;
           case 'text':
           case 'assistant':
-            subAction = '整理审查结论中';
+            subAction = input.taskKind === 'conflict_sync' ? '整理冲突同步结论中' : '整理审查结论中';
             break;
         }
         onActivity({ subAction, lastActiveAt: Date.now() });

@@ -40,7 +40,12 @@ import {
   autoReviewPriorUnresolvedIssuesGuidance,
   autoReviewResultGuidance,
   autoReviewUnityGuidance,
+  buildConflictSyncPrompts,
 } from './mekaAutoReviewPrompts.js';
+
+export const MEKA_AUTOMATION_CAPABILITIES_HEADER = 'X-Meka-Automation-Capabilities';
+export const MEKA_AUTOMATION_CAPABILITIES = 'conflict_sync';
+const AUTOMATION_CAPABILITY_HEADERS = { [MEKA_AUTOMATION_CAPABILITIES_HEADER]: MEKA_AUTOMATION_CAPABILITIES } as const;
 
 const AUTO_REVIEW_PATH = '/api/auto-review';
 const LEASE_TTL_SECONDS = 90;
@@ -73,6 +78,16 @@ const reviewRounds = {
   maxReviewRounds: z.number().int().positive().safe().nullish(),
 };
 const targetType = z.enum(['local_p4', 'psb_remote_git', 'mcpr_remote_git', 'git']);
+const taskKindSchema = z.enum(['review', 'conflict_sync']);
+const conflictSyncContextSchema = z.object({
+  targetBranch: z.string().max(512).nullish(),
+  conflictFiles: z.array(z.string().max(1024)).max(256).nullish(),
+  autoMergedFiles: z.array(z.string().max(1024)).max(256).nullish(),
+  conflictCount: z.number().int().nonnegative().safe().nullish(),
+  mergeFailureReason: z.string().max(2048).nullish(),
+  conflictContextDir: z.string().max(1024).nullish(),
+  status: z.enum(['ready', 'clean_merged', 'blocked']).nullish(),
+});
 const reviewContext = z.object({
   jiraKey: z.string().max(256).nullish(),
   authorizedPaths: z.array(z.string().min(1).max(4096)).max(4096).nullish(),
@@ -84,6 +99,8 @@ const stepContext = reviewContext.extend({
   targetType: targetType.nullish(),
   round: roundNumber.nullish(),
   maxReviewRounds: reviewRounds.maxReviewRounds,
+  taskKind: taskKindSchema.nullish(),
+  conflictSyncContext: conflictSyncContextSchema.nullish(),
   lastIssues: priorIssues,
   issues: priorIssues,
   previousFindings: priorIssues,
@@ -96,6 +113,7 @@ const queueEntry = z.object({
   runId: id,
   step: z.enum(['review', 'fix', 'update_submission']),
   revision: z.number().int().positive().safe(),
+  taskKind: taskKindSchema.optional(),
   ...reviewRounds,
   lastIssues: z.array(issue).max(256).optional(),
   priorUnresolvedIssueTitles: z.array(z.string().max(512)).max(64).optional(),
@@ -104,6 +122,8 @@ const leasedRun = reviewContext.extend({
   id,
   submitTitle: z.string().nullish(),
   revision: roundNumber.optional(),
+  taskKind: taskKindSchema.nullish(),
+  conflictSyncContext: conflictSyncContextSchema.nullish(),
   automation: z.object({
     receipts: z.array(z.object({
       id, revision: roundNumber, result: z.object({
@@ -328,7 +348,8 @@ export async function readMekaPsbHttpError(response: Response, secrets: Iterable
 }
 
 export async function requestMekaAutomationResponse(deps: MekaPsbModelAccessDeps, scope: MekaPsbModelScope, url: URL,
-  signal: AbortSignal, beforeDispatch: () => void, body?: string, secrets = new Set<string>()) {
+  signal: AbortSignal, beforeDispatch: () => void, body?: string, secrets = new Set<string>(),
+  extraHeaders?: Readonly<Record<string, string>>) {
   let unauthorized = false;
   let authenticationError = '';
   let bearer: string | undefined;
@@ -357,7 +378,9 @@ export async function requestMekaAutomationResponse(deps: MekaPsbModelAccessDeps
     invalidate: input => deps.tokens.invalidate(input),
   };
   try {
-    const response = await requestMekaPsbWithRefresh({ ...deps, fetch: fetcher, tokens }, scope, url, signal, beforeDispatch, body);
+    const response = await requestMekaPsbWithRefresh(
+      { ...deps, fetch: fetcher, tokens }, scope, url, signal, beforeDispatch, body, undefined, undefined, extraHeaders,
+    );
     return { response, bearer, unauthorized, authenticationError: [unauthorized ? 'HTTP 401' : '', authenticationError].filter(Boolean).join(' · ') };
   } catch (error) {
     const detail = mekaOperationErrorDetail(error, secrets);
@@ -463,6 +486,29 @@ function sessionInstructions(
   const target = p4
     ? [run?.clNumber && `P4 CL ${run.clNumber}`, run?.reviewId && `Swarm review ${run.reviewId}`].filter(Boolean).join(', ')
     : mergeRequestIid && `merge request !${mergeRequestIid}`;
+  const taskKind = step.taskKind ?? context?.taskKind ?? run?.taskKind ?? queued?.taskKind ?? 'review';
+  const conflictSyncContext = step.conflictSyncContext ?? context?.conflictSyncContext ?? run?.conflictSyncContext ?? undefined;
+  if (fix && taskKind === 'conflict_sync') {
+    const prompts = buildConflictSyncPrompts({
+      round,
+      jira: jira ?? undefined,
+      target: target || undefined,
+      submissionContext: submissionContextPrompt(title, description),
+      isP4: p4,
+      authorizedPaths: paths,
+      conflictSyncContext,
+      configuredPrompt,
+      redactText: redactSubmitCredentials,
+    });
+    return {
+      liveStep,
+      taskKind: 'conflict_sync' as const,
+      jiraKey: jira && jiraKey.safeParse(jira).data,
+      round,
+      submissionTitle: title,
+      ...prompts,
+    };
+  }
   const gitArgs = '{ action: "diff" | "status" | "preview" | "compare" | "read", mode?: "patch" | "stat" | "numstat", paths?: ["<path>"] }';
   const tools = p4
     ? hasCompleteInlineDiff
@@ -507,6 +553,7 @@ function sessionInstructions(
   const report = fix ? autoReviewFixResultGuidance : autoReviewResultGuidance;
   return {
     liveStep,
+    taskKind: taskKind === 'conflict_sync' ? 'conflict_sync' as const : 'review' as const,
     jiraKey: jira && jiraKey.safeParse(jira).data,
     round,
     submissionTitle: title,
@@ -588,8 +635,9 @@ export function createMekaAutoReviewPsbPort(deps: MekaAutoReviewPsbClientDeps):
   async function request(
     path: string,
     signal: AbortSignal,
-    { body, ignored = [], readData = true, cleanup }: { body?: object; ignored?: number[]; readData?: boolean;
-      cleanup?: { runId: string; lease: Pick<MekaAutoReviewLease, 'token'> } } = {},
+    { body, ignored = [], readData = true, cleanup, extraHeaders }: { body?: object; ignored?: number[]; readData?: boolean;
+      cleanup?: { runId: string; lease: Pick<MekaAutoReviewLease, 'token'> };
+      extraHeaders?: Readonly<Record<string, string>> } = {},
   ): Promise<{ ok: true; data: unknown; secrets: readonly string[]; bearer?: string } | { ok: false }> {
     const url = new URL(path, scope.origin);
     const secrets = new Set<string>();
@@ -597,12 +645,12 @@ export function createMekaAutoReviewPsbPort(deps: MekaAutoReviewPsbClientDeps):
     const serialized = body === undefined ? undefined : JSON.stringify(body);
     const credentials = cleanup && cleanupCredentials.get(cleanup.lease);
     const cleanupBearer = credentials?.runId === cleanup?.runId ? credentials?.bearer : undefined;
-    const requestCurrent = () => requestMekaAutomationResponse(deps, scope, url, signal, () => assertCurrent(signal), serialized, secrets);
+    const requestCurrent = () => requestMekaAutomationResponse(deps, scope, url, signal, () => assertCurrent(signal), serialized, secrets, extraHeaders);
     const requestCleanup = async () => {
       signal.throwIfAborted();
       if (!cleanupBearer) throw new Error('PSB automation cleanup credentials unavailable');
       secrets.add(cleanupBearer);
-      const response = await requestMekaBearerJson(deps.fetch, url, 'POST', cleanupBearer, signal, serialized).catch(error => {
+      const response = await requestMekaBearerJson(deps.fetch, url, 'POST', cleanupBearer, signal, serialized, undefined, extraHeaders).catch(error => {
         signal.throwIfAborted();
         throw new MekaPsbTransportError(mekaOperationErrorDetail(error, secrets) || 'PSB cleanup network request failed');
       });
@@ -626,9 +674,20 @@ export function createMekaAutoReviewPsbPort(deps: MekaAutoReviewPsbClientDeps):
     }
     const failure = mekaBearerHttpFailure(response, url);
     if (failure) {
-      if (failure === 'redirect' || ignored.includes(response.status)) {
+      if (failure === 'redirect') {
         mekaCancelResponse(response);
-        if (failure === 'redirect') throw new Error(`PSB automation redirect rejected (HTTP ${response.status})`);
+        throw new Error(`PSB automation redirect rejected (HTTP ${response.status})`);
+      }
+      if (ignored.includes(response.status)) {
+        if (response.status === 409) {
+          const { detail, failureCode, userDetail, unrecognizedBodyKeys, errorReason } = await readPsbHttpFailure(response, secrets);
+          if (!usedSnapshot) assertCurrent(signal);
+          if (failureCode === 'CAPABILITY_REQUIRED') {
+            throw new MekaAutoReviewPsbHttpError(response.status, failureCode, detail, userDetail, unrecognizedBodyKeys, errorReason);
+          }
+          return { ok: false };
+        }
+        mekaCancelResponse(response);
         return { ok: false };
       }
       const { detail, failureCode, userDetail, unrecognizedBodyKeys, errorReason } = await readPsbHttpFailure(response, secrets);
@@ -660,6 +719,7 @@ export function createMekaAutoReviewPsbPort(deps: MekaAutoReviewPsbClientDeps):
       ignored?: number[];
       readData?: boolean;
       cleanup?: { runId: string; lease: Pick<MekaAutoReviewLease, 'token'> };
+      extraHeaders?: Readonly<Record<string, string>>;
     },
   ) {
     const { extraFields, allowedKeys, body, ...rest } = options;
@@ -681,6 +741,7 @@ export function createMekaAutoReviewPsbPort(deps: MekaAutoReviewPsbClientDeps):
       ignored?: number[];
       readData?: boolean;
       cleanup?: { runId: string; lease: Pick<MekaAutoReviewLease, 'token'> };
+      extraHeaders?: Readonly<Record<string, string>>;
     },
   ) {
     const { runtimeMeta, ...rest } = options;
@@ -696,8 +757,14 @@ export function createMekaAutoReviewPsbPort(deps: MekaAutoReviewPsbClientDeps):
     return { leaseToken: parse(leaseToken, lease.token) };
   }
 
-  async function data(path: string, signal: AbortSignal, body?: object, cleanup?: { runId: string; lease: Pick<MekaAutoReviewLease, 'token'> }) {
-    const result = await request(path, signal, { body, cleanup });
+  async function data(
+    path: string,
+    signal: AbortSignal,
+    body?: object,
+    cleanup?: { runId: string; lease: Pick<MekaAutoReviewLease, 'token'> },
+    extraHeaders?: Readonly<Record<string, string>>,
+  ) {
+    const result = await request(path, signal, { body, cleanup, extraHeaders });
     if (!result.ok) throw new Error('PSB automation request rejected');
     return result.data;
   }
@@ -708,9 +775,16 @@ export function createMekaAutoReviewPsbPort(deps: MekaAutoReviewPsbClientDeps):
 
   return {
     async listClaimable(signal) {
-      const items = parse(z.array(queueEntry), await data(`${AUTO_REVIEW_PATH}/automation/claimable`, signal));
+      const items = parse(
+        z.array(queueEntry),
+        await data(`${AUTO_REVIEW_PATH}/automation/claimable`, signal, undefined, undefined, AUTOMATION_CAPABILITY_HEADERS),
+      );
       return items.map(item => {
-        const candidate = { runId: item.runId, action: actions[item.step] };
+        const candidate: MekaAutoReviewCandidate = {
+          runId: item.runId,
+          action: actions[item.step],
+          ...(item.taskKind === 'conflict_sync' && { taskKind: 'conflict_sync' as const }),
+        };
         queueData.set(candidate, item);
         return candidate;
       });
@@ -720,6 +794,7 @@ export function createMekaAutoReviewPsbPort(deps: MekaAutoReviewPsbClientDeps):
       const result = await request(runPath(candidate.runId, '/claim'), signal, {
         body: { deviceId, ttlSeconds: LEASE_TTL_SECONDS, expectedRevision: item?.revision },
         ignored: [409],
+        extraHeaders: AUTOMATION_CAPABILITY_HEADERS,
       });
       if (!result.ok) return null;
       const payload = parse(z.object({ lease: z.object({ leaseToken }), run: z.unknown() }), result.data);
@@ -729,6 +804,8 @@ export function createMekaAutoReviewPsbPort(deps: MekaAutoReviewPsbClientDeps):
         const row = parse(leasedRun, payload.run);
         if (row.id !== candidate.runId) throw new Error('PSB automation run changed');
         const { runId, action } = candidate;
+        const resolvedTaskKind = row.taskKind ?? item?.taskKind ?? candidate.taskKind;
+        const taskKindPatch = resolvedTaskKind === 'conflict_sync' ? { taskKind: 'conflict_sync' as const } : {};
         let run: MekaAutoReviewRun;
         if (action === 'updating_submission') {
           const requested = (row.requestedReviewers ?? []).map(reviewer => reviewer.trim()).filter(Boolean);
@@ -742,9 +819,9 @@ export function createMekaAutoReviewPsbPort(deps: MekaAutoReviewPsbClientDeps):
           const reviewRound = row.remoteRound ?? item?.reviewRound ?? 0;
           const writebackId = createHash('sha256')
             .update(JSON.stringify([runId, revision, reviewRound, approval?.id ?? 'writeback'])).digest('hex');
-          run = { runId, action, jiraKey: normalizedJiraKey, reviewers, writebackId };
+          run = { runId, action, jiraKey: normalizedJiraKey, reviewers, writebackId, ...taskKindPatch };
         } else {
-          run = { runId, action };
+          run = { runId, action, ...taskKindPatch };
         }
         claimedRuns.set(run, { row, queued: item });
         return { run, lease };
@@ -801,6 +878,7 @@ export function createMekaAutoReviewPsbPort(deps: MekaAutoReviewPsbClientDeps):
       const response = await requestWithRuntimeMeta(runPath(run.runId, '/automation/token'), signal, {
         body: { phase, attemptId: parse(id, attemptId), ...leaseBody(lease) },
         runtimeMeta,
+        extraHeaders: AUTOMATION_CAPABILITY_HEADERS,
       });
       if (!response.ok) throw new Error('PSB automation token request rejected');
       const result = parse(tokenData, response.data);
@@ -813,13 +891,14 @@ export function createMekaAutoReviewPsbPort(deps: MekaAutoReviewPsbClientDeps):
         ?? await sessionPrompts.read({ workspaceType: 'remote' });
       assertCurrent(signal);
       const claim = claimedRuns.get(run);
-      const { liveStep, systemPrompt, turnPrompt, jiraKey: runJiraKey, round, submissionTitle } = sessionInstructions(result, claim?.row, claim?.queued, configured && mekaSessionPrompt(configured));
+      const { liveStep, systemPrompt, turnPrompt, jiraKey: runJiraKey, round, submissionTitle, taskKind } = sessionInstructions(result, claim?.row, claim?.queued, configured && mekaSessionPrompt(configured));
       const maskTokens = (value: string) => [...response.secrets, result.token].reduce(
         (prompt, secret) => prompt.replaceAll(secret, '[redacted]'), value,
       );
       return {
         mcpServer: { url: url.href, bearerToken: result.token, trustedPsbMcpOrigin: scope.origin },
         liveStep,
+        ...(taskKind === 'conflict_sync' && { taskKind }),
         ...(runJiraKey && { jiraKey: runJiraKey }),
         round,
         ...(submissionTitle && { submissionTitle: maskTokens(redactSubmitCredentials(submissionTitle)) }),

@@ -787,3 +787,25 @@ it('omits leading whitespace in the writeback commit message when jiraKey is emp
   expect(JSON.parse(String(writebackCall?.[1]?.body))).toMatchObject({ message: 'Apply AI review fixes' });
   await runtime.stop();
 });
+
+it.each([
+  { jiraKey: '', expected: 'Sync target branch and resolve conflicts' },
+  { jiraKey: 'SAGA-42', expected: 'SAGA-42 Sync target branch and resolve conflicts' },
+])('uses conflict_sync writeback commit message for jiraKey="$jiraKey"', async ({ jiraKey, expected }) => {
+  const f = fixture();
+  const leaseToken = 'test-lease-token';
+  const writebackId = createHash('sha256').update(JSON.stringify(['run-sync-msg', 1, 0, 'writeback'])).digest('hex');
+  f.fetch
+    .mockResolvedValueOnce(json([{ runId: 'run-sync-msg', step: 'update_submission', revision: 1, taskKind: 'conflict_sync' }]))
+    .mockResolvedValueOnce(json({ lease: { leaseToken }, run: { id: 'run-sync-msg', taskKind: 'conflict_sync', jiraKey, targetType: 'local_p4', reviewId: '428' } }))
+    .mockResolvedValueOnce(json({ workspaceId: 'workspace-sync', workingDir: '/isolated' }))
+    .mockResolvedValueOnce(json({ outcome: 'no_changes', writebackId }))
+    .mockResolvedValueOnce(ok())
+    .mockResolvedValueOnce(ok())
+    .mockResolvedValueOnce(ok());
+  const runtime = f.start();
+  await vi.advanceTimersByTimeAsync(0);
+  const writebackCall = f.fetch.mock.calls.find(([url]) => String(url).endsWith('/workspace/writeback'));
+  expect(JSON.parse(String(writebackCall?.[1]?.body))).toMatchObject({ message: expected });
+  await runtime.stop();
+});

@@ -35,17 +35,18 @@ const STATUS_REQUEST_TIMEOUT_MS = 5_000;
 const SESSION_TIMEOUT_MS = 15 * 60_000;
 
 type RunAction = 'pending_review' | 'pending_fix' | 'updating_submission';
+type MekaAutoReviewTaskKind = 'review' | 'conflict_sync';
 type SessionPhase = MekaAutoReviewSessionInput['phase'];
-type SessionRun = { runId: string; action: 'pending_review' | 'pending_fix' };
+type SessionRun = { runId: string; action: 'pending_review' | 'pending_fix'; taskKind?: MekaAutoReviewTaskKind };
 type LiveStep = 'starting_session' | 'writing_back' | 'ai_first_review' | 'ai_fixing' | 'ai_re_review' | 'updating_submission';
-type SessionLaunch = Pick<MekaAutoReviewSessionInput, 'mcpServer' | 'systemPrompt' | 'turnPrompt' | 'jiraKey' | 'round' | 'submissionTitle'> & {
+type SessionLaunch = Pick<MekaAutoReviewSessionInput, 'mcpServer' | 'systemPrompt' | 'turnPrompt' | 'jiraKey' | 'round' | 'submissionTitle' | 'taskKind'> & {
   liveStep?: Extract<LiveStep, 'ai_first_review' | 'ai_fixing' | 'ai_re_review'>;
 };
 type LiveActivity = { liveDetail: string; liveActivityAt: number };
 const engineLabels: Record<EngineKind, string> = { 'claude-code': 'Claude Code', codex: 'Codex', pi: 'Pi', acp: 'ACP' };
-type PublishRun = { runId: string; action: 'updating_submission'; jiraKey: string; reviewers: readonly string[]; writebackId?: string };
+type PublishRun = { runId: string; action: 'updating_submission'; jiraKey: string; reviewers: readonly string[]; writebackId?: string; taskKind?: MekaAutoReviewTaskKind };
 export type MekaAutoReviewRun = SessionRun | PublishRun;
-export type MekaAutoReviewCandidate = { runId: string; action: RunAction };
+export type MekaAutoReviewCandidate = { runId: string; action: RunAction; taskKind?: MekaAutoReviewTaskKind };
 export type MekaAutoReviewLease = { token: string; attemptId: string };
 export type MekaAutoReviewLeaseLossCode = 'LEASE_SUPERSEDED' | 'LEASE_LOST';
 export type MekaAutoReviewHeartbeatResult =
@@ -356,7 +357,7 @@ export function startMekaAutoReviewScheduler(deps: MekaAutoReviewSchedulerDeps) 
     const mounted = workspace.includedContextCount;
     const contextNote = omitted > 0 && phase === 'review'
       ? `\n\nRelated submissions: ${mounted === undefined ? 'The workspace contains a subset of related submissions' : `The workspace contains ${mounted} related submissions as read-only reference`}. ${omitted} were omitted.` : '';
-    const { mcpServer, liveStep, systemPrompt, turnPrompt, jiraKey, round, submissionTitle } = launch;
+    const { mcpServer, liveStep, systemPrompt, turnPrompt, jiraKey, round, submissionTitle, taskKind } = launch;
     let disposition: WorkspaceDisposition | undefined;
     let entry: MekaAutoReviewRunSessionEntry | undefined;
     let lastHeartbeat: Pick<MekaAutoReviewRunSessionEntry, 'subAction' | 'lastActiveAt'> | undefined;
@@ -410,6 +411,7 @@ export function startMekaAutoReviewScheduler(deps: MekaAutoReviewSchedulerDeps) 
     }, {
       runId: run.runId,
       phase,
+      ...((taskKind ?? run.taskKind) && { taskKind: taskKind ?? run.taskKind }),
       jiraKey,
       round,
       submissionTitle,
@@ -619,6 +621,9 @@ export function startMekaAutoReviewScheduler(deps: MekaAutoReviewSchedulerDeps) 
           await reportLiveStep(psb, run, lease, signal, 'writing_back');
           assertCurrent();
           const receipt = await deps.publishViaUnifiedMekaSubmit({ run, workspace, confirmationToken, signal });
+          if (receipt.kind === 'failure' && receipt.detail) {
+            warn('Automatic review writeback failed', receipt.detail, secrets);
+          }
           await reportLiveStep(psb, run, lease, signal, 'updating_submission');
           try {
             await writeStatus(writeSignal => psb.reportPublishResult(run, lease, receipt, writeSignal),

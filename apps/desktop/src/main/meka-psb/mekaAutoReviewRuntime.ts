@@ -405,7 +405,9 @@ export function startMekaAutoReviewRuntime(deps: RuntimeDeps) {
         { jiraKey: run.jiraKey, reviewers: [...run.reviewers] }, false);
       if (!claim || !confirmations.consume(claim, false)) throw new Error('Automatic review writeback confirmation is unavailable');
       issuedRuns.delete(target);
-      const message = run.jiraKey ? `${run.jiraKey} Apply AI review fixes` : 'Apply AI review fixes';
+      const message = run.taskKind === 'conflict_sync'
+        ? (run.jiraKey ? `${run.jiraKey} Sync target branch and resolve conflicts` : 'Sync target branch and resolve conflicts')
+        : (run.jiraKey ? `${run.jiraKey} Apply AI review fixes` : 'Apply AI review fixes');
       return account.psb.executeWorkspaceWriteback({ run, workspace, writebackId: run.writebackId, message, signal });
     },
     onActiveSlotsChanged(count) {

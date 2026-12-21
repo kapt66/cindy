@@ -601,4 +601,38 @@ describe('runMekaAutoReviewSession', () => {
       expect(deps.log.warn).toHaveBeenCalledWith(expect.stringContaining('Could not send auto-review wrap-up guidance'));
     }
   });
+
+  it('passes identical conflict_sync prompts and localized title across claude-code, codex, and pi', async () => {
+    const seen: Array<{ engine: string; title?: string; userPrompt?: string; turnPrompt?: unknown }> = [];
+    for (const engine of ['claude-code', 'codex', 'pi'] as const) {
+      const { deps, input, session, emit } = setup();
+      session.send.mockImplementationOnce(async () => {
+        emit(DONE);
+        return { accepted: true };
+      });
+      await expect(runMekaAutoReviewSession(deps, {
+        ...input,
+        engine,
+        phase: 'fix',
+        taskKind: 'conflict_sync',
+        jiraKey: 'SAGA-77',
+        submissionTitle: 'Sync feature branch',
+        systemPrompt: 'CONFLICT_SYNC_SYSTEM',
+        turnPrompt: 'CONFLICT_SYNC_TURN',
+      })).resolves.toMatchObject({ exitKind: 'completed' });
+      const created = deps.maker.createSession.mock.calls[0][0];
+      seen.push({
+        engine,
+        title: created.title,
+        userPrompt: created.userPrompt,
+        turnPrompt: session.send.mock.calls[0][0],
+      });
+    }
+    expect(seen).toEqual(['claude-code', 'codex', 'pi'].map(engine => ({
+      engine,
+      title: 'Meka自动化冲突同步(1)：SAGA-77 Sync feature branch',
+      userPrompt: 'CONFLICT_SYNC_SYSTEM',
+      turnPrompt: 'CONFLICT_SYNC_TURN',
+    })));
+  });
 });

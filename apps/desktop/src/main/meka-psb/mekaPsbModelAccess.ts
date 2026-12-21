@@ -124,10 +124,11 @@ export const createMekaTraceId = () => 'mk-' + randomBytes(8).toString('hex');
 
 export function requestMekaBearerJson(
   fetcher: typeof fetch, url: URL, method: 'GET' | 'POST' | 'PUT', key: string, signal: AbortSignal, body?: string, traceId?: string,
+  extraHeaders?: Readonly<Record<string, string>>,
 ): Promise<Response> {
   return fetcher(url, {
     method, signal, credentials: 'omit', redirect: 'manual', cache: 'no-store',
-    headers: { Accept: 'application/json', Authorization: 'Bearer ' + key,
+    headers: { ...extraHeaders, Accept: 'application/json', Authorization: 'Bearer ' + key,
       'X-Meka-Trace-Id': isMekaTraceId(traceId) ? traceId : createMekaTraceId(),
       ...(body !== undefined && { 'Content-Type': 'application/json' }) },
     body,
@@ -155,7 +156,8 @@ export function invalidateMekaPsbModelToken(
 
 export async function requestMekaPsbWithRefresh(deps: MekaPsbModelAccessDeps, scope: MekaPsbModelScope, url: URL,
   signal: AbortSignal, beforeDispatch: () => void, body?: string, traceId = createMekaTraceId(),
-  method: 'GET' | 'POST' | 'PUT' = body === undefined ? 'GET' : 'POST') {
+  method: 'GET' | 'POST' | 'PUT' = body === undefined ? 'GET' : 'POST',
+  extraHeaders?: Readonly<Record<string, string>>) {
   if (url.origin !== scope.origin) throw new Error('PSB origin changed');
   const requestTraceId = isMekaTraceId(traceId) ? traceId : createMekaTraceId();
   const reviewPicker = url.pathname === '/api/people' || url.pathname === '/api/submissions/jira/issues';
@@ -172,7 +174,7 @@ export async function requestMekaPsbWithRefresh(deps: MekaPsbModelAccessDeps, sc
       const token = await readMekaPsbModelToken(deps, scope, pluginSlug);
       assertCurrent();
       if (!token.ok || !mekaToken(token.token)) return null;
-      const response = await requestMekaBearerJson(deps.fetch, url, method, token.token, signal, body, requestTraceId);
+      const response = await requestMekaBearerJson(deps.fetch, url, method, token.token, signal, body, requestTraceId, extraHeaders);
       try { assertCurrent(); } catch (error) { mekaCancelResponse(response); throw error; }
       if (mekaBearerHttpFailure(response, url) !== 'unauthorized') return response;
       invalidateMekaPsbModelToken(deps, scope, token.token, pluginSlug);
