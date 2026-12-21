@@ -43,9 +43,7 @@ export function MekaAutoReviewSettingsForm({
   const updateVersion = useRef(0);
   const savingRef = useRef(false);
   const focusedRef = useRef(false);
-  const enableContainerRef = useRef<HTMLDivElement>(null);
-  const modelContainerRef = useRef<HTMLDivElement>(null);
-  const concurrencyContainerRef = useRef<HTMLDivElement>(null);
+  const cardContainerRef = useRef<HTMLDivElement>(null);
   const isDialog = variant === 'dialog';
 
   useEffect(() => {
@@ -93,11 +91,7 @@ export function MekaAutoReviewSettingsForm({
 
   useEffect(() => {
     if (!isDialog || !focus || disabled || focusedRef.current) return;
-    const container = focus === 'enable'
-      ? enableContainerRef.current
-      : focus === 'model'
-        ? modelContainerRef.current
-        : concurrencyContainerRef.current;
+    const container = cardContainerRef.current?.querySelector<HTMLElement>(`[data-auto-review-focus="${focus}"]`);
     const target = container?.querySelector<HTMLElement>(
       'button:not(:disabled), [role="switch"]:not(:disabled), [role="combobox"]:not(:disabled), [tabindex]:not([tabindex="-1"]):not([aria-disabled="true"])',
     );
@@ -145,35 +139,30 @@ export function MekaAutoReviewSettingsForm({
   );
 
   const card = (
-    <SettingsCard>
-      <div ref={enableContainerRef}>
+    <div ref={cardContainerRef}>
+      <SettingsCard>
         <SettingsRow
-          {...(isDialog ? {} : enabledSetting.anchorProps)}
+          {...(isDialog ? { 'data-auto-review-focus': 'enable' } : enabledSetting.anchorProps)}
           title={enabledSetting.title}
           trailing={<Switch {...(isDialog ? {} : enabledSetting.controlProps)} aria-label={enabledSetting.title} checked={settings.enabled} disabled={disabled}
             onCheckedChange={enabled => void save({ enabled })} />}
         />
-      </div>
-      <div ref={modelContainerRef}>
-        <SettingsField {...(isDialog ? {} : modelSetting.anchorProps)} title={modelSetting.title} hint={modelSetting.description}>
+        <SettingsField {...(isDialog ? { 'data-auto-review-focus': 'model' } : modelSetting.anchorProps)} title={modelSetting.title} hint={modelSetting.description}>
           <PluginTaskPrefs ghostId={MEKA_AUTO_REVIEW_MODEL_PREFS_ID} showTaskRows={false} disabled={disabled}
             embeddedModel={{
               title: modelSetting.title,
-              settingId: isDialog ? '' : modelSetting.controlProps['data-setting-id'],
-              ...(isDialog && { toastErrorsOnly: true }),
+              ...(isDialog ? { toastErrorsOnly: true } : { settingId: modelSetting.controlProps['data-setting-id'] }),
             }} />
         </SettingsField>
-      </div>
-      <div ref={concurrencyContainerRef}>
         <SettingsRow
-          {...(isDialog ? {} : concurrencySetting.anchorProps)}
+          {...(isDialog ? { 'data-auto-review-focus': 'concurrency' } : concurrencySetting.anchorProps)}
           title={concurrencySetting.title}
           trailing={<Select {...(isDialog ? {} : concurrencySetting.controlProps)} label={concurrencySetting.title} value={String(settings.maxConcurrency)} options={concurrencyOptions}
             size="compact" width="xs" disabled={disabled}
             onValueChange={value => void save({ maxConcurrency: Number(value) })} />}
         />
-      </div>
-    </SettingsCard>
+      </SettingsCard>
+    </div>
   );
 
   if (isDialog) {

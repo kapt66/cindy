@@ -63,7 +63,7 @@ export function PluginTaskPrefs({
   appearance?: 'settings' | 'plugin';
   legacyDefault?: boolean;
   showTaskRows?: boolean;
-  embeddedModel?: { title: string; settingId: string; toastErrorsOnly?: boolean };
+  embeddedModel?: { title: string; settingId?: string; toastErrorsOnly?: boolean };
   remote?: {
     deviceId: string;
     value: PluginTaskPreferences;

@@ -226,6 +226,7 @@ export function MekaReviewSubmitDialogHost({ navigation }: { navigation?: MekaRe
   const [quickSetup, setQuickSetup] = useState<MekaAutoReviewQuickSetupRequest | null>(null);
   const settingsDialogOpenId = useRef(0);
   const [settingsDialog, setSettingsDialog] = useState<{ openId: number; focus?: MekaAutoReviewSettingsDialogFocus } | null>(null);
+  const closeSettingsDialog = useCallback(() => setSettingsDialog(null), []);
   const dismissQuickSetup = useCallback((requestId: string) => {
     if (pendingQuickSetup.current !== requestId) return;
     pendingQuickSetup.current = null;
@@ -365,7 +366,7 @@ export function MekaReviewSubmitDialogHost({ navigation }: { navigation?: MekaRe
     {quickSetup && bridge?.respondAutoReviewQuickSetup && <MekaAutoReviewQuickSetupDialog key={quickSetup.requestId}
       request={quickSetup} respond={bridge.respondAutoReviewQuickSetup} onClose={dismissQuickSetup} />}
     {settingsDialog && <MekaAutoReviewSettingsDialog key={settingsDialog.openId}
-      focus={settingsDialog.focus} onClose={() => setSettingsDialog(null)} />}
+      focus={settingsDialog.focus} onClose={closeSettingsDialog} />}
     {jiraContext && bridge?.loadJiraContext && bridge.saveJiraContext && bridge.cancelJiraContext &&
       <MekaReviewJiraContextDialog key={jiraContext.requestId} request={jiraContext} load={bridge.loadJiraContext}
         save={bridge.saveJiraContext} cancel={bridge.cancelJiraContext}

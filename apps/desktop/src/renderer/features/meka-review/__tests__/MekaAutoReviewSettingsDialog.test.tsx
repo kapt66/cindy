@@ -12,7 +12,7 @@ import { MekaAutoReviewSettingsDialog } from '../MekaAutoReviewSettingsDialog';
 import { MekaReviewSubmitDialogHost } from '../MekaReviewSubmitDialogHost';
 
 vi.mock('@/cindy-brain/PluginTaskPrefs', () => ({
-  PluginTaskPrefs: ({ embeddedModel, disabled }: { embeddedModel?: { settingId: string; toastErrorsOnly?: boolean }; disabled?: boolean }) => (
+  PluginTaskPrefs: ({ embeddedModel, disabled }: { embeddedModel?: { settingId?: string; toastErrorsOnly?: boolean }; disabled?: boolean }) => (
     <div>
       <button type="button" data-setting-id={embeddedModel?.settingId} data-toast-only={String(Boolean(embeddedModel?.toastErrorsOnly))} disabled={disabled}>
         Model picker
@@ -82,6 +82,10 @@ it('keeps settings-page IDs only in settings variant and omits them in dialog va
   await waitFor(() => expect(screen.getByRole('status').textContent).toContain('Detailed host error'));
   expect(document.querySelector('[id^="settings-search-target-meka-auto-review-"]')).toBeNull();
   expect(document.querySelector('[data-setting-id^="mekaAutoReview."]')).toBeNull();
+  expect(document.querySelector('[data-setting-id=""]')).toBeNull();
+  const focusRows = document.querySelectorAll('[data-auto-review-focus]');
+  expect(focusRows).toHaveLength(3);
+  expect(focusRows[0]?.parentElement?.children).toHaveLength(3);
   expect(screen.getByRole('status').textContent).toContain('mekaAutoReview.errors.network');
   expect(document.activeElement?.getAttribute('aria-label')).toBe('mekaAutoReview.concurrency');
   expect(f.getStatus).toHaveBeenCalledTimes(2);
