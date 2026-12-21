@@ -711,7 +711,10 @@ function createNativeVcsRuntime() {
               rootCheckout: candidate.rootCheckout,
               source: 'psb' as const,
             }));
-        })();
+        })().catch(error => {
+          psbGitCache = undefined;
+          throw error;
+        });
       };
       const toPsbInstances = (entries: readonly PsbGitEntry[]): MekaGitInstance[] =>
         entries.map(entry => ({

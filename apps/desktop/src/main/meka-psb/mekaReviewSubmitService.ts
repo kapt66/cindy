@@ -461,10 +461,14 @@ const psbGitPublishReceiptSchema = z.object({
   repoKey: responseId.max(512),
   mergeRequestIid: z.number().int().positive(),
   mergeRequestUrl: z.string().min(1).max(2048),
-  sourceBranch: z.string().min(1).max(120),
-  targetBranch: z.string().min(1).max(120),
+  sourceBranch: z.string().min(1).max(255),
+  targetBranch: z.string().min(1).max(255),
   commitSha: z.string().regex(/^[0-9a-fA-F]{40}$/u).transform(value => value.toLowerCase()),
 });
+const isPsbGitPublishRouteMissing = (details: StructuredSubmitError) =>
+  details.cause?.httpStatus === 404
+  && (/Route\s+POST:\/api\/auto-review\/psb-git\/publish\s+not\s+found/iu.test(details.summary)
+    || (details.code === 'PSB_HTTP_404' && !details.cause.upstreamCode));
 function projectIdOfCandidate(row: RepoIdentity) {
   const id = row.targetType === 'psb_remote_git' ? /^psb-proj:(.+)$/u.exec(row.targetKey)?.[1] : undefined;
   return isPsbProjectId(id) ? id : undefined;
@@ -1688,15 +1692,8 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
               const depth = (row: typeof psbSelections[number]) => psbSubmodulePath(row.candidate)?.split('/').length ?? 0;
               for (const { candidate, selectedPaths, itemSummary, item, identity, updateTarget } of [...psbSelections].sort((a, b) => depth(b) - depth(a))) {
                 publishCtx.beforeDispatch();
-                const submodulePath = psbSubmodulePath(candidate);
-                if (native?.targetBranch && candidate.targetBranch && !submodulePath && native.targetBranch !== candidate.targetBranch) {
-                  publishErrors.set(identity, toStructuredSubmitError(undefined, {
-                    code: 'PSB_TARGET_BRANCH_POLICY', layer: 'scope_policy', stage: 'preflight',
-                    summary: '当前 PSB 仓库配置的目标分支为 ' + candidate.targetBranch + '，请保持一致或改用子仓库目标分支。',
-                  }));
-                  continue;
-                }
                 const gitText = textFor(itemSummary, item.description).git(authorEmail ?? '');
+                const psbSubmitTitle = gitText.title.trim().slice(0, 255).trim();
                 try {
                   publishCtx.beforeDispatch();
                   native?.beginPublication?.();
@@ -1706,7 +1703,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
                     ...(candidate.repositoryId ? { repositoryId: candidate.repositoryId } : {}),
                     repoKey: candidate.repoKey,
                     selectedPaths,
-                    submitTitle: gitText.title,
+                    ...(psbSubmitTitle ? { submitTitle: psbSubmitTitle } : {}),
                     submitDescription: gitText.description,
                     submissionId: batchId + ':' + createHash('sha256').update(identity).digest('hex').slice(0, 24),
                     ...(native?.targetBranch ? { targetBranch: native.targetBranch } : {}),
@@ -1724,7 +1721,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
                     code: 'PSB_GIT_PUBLISH_FAILED', layer: 'psb', stage: 'publish',
                     summary: 'PSB 未返回可核对的合并请求。', recoveryStrategy: 'readonly_reconcile',
                   });
-                  const details = existing.cause?.httpStatus === 404
+                  const details = isPsbGitPublishRouteMissing(existing)
                     ? toStructuredSubmitError(undefined, {
                       code: 'PSB_GIT_PUBLISH_UNSUPPORTED', layer: 'psb', stage: 'publish',
                       summary: '当前 PSB 服务端版本尚未支持远程工作区 Git 提审，请升级 PSB 服务端。',

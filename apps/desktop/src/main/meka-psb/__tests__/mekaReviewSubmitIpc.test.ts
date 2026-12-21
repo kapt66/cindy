@@ -639,7 +639,7 @@ it('surfaces actionable 404 guidance when PSB does not yet support psb-git publi
     displayName: 'Game', sourceKind: 'main_session', workspaceId: originScope.workspaceId, vcsState: 'ready',
     changedFiles: [{ path: 'game.ts', action: 'edit' }] };
   const fetch = vi.fn(async (url: URL) => url.pathname === '/api/auto-review/psb-git/publish'
-    ? Response.json({ error: { code: 'NOT_FOUND', message: 'Not found' } }, { status: 404 })
+    ? Response.json({ message: 'Route POST:/api/auto-review/psb-git/publish not found', error: 'Not Found', statusCode: 404 }, { status: 404 })
     : Response.json({ data: url.pathname === '/api/people' ? { items: [
       { id: 'person', name: 'Kai', email: 'kai@example.invalid', disciplines: ['program'] },
     ] } : { projectKey: 'SAGA', jiraKey: 'SAGA-101', batchId: 'batch-1', candidates: [candidate] } }));
@@ -1727,4 +1727,33 @@ it('resolves, caches, normalizes, and publishes PSB remote_project Git repositor
   expect(publishCalls).toEqual([expect.objectContaining({
     projectKey: 'GAME', workspaceId: projectTargetKey, repositoryId: 'git:sub/pkg', repoKey: 'gitlab:team/sub', selectedPaths: ['sub.ts'],
   })]);
+});
+
+it('clears the PSB Git candidate cache after a transient failure so the next call retries', async () => {
+  const sessionId = 'psb-cache-retry';
+  const remoteHostId = 'psb:ws-retry';
+  const originScope = { kind: 'remote_workspace', workspaceId: 'ws-retry', psbSessionId: 'ws-retry' };
+  const candidate = {
+    sessionId, targetType: 'psb_remote_git', targetKey: 'psb:ws-retry', repoKey: 'gitlab:team/retry',
+    sourceKind: 'account_remote_workspace', workspaceId: 'ws-retry', repositoryId: 'git:.',
+    rootCheckout: true, displayName: 'Retry Repo', vcsState: 'ready', changedFiles: [{ path: 'a.ts', action: 'edit' }],
+  };
+  mocks.auth.mockReturnValue({ isAuthenticated: true, dataOwnerId: 'owner', user: { id: 'member', membershipKind: 'org', orgSlug: 'test-org' } });
+  mocks.readOrigin.mockResolvedValue({ status: 'active', remoteHostId, workingDir: '/psb/ws', originScope });
+  mocks.workspaces.mockRejectedValueOnce(new Error('transient'))
+    .mockResolvedValue({ originSessionId: sessionId, originScope, localCandidates: [], linkedRemoteWorkspaces: [
+      { sessionId, sourceSessionIds: [sessionId], sourceKind: 'main_session', workspaceId: 'ws-retry', psbSessionId: 'ws-retry' },
+    ] });
+  vi.stubGlobal('fetch', vi.fn(async (input: URL | string) => {
+    const url = new URL(input);
+    if (url.pathname === '/api/submissions/jira/issues') {
+      return Response.json({ data: { projectKey: 'GAME', source: 'live', items: [] } });
+    }
+    return Response.json({ data: { projectKey: 'GAME', batchId: 'b-retry', candidates: [candidate] } });
+  }));
+  const ports = await mocks.setNativePorts.mock.lastCall![0]!.open({ sessionId, remoteHostId, workingDir: '/psb/ws' }, new AbortController().signal);
+  await expect(ports.listGitInstances()).rejects.toThrow('transient');
+  await expect(ports.listGitInstances()).resolves.toEqual([
+    { instanceId: 'psb:ws-retry', name: 'Retry Repo', repoKey: 'gitlab:team/retry', source: 'psb' },
+  ]);
 });

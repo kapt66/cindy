@@ -119,8 +119,8 @@ function formatAnalysisFeedback(t: TFunction, feedback: AnalysisFeedback): strin
   ].filter(Boolean).join(' ');
 }
 
-function repoIdentity(repo: Pick<MekaReviewCandidateRepo, 'targetType' | 'repoKey' | 'targetKey'>): string {
-  return JSON.stringify([repo.targetType, repo.repoKey, repo.targetKey]);
+function repoIdentity(repo: Pick<MekaReviewCandidateRepo, 'targetType' | 'repoKey' | 'targetKey' | 'repositoryId'>): string {
+  return JSON.stringify([repo.targetType, repo.repoKey, repo.targetKey, repo.repositoryId ?? null]);
 }
 
 function selectedReview(repo: MekaReviewCandidateRepo, choices: ReadonlyMap<string, string | null>): MekaReviewOpenTarget | undefined {
