@@ -81,7 +81,9 @@ export async function resolveRemoteCodexRoute(
   const transport = classifyRemoteSessionTransport(input.remoteHostId);
   const providerId = input.providerId?.trim() || null;
   if (transport !== 'local' && providerId && mekaManagedRouteSelected(providerId)) {
-    if (transport !== 'psb' && transport !== 'mcpr') throw mekaRouteUnavailable(transport);
+    if (transport !== 'psb' && transport !== 'mcpr') {
+      throw providerUnsupported(MEKA_MODEL_SUPPLY_SOURCE_ID, `requires a PSB or MCPRouter transport (got "${transport}"); switch to a supported remote workspace or pick another model provider`);
+    }
     const material = transport === 'psb'
       ? await materializeMekaPsbRoute(input)
       : await materializeMekaMcprRoute(input);
@@ -92,7 +94,7 @@ export async function resolveRemoteCodexRoute(
 
   const resolvedProviderId = providerId || inferProviderIdForModel(input.model, CODEX_AGENT);
   if (resolvedProviderId && mekaManagedRouteSelected(resolvedProviderId)) {
-    throw mekaRouteUnavailable(transport);
+    throw providerUnsupported(MEKA_MODEL_SUPPLY_SOURCE_ID, `was inferred implicitly for "${transport}"; select ${MEKA_MODEL_SUPPLY_SOURCE_ID} explicitly in the model picker`);
   }
   const material =
     resolvedProviderId === null || resolvedProviderId === 'xd'
@@ -119,7 +121,14 @@ export function readRemoteCodexRouteMaterial(
     );
   }
   if (material.mekaLease) {
-    if (remoteHostId !== material.mekaLease.remoteHostId || handle.mekaExactModel !== true) throw mekaRouteUnavailable();
+    if (remoteHostId !== material.mekaLease.remoteHostId || handle.mekaExactModel !== true) {
+      throw providerUnsupported(
+        MEKA_MODEL_SUPPLY_SOURCE_ID,
+        handle.mekaExactModel !== true
+          ? 'route handle is missing explicit Meka exact-model binding; retry sending'
+          : `route material is bound to remoteHostId "${material.mekaLease.remoteHostId}", not requested "${remoteHostId ?? ''}"; reopen or retry the task`,
+      );
+    }
     material.mekaLease.assertWrite();
   }
   routeMaterials.delete(material.routeKey);
@@ -134,16 +143,6 @@ export function mekaManagedRouteSelected(providerId: string): boolean {
 
 function mekaRouteTransient(reason: string): Error {
   return providerUpdating(MEKA_MODEL_SUPPLY_SOURCE_ID, reason);
-}
-
-function mekaRouteUnavailable(transport?: 'psb' | 'mcpr' | 'ssh' | 'local'): Error {
-  if (transport === 'psb') {
-    return providerUnsupported(MEKA_MODEL_SUPPLY_SOURCE_ID, 'requires explicit selection, a current connection, and your own PSB Codex workspace or authorized review session');
-  }
-  if (transport === 'mcpr') {
-    return providerUnsupported(MEKA_MODEL_SUPPLY_SOURCE_ID, 'requires explicit selection, a current connection, and one of your own running MCPRouter Codex instances');
-  }
-  return providerUnsupported(MEKA_MODEL_SUPPLY_SOURCE_ID, 'requires explicit selection, a tunnel transport, and a current Cindy Meka connection');
 }
 
 function currentMekaLease(): {
@@ -165,7 +164,9 @@ function createMekaRouteGuard(
   transport: 'psb' | 'mcpr',
 ): (effort?: unknown) => void {
   return (effort?: unknown) => {
-    if (isDeviceLinkInvoke()) throw mekaRouteUnavailable(transport);
+    if (isDeviceLinkInvoke()) {
+      throw providerUnsupported(MEKA_MODEL_SUPPLY_SOURCE_ID, `cannot bind a ${transport.toUpperCase()} Codex route from a device-link remote invoke; send from the desktop host directly`);
+    }
     if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== lease.ownerScope) {
       throw mekaRouteTransient('owner session changed');
     }
@@ -194,7 +195,8 @@ function mekaRouteEndpoint(credentials: { baseUrl: string }, transport: 'psb' | 
   if (!endpoint || !hostname || hostname === 'localhost' || hostname.endsWith('.localhost') ||
       hostname === '0.0.0.0' || hostname === '[::]' ||
       hostname.startsWith('[::ffff:') || isMekaRemoteLocalProviderUrl(`https://${hostname}/`)) {
-    throw mekaRouteUnavailable(transport);
+    const hostLabel = endpoint ? `${endpoint.protocol}//${endpoint.hostname}` : 'invalid URL';
+    throw providerUnsupported(MEKA_MODEL_SUPPLY_SOURCE_ID, `configured endpoint "${hostLabel}" is unreachable from a ${transport.toUpperCase()} remote machine (must be non-loopback HTTPS)`);
   }
   return endpoint;
 }
@@ -218,7 +220,7 @@ function createMekaWriteAssertion(
     if (line === undefined) return;
     let request;
     try { request = mekaObject(JSON.parse(line)); }
-    catch { throw mekaRouteUnavailable(transport); }
+    catch { throw providerUnsupported(MEKA_MODEL_SUPPLY_SOURCE_ID, `could not parse Codex protocol payload for ${transport.toUpperCase()} route validation; retry the turn`); }
     const params = mekaObject(request?.method && request.params);
     if (!params) return;
     const plan = mekaObject(mekaObject(params.collaborationMode)?.settings);
@@ -257,7 +259,15 @@ async function readMcprInstanceState(instanceId: string): Promise<RemoteCodexMcp
 async function materializeMekaPsbRoute(input: RemoteCodexRouteInput): Promise<RemoteCodexRouteMaterial> {
   const psbSessionId = parsePsbRemoteHostId(input.remoteHostId);
   const { sessionId } = input;
-  if (!psbSessionId || !sessionId || isDeviceLinkInvoke()) throw mekaRouteUnavailable('psb');
+  if (!psbSessionId) {
+    throw providerUnsupported(MEKA_MODEL_SUPPLY_SOURCE_ID, `invalid PSB remote host id "${input.remoteHostId}" (expected "psb:<sessionId>"); reopen the task in a valid PSB workspace`);
+  }
+  if (!sessionId) {
+    throw providerUnsupported(MEKA_MODEL_SUPPLY_SOURCE_ID, 'missing local app session id to bind the PSB Codex route; reopen the task and retry');
+  }
+  if (isDeviceLinkInvoke()) {
+    throw providerUnsupported(MEKA_MODEL_SUPPLY_SOURCE_ID, 'cannot bind a PSB Codex route from a device-link remote invoke; send from the desktop host directly');
+  }
   const lease = currentMekaLease();
   const assertCurrentRoute = createMekaRouteGuard(input, lease, 'psb');
   const automation = findMekaAutoReviewWorkspaceBinding(sessionId);
@@ -265,7 +275,14 @@ async function materializeMekaPsbRoute(input: RemoteCodexRouteInput): Promise<Re
     assertCurrentRoute(effort);
     if (automation && (automation.remoteHostId !== input.remoteHostId || automation.ownerScope !== lease.ownerScope ||
         automation.signal.aborted || findMekaAutoReviewWorkspaceBinding(sessionId) !== automation)) {
-      throw mekaRouteUnavailable('psb');
+      throw providerUnsupported(
+        MEKA_MODEL_SUPPLY_SOURCE_ID,
+        automation.signal.aborted
+          ? `auto-review binding for session "${sessionId}" has been cancelled; wait for the next run`
+          : automation.remoteHostId !== input.remoteHostId
+            ? `auto-review binding remoteHostId "${automation.remoteHostId}" does not match requested "${input.remoteHostId}"; reopen or retry the review`
+            : `auto-review binding for session "${sessionId}" is no longer current for the signed-in owner scope; refresh and retry`,
+      );
     }
   };
   assertCurrent(input.mekaSelectedEffort);
@@ -280,11 +297,32 @@ async function materializeMekaPsbRoute(input: RemoteCodexRouteInput): Promise<Re
     if (!status) throw mekaRouteTransient('could not read its PSB session status');
     const { session, workspace } = status;
     const occupancy = workspace.occupancy;
-    if (session.id !== psbSessionId || session.workspaceId !== workspace.id || session.clientId !== workspace.clientId ||
-        session.agentKind !== CODEX_AGENT || psbSessionNeedsRebind(session.status) ||
-        !occupancy.occupied || !occupancy.byMe || !occupancy.personId || occupancy.personId !== session.createdBy.personId ||
-        !psbWorkspaceWritable(workspace).ok) {
-      throw mekaRouteUnavailable('psb');
+    if (session.id !== psbSessionId) {
+      throw providerUnsupported(MEKA_MODEL_SUPPLY_SOURCE_ID, `PSB session mismatch: requested "${psbSessionId}" but status returned "${session.id}"; refresh and retry`);
+    }
+    if (session.workspaceId !== workspace.id || session.clientId !== workspace.clientId) {
+      throw providerUnsupported(MEKA_MODEL_SUPPLY_SOURCE_ID, `PSB session "${session.id}" does not match workspace "${workspace.id}" (client "${workspace.clientId}"); reopen the session in this workspace`);
+    }
+    if (session.agentKind !== CODEX_AGENT) {
+      throw providerUnsupported(MEKA_MODEL_SUPPLY_SOURCE_ID, `PSB session "${session.id}" uses engine "${session.agentKind}", not "${CODEX_AGENT}"; switch the task engine or reopen with Codex`);
+    }
+    if (psbSessionNeedsRebind(session.status)) {
+      throw providerUnsupported(MEKA_MODEL_SUPPLY_SOURCE_ID, `PSB session "${session.id}" is in status "${session.status}" and needs rebind/rebuild; retry sending or reopen the task to reconnect`);
+    }
+    if (!occupancy.occupied || !occupancy.byMe || !occupancy.personId) {
+      throw providerUnsupported(
+        MEKA_MODEL_SUPPLY_SOURCE_ID,
+        !occupancy.occupied
+          ? `PSB workspace "${workspace.id}" is not occupied; occupy the workspace before using ${MEKA_MODEL_SUPPLY_SOURCE_ID}`
+          : `PSB workspace "${workspace.id}" is not occupied by you; ask the current holder to release it or pick another workspace`,
+      );
+    }
+    if (occupancy.personId !== session.createdBy.personId) {
+      throw providerUnsupported(MEKA_MODEL_SUPPLY_SOURCE_ID, `PSB session "${session.id}" was created by "${session.createdBy.personId}", not current workspace occupant "${occupancy.personId}"; start your own session in this workspace`);
+    }
+    const writable = psbWorkspaceWritable(workspace);
+    if (!writable.ok) {
+      throw providerUnsupported(MEKA_MODEL_SUPPLY_SOURCE_ID, `PSB workspace "${workspace.id}" is not writable (${writable.reason ?? 'unknown'}); wait for the workspace client to come online and become ready`);
     }
   }
 
@@ -314,13 +352,23 @@ async function materializeMekaPsbRoute(input: RemoteCodexRouteInput): Promise<Re
 
 async function materializeMekaMcprRoute(input: RemoteCodexRouteInput): Promise<RemoteCodexRouteMaterial> {
   const mcprInstanceId = parseMcprRemoteHostId(input.remoteHostId);
-  if (!mcprInstanceId || !input.sessionId || isDeviceLinkInvoke()) throw mekaRouteUnavailable('mcpr');
+  if (!mcprInstanceId) {
+    throw providerUnsupported(MEKA_MODEL_SUPPLY_SOURCE_ID, `invalid MCPRouter remote host id "${input.remoteHostId}"; reopen the task on a valid MCPRouter instance`);
+  }
+  if (!input.sessionId) {
+    throw providerUnsupported(MEKA_MODEL_SUPPLY_SOURCE_ID, 'missing local app session id to bind the MCPRouter Codex route; reopen the task and retry');
+  }
+  if (isDeviceLinkInvoke()) {
+    throw providerUnsupported(MEKA_MODEL_SUPPLY_SOURCE_ID, 'cannot bind an MCPRouter Codex route from a device-link remote invoke; send from the desktop host directly');
+  }
   const lease = currentMekaLease();
   const assertCurrent = createMekaRouteGuard(input, lease, 'mcpr');
   assertCurrent(input.mekaSelectedEffort);
 
   const instanceState = await readMcprInstanceState(mcprInstanceId);
-  if (instanceState === 'unavailable') throw mekaRouteUnavailable('mcpr');
+  if (instanceState === 'unavailable') {
+    throw providerUnsupported(MEKA_MODEL_SUPPLY_SOURCE_ID, `MCPRouter instance "${mcprInstanceId}" is unavailable or offline; start the instance and retry`);
+  }
   if (instanceState === 'unknown') throw mekaRouteTransient('could not confirm its MCPRouter instance');
   assertCurrent(input.mekaSelectedEffort);
 

@@ -1193,3 +1193,61 @@ describe('resolveRemoteCodexRoute — 内置 Cindy Meka 在 MCPR 上用 owner/�
     );
   });
 });
+
+describe('remoteCodexRoute granular rejection reasons', () => {
+  it('reports concrete reasons instead of a single generic message across PSB and MCPR rejections', async () => {
+    installReadyMeka();
+
+    installPsbStatus(mekaPsbStatus({ session: { id: 'psb-dead', status: 'failed' } }));
+    await expect(
+      resolveRemoteCodexRoute(mekaRouteInput({ remoteHostId: 'psb:psb-dead' })),
+    ).rejects.toThrow(/PSB session "psb-dead" is in status "failed" and needs rebind\/rebuild/u);
+
+    installPsbStatus(mekaPsbStatus({ session: { agentKind: 'claude-code' } }));
+    await expect(resolveRemoteCodexRoute(mekaRouteInput())).rejects.toThrow(
+      /uses engine "claude-code", not "codex"/u,
+    );
+
+    installPsbStatus(mekaPsbStatus({
+      occupancy: { occupied: false, byMe: false, personId: null, personName: null },
+    }));
+    await expect(resolveRemoteCodexRoute(mekaRouteInput())).rejects.toThrow(
+      /is not occupied; occupy the workspace/u,
+    );
+
+    installPsbStatus(mekaPsbStatus({
+      occupancy: { byMe: false, personId: 'person-other', personName: 'Other' },
+    }));
+    await expect(resolveRemoteCodexRoute(mekaRouteInput())).rejects.toThrow(
+      /is not occupied by you/u,
+    );
+
+    installPsbStatus(mekaPsbStatus({
+      session: { createdBy: { personId: 'person-other', personName: 'Other', source: 'web' } },
+    }));
+    await expect(resolveRemoteCodexRoute(mekaRouteInput())).rejects.toThrow(
+      /was created by "person-other", not current workspace occupant/u,
+    );
+
+    installPsbStatus(mekaPsbStatus({ workspace: { clientOnline: false } }));
+    await expect(resolveRemoteCodexRoute(mekaRouteInput())).rejects.toThrow(
+      /is not writable \(client-offline\)/u,
+    );
+
+    await expect(
+      resolveRemoteCodexRoute(mekaRouteInput({ remoteHostId: 'ssh-host-1' })),
+    ).rejects.toThrow(/requires a PSB or MCPRouter transport \(got "ssh"\)/u);
+
+    isDeviceLinkInvoke.mockReturnValue(true);
+    await expect(resolveRemoteCodexRoute(mekaRouteInput())).rejects.toThrow(
+      /cannot bind a PSB Codex route from a device-link remote invoke/u,
+    );
+    isDeviceLinkInvoke.mockReturnValue(false);
+
+    installReadyMekaMcpr();
+    readMcprInstanceState.mockResolvedValueOnce('unavailable');
+    await expect(resolveRemoteCodexRoute(mcprRouteInput())).rejects.toThrow(
+      /MCPRouter instance ".*" is unavailable or offline/u,
+    );
+  });
+});
