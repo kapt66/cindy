@@ -200,6 +200,7 @@ export function registerMekaAutomationReadinessIpc(ipc: Pick<IpcMain, 'handle' |
     readSettings,
     getStatusSnapshot,
     setActiveSlots(count: number) { service?.setActiveSlots(count); },
+    notifyServerReachable() { service?.notifyServerReachable(); },
     subscribeSettingsChange(listener: () => void) {
       settingsListeners.add(listener);
       return () => { settingsListeners.delete(listener); };

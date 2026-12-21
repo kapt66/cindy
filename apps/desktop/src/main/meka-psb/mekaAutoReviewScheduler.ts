@@ -168,6 +168,7 @@ export interface MekaAutoReviewSchedulerDeps {
     signal: AbortSignal;
   }): Promise<MekaAutoReviewPublishReceipt>;
   onActiveSlotsChanged(activeCount: number): void;
+  onServerReachable?(): void;
   onSessionChanged?(accountKey: string, runId: string, entry: MekaAutoReviewRunSessionEntry, update: 'created' | 'activity' | 'finished'): void;
 }
 
@@ -231,6 +232,14 @@ export function startMekaAutoReviewScheduler(deps: MekaAutoReviewSchedulerDeps) 
     }
   }
 
+  function notifyServerReachable() {
+    try {
+      deps.onServerReachable?.();
+    } catch (error) {
+      warn('Could not notify PSB reachability', error);
+    }
+  }
+
   function armCircuit() {
     clearTimeout(circuitTimer);
     if (!circuit) return;
@@ -288,7 +297,7 @@ export function startMekaAutoReviewScheduler(deps: MekaAutoReviewSchedulerDeps) 
     settings: MekaAutoReviewSettings, signal: AbortSignal, assertCurrent: () => void, accountKey: string,
     execution: SessionExecution,
     onRuntimeMeta: (meta: PsbRuntimeMeta | undefined) => void,
-  ): Promise<{ disposition: WorkspaceDisposition } | Failure> {
+  ): Promise<{ disposition: WorkspaceDisposition } | { tokenConflict: true; error: MekaAutoReviewPsbHttpError } | Failure> {
     const phase = run.action === 'pending_review' ? 'review' : 'fix';
     const group = settings.modelSelection?.modelGroup;
     const groupKey = JSON.stringify([accountKey, group]);
@@ -302,9 +311,17 @@ export function startMekaAutoReviewScheduler(deps: MekaAutoReviewSchedulerDeps) 
       onRuntimeMeta(next);
     };
     setRuntimeMeta(stepRuntimeMeta);
-    const launch = await (stepRuntimeMeta
-      ? psb.issueMcpToken(run, phase, lease.attemptId, lease, signal, stepRuntimeMeta)
-      : psb.issueMcpToken(run, phase, lease.attemptId, lease, signal));
+    let launch: SessionLaunch;
+    try {
+      launch = await (stepRuntimeMeta
+        ? psb.issueMcpToken(run, phase, lease.attemptId, lease, signal, stepRuntimeMeta)
+        : psb.issueMcpToken(run, phase, lease.attemptId, lease, signal));
+    } catch (error) {
+      if (error instanceof MekaAutoReviewPsbHttpError && error.responseStatus === 409) {
+        return { tokenConflict: true, error };
+      }
+      throw error;
+    }
     assertCurrent();
     await reportLiveStep(psb, run, lease, signal, 'starting_session', stepRuntimeMeta);
     assertCurrent();
@@ -439,6 +456,7 @@ export function startMekaAutoReviewScheduler(deps: MekaAutoReviewSchedulerDeps) 
     assertCurrent();
     if (circuit?.accountKey === account.key && Date.now() < circuit.retryAt) return;
     const claim = await psb.claim(candidate, signal);
+    if (!stopped && !signal.aborted) notifyServerReachable();
     if (!claim) return;
     const { run, lease } = claim;
     const secrets = new Set([lease.token]);
@@ -447,6 +465,7 @@ export function startMekaAutoReviewScheduler(deps: MekaAutoReviewSchedulerDeps) 
     let releaseWorkspace = false;
     let leaseReleased = false;
     let leaseLost = false;
+    let tokenConflict = false;
     let leaseError: string | undefined;
     const renewal = new AbortController();
     const renewalSignal = AbortSignal.any([signal, renewal.signal]);
@@ -565,7 +584,11 @@ export function startMekaAutoReviewScheduler(deps: MekaAutoReviewSchedulerDeps) 
             next => { runtimeMeta = next; },
           );
           if ('disposition' in outcome) releaseWorkspace = outcome.disposition === 'release';
-          else failure = outcome;
+          else if ('tokenConflict' in outcome) {
+            tokenConflict = true;
+            releaseWorkspace = true;
+            warn('Automatic review token rejected with HTTP 409', outcome.error, secrets);
+          } else failure = outcome;
         }
       }
     } catch (error) {
@@ -613,7 +636,7 @@ export function startMekaAutoReviewScheduler(deps: MekaAutoReviewSchedulerDeps) 
         }
       }
     }
-    return !failure && !signal.aborted;
+    return !failure && !tokenConflict && !signal.aborted;
   }
 
   function scheduleRescan() {
@@ -654,6 +677,7 @@ export function startMekaAutoReviewScheduler(deps: MekaAutoReviewSchedulerDeps) 
     try {
       const candidates = await account.psb.listClaimable(currentScan.controller.signal);
       if (currentScan.controller.signal.aborted || workspaceBackoff !== backoff || circuit !== modelProbe) return;
+      if (!stopped) notifyServerReachable();
       for (const candidate of candidates) {
         const latestSettings = deps.readSettings();
         if (stopped || !latestSettings.enabled || currentScan.controller.signal.aborted

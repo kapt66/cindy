@@ -827,6 +827,43 @@ it('reports resolved default-route metadata when createSession throws before onS
   await scheduler.stop();
 });
 
+it('releases workspace and lease without reporting crashed when issueMcpToken returns HTTP 409', async () => {
+  const f = setup();
+  const run = step('conflict');
+  f.addRun(run);
+  f.psb.issueMcpToken.mockRejectedValueOnce(new MekaAutoReviewPsbHttpError(
+    409, 'INVALID_STATE', 'HTTP 409 · INVALID_STATE · run paused lease-conflict', 'run paused',
+  ));
+  const scheduler = f.start();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.psb.reportFallbackFailure).not.toHaveBeenCalled();
+  expect(f.psb.releaseWorkspace).toHaveBeenCalledExactlyOnceWith(run, expect.anything(), f.workspaces.get(run.runId) ?? expect.objectContaining({ workspaceId: 'space-conflict' }), expect.any(AbortSignal));
+  expect(f.psb.releaseLease).toHaveBeenCalledTimes(1);
+  expect(f.psb.listClaimable).toHaveBeenCalledTimes(1);
+  expect(f.createSession).not.toHaveBeenCalled();
+  expect(f.deps.sessionRunnerDeps.log.warn).toHaveBeenCalledWith(
+    'Automatic review token rejected with HTTP 409 · PSB automation request failed · HTTP 409 · INVALID_STATE · run paused [redacted]',
+  );
+  await scheduler.stop();
+});
+
+it('notifies server reachability after successful listClaimable and claim calls without breaking on listener errors', async () => {
+  const f = setup();
+  const onServerReachable = vi.fn()
+    .mockImplementationOnce(() => { throw new Error('listener boom'); })
+    .mockImplementation(() => {});
+  const run = step('reachable');
+  f.addRun(run);
+  const scheduler = startMekaAutoReviewScheduler({ ...f.deps, onServerReachable });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.psb.listClaimable).toHaveBeenCalledTimes(2);
+  expect(f.psb.claim).toHaveBeenCalledTimes(1);
+  expect(onServerReachable).toHaveBeenCalledTimes(3);
+  expect(f.deps.sessionRunnerDeps.log.warn).toHaveBeenCalledWith('Could not notify PSB reachability · listener boom');
+  expect(f.psb.reportFallbackFailure).not.toHaveBeenCalled();
+  await scheduler.stop();
+});
+
 it('forwards resolved prepareRuntime on review/fix once without drifting, omits agentKind for acp and skips it for publish', async () => {
   const f = setup();
   const reviewRun = step('prep-claude');

@@ -4,12 +4,12 @@ import { DEFAULT_MEKA_AUTO_REVIEW_SETTINGS, MEKA_AUTOMATION_READINESS_IPC,
   type MekaAutomationReadinessStatus } from '../../../shared/meka-automation-readiness.js';
 import { registerMekaAutomationReadinessIpc } from '../mekaAutomationReadinessIpc.js';
 
-const { writePatchAtomic, getStatus, reportNow, readStored, modelListeners, setActiveSlots, readRuntime, schedulerReadiness, storeOptions } = vi.hoisted(() => ({
+const { writePatchAtomic, getStatus, reportNow, readStored, modelListeners, setActiveSlots, notifyServerReachable, readRuntime, schedulerReadiness, storeOptions } = vi.hoisted(() => ({
   writePatchAtomic: vi.fn(),
   getStatus: vi.fn<() => unknown>(() => ({ lastError: 'network', lastErrorDetail: 'EAI_AGAIN' })),
   reportNow: vi.fn<() => Promise<MekaAutomationReadinessStatus>>(),
   readStored: vi.fn<() => Record<string, unknown>>(() => ({ enabled: true, maxConcurrency: 3 })),
-  modelListeners: new Set<() => void>(), setActiveSlots: vi.fn(),
+  modelListeners: new Set<() => void>(), setActiveSlots: vi.fn(), notifyServerReachable: vi.fn(),
   readRuntime: vi.fn(),
   schedulerReadiness: { schedulerState: 'idle', activeSlots: 0, maxConcurrency: 3, lastSchedulerError: null },
   storeOptions: { current: undefined as { defaults: Record<string, unknown>; normalize: (raw: unknown) => Record<string, unknown> } | undefined },
@@ -33,7 +33,9 @@ vi.mock('../../maker-host/override-settings-file.js', () => ({
 }));
 vi.mock('../../security/trustedAppRenderer.js', () => ({ assertTrustedAppRendererEvent: vi.fn() }));
 vi.mock('../mekaAutomationReadinessService.js', () => ({
-  startMekaAutomationReadinessService: () => ({ getStatus, reportNow, setActiveSlots, settingsChanged: vi.fn(), dispose: vi.fn() }),
+  startMekaAutomationReadinessService: () => ({
+    getStatus, reportNow, setActiveSlots, notifyServerReachable, settingsChanged: vi.fn(), dispose: vi.fn(),
+  }),
 }));
 
 function setup(deps: Partial<Parameters<ReturnType<typeof registerMekaAutomationReadinessIpc>['start']>[0]> = {}) {
@@ -143,6 +145,8 @@ it('shares current settings, slot reporting, and both settings change sources wi
     expect(registration.getStatusSnapshot()).toEqual(getStatus());
     registration.setActiveSlots(2);
     expect(setActiveSlots).toHaveBeenCalledWith(2);
+    registration.notifyServerReachable();
+    expect(notifyServerReachable).toHaveBeenCalledTimes(1);
     await invoke(MEKA_AUTOMATION_READINESS_IPC.updateSettings, { maxConcurrency: 3 });
     for (const notify of modelListeners) notify();
     expect(listener).toHaveBeenCalledTimes(2);

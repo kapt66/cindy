@@ -232,7 +232,7 @@ it('refreshes the PSB token and recovers after backing off a failed heartbeat', 
     audience: 'org:meka-workspace', membershipId: 'member1', expectedToken: 'fixture-token',
   });
   expect(service.getStatus()).toMatchObject({ lastSyncOk: false, lastError: 'rateLimited', lastErrorDetail: 'HTTP 429 · RATE_LIMIT · Try again later [redacted]' });
-  await vi.advanceTimersByTimeAsync(89_999);
+  await vi.advanceTimersByTimeAsync(9_999);
   expect(fetch).toHaveBeenCalledTimes(2);
   await vi.advanceTimersByTimeAsync(1);
   expect(fetch).toHaveBeenCalledTimes(3);
@@ -285,8 +285,11 @@ it('bounds the entire report when token issuance stalls', async () => {
   await vi.advanceTimersByTimeAsync(10_000);
   expect(fetch).not.toHaveBeenCalled();
   expect(service.getStatus()).toMatchObject({ lastSyncOk: false, lastError: 'timeout' });
-  await vi.advanceTimersByTimeAsync(80_000);
+  await vi.advanceTimersByTimeAsync(9_999);
+  expect(fetch).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
   expect(fetch).toHaveBeenCalledTimes(1);
+  expect(service.getStatus()).toMatchObject({ lastSyncOk: true, lastError: null });
 });
 
 it('discards settings that changed while the PSB token was being issued', async () => {
@@ -314,4 +317,93 @@ it('disposes once and makes a short best-effort offline report', async () => {
   });
   await vi.advanceTimersByTimeAsync(180_000);
   expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+it('caps consecutive failure backoff at 45 seconds and resets after recovery', async () => {
+  const { service, fetch } = setup();
+  fetch.mockRejectedValueOnce(new Error('down 1'))
+    .mockRejectedValueOnce(new Error('down 2'))
+    .mockRejectedValueOnce(new Error('down 3'))
+    .mockRejectedValueOnce(new Error('down 4'))
+    .mockRejectedValueOnce(new Error('down 5'))
+    .mockResolvedValueOnce(ok())
+    .mockRejectedValueOnce(new Error('down 6'));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  for (const [index, delay] of [[2, 10_000], [3, 20_000], [4, 30_000], [5, 45_000], [6, 45_000]] as const) {
+    await vi.advanceTimersByTimeAsync(delay - 1);
+    expect(fetch).toHaveBeenCalledTimes(index - 1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fetch).toHaveBeenCalledTimes(index);
+  }
+  expect(service.getStatus().lastSyncOk).toBe(true);
+  await vi.advanceTimersByTimeAsync(45_000);
+  expect(fetch).toHaveBeenCalledTimes(7);
+  expect(service.getStatus().lastSyncOk).toBe(false);
+  await vi.advanceTimersByTimeAsync(9_999);
+  expect(fetch).toHaveBeenCalledTimes(7);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(fetch).toHaveBeenCalledTimes(8);
+  service.dispose();
+});
+
+it('still sends slot updates while lastError is present', async () => {
+  const { service, fetch, body } = setup();
+  fetch.mockRejectedValueOnce(new Error('transient outage'));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(service.getStatus().lastError).toBe('network');
+  service.setActiveSlots(1);
+  await vi.advanceTimersByTimeAsync(249);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(body(1)).toMatchObject({ activeSlots: 1 });
+  expect(service.getStatus().lastSyncOk).toBe(true);
+  service.dispose();
+});
+
+it('refreshes immediately on notifyServerReachable when failing, throttles duplicates, and respects rate limits and freshness', async () => {
+  const { service, fetch } = setup();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  service.notifyServerReachable();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(fetch).toHaveBeenCalledTimes(1);
+
+  await vi.advanceTimersByTimeAsync(44_999);
+  fetch.mockRejectedValueOnce(new Error('temporary loss'));
+  await vi.advanceTimersByTimeAsync(1);
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(service.getStatus().lastError).toBe('network');
+
+  service.notifyServerReachable();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(fetch).toHaveBeenCalledTimes(3);
+  expect(service.getStatus().lastSyncOk).toBe(true);
+
+  await vi.advanceTimersByTimeAsync(44_999);
+  fetch.mockResolvedValueOnce(Response.json({ error: { code: 'RATE_LIMIT', message: 'slow down' } }, { status: 429 }));
+  await vi.advanceTimersByTimeAsync(1);
+  expect(fetch).toHaveBeenCalledTimes(4);
+  expect(service.getStatus().lastError).toBe('rateLimited');
+  service.notifyServerReachable();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(fetch).toHaveBeenCalledTimes(4);
+
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(fetch).toHaveBeenCalledTimes(5);
+  expect(service.getStatus().lastSyncOk).toBe(true);
+
+  await vi.advanceTimersByTimeAsync(44_999);
+  fetch.mockRejectedValueOnce(new Error('outage again'));
+  await vi.advanceTimersByTimeAsync(1);
+  expect(fetch).toHaveBeenCalledTimes(6);
+  fetch.mockRejectedValueOnce(new Error('still failing'));
+  service.notifyServerReachable();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(fetch).toHaveBeenCalledTimes(7);
+  service.notifyServerReachable();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(fetch).toHaveBeenCalledTimes(7);
+  service.dispose();
 });

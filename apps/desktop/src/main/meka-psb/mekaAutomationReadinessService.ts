@@ -15,7 +15,8 @@ import { mekaOperationErrorDetail, readMekaPsbHttpError, requestMekaAutomationRe
 import type { AutoReviewRouteReadiness } from './mekaAutoReviewRouteAdmission.js';
 
 const HEARTBEAT_INTERVAL_MS = 45_000;
-const MAX_BACKOFF_MS = 180_000;
+const FAILURE_BACKOFF_STEPS_MS = [10_000, 20_000, 30_000, 45_000] as const;
+const REACHABLE_REFRESH_MIN_GAP_MS = 10_000;
 const CHANGE_DEBOUNCE_MS = 250;
 const REPORT_TIMEOUT_MS = 10_000;
 const OFFLINE_TIMEOUT_MS = 1_500;
@@ -61,7 +62,8 @@ export function startMekaAutomationReadinessService(deps: ReadinessDeps) {
   let reportQueued = false;
   let scopeKey: string | undefined;
   let revision = 0;
-  let backoff = HEARTBEAT_INTERVAL_MS;
+  let failureCount = 0;
+  let lastReachableRefreshAt: number | undefined;
   let preferredEngine: MekaAutoReviewSettings['preferredEngine'] | undefined;
   let activeSlots = 0;
   let snapshot: Omit<MekaAutomationReadinessStatus, 'settings'> = emptySnapshot();
@@ -76,7 +78,8 @@ export function startMekaAutomationReadinessService(deps: ReadinessDeps) {
       scopeKey = 'key' in scope ? scope.key : undefined;
       running?.abort();
       revision++;
-      backoff = HEARTBEAT_INTERVAL_MS;
+      failureCount = 0;
+      lastReachableRefreshAt = undefined;
       snapshot = emptySnapshot();
       preferredEngine = undefined;
     }
@@ -153,8 +156,14 @@ export function startMekaAutomationReadinessService(deps: ReadinessDeps) {
       preferredEngine = readiness?.preferredEngine;
       snapshot = { lastReportedAt: Date.now(), lastSyncOk: failure === null, lastError: failure?.lastError ?? null,
         lastErrorDetail: failure?.lastErrorDetail ?? null, availableEngines: readiness?.availableEngines ?? [] };
-      backoff = failure ? Math.min(backoff * 2, MAX_BACKOFF_MS) : HEARTBEAT_INTERVAL_MS;
-      nextDelay = Math.max(0, backoff - (Date.now() - startedAt));
+      if (failure) {
+        nextDelay = FAILURE_BACKOFF_STEPS_MS[Math.min(failureCount, FAILURE_BACKOFF_STEPS_MS.length - 1)];
+        failureCount++;
+      } else {
+        failureCount = 0;
+        lastReachableRefreshAt = undefined;
+        nextDelay = Math.max(0, HEARTBEAT_INTERVAL_MS - (Date.now() - startedAt));
+      }
     } finally {
       clearTimeout(deadline);
       running = undefined;
@@ -185,7 +194,8 @@ export function startMekaAutomationReadinessService(deps: ReadinessDeps) {
 
   function settingsChanged(options?: { immediate?: boolean }) {
     revision++;
-    backoff = HEARTBEAT_INTERVAL_MS;
+    failureCount = 0;
+    lastReachableRefreshAt = undefined;
     preferredEngine = undefined;
     snapshot = { ...snapshot, lastSyncOk: false, lastError: null, lastErrorDetail: null, availableEngines: [] };
     if (options?.immediate) running?.abort();
@@ -196,7 +206,18 @@ export function startMekaAutomationReadinessService(deps: ReadinessDeps) {
     const next = Number.isFinite(count) ? Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, Math.floor(count))) : 0;
     if (disposed || activeSlots === next) return;
     activeSlots = next;
-    if (!snapshot.lastError) schedule(CHANGE_DEBOUNCE_MS);
+    schedule(CHANGE_DEBOUNCE_MS);
+  }
+
+  function notifyServerReachable() {
+    const scope = getScope();
+    if (disposed || !scope?.auth.deviceId || pending) return;
+    const now = Date.now();
+    const stale = snapshot.lastReportedAt === null || now - snapshot.lastReportedAt >= HEARTBEAT_INTERVAL_MS;
+    if (!stale && (snapshot.lastSyncOk || !snapshot.lastError || snapshot.lastError === 'rateLimited')) return;
+    if (lastReachableRefreshAt !== undefined && now - lastReachableRefreshAt < REACHABLE_REFRESH_MIN_GAP_MS) return;
+    lastReachableRefreshAt = now;
+    schedule(0);
   }
 
   const unsubscribe = deps.subscribeScopeChange(() => {
@@ -222,5 +243,5 @@ export function startMekaAutomationReadinessService(deps: ReadinessDeps) {
     void postReadiness(deps, scope, payload, AbortSignal.timeout(OFFLINE_TIMEOUT_MS)).catch(() => {});
   }
 
-  return { getStatus, reportNow, settingsChanged, setActiveSlots, dispose };
+  return { getStatus, reportNow, settingsChanged, setActiveSlots, notifyServerReachable, dispose };
 }

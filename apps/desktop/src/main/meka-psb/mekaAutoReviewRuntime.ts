@@ -38,7 +38,8 @@ export interface MekaAutoReviewRuntimeSnapshot {
 interface RuntimeDeps {
   psbAccess: MekaPsbModelAccessDeps;
   readiness: Pick<ReturnType<typeof registerMekaAutomationReadinessIpc>,
-    'readSettings' | 'getStatusSnapshot' | 'setActiveSlots' | 'subscribeSettingsChange'>;
+    'readSettings' | 'getStatusSnapshot' | 'setActiveSlots' | 'subscribeSettingsChange'> &
+    Partial<Pick<ReturnType<typeof registerMekaAutomationReadinessIpc>, 'notifyServerReachable'>>;
   maker: MekaAutoReviewSchedulerDeps['sessionRunnerDeps']['maker'];
   registerAutoReviewSession?: MekaAutoReviewSchedulerDeps['sessionRunnerDeps']['registerAutoReviewSession'];
   reconcileInterruptedScheduleRuns?(activeSessionIds: ReadonlySet<string>, isCurrent: () => boolean): Promise<boolean>;
@@ -373,6 +374,9 @@ export function startMekaAutoReviewRuntime(deps: RuntimeDeps) {
         const status = getSnapshot();
         for (const listener of statusListeners) listener(status);
       }
+    },
+    onServerReachable() {
+      readiness.notifyServerReachable?.();
     },
   });
   const subscriptions = [deps.subscribeScopeChange(() => refresh(true, true)), readiness.subscribeSettingsChange(() => refresh(true, true)),
