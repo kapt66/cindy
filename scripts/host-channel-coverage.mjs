@@ -30,6 +30,7 @@ export const OWNERSHIP_RULES = [
   { owner: 'B', reason: '可信桌面窗口返回本窗口的选人结果', channel: /^meka-review-submit:person-picker-respond$/ },
   { owner: 'B', reason: '可信桌面窗口打开或关闭提审确认弹窗，并返回本窗口的确认结果', channel: /^meka-review-submit:action-confirm-(requested|dismissed|respond)$/ },
   { owner: 'B', reason: '可信桌面窗口打开或关闭自动审查配置弹窗，并返回本窗口的配置结果', channel: /^meka-review-submit:auto-review-setup-(requested|dismissed|respond)$/ },
+  { owner: 'B', reason: '可信桌面窗口打开本机 AI 自动审查设置弹窗', channel: /^meka-review-submit:auto-review-settings-requested$/ },
   { owner: 'B', reason: '读取当前可信桌面窗口待确认提审的合并预览', channel: /^meka-review-submit:fetch-merge-preview$/ },
   { owner: 'B', reason: '受理当前可信桌面窗口确认的提审操作', channel: /^meka-review-submit:submit-review-action$/ },
   { owner: 'B', reason: '读取当前可信桌面窗口待确认文件的改动', channel: /^meka-review-submit:fetch-file-diff$/ },

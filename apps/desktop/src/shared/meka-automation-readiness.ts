@@ -55,6 +55,7 @@ export interface MekaAutomationReadinessStatus {
 }
 
 export type MekaAutoReviewSettingsFocus = 'enable' | 'model';
+export type MekaAutoReviewSettingsDialogFocus = 'enable' | 'model' | 'concurrency';
 export type MekaAutoReviewSchedulerState = 'disabled' | 'idle' | 'running' | 'error';
 
 export interface MekaAutoReviewRunSessionEntry {

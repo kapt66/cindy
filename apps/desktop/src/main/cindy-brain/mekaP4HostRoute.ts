@@ -185,6 +185,8 @@ export interface MekaP4HostRouteDeps {
     openSession?(sessionId: string, signal: AbortSignal, isCurrent: () => boolean): Promise<MekaAutoReviewSessionOpenResult>;
   };
   openAutoReviewSettings?: MekaP4SlotDeps['openAutoReviewSettings'];
+  openAutoReviewSettingsDialog?: MekaP4SlotDeps['openAutoReviewSettingsDialog'];
+  hostClientMode?: boolean;
   openAutoReviewQuickSetup?(readiness: MekaAutoReviewPanelReadiness, signal: AbortSignal,
     enableAndSync: (signal: AbortSignal) => Promise<MekaAutoReviewEnableResult | null>): Promise<MekaAutoReviewEnableResult>;
   consumeAutoReviewUserGesture?(instance: string): boolean;
@@ -832,6 +834,8 @@ export async function dispatchMekaP4HostRequest(deps: MekaP4HostRouteDeps, insta
     } : undefined,
     openAutoReviewSettings: panelAutomation && deps.openAutoReviewSettings
       ? focus => candidateCurrent() && deps.openAutoReviewSettings!(focus) : undefined,
+    openAutoReviewSettingsDialog: panelAutomation && !deps.hostClientMode && autoReviewHostControl && deps.openAutoReviewSettingsDialog
+      ? focus => candidateCurrent() && deps.openAutoReviewSettingsDialog!(focus) : undefined,
     openAutoReviewSession: autoReviewHostControl?.openSession
       ? async sessionId => candidateCurrent() ? autoReviewHostControl.openSession!(sessionId, signal, candidateCurrent) : 'permission_denied' : undefined,
     consumeAutoReviewUserGesture: panelAutomation && deps.consumeAutoReviewUserGesture

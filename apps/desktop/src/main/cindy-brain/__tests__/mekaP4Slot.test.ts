@@ -30,6 +30,29 @@ describe('Meka P4 host capability', () => {
     expect(consumeAutoReviewUserGesture).toHaveBeenCalledOnce();
   });
 
+  it('exposes and guards open_auto_review_settings_dialog with optional focus and single user gesture', async () => {
+    const openAutoReviewSettingsDialog = vi.fn(() => true);
+    const consumeAutoReviewUserGesture = vi.fn().mockReturnValueOnce(false).mockReturnValue(true);
+    const deps = { authorize: vi.fn(), openAutoReviewSettings: () => true, openAutoReviewSettingsDialog, consumeAutoReviewUserGesture };
+    await expect(handleMekaP4HostRequest(deps, 'meka-workspace', { action: 'capabilities' })).resolves.toEqual({
+      ok: true, result: { actions: ['open_auto_review_settings', 'open_auto_review_settings_dialog'] },
+    });
+    await expect(handleMekaP4HostRequest(deps, 'meka-workspace', { action: 'open_auto_review_settings_dialog', focus: 'invalid' }))
+      .resolves.toMatchObject({ code: 'INVALID_REQUEST' });
+    await expect(handleMekaP4HostRequest(deps, 'meka-workspace', { action: 'open_auto_review_settings_dialog', callId: 'tool' }))
+      .resolves.toMatchObject({ code: 'PERMISSION_DENIED' });
+    expect(consumeAutoReviewUserGesture).not.toHaveBeenCalled();
+    await expect(handleMekaP4HostRequest(deps, 'meka-workspace', { action: 'open_auto_review_settings_dialog', focus: 'concurrency' }))
+      .resolves.toMatchObject({ code: 'PERMISSION_DENIED' });
+    expect(openAutoReviewSettingsDialog).not.toHaveBeenCalled();
+    for (const focus of [undefined, 'enable', 'model', 'concurrency'] as const) {
+      await expect(handleMekaP4HostRequest(deps, 'meka-workspace', {
+        action: 'open_auto_review_settings_dialog', ...(focus !== undefined && { focus }),
+      })).resolves.toEqual({ ok: true, result: { opened: true } });
+    }
+    expect(openAutoReviewSettingsDialog.mock.calls).toEqual([[undefined], ['enable'], ['model'], ['concurrency']]);
+  });
+
   it.each(['assign_local_check', 'assign_program_intervention'])('forwards %s through native action confirmation', async reviewAction => {
     const confirmReviewAction = vi.fn().mockResolvedValue({ cancelled: true });
     const deps = { authorize: vi.fn(), confirmReviewAction };

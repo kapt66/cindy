@@ -719,7 +719,7 @@ import { MekaReviewJiraContextBridge } from './mekaReviewJiraContextBridge.js';
 import { createMekaPsbReviewClient } from '../meka-psb/mekaPsbReviewClient.js';
 import { getMekaAutoReviewRuntimeSnapshot, nudgeMekaAutoReviewScheduler, toMekaAutoReviewPanelReadinessUpdate } from '../meka-psb/mekaAutoReviewRuntime.js';
 import { MekaAutoReviewQuickSetupBridge } from './mekaAutoReviewQuickSetupBridge.js';
-import { cancelledMekaPersonPicker } from '../../shared/meka-review-submit.js';
+import { cancelledMekaPersonPicker, MEKA_REVIEW_AUTO_REVIEW_SETTINGS_REQUESTED_CHANNEL } from '../../shared/meka-review-submit.js';
 import { formatMekaReviewDiagnosticsForAgent, type MekaReviewDiagnosticsRequest, type MekaReviewDiagnosticsReport } from '../../shared/meka-review-diagnostics.js';
 import { authorizeSharedReviewRegistration, readSharedReviewCall } from '../mcp-apps/pluginPageCall.js';
 import { discoverP4Cli, resolveBundledP4Executable, type P4BundledCliLocation, type P4CliProfile } from '../meka-p4-host/p4CliDiscovery.js';
@@ -3567,6 +3567,7 @@ export function retireLegacyLocalCheckAutomationAtStartup(): void {
 onAppSessionStable(retireLegacyLocalCheckAutomationAtStartup);
 
 let mekaAutoReviewHostControl: MekaP4HostRouteDeps['autoReviewHostControl'];
+let ghostHostClientMode = false;
 
 export function setMekaAutoReviewHostControl(control: MekaP4HostRouteDeps['autoReviewHostControl']): void {
   mekaAutoReviewHostControl = control;
@@ -3593,7 +3594,8 @@ function routeMekaP4PluginRequest(id: string, payload: unknown, senderCurrent: (
   const action = request?.action;
   const diagnostic = action === 'diagnose_review' || action === 'open_review_diagnostics' || action === 'diagnostics_snapshot_reply';
   const accountOnly = action === 'capabilities' || action === 'show_toast' || action === 'open_plugin_settings' ||
-    action === 'inspect_auto_review_readiness' || action === 'enable_auto_review' || action === 'configure_auto_review' || action === 'open_auto_review_settings' ||
+    action === 'inspect_auto_review_readiness' || action === 'enable_auto_review' || action === 'configure_auto_review' ||
+    action === 'open_auto_review_settings' || action === 'open_auto_review_settings_dialog' ||
     action === 'open_auto_review_session' ||
     action === 'open_model_settings' || action === 'inspect_managed_automation' || action === 'ensure_managed_automation' ||
     action === 'toggle_managed_automation' || action === 'open_managed_automation_runs' || action === 'list_local_check_executions' ||
@@ -3635,6 +3637,22 @@ function routeMekaP4PluginRequest(id: string, payload: unknown, senderCurrent: (
     ...createMekaReviewWorkspaceHost(current, db), authorizedReviewSessionId, nativeReviewCapability,
     approvedPlugin: instance => current() ? readMekaP4InstalledApproval(instance) : null,
     autoReviewHostControl: mekaAutoReviewHostControl,
+    hostClientMode: ghostHostClientMode,
+    openAutoReviewSettingsDialog: !ghostHostClientMode && mekaAutoReviewHostControl
+      ? focus => {
+        const ownerStamp = getGhostOwnerPushStamp();
+        const target = desktopMekaReviewWindow(null);
+        if (!target || target.webContents.isDestroyed() || !current()) return false;
+        sendGhostContentsPush(
+          target.webContents,
+          MEKA_REVIEW_AUTO_REVIEW_SETTINGS_REQUESTED_CHANNEL,
+          focus !== undefined ? { focus } : {},
+          ownerStamp,
+        );
+        focusMainWindow();
+        return true;
+      }
+      : undefined,
     consumeAutoReviewUserGesture: instance => getGhostErrandSlot().consumeUserGesture(instance),
     openAutoReviewQuickSetup: (readiness, signal, enableAndSync) => {
       const contents = desktopMekaReviewWindow(null)?.webContents;
@@ -10746,6 +10764,7 @@ export function registerGhostIpc(
   getHostComposerRead?: () => GhostComposerHostRead | undefined,
   { sessionFocusDelegated = false, hostClientMode = false } = {},
 ): void {
+  ghostHostClientMode = hostClientMode;
   warmRuntimePluginSettings();
   registerGhostCardRemoteProvider((id) => {
     const ghost = findGhostForRemotePluginIdentity(availableGhosts(), id);

@@ -106,7 +106,7 @@ import type { PsbRemoteBridge } from '../renderer/features/remote-workspace/brid
 import type { MekaRemoteTaskBridge, MekaRemoteTaskEvent } from '../shared/meka-remote-tasks';
 import { MEKA_WORKSPACE_RELEASE_CHANNELS } from '../shared/meka-workspace-release';
 import { MEKA_WORKSPACE_REVIEW_CHANNELS, type MekaWorkspaceReviewReadBridge } from '../shared/meka-workspace-review';
-import type { MekaPersonPickerRequest, MekaReviewActionConfirmRequest, MekaReviewDesktopSubmitBridge, MekaReviewDiagnosticsRequestedPayload, MekaReviewJiraContextRequest, MekaReviewOpenRequestedPayload, MekaReviewOwnerApprovalDismissed, MekaReviewOwnerApprovalRequest, MekaReviewToast } from '../shared/meka-review-submit';
+import { MEKA_REVIEW_AUTO_REVIEW_SETTINGS_REQUESTED_CHANNEL, type MekaPersonPickerRequest, type MekaReviewActionConfirmRequest, type MekaReviewDesktopSubmitBridge, type MekaReviewDiagnosticsRequestedPayload, type MekaReviewJiraContextRequest, type MekaReviewOpenRequestedPayload, type MekaReviewOwnerApprovalDismissed, type MekaReviewOwnerApprovalRequest, type MekaReviewToast } from '../shared/meka-review-submit';
 import { MEKA_WORKSPACE_SERVER_START_CHANNEL, type MekaWorkspaceServerStartRequest, type MekaWorkspaceServerStartView } from '../shared/meka-workspace-server-start';
 import { MEKA_LOCAL_WORKSPACE_VCS_CANCEL_CHANNEL, MEKA_LOCAL_WORKSPACE_VCS_CHANNEL, type MekaLocalWorkspaceVcsResult } from '../shared/meka-local-workspace-vcs';
 import {
@@ -4744,6 +4744,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
       const receive = (_event: Electron.IpcRendererEvent, dismissal: Parameters<typeof callback>[0]) => callback(dismissal);
       ipcRenderer.on('meka-review-submit:auto-review-setup-dismissed', receive);
       return () => { ipcRenderer.removeListener('meka-review-submit:auto-review-setup-dismissed', receive); };
+    },
+    onAutoReviewSettingsRequested: (callback) => {
+      const receive = (_event: Electron.IpcRendererEvent, request: Parameters<typeof callback>[0], ownerStamp?: unknown) => callback(request, ownerStamp);
+      ipcRenderer.on(MEKA_REVIEW_AUTO_REVIEW_SETTINGS_REQUESTED_CHANNEL, receive);
+      return () => { ipcRenderer.removeListener(MEKA_REVIEW_AUTO_REVIEW_SETTINGS_REQUESTED_CHANNEL, receive); };
     },
     onToast: (callback) => {
       const receive = (_event: Electron.IpcRendererEvent, payload: MekaReviewToast, ownerStamp?: unknown) => callback(payload, ownerStamp);

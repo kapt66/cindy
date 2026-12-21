@@ -864,10 +864,16 @@ type DesktopReviewMethods = 'diagnose' | 'saveDiagnostics' | 'onDiagnosticsReque
 export const MEKA_REVIEW_TOAST_VARIANTS = ['info', 'success', 'warning', 'error'] as const;
 export type MekaReviewToast = { message: string; variant: typeof MEKA_REVIEW_TOAST_VARIANTS[number] };
 
+export const MEKA_REVIEW_AUTO_REVIEW_SETTINGS_REQUESTED_CHANNEL = 'meka-review-submit:auto-review-settings-requested';
+export type MekaAutoReviewSettingsDialogRequest = {
+  focus?: import('./meka-automation-readiness.js').MekaAutoReviewSettingsDialogFocus;
+};
+
 export type MekaReviewDesktopSubmitBridge = MekaReviewSubmitBridge & Required<Pick<MekaReviewSubmitBridge, DesktopReviewMethods>> & {
   respondAutoReviewQuickSetup?: (response: import('./meka-automation-readiness.js').MekaAutoReviewQuickSetupResponse) => Promise<import('./meka-automation-readiness.js').MekaAutoReviewQuickSetupReply>;
   onAutoReviewQuickSetupRequested?: (callback: (request: import('./meka-automation-readiness.js').MekaAutoReviewQuickSetupRequest, ownerStamp?: unknown) => void) => () => void;
   onAutoReviewQuickSetupDismissed?: (callback: (dismissal: import('./meka-automation-readiness.js').MekaAutoReviewQuickSetupDismissal) => void) => () => void;
+  onAutoReviewSettingsRequested?: (callback: (request: MekaAutoReviewSettingsDialogRequest, ownerStamp?: unknown) => void) => () => void;
   unshelveReview: (request: MekaReviewUnshelveRequest) => Promise<MekaReviewUnshelveResult>;
   onToast?: (callback: (payload: MekaReviewToast, ownerStamp?: unknown) => void) => () => void;
   onPersonPickerRequested?: (callback: (request: MekaPersonPickerRequest, ownerStamp?: unknown) => void) => () => void;

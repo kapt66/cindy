@@ -769,6 +769,36 @@ it('pushes deduplicated panel readiness updates when enabled, engine, model, or 
   expect(toMekaAutoReviewPanelReadinessUpdate(status.mock.lastCall![0])).not.toHaveProperty('routeReady');
 });
 
+it('derives preferredEngine from modelSelection.agentKind during route_checking and while disabled without emitting routeReady', async ({ onTestFinished }) => {
+  const f = fixture(false);
+  const status = vi.fn();
+  const unsubscribe = subscribeMekaAutoReviewStatus(status);
+  const runtime = f.start();
+  onTestFinished(async () => { unsubscribe(); await runtime.stop(); });
+
+  await vi.advanceTimersByTimeAsync(0);
+  f.patch({ enabled: false, preferredEngine: 'claude-code', modelSelection: { agentKind: 'codex', model: 'gpt-5.4' } });
+  await vi.advanceTimersByTimeAsync(0);
+  const disabledUpdate = toMekaAutoReviewPanelReadinessUpdate(status.mock.lastCall![0]);
+  expect(disabledUpdate).toMatchObject({ enabled: false, reason: 'disabled', preferredEngine: 'codex', modelLabel: 'gpt-5.4' });
+  expect(disabledUpdate).not.toHaveProperty('routeReady');
+
+  const countBeforeCheck = status.mock.calls.length;
+  f.resolve.mockImplementationOnce(() => new Promise(() => {}));
+  f.patch({ enabled: true, preferredEngine: 'claude-code', modelSelection: { agentKind: 'codex', model: 'gpt-5.4' } });
+  await vi.advanceTimersByTimeAsync(0);
+  const checkingSnapshot = status.mock.calls[countBeforeCheck]![0];
+  const checkingUpdate = toMekaAutoReviewPanelReadinessUpdate(checkingSnapshot);
+  expect(checkingUpdate).toMatchObject({ enabled: true, reason: 'route_checking', preferredEngine: 'codex', modelLabel: 'gpt-5.4' });
+  expect(checkingUpdate).not.toHaveProperty('routeReady');
+
+  f.patch({ enabled: false, preferredEngine: 'codex', modelSelection: { agentKind: 'cc', model: 'claude-opus-4-6' } });
+  await vi.advanceTimersByTimeAsync(0);
+  const ccDisabledUpdate = toMekaAutoReviewPanelReadinessUpdate(status.mock.lastCall![0]);
+  expect(ccDisabledUpdate).toMatchObject({ enabled: false, reason: 'disabled', preferredEngine: 'claude-code', modelLabel: 'claude-opus-4-6' });
+  expect(ccDisabledUpdate).not.toHaveProperty('routeReady');
+});
+
 it('omits leading whitespace in the writeback commit message when jiraKey is empty', async () => {
   const f = fixture();
   const leaseToken = 'test-lease-token';

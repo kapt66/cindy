@@ -93,6 +93,32 @@ it.each(['enable', 'model'])('opens the %s settings only on a panel click', asyn
   expect(openAutoReviewSettings).toHaveBeenCalledExactlyOnceWith(focus);
 });
 
+it('hides and blocks open_auto_review_settings_dialog under hostClientMode or without autoReviewHostControl', async () => {
+  const openAutoReviewSettingsDialog = vi.fn(() => true);
+  const consumeAutoReviewUserGesture = vi.fn(() => true);
+  const autoReviewHostControl = { inspectReadiness: vi.fn(), enableAndSync: vi.fn() };
+  const clientMode = fixture({ autoReviewHostControl, hostClientMode: true, openAutoReviewSettingsDialog, consumeAutoReviewUserGesture }).bridge;
+  const noControl = fixture({ hostClientMode: false, openAutoReviewSettingsDialog, consumeAutoReviewUserGesture }).bridge;
+  const ready = fixture({ autoReviewHostControl, hostClientMode: false, openAutoReviewSettingsDialog, consumeAutoReviewUserGesture }).bridge;
+  const request = { kind: 'meka-p4', action: 'open_auto_review_settings_dialog', focus: 'model' };
+
+  await expect(clientMode.request({ kind: 'meka-p4', action: 'capabilities' })).resolves.toMatchObject({
+    ok: true, result: { actions: expect.not.arrayContaining(['open_auto_review_settings_dialog']) },
+  });
+  await expect(noControl.request({ kind: 'meka-p4', action: 'capabilities' })).resolves.toMatchObject({
+    ok: true, result: { actions: expect.not.arrayContaining(['open_auto_review_settings_dialog']) },
+  });
+  await expect(clientMode.request(request)).resolves.toMatchObject({ code: 'PERMISSION_DENIED' });
+  await expect(noControl.request(request)).resolves.toMatchObject({ code: 'PERMISSION_DENIED' });
+  expect(openAutoReviewSettingsDialog).not.toHaveBeenCalled();
+
+  await expect(ready.request({ kind: 'meka-p4', action: 'capabilities' })).resolves.toMatchObject({
+    ok: true, result: { actions: expect.arrayContaining(['open_auto_review_settings_dialog']) },
+  });
+  await expect(ready.request(request)).resolves.toEqual({ ok: true, result: { opened: true } });
+  expect(openAutoReviewSettingsDialog).toHaveBeenCalledExactlyOnceWith('model');
+});
+
 it('blocks automation controls for tool calls, other approved plugins, and session-scoped requests', async () => {
   const inspectReadiness = vi.fn();
   const enableAndSync = vi.fn();

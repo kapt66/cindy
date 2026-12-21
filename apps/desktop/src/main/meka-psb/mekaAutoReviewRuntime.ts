@@ -103,6 +103,11 @@ function routeKey(settings: MekaAutoReviewSettings): string {
   return JSON.stringify([settings.preferredEngine, agentKind, providerId, model, effort, fastMode, agentDeviceId, modelGroup]);
 }
 
+function configuredPreferredEngine(settings: MekaAutoReviewSettings): MekaAutoReviewSettings['preferredEngine'] {
+  const selected = settings.modelSelection?.agentKind;
+  return selected === 'cc' ? 'claude-code' : selected ?? settings.preferredEngine;
+}
+
 export function startMekaAutoReviewRuntime(deps: RuntimeDeps) {
   const { readiness, psbAccess } = deps;
   const confirmations = createMekaReviewConfirmationStore();
@@ -257,7 +262,7 @@ export function startMekaAutoReviewRuntime(deps: RuntimeDeps) {
       enabled: settings.enabled, running: ready, ready,
       reason: stopped ? 'stopped' : !settings.enabled ? 'disabled' : !scope ? 'account_unavailable'
         : ready ? null : checking ? 'route_checking' : 'route_unavailable',
-      preferredEngine: execution?.engine ?? settings.preferredEngine,
+      preferredEngine: execution?.engine ?? configuredPreferredEngine(settings),
       modelLabel: label ? redactMekaReviewDiagnosticText(label, undefined, 256) : null,
       activeSlots, maxConcurrency: settings.maxConcurrency, lastReportedAt, lastSyncOk, lastError,
       schedulerState: !schedulerEnabled ? 'disabled' : schedulerError ? 'error'

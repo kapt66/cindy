@@ -7,7 +7,8 @@ import { MEKA_REVIEW_CONFIRM_ACTIONS, MEKA_REVIEW_CONFIRM_REASON_MAX_LENGTH, MEK
   type MekaReviewActionConfirmOptions, type MekaReviewActionConfirmResult, type MekaReviewChangedFile,
   type MekaReviewJiraContextOptions, type MekaReviewJiraContextResult, type MekaReviewToast } from '../../shared/meka-review-submit.js';
 import type { MekaReviewDiagnosticsReport, MekaReviewDiagnosticsRequest } from '../../shared/meka-review-diagnostics.js';
-import type { MekaAutoReviewEnableResult, MekaAutoReviewPanelReadiness, MekaAutoReviewSessionOpenResult, MekaAutoReviewSettingsFocus } from '../../shared/meka-automation-readiness.js';
+import type { MekaAutoReviewEnableResult, MekaAutoReviewPanelReadiness, MekaAutoReviewSessionOpenResult,
+  MekaAutoReviewSettingsDialogFocus, MekaAutoReviewSettingsFocus } from '../../shared/meka-automation-readiness.js';
 import { mekaReviewMergeOptionsEditorSchema, mekaReviewMergePreviewTargetSchema, mekaReviewSubmitTargetSchema } from './mekaReviewActionConfirmBridge.js';
 import { isIpcError, type MekaReviewErrorCode } from '../../shared/ipc-errors.js';
 import type { McprReviewSnapshot } from '../meka-psb/mcprReviewProvider.js';
@@ -46,6 +47,7 @@ export interface MekaP4SlotDeps {
   configureAutoReview?(): Promise<MekaAutoReviewEnableResult | null>;
   openAutoReviewQuickSetup?(readiness: MekaAutoReviewPanelReadiness): Promise<MekaAutoReviewEnableResult | null>;
   openAutoReviewSettings?(focus: MekaAutoReviewSettingsFocus): boolean;
+  openAutoReviewSettingsDialog?(focus?: MekaAutoReviewSettingsDialogFocus): boolean;
   openAutoReviewSession?(sessionId: string): Promise<MekaAutoReviewSessionOpenResult>;
   consumeAutoReviewUserGesture?(): boolean;
   showToast?(toast: MekaReviewToast): boolean;
@@ -177,6 +179,7 @@ const requestSchema = z.discriminatedUnion('action', [
     titleHint: reviewTitle.optional(),
     jiraKeyHint: z.string().max(80).regex(/^[A-Z][A-Z0-9_]*-[1-9]\d*$/iu).optional() }),
   z.strictObject({ action: z.literal('open_auto_review_settings'), focus: z.enum(['enable', 'model']), callId }),
+  z.strictObject({ action: z.literal('open_auto_review_settings_dialog'), focus: z.enum(['enable', 'model', 'concurrency']).optional(), callId }),
   z.strictObject({ action: z.literal('open_auto_review_session'), sessionId }),
   z.strictObject({ action: z.literal('list_local_check_executions'), managedKey: z.literal('local_check'), callId }),
   z.strictObject({ action: z.literal('open_local_check_session'), managedKey: z.literal('local_check'), sessionId, callId }),
@@ -257,7 +260,7 @@ type MekaP4WorkspaceRequest = Exclude<MekaP4HostRequest, {
     'toggle_managed_automation' | 'open_managed_automation_runs' | 'list_local_check_executions' | 'open_local_check_session' |
     'stop_local_check_session' | 'open_plugin_settings' | 'open_model_settings' | 'local_check' |
     'inspect_auto_review_readiness' | 'enable_auto_review' | 'configure_auto_review' | 'open_auto_review_settings' |
-    'open_auto_review_session' | 'select_jira_review_context';
+    'open_auto_review_settings_dialog' | 'open_auto_review_session' | 'select_jira_review_context';
 }>;
 const failure = (code: 'INVALID_REQUEST' | 'PERMISSION_DENIED' | 'NOT_FOUND' | 'CANCELLED' | 'P4_FAILED' | 'MEKA_REVIEW_UNAVAILABLE', message: string) =>
   ({ ok: false as const, code, message });
@@ -343,6 +346,7 @@ export async function handleMekaP4HostRequest(deps: MekaP4SlotDeps, ghostId: str
       ...(canControlAutoReview && deps.enableAutoReview ? ['enable_auto_review'] as const : []),
       ...(canControlAutoReview && deps.configureAutoReview ? ['configure_auto_review'] as const : []),
       ...(canControlAutoReview && deps.openAutoReviewSettings ? ['open_auto_review_settings'] as const : []),
+      ...(canControlAutoReview && deps.openAutoReviewSettingsDialog ? ['open_auto_review_settings_dialog'] as const : []),
       ...(deps.openAutoReviewSession ? ['open_auto_review_session'] as const : []),
       ...(deps.confirmReviewAction ? ['confirm_review_action'] as const : []),
       ...(deps.selectJiraReviewContext ? ['select_jira_review_context'] as const : [])];
@@ -393,6 +397,12 @@ export async function handleMekaP4HostRequest(deps: MekaP4SlotDeps, ghostId: str
       return failure('PERMISSION_DENIED', 'Automation settings require a Meka workspace panel click');
     return deps.openAutoReviewSettings(request.focus) ? { ok: true as const, result: { opened: true as const } }
       : failure('MEKA_REVIEW_UNAVAILABLE', 'The desktop settings window is unavailable');
+  }
+  if (request.action === 'open_auto_review_settings_dialog') {
+    if (request.callId !== undefined || !deps.openAutoReviewSettingsDialog || !deps.consumeAutoReviewUserGesture?.())
+      return failure('PERMISSION_DENIED', 'Automation settings dialog requires a Meka workspace panel click');
+    return deps.openAutoReviewSettingsDialog(request.focus) ? { ok: true as const, result: { opened: true as const } }
+      : failure('MEKA_REVIEW_UNAVAILABLE', 'The desktop window is unavailable');
   }
   if (request.action === 'open_auto_review_session') {
     if (!deps.openAutoReviewSession) return failure('PERMISSION_DENIED', 'Opening an auto-review conversation requires the Meka workspace panel');
