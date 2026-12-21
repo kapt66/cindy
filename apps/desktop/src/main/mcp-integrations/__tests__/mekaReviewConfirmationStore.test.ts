@@ -116,4 +116,21 @@ describe('review confirmation store', () => {
     expect(() => store.issueAutomationConfirmation({ ...owner, vcsKind: 'gitlab_mr', scope: { instanceId: 'repo' } }, options))
       .toThrow('Invalid automation review confirmation scope');
   });
+
+  it('allows empty jiraKey and reviewers only for automation_scoped and strictly binds them during claim', () => {
+    const store = createMekaReviewConfirmationStore();
+    const target = { ...scope, dataOwnerId: 'account', sessionId: 'attempt-session', scope: { ...scope.scope, updateReviewId: '72' } };
+    const bound = { ...binding, sessionId: target.sessionId, targetScopeHash: targetScopeHash(target) };
+    expect(() => store.issueAutomationConfirmation(target, { runId: 'run-1', jiraKey: 'invalid', reviewers: [] }))
+      .toThrow('Invalid automation review confirmation scope');
+    expect(() => store.issueAutomationConfirmation(target, { runId: 'run-1', jiraKey: '', reviewers: ['   '] }))
+      .toThrow('Invalid automation review confirmation scope');
+    const token = store.issueAutomationConfirmation(target, { runId: 'run-1', jiraKey: '  ', reviewers: [] });
+    expect(store.claim(token, bound, { jiraKey: 'SAGA-30', reviewers: [] }, false)).toBeUndefined();
+    expect(store.claim(token, bound, { jiraKey: '', reviewers: ['reviewer@example.test'] }, false)).toBeUndefined();
+    const claim = store.claim(token, bound, { jiraKey: '', reviewers: [] }, false)!;
+    expect(claim).toEqual({ token, revertAfterSubmit: false });
+    expect(store.consume(claim, false)).toBe(true);
+    expect(store.claim(token, bound, { jiraKey: '', reviewers: [] }, false)).toBeUndefined();
+  });
 });

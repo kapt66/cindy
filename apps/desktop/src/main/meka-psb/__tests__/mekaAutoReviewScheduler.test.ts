@@ -1016,3 +1016,65 @@ it('does not hard-abort updating_submission when heartbeat loses ownership or ex
   expect(f.psb.releaseWorkspace).toHaveBeenCalledTimes(1);
   await scheduler.stop();
 });
+
+it('backs off a poisoned invalid-claim runId without blocking healthy runs and clears on recovery', async () => {
+  const f = setup();
+  const bad = step('poisoned-run');
+  const healthy = step('healthy-run');
+  f.addRun(bad);
+  f.addRun(healthy);
+  let badClaims = 0;
+  let healthyClaims = 0;
+  let badFixed = false;
+  f.psb.claim.mockImplementation(async ({ runId }) => {
+    if (runId === bad.runId) {
+      badClaims++;
+      if (!badFixed) throw new Error('Invalid PSB automation claim · bad metadata');
+      f.runs.delete(bad.runId);
+      return null;
+    }
+    healthyClaims++;
+    const run = f.runs.get(runId);
+    return run ? { run, lease: { token: 'lease-' + runId, attemptId: 'attempt-h-' + healthyClaims } } : null;
+  });
+  const scheduler = f.start();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(badClaims).toBe(1);
+  expect(healthyClaims).toBe(1);
+  expect(f.createSession).toHaveBeenCalledTimes(1);
+  expect(scheduler.getWorkspaceError('scope-1')).toBeNull();
+
+  f.addRun(healthy);
+  await vi.advanceTimersByTimeAsync(SCAN_MS);
+  expect(badClaims).toBe(1);
+  expect(healthyClaims).toBe(2);
+
+  await vi.advanceTimersByTimeAsync(SCAN_MS);
+  expect(badClaims).toBe(2);
+
+  await vi.advanceTimersByTimeAsync(20_000);
+  expect(badClaims).toBe(2);
+  await vi.advanceTimersByTimeAsync(SCAN_MS);
+  expect(badClaims).toBe(3);
+
+  await vi.advanceTimersByTimeAsync(50_000);
+  expect(badClaims).toBe(3);
+  await vi.advanceTimersByTimeAsync(SCAN_MS);
+  expect(badClaims).toBe(4);
+
+  await vi.advanceTimersByTimeAsync(110_000);
+  expect(badClaims).toBe(4);
+  badFixed = true;
+  await vi.advanceTimersByTimeAsync(SCAN_MS);
+  expect(badClaims).toBe(5);
+
+  f.addRun(bad);
+  badFixed = false;
+  await vi.advanceTimersByTimeAsync(SCAN_MS);
+  expect(badClaims).toBe(6);
+  await vi.advanceTimersByTimeAsync(SCAN_MS);
+  expect(badClaims).toBe(6);
+  await vi.advanceTimersByTimeAsync(SCAN_MS);
+  expect(badClaims).toBe(7);
+  await scheduler.stop();
+});

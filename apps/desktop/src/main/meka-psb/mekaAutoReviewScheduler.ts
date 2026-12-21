@@ -30,6 +30,7 @@ const LEASE_RETRY_DELAYS_MS = [2_000, 4_000, 8_000, 15_000, 15_000];
 const LEASE_REQUEST_TIMEOUT_MS = 2_500;
 const CIRCUIT_DELAYS_MS = [30_000, 60_000, 120_000, 300_000];
 const TOKEN_CONFLICT_DELAYS_MS = [30_000, 60_000] as const;
+const INVALID_CLAIM_DELAYS_MS = [15_000, 30_000, 60_000, 120_000] as const;
 const STATUS_REQUEST_TIMEOUT_MS = 5_000;
 const SESSION_TIMEOUT_MS = 15 * 60_000;
 
@@ -215,6 +216,10 @@ function fallbackDetail(step: string, detail: string | undefined, nextStep: stri
   return [step, detail, nextStep].filter(Boolean).join(' · ');
 }
 
+function isInvalidClaimError(error: unknown): boolean {
+  return error instanceof Error && error.message.startsWith('Invalid PSB automation claim');
+}
+
 function supersededLabel(reason?: string): string {
   if (reason === 'manual_cancel') return '已取消';
   if (reason === 'reassigned') return '已改派';
@@ -232,6 +237,7 @@ export function startMekaAutoReviewScheduler(deps: MekaAutoReviewSchedulerDeps) 
   const wakeRenewals = new Set<() => void>();
   const degraded = new Map<string, number>();
   const tokenConflictBackoff = new Map<string, { failures: number; retryAt: number }>();
+  const invalidClaimBackoff = new Map<string, { failures: number; retryAt: number }>();
   let stopped = false;
   const log = deps.sessionRunnerDeps.log;
 
@@ -485,7 +491,18 @@ export function startMekaAutoReviewScheduler(deps: MekaAutoReviewSchedulerDeps) 
     };
     assertCurrent();
     if (circuit?.accountKey === account.key && Date.now() < circuit.retryAt) return;
-    const claim = await psb.claim(candidate, signal);
+    let claim: MekaAutoReviewClaim | null;
+    try {
+      claim = await psb.claim(candidate, signal);
+    } catch (error) {
+      if (!stopped && isInvalidClaimError(error)) {
+        const failures = (invalidClaimBackoff.get(candidate.runId)?.failures ?? 0) + 1;
+        const delay = INVALID_CLAIM_DELAYS_MS[Math.min(failures - 1, INVALID_CLAIM_DELAYS_MS.length - 1)];
+        invalidClaimBackoff.set(candidate.runId, { failures, retryAt: Date.now() + delay });
+      }
+      throw error;
+    }
+    invalidClaimBackoff.delete(candidate.runId);
     if (!stopped && !signal.aborted) notifyServerReachable();
     if (!claim) return;
     const { run, lease } = claim;
@@ -739,6 +756,9 @@ export function startMekaAutoReviewScheduler(deps: MekaAutoReviewSchedulerDeps) 
       for (const runId of tokenConflictBackoff.keys()) {
         if (!candidateIds.has(runId)) tokenConflictBackoff.delete(runId);
       }
+      for (const runId of invalidClaimBackoff.keys()) {
+        if (!candidateIds.has(runId)) invalidClaimBackoff.delete(runId);
+      }
       for (const candidate of candidates) {
         const latestSettings = deps.readSettings();
         if (stopped || !latestSettings.enabled || currentScan.controller.signal.aborted
@@ -746,6 +766,8 @@ export function startMekaAutoReviewScheduler(deps: MekaAutoReviewSchedulerDeps) 
         if (active.has(candidate.runId)) continue;
         const conflict = tokenConflictBackoff.get(candidate.runId);
         if (conflict && Date.now() < conflict.retryAt) continue;
+        const invalidClaim = invalidClaimBackoff.get(candidate.runId);
+        if (invalidClaim && Date.now() < invalidClaim.retryAt) continue;
         const controller = new AbortController();
         const settled = Promise.resolve()
           .then(() => runCandidate(account, candidate, latestSettings, controller, backoff))
@@ -801,6 +823,7 @@ export function startMekaAutoReviewScheduler(deps: MekaAutoReviewSchedulerDeps) 
       unsubscribe();
       scanning?.controller.abort();
       tokenConflictBackoff.clear();
+      invalidClaimBackoff.clear();
       for (const job of active.values()) job.controller.abort();
     }
     await Promise.all([...active.values()].map(job => job.settled));

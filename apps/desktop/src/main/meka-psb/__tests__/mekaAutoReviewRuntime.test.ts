@@ -768,3 +768,22 @@ it('pushes deduplicated panel readiness updates when enabled, engine, model, or 
   });
   expect(toMekaAutoReviewPanelReadinessUpdate(status.mock.lastCall![0])).not.toHaveProperty('routeReady');
 });
+
+it('omits leading whitespace in the writeback commit message when jiraKey is empty', async () => {
+  const f = fixture();
+  const leaseToken = 'test-lease-token';
+  const writebackId = createHash('sha256').update(JSON.stringify(['run-empty-meta', 1, 0, 'writeback'])).digest('hex');
+  f.fetch
+    .mockResolvedValueOnce(json([{ runId: 'run-empty-meta', step: 'update_submission', revision: 1 }]))
+    .mockResolvedValueOnce(json({ lease: { leaseToken }, run: { id: 'run-empty-meta', jiraKey: '', targetType: 'local_p4', reviewId: '427' } }))
+    .mockResolvedValueOnce(json({ workspaceId: 'workspace-empty', workingDir: '/isolated' }))
+    .mockResolvedValueOnce(json({ outcome: 'no_changes', writebackId }))
+    .mockResolvedValueOnce(ok())
+    .mockResolvedValueOnce(ok())
+    .mockResolvedValueOnce(ok());
+  const runtime = f.start();
+  await vi.advanceTimersByTimeAsync(0);
+  const writebackCall = f.fetch.mock.calls.find(([url]) => String(url).endsWith('/workspace/writeback'));
+  expect(JSON.parse(String(writebackCall?.[1]?.body))).toMatchObject({ message: 'Apply AI review fixes' });
+  await runtime.stop();
+});

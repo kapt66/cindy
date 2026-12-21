@@ -117,11 +117,19 @@ it('returns null for a claim conflict', async () => {
   await expect(port.claim(step, signal)).resolves.toBeNull();
 });
 
-it('releases the acquired lease if the authoritative submission target is incomplete', async () => {
+it('claims updating_submission with empty reviewers and jiraKey and still rejects invalid non-empty jiraKey', async () => {
   const { port, fetch, calls } = setup();
-  fetch.mockResolvedValueOnce(claimData({ id: 'run-1', jiraKey: 'TEST-12' })).mockResolvedValueOnce(noContent());
-  await expect(port.claim({ ...step, action: 'updating_submission' }, signal)).rejects.toThrow(/Invalid PSB automation claim · .*reviewers/u);
-  expect(calls().at(-1)).toEqual(['/api/auto-review/runs/run-1/release', 'POST', { deviceId: 'device-1', leaseToken }]);
+  fetch
+    .mockResolvedValueOnce(claimData({ id: 'run-1', jiraKey: '' }))
+    .mockResolvedValueOnce(claimData({ id: 'run-2', requestedReviewers: [], swarmReviewers: [] }))
+    .mockResolvedValueOnce(claimData({ id: 'run-3', jiraKey: 'invalid-jira' }))
+    .mockResolvedValueOnce(noContent());
+  const first = await port.claim({ ...step, runId: 'run-1', action: 'updating_submission' }, signal);
+  expect(first?.run).toMatchObject({ runId: 'run-1', action: 'updating_submission', jiraKey: '', reviewers: [] });
+  const second = await port.claim({ ...step, runId: 'run-2', action: 'updating_submission' }, signal);
+  expect(second?.run).toMatchObject({ runId: 'run-2', action: 'updating_submission', jiraKey: '', reviewers: [] });
+  await expect(port.claim({ ...step, runId: 'run-3', action: 'updating_submission' }, signal)).rejects.toThrow(/Invalid PSB automation claim/u);
+  expect(calls().at(-1)).toEqual(['/api/auto-review/runs/run-3/release', 'POST', { deviceId: 'device-1', leaseToken }]);
 });
 
 it('renews a lease and releases it with the registered device ID and token', async () => {

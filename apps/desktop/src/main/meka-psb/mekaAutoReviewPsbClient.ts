@@ -731,15 +731,18 @@ export function createMekaAutoReviewPsbPort(deps: MekaAutoReviewPsbClientDeps):
         const { runId, action } = candidate;
         let run: MekaAutoReviewRun;
         if (action === 'updating_submission') {
-          const reviewers = row.requestedReviewers?.length ? row.requestedReviewers : row.swarmReviewers;
-          if (!reviewers?.length) throw new Error('Missing PSB reviewers for submission update');
+          const requested = (row.requestedReviewers ?? []).map(reviewer => reviewer.trim()).filter(Boolean);
+          const swarm = (row.swarmReviewers ?? []).map(reviewer => reviewer.trim()).filter(Boolean);
+          const reviewers = requested.length ? requested : swarm;
+          const rawJiraKey = row.jiraKey?.trim() ?? '';
+          const normalizedJiraKey = rawJiraKey ? parse(jiraKey, rawJiraKey) : '';
           const approval = row.automation?.receipts?.findLast(receipt => receipt.result?.substateId === 'updating_submission'
             && receipt.result.reviewRound === row.remoteRound);
           const revision = approval?.revision ?? row.revision ?? item?.revision ?? 0;
           const reviewRound = row.remoteRound ?? item?.reviewRound ?? 0;
           const writebackId = createHash('sha256')
             .update(JSON.stringify([runId, revision, reviewRound, approval?.id ?? 'writeback'])).digest('hex');
-          run = { runId, action, jiraKey: parse(jiraKey, row.jiraKey), reviewers, writebackId };
+          run = { runId, action, jiraKey: normalizedJiraKey, reviewers, writebackId };
         } else {
           run = { runId, action };
         }

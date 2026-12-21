@@ -87,8 +87,8 @@ export function createMekaReviewConfirmationStore(now = Date.now) {
         : /^[A-Za-z0-9._-]{1,128}$/u.test(target.scope.instanceId ?? '')
           && Boolean(target.scope.paths?.length && target.scope.paths.every(path => path.trim()));
       if (!dataOwnerId.trim() || !sessionId.trim() || !runId.trim() || !hasScope
-        || !/^[A-Za-z][A-Za-z0-9_]{0,47}-[1-9]\d{0,14}$/u.test(jiraKey)
-        || reviewers.length === 0 || reviewers.some(reviewer => !reviewer.trim())
+        || (jiraKey && !/^[A-Za-z][A-Za-z0-9_]{0,47}-[1-9]\d{0,14}$/u.test(jiraKey))
+        || reviewers.some(reviewer => !reviewer.trim())
         || !Number.isSafeInteger(ttlMs) || ttlMs <= 0) {
         throw new Error('Invalid automation review confirmation scope');
       }
@@ -102,8 +102,8 @@ export function createMekaReviewConfirmationStore(now = Date.now) {
       if (!entry || !record || record.state !== 'available' || record.expiresAtMs <= now() ||
           record.dataOwnerId !== binding.dataOwnerId || record.sessionId !== binding.sessionId ||
           record.vcsKind !== binding.vcsKind || record.targetScopeHash !== binding.targetScopeHash ||
-          record.jiraKey && record.jiraKey !== request.jiraKey.toUpperCase() ||
-          record.reviewers && JSON.stringify(record.reviewers) !== JSON.stringify(normalizedReviewers(request.reviewers)) ||
+          ((record.mode === 'automation_scoped' || record.jiraKey) && (record.jiraKey ?? '') !== request.jiraKey.trim().toUpperCase()) ||
+          ((record.mode === 'automation_scoped' || record.reviewers) && JSON.stringify(record.reviewers ?? []) !== JSON.stringify(normalizedReviewers(request.reviewers) ?? [])) ||
           request.keepLocalEdits !== undefined && record.revertAfterSubmit !== !request.keepLocalEdits ||
           record.mode === 'headless_chat_fallback' && (!request.chatConfirmed || hasDesktopWindow)) return;
       record.state = 'in_flight';
