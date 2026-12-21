@@ -90,6 +90,7 @@ export interface MekaAutoReviewPanelReadiness {
   readonly activeSlots?: number;
   readonly maxConcurrency?: number;
   readonly lastSchedulerError?: string | null;
+  readonly capacityNotice?: string | null;
   readonly sessionsByRunId?: MekaAutoReviewSessionsByRunId;
 }
 

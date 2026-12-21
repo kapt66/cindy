@@ -48,13 +48,14 @@ function hasStableOwner(): boolean {
 
 function readSchedulerReadiness() {
   const {
-    schedulerState, activeSlots, maxConcurrency, lastSchedulerError, preferredEngine, modelLabel, sessionsByRunId,
+    schedulerState, activeSlots, maxConcurrency, lastSchedulerError, capacityNotice, preferredEngine, modelLabel, sessionsByRunId,
   } = getMekaAutoReviewRuntimeSnapshot();
   return {
     schedulerState,
     activeSlots,
     maxConcurrency,
     lastSchedulerError,
+    ...(capacityNotice !== undefined && { capacityNotice }),
     ...(preferredEngine !== undefined && { preferredEngine }),
     ...(modelLabel !== undefined && { modelLabel }),
     ...(sessionsByRunId && { sessionsByRunId }),

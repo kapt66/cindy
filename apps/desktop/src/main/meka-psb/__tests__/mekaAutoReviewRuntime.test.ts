@@ -214,7 +214,7 @@ it('waits for opt-in, account authority and an admitted route before polling', a
   expect(f.fetch).toHaveBeenCalledTimes(1);
   expect(getMekaAutoReviewRuntimeSnapshot()).toEqual({ enabled: true, ready: true, running: true, reason: null,
     preferredEngine: 'pi', modelLabel: 'selected-model', activeSlots: 0, maxConcurrency: 5,
-    schedulerState: 'idle', lastPollAt: Date.now(), lastSchedulerError: null,
+    schedulerState: 'idle', lastPollAt: Date.now(), lastSchedulerError: null, capacityNotice: null,
     lastReportedAt: 9, lastSyncOk: false, lastError: 'network', lastErrorDetail: 'EAI_AGAIN' });
   await runtime.stop();
   expect(getMekaAutoReviewRuntimeSnapshot()).toMatchObject({ running: false, reason: 'stopped' });
@@ -259,27 +259,26 @@ it('exposes claim failures and clears the error on the next successful poll', as
   expect(getMekaAutoReviewRuntimeSnapshot()).toMatchObject({ schedulerState: 'idle', lastSchedulerError: null });
 });
 
-it.each([
-  ['BASE_UNAVAILABLE', '没有在线且已就绪的热母版'],
-  ['AUTO_REVIEW_WORKSPACE_QUOTA_EXCEEDED', '节点上的自动审查工作区已达到上限'],
-])('exposes %s until workspace preparation succeeds after cooldown', async (failureCode, message) => {
+it('exposes BASE_UNAVAILABLE until workspace preparation succeeds and clears when the queue empties after cooldown', async () => {
   const f = fixture();
   const queued = () => json([{ runId: 'run-update', step: 'update_submission', revision: 1 }]);
   const leaseToken = 'test-lease-token';
   const claimed = () => json({ lease: { leaseToken }, run: { id: 'run-update', jiraKey: 'TEST-1', targetType: 'local_p4',
     reviewId: '24', requestedReviewers: ['reviewer@example.test'] } });
   const recovered = Promise.withResolvers<Response>();
+  const failureCode = 'BASE_UNAVAILABLE';
+  const message = '没有在线且已就绪的热母版';
   f.fetch.mockResolvedValueOnce(queued()).mockResolvedValueOnce(claimed())
     .mockResolvedValueOnce(Response.json({ error: { code: 'CONFLICT', details: { code: failureCode },
       message: `${message} test-bearer ${leaseToken}` } }, { status: 409 }))
-    .mockResolvedValueOnce(json({ workspaceDisposition: 'release' })).mockResolvedValueOnce(json([]))
+    .mockResolvedValueOnce(json({ workspaceDisposition: 'release' }))
     .mockResolvedValueOnce(queued()).mockResolvedValueOnce(claimed()).mockReturnValueOnce(recovered.promise)
     .mockResolvedValueOnce(json({ outcome: 'no_changes' })).mockResolvedValueOnce(ok()).mockResolvedValueOnce(ok()).mockResolvedValueOnce(ok());
   const runtime = f.start();
   try {
     await vi.advanceTimersByTimeAsync(0);
     const detail = `PSB automation request failed · HTTP 409 · ${failureCode} · CONFLICT · ${message} [redacted] [redacted]`;
-    expect(getMekaAutoReviewRuntimeSnapshot()).toMatchObject({ schedulerState: 'error', activeSlots: 0, lastSchedulerError: detail });
+    expect(getMekaAutoReviewRuntimeSnapshot()).toMatchObject({ schedulerState: 'error', activeSlots: 0, lastSchedulerError: detail, capacityNotice: null });
     expect(warn).toHaveBeenCalledExactlyOnceWith(`Automatic review workspace temporarily unavailable · ${detail}`);
     const calls = f.fetch.mock.calls;
     expect(calls.slice(3).map(([url]) => new URL(String(url)).pathname.split('/run-update/').at(-1)))
@@ -290,10 +289,7 @@ it.each([
     await vi.advanceTimersByTimeAsync(29_999);
     expect(f.fetch).toHaveBeenCalledTimes(4);
     await vi.advanceTimersByTimeAsync(1);
-    expect(f.fetch).toHaveBeenCalledTimes(5);
-    expect(getMekaAutoReviewRuntimeSnapshot()).toMatchObject({ schedulerState: 'error', activeSlots: 0, lastSchedulerError: detail });
-    await vi.advanceTimersByTimeAsync(10_000);
-    expect(f.fetch).toHaveBeenCalledTimes(8);
+    expect(f.fetch).toHaveBeenCalledTimes(7);
     expect(getMekaAutoReviewRuntimeSnapshot()).toMatchObject({ schedulerState: 'error', activeSlots: 1, lastSchedulerError: detail });
     recovered.resolve(json({ workspaceId: 'workspace-id', workingDir: '/isolated' }));
     await vi.advanceTimersByTimeAsync(0);
@@ -302,6 +298,50 @@ it.each([
     recovered.resolve(json({ workspaceId: 'workspace-id', workingDir: '/isolated' }));
     await runtime.stop();
   }
+});
+
+it('tracks AUTO_REVIEW_WORKSPACE_QUOTA_EXCEEDED via capacityNotice without error state and pushes enter/exit transitions', async ({ onTestFinished }) => {
+  vi.spyOn(Math, 'random').mockReturnValue(0);
+  const f = fixture();
+  const status = vi.fn();
+  const unsubscribe = subscribeMekaAutoReviewStatus(status);
+  const queued = () => json([{ runId: 'run-quota', step: 'update_submission', revision: 1 }]);
+  const leaseToken = 'test-lease-token';
+  const claimed = () => json({ lease: { leaseToken }, run: { id: 'run-quota', jiraKey: 'TEST-2', targetType: 'local_p4',
+    reviewId: '25', requestedReviewers: ['reviewer@example.test'] } });
+  const quotaMessage = '节点上的自动审查工作区已达到上限';
+  f.fetch
+    .mockResolvedValueOnce(queued()).mockResolvedValueOnce(claimed())
+    .mockResolvedValueOnce(Response.json({ error: { code: 'CONFLICT', details: { code: 'AUTO_REVIEW_WORKSPACE_QUOTA_EXCEEDED' },
+      message: `${quotaMessage} test-bearer ${leaseToken}` } }, { status: 409 }))
+    .mockResolvedValueOnce(ok())
+    .mockResolvedValueOnce(json([]));
+  const runtime = f.start();
+  onTestFinished(async () => { unsubscribe(); await runtime.stop(); vi.restoreAllMocks(); });
+
+  await vi.advanceTimersByTimeAsync(0);
+  const snap = getMekaAutoReviewRuntimeSnapshot();
+  expect(snap).toMatchObject({ schedulerState: 'idle', activeSlots: 0, lastSchedulerError: null });
+  expect(snap.capacityNotice).toContain(quotaMessage);
+  expect(snap.capacityNotice).not.toContain(leaseToken);
+  expect(f.fetch.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual([
+    '/api/auto-review/automation/claimable',
+    '/api/auto-review/runs/run-quota/claim',
+    '/api/auto-review/runs/run-quota/workspace/prepare',
+    '/api/auto-review/runs/run-quota/release',
+  ]);
+  const entered = status.mock.calls.map(([s]) => toMekaAutoReviewPanelReadinessUpdate(s)).find(u => u.capacityNotice?.includes(quotaMessage));
+  expect(entered).toMatchObject({ lastSchedulerError: null });
+  expect(['running', 'idle']).toContain(entered?.schedulerState);
+
+  await vi.advanceTimersByTimeAsync(19_999);
+  expect(f.fetch).toHaveBeenCalledTimes(4);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(f.fetch).toHaveBeenCalledTimes(5);
+  expect(getMekaAutoReviewRuntimeSnapshot()).toMatchObject({ schedulerState: 'idle', lastSchedulerError: null, capacityNotice: null });
+  expect(toMekaAutoReviewPanelReadinessUpdate(status.mock.lastCall![0])).toMatchObject({
+    schedulerState: 'idle', lastSchedulerError: null, capacityNotice: null,
+  });
 });
 
 it('reports scheduling-loop exceptions even before a PSB poll has started', async ({ onTestFinished }) => {
@@ -734,6 +774,7 @@ it('pushes deduplicated panel readiness updates when enabled, engine, model, or 
     maxConcurrency: 5,
     schedulerState: 'disabled',
     lastSchedulerError: null,
+    capacityNotice: null,
   });
 
   f.patch({ enabled: true });

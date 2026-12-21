@@ -27,6 +27,7 @@ export interface MekaAutoReviewRuntimeSnapshot {
   maxConcurrency: number;
   schedulerState: MekaAutoReviewSchedulerState;
   lastSchedulerError: string | null;
+  capacityNotice: string | null;
   lastPollAt: number | null;
   lastReportedAt: MekaAutomationReadinessStatus['lastReportedAt'];
   lastSyncOk: boolean;
@@ -72,7 +73,7 @@ export function subscribeMekaAutoReviewStatus(listener: (status: MekaAutoReviewR
 export function toMekaAutoReviewPanelReadinessUpdate(snapshot: MekaAutoReviewRuntimeSnapshot) {
   const {
     enabled, ready, reason, lastSyncOk, preferredEngine, modelLabel,
-    activeSlots, maxConcurrency, schedulerState, lastSchedulerError,
+    activeSlots, maxConcurrency, schedulerState, lastSchedulerError, capacityNotice,
   } = snapshot;
   return {
     enabled,
@@ -85,6 +86,7 @@ export function toMekaAutoReviewPanelReadinessUpdate(snapshot: MekaAutoReviewRun
     maxConcurrency,
     schedulerState,
     lastSchedulerError,
+    capacityNotice,
   };
 }
 
@@ -93,7 +95,7 @@ export function getMekaAutoReviewRuntimeSnapshot(): MekaAutoReviewRuntimeSnapsho
     enabled: false, running: false, ready: false, reason: 'stopped',
     preferredEngine: DEFAULT_MEKA_AUTO_REVIEW_SETTINGS.preferredEngine, modelLabel: null, activeSlots: 0,
     maxConcurrency: DEFAULT_MEKA_AUTO_REVIEW_SETTINGS.maxConcurrency,
-    schedulerState: 'disabled', lastSchedulerError: null, lastPollAt: null,
+    schedulerState: 'disabled', lastSchedulerError: null, capacityNotice: null, lastPollAt: null,
     lastReportedAt: null, lastSyncOk: false, lastError: null, lastErrorDetail: null,
   };
 }
@@ -207,7 +209,7 @@ export function startMekaAutoReviewRuntime(deps: RuntimeDeps) {
     const key = JSON.stringify([
       scope.key, status.enabled, status.ready, status.reason, status.preferredEngine, status.modelLabel,
       status.activeSlots, status.maxConcurrency, status.schedulerState, status.lastSchedulerError,
-      status.lastSyncOk,
+      status.capacityNotice, status.lastSyncOk,
     ]);
     if (key === lastEmittedStatusKey) return;
     lastEmittedStatusKey = key;
@@ -257,6 +259,8 @@ export function startMekaAutoReviewRuntime(deps: RuntimeDeps) {
     const schedulerEnabled = !stopped && settings.enabled && Boolean(scope);
     const workspaceError = scope && scheduler.getWorkspaceError(scope.key);
     const schedulerError = workspaceError ? redactMekaReviewDiagnosticText(workspaceError, undefined, 2048) : lastSchedulerError;
+    const rawCapacityNotice = schedulerEnabled && scope ? scheduler.getCapacityNotice(scope.key) : null;
+    const capacityNotice = rawCapacityNotice ? redactMekaReviewDiagnosticText(rawCapacityNotice, undefined, 2048) : null;
     const label = execution?.model ?? settings.modelSelection?.modelGroup ?? settings.modelSelection?.model;
     return {
       enabled: settings.enabled, running: ready, ready,
@@ -268,6 +272,7 @@ export function startMekaAutoReviewRuntime(deps: RuntimeDeps) {
       schedulerState: !schedulerEnabled ? 'disabled' : schedulerError ? 'error'
         : !ready ? 'disabled' : activeSlots > 0 ? 'running' : 'idle',
       lastSchedulerError: schedulerEnabled ? schedulerError : null,
+      capacityNotice,
       lastPollAt: schedulerEnabled ? lastPollAt : null,
       lastErrorDetail: lastErrorDetail ?? routeError,
       ...(deps.readSessionHistoryScope && { sessionsByRunId: sessions.read() }),
@@ -418,6 +423,9 @@ export function startMekaAutoReviewRuntime(deps: RuntimeDeps) {
     onActiveSlotsChanged(count) {
       activeSlots = count;
       readiness.setActiveSlots(count);
+      emitStatus();
+    },
+    onStateChanged() {
       emitStatus();
     },
     onServerReachable() {

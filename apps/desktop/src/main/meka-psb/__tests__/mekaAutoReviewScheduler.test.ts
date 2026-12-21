@@ -195,7 +195,6 @@ it('skips scans while disabled or signed out and clamps concurrency to eight', a
 
 it.each([
   [409, 'BASE_UNAVAILABLE', 'BASE_UNAVAILABLE'],
-  [409, 'AUTO_REVIEW_WORKSPACE_QUOTA_EXCEEDED', 'AUTO_REVIEW_WORKSPACE_QUOTA_EXCEEDED'],
   [503, 'EXECUTOR_UNAVAILABLE', 'EXECUTOR_UNAVAILABLE'],
   [503, undefined, 'HTTP_503'],
 ] as const)('backs off workspace preparation HTTP %i (%s) and reports %s', async (status, code, failureCode) => {
@@ -1133,5 +1132,118 @@ it('backs off a runId whose claim returns HTTP 409 CAPABILITY_REQUIRED without b
 
   await vi.advanceTimersByTimeAsync(SCAN_MS);
   expect(blockedClaims).toBe(2);
+  await scheduler.stop();
+});
+
+it('separates AUTO_REVIEW_WORKSPACE_QUOTA_EXCEEDED into capacityBackoff (15s -> 30s -> 60s) without fallback failure', async () => {
+  vi.spyOn(Math, 'random').mockReturnValue(0);
+  const f = setup();
+  const run = step('quota-run');
+  f.addRun(run);
+  let attempts = 0;
+  f.psb.prepareWorkspace.mockImplementation(async (current) => {
+    attempts++;
+    if (attempts <= 3) {
+      throw new MekaAutoReviewPsbHttpError(
+        409,
+        'AUTO_REVIEW_WORKSPACE_QUOTA_EXCEEDED',
+        'Quota full',
+        '审查节点工作区已满 (HTTP 409 AUTO_REVIEW_WORKSPACE_QUOTA_EXCEEDED)',
+      );
+    }
+    return { workspaceId: 'ws-' + current.runId, psbRemoteHostId: 'psb:ws-' + current.runId, workingDir: '/sandbox' };
+  });
+  const scheduler = f.start();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(attempts).toBe(1);
+  expect(f.psb.reportFallbackFailure).not.toHaveBeenCalled();
+  expect(f.psb.releaseWorkspace).not.toHaveBeenCalled();
+  expect(f.psb.releaseLease).toHaveBeenCalledTimes(1);
+  expect(scheduler.getWorkspaceError('scope-1')).toBeNull();
+  expect(scheduler.getCapacityNotice('scope-1')).toContain('审查节点工作区已满');
+
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(attempts).toBe(1);
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(attempts).toBe(2);
+  expect(f.psb.releaseLease).toHaveBeenCalledTimes(2);
+
+  await vi.advanceTimersByTimeAsync(20_000);
+  expect(attempts).toBe(2);
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(attempts).toBe(3);
+  expect(f.psb.releaseLease).toHaveBeenCalledTimes(3);
+
+  await vi.advanceTimersByTimeAsync(50_000);
+  expect(attempts).toBe(3);
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(attempts).toBe(4);
+  expect(scheduler.getCapacityNotice('scope-1')).toBeNull();
+  expect(f.psb.reportFallbackFailure).not.toHaveBeenCalled();
+  await scheduler.stop();
+  vi.restoreAllMocks();
+});
+
+it('immediately clears capacityBackoff retry delay and rescans when an active workspace task finishes', async () => {
+  vi.spyOn(Math, 'random').mockReturnValue(0);
+  const f = setup();
+  const activeRun = step('active-run');
+  const waitingRun = step('waiting-run');
+  f.addRun(activeRun);
+  f.addRun(waitingRun);
+  const finishActive = Promise.withResolvers<void>();
+  let waitingAttempts = 0;
+  f.psb.prepareWorkspace.mockImplementation(async (run) => {
+    if (run.runId === waitingRun.runId) {
+      waitingAttempts++;
+      if (waitingAttempts === 1) {
+        throw new MekaAutoReviewPsbHttpError(
+          409,
+          'AUTO_REVIEW_WORKSPACE_QUOTA_EXCEEDED',
+          'Quota full',
+          '工作区已满',
+        );
+      }
+    }
+    return { workspaceId: 'ws-' + run.runId, psbRemoteHostId: 'psb:ws-' + run.runId, workingDir: '/sandbox' };
+  });
+  f.onSend.mockImplementationOnce(emit => {
+    void finishActive.promise.then(() => emit(DONE));
+  });
+  const scheduler = f.start();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(waitingAttempts).toBe(1);
+  expect(scheduler.getCapacityNotice('scope-1')).toContain('工作区已满');
+
+  f.addRun(waitingRun);
+  finishActive.resolve();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(waitingAttempts).toBe(2);
+  expect(scheduler.getCapacityNotice('scope-1')).toBeNull();
+  expect(f.psb.reportFallbackFailure).not.toHaveBeenCalled();
+  await scheduler.stop();
+  vi.restoreAllMocks();
+});
+
+it('clears sticky workspaceBackoff when queue empties after retryAt, but preserves it when queued runs are skipped', async () => {
+  const f = setup();
+  const broken = step('broken-run');
+  f.addRun(broken);
+  f.psb.prepareWorkspace.mockRejectedValueOnce(new MekaAutoReviewPsbHttpError(503, 'EXECUTOR_UNAVAILABLE', 'HTTP 503 · EXECUTOR_UNAVAILABLE · down'));
+  f.psb.reportFallbackFailure.mockResolvedValueOnce('release');
+  const scheduler = f.start();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(scheduler.getWorkspaceError('scope-1')).toContain('EXECUTOR_UNAVAILABLE');
+
+  f.psb.claim.mockImplementationOnce(async () => { throw new Error('Invalid PSB automation claim · bad'); });
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(scheduler.getWorkspaceError('scope-1')).toContain('EXECUTOR_UNAVAILABLE');
+
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(scheduler.getWorkspaceError('scope-1')).toContain('EXECUTOR_UNAVAILABLE');
+
+  f.runs.delete(broken.runId);
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(scheduler.getWorkspaceError('scope-1')).toBeNull();
   await scheduler.stop();
 });

@@ -25,6 +25,8 @@ import {
 
 const SCAN_INTERVAL_MS = 10_000;
 const WORKSPACE_RETRY_MS = 30_000;
+const CAPACITY_RETRY_DELAYS_MS = [15_000, 30_000, 60_000] as const;
+const CAPACITY_RETRY_JITTER_MS = 2_000;
 const LEASE_HEARTBEAT_MS = 15_000;
 const LEASE_RETRY_DELAYS_MS = [2_000, 4_000, 8_000, 15_000, 15_000];
 const LEASE_REQUEST_TIMEOUT_MS = 2_500;
@@ -180,6 +182,7 @@ export interface MekaAutoReviewSchedulerDeps {
     signal: AbortSignal;
   }): Promise<MekaAutoReviewPublishReceipt>;
   onActiveSlotsChanged(activeCount: number): void;
+  onStateChanged?(): void;
   onServerReachable?(): void;
   onSessionChanged?(accountKey: string, runId: string, entry: MekaAutoReviewRunSessionEntry, update: 'created' | 'activity' | 'finished'): void;
 }
@@ -207,9 +210,28 @@ function slotLimit(settings: MekaAutoReviewSettings): number {
     : 1;
 }
 
+interface CapacityBackoff {
+  accountKey: string;
+  failures: number;
+  retryAt: number;
+  notice: string;
+  probing: boolean;
+}
+
+function capacityBackoffDelay(failures: number): number {
+  const base = CAPACITY_RETRY_DELAYS_MS[Math.min(Math.max(0, failures - 1), CAPACITY_RETRY_DELAYS_MS.length - 1)];
+  return base + Math.floor(Math.random() * CAPACITY_RETRY_JITTER_MS);
+}
+
+function isWorkspaceQuotaExceededError(error: unknown): boolean {
+  return error instanceof MekaAutoReviewPsbHttpError
+    && error.responseStatus === 409
+    && error.failureCode === 'AUTO_REVIEW_WORKSPACE_QUOTA_EXCEEDED';
+}
+
 function workspaceUnavailableCode(error: unknown): string | undefined {
   if (!(error instanceof MekaAutoReviewPsbHttpError)) return;
-  if (error.failureCode === 'BASE_UNAVAILABLE' || error.failureCode === 'AUTO_REVIEW_WORKSPACE_QUOTA_EXCEEDED') return error.failureCode;
+  if (error.failureCode === 'BASE_UNAVAILABLE') return error.failureCode;
   if (error.responseStatus === 503) return error.failureCode ?? 'HTTP_503';
 }
 
@@ -245,6 +267,7 @@ export function startMekaAutoReviewScheduler(deps: MekaAutoReviewSchedulerDeps) 
   let rescanRequested = false;
   let rescanTimer: ReturnType<typeof setImmediate> | undefined;
   let workspaceBackoff: WorkspaceBackoff | undefined;
+  let capacityBackoff: CapacityBackoff | undefined;
   let circuit: ModelCircuit | undefined;
   let circuitTimer: ReturnType<typeof setTimeout> | undefined;
   const wakeRenewals = new Set<() => void>();
@@ -496,6 +519,8 @@ export function startMekaAutoReviewScheduler(deps: MekaAutoReviewSchedulerDeps) 
   async function runCandidate(
     account: AccountScope, candidate: MekaAutoReviewCandidate, settings: MekaAutoReviewSettings, controller: AbortController,
     probe: WorkspaceBackoff | undefined,
+    capacityProbe: CapacityBackoff | undefined,
+    slot: { acquired: boolean },
   ) {
     const { signal } = controller;
     const { psb } = account;
@@ -530,6 +555,7 @@ export function startMekaAutoReviewScheduler(deps: MekaAutoReviewSchedulerDeps) 
     let leaseSupersededReason: string | undefined;
     let tokenConflict = false;
     let conflictSyncBlocked = false;
+    let capacityExceeded = false;
     let leaseError: string | undefined;
     const disableHeartbeatAbort = run.action === 'updating_submission';
     const renewal = new AbortController();
@@ -615,10 +641,31 @@ export function startMekaAutoReviewScheduler(deps: MekaAutoReviewSchedulerDeps) 
               error instanceof MekaAutoReviewPsbHttpError ? error.userDetail : error, secrets);
             return;
           }
+          if (isWorkspaceQuotaExceededError(error)) {
+            if (signal.aborted) throw error;
+            const rawNotice = (error instanceof MekaAutoReviewPsbHttpError ? error.userDetail : undefined)
+              || '审查节点工作区已满，正在排队等待空位';
+            const notice = mekaOperationErrorDetail(rawNotice, secrets) || '审查节点工作区已满，正在排队等待空位';
+            const failures = (capacityBackoff?.accountKey === account.key ? capacityBackoff.failures : 0) + 1;
+            capacityBackoff = {
+              accountKey: account.key,
+              failures,
+              retryAt: Date.now() + capacityBackoffDelay(failures),
+              notice,
+              probing: false,
+            };
+            capacityExceeded = true;
+            releaseWorkspace = false;
+            leaseReleased = false;
+            log.warn(`Automatic review waiting for workspace capacity · ${notice}`);
+            deps.onStateChanged?.();
+            return;
+          }
           const failureCode = workspaceUnavailableCode(error);
           if (!failureCode || signal.aborted) throw error;
           const errorMessage = warn('Automatic review workspace temporarily unavailable', error, secrets) ?? failureCode;
           workspaceBackoff = { accountKey: account.key, retryAt: Date.now() + WORKSPACE_RETRY_MS, errorMessage, probing: false };
+          deps.onStateChanged?.();
           failure = { reason: 'prepare_workspace_failed', failureCode, transientInfra: true,
             errorMessage: fallbackDetail(failingStep, error instanceof MekaAutoReviewPsbHttpError ? error.userDetail : errorMessage,
               '等待审查节点恢复或释放占用的工作区后重试') };
@@ -629,7 +676,17 @@ export function startMekaAutoReviewScheduler(deps: MekaAutoReviewSchedulerDeps) 
         if (!isPsbSessionHeaderTransport(workspace.psbRemoteHostId) || !workspace.workingDir.trim()) {
           throw new Error('Automatic review requires a PSB workspace');
         }
-        if (probe && workspaceBackoff === probe) workspaceBackoff = undefined;
+        slot.acquired = true;
+        let clearedBackoff = false;
+        if (probe && workspaceBackoff === probe) {
+          workspaceBackoff = undefined;
+          clearedBackoff = true;
+        }
+        if (capacityProbe && capacityBackoff === capacityProbe) {
+          capacityBackoff = undefined;
+          clearedBackoff = true;
+        }
+        if (clearedBackoff) deps.onStateChanged?.();
         if (run.action === 'updating_submission') {
           failingStep = '自动回写代码失败';
           const target = workspace.confirmationTarget;
@@ -736,7 +793,7 @@ export function startMekaAutoReviewScheduler(deps: MekaAutoReviewSchedulerDeps) 
         }
       }
     }
-    return !failure && !tokenConflict && !leaseSuperseded && !conflictSyncBlocked && !signal.aborted;
+    return !failure && !tokenConflict && !leaseSuperseded && !conflictSyncBlocked && !capacityExceeded && !signal.aborted;
   }
 
   function scheduleRescan() {
@@ -769,15 +826,38 @@ export function startMekaAutoReviewScheduler(deps: MekaAutoReviewSchedulerDeps) 
     }
     const modelProbe = circuit;
     if (modelProbe && (modelProbe.probing || Date.now() < modelProbe.retryAt)) return;
-    if (workspaceBackoff && workspaceBackoff.accountKey !== account.key) workspaceBackoff = undefined;
+    let clearedStale = false;
+    if (workspaceBackoff && workspaceBackoff.accountKey !== account.key) {
+      workspaceBackoff = undefined;
+      clearedStale = true;
+    }
+    if (capacityBackoff && capacityBackoff.accountKey !== account.key) {
+      capacityBackoff = undefined;
+      clearedStale = true;
+    }
+    if (clearedStale) deps.onStateChanged?.();
     const backoff = workspaceBackoff;
     if (backoff && (backoff.probing || Date.now() < backoff.retryAt)) return;
+    const capacityProbe = capacityBackoff;
+    if (capacityProbe && (capacityProbe.probing || Date.now() < capacityProbe.retryAt)) return;
     const currentScan = { accountKey: account.key, controller: new AbortController() };
     scanning = currentScan;
     try {
       const candidates = await account.psb.listClaimable(currentScan.controller.signal);
-      if (currentScan.controller.signal.aborted || workspaceBackoff !== backoff || circuit !== modelProbe) return;
+      if (currentScan.controller.signal.aborted || workspaceBackoff !== backoff || capacityBackoff !== capacityProbe || circuit !== modelProbe) return;
       if (!stopped) notifyServerReachable();
+      if (candidates.length === 0) {
+        let clearedEmpty = false;
+        if (backoff && workspaceBackoff === backoff && Date.now() >= backoff.retryAt) {
+          workspaceBackoff = undefined;
+          clearedEmpty = true;
+        }
+        if (capacityProbe && capacityBackoff === capacityProbe && Date.now() >= capacityProbe.retryAt) {
+          capacityBackoff = undefined;
+          clearedEmpty = true;
+        }
+        if (clearedEmpty) deps.onStateChanged?.();
+      }
       const candidateIds = new Set(candidates.map(candidate => candidate.runId));
       for (const runId of tokenConflictBackoff.keys()) {
         if (!candidateIds.has(runId)) tokenConflictBackoff.delete(runId);
@@ -795,8 +875,9 @@ export function startMekaAutoReviewScheduler(deps: MekaAutoReviewSchedulerDeps) 
         const invalidClaim = invalidClaimBackoff.get(candidate.runId);
         if (invalidClaim && Date.now() < invalidClaim.retryAt) continue;
         const controller = new AbortController();
+        const slot = { acquired: false };
         const settled = Promise.resolve()
-          .then(() => runCandidate(account, candidate, latestSettings, controller, backoff))
+          .then(() => runCandidate(account, candidate, latestSettings, controller, backoff, capacityProbe, slot))
           .then(progressed => {
             if (progressed) {
               if (modelProbe && circuit === modelProbe) {
@@ -808,7 +889,12 @@ export function startMekaAutoReviewScheduler(deps: MekaAutoReviewSchedulerDeps) 
           })
           .catch(error => { warn('Could not claim automatic review run', error); })
           .finally(() => {
-            if (backoff) backoff.probing = false;
+            if (backoff && workspaceBackoff === backoff) backoff.probing = false;
+            if (capacityProbe && capacityBackoff === capacityProbe) capacityProbe.probing = false;
+            if (slot.acquired && capacityBackoff && capacityBackoff.accountKey === account.key) {
+              capacityBackoff.retryAt = 0;
+              rescanRequested = true;
+            }
             if (modelProbe && circuit === modelProbe) {
               modelProbe.probing = false;
               modelProbe.retryAt = Date.now() + CIRCUIT_DELAYS_MS[Math.min(modelProbe.failures - 1, CIRCUIT_DELAYS_MS.length - 1)];
@@ -821,8 +907,9 @@ export function startMekaAutoReviewScheduler(deps: MekaAutoReviewSchedulerDeps) 
         active.set(candidate.runId, { accountKey: account.key, controller, settled });
         notifySlots();
         if (backoff) backoff.probing = true;
+        if (capacityProbe) capacityProbe.probing = true;
         if (modelProbe) modelProbe.probing = true;
-        if (backoff || modelProbe) break;
+        if (backoff || capacityProbe || modelProbe) break;
       }
     } catch (error) {
       warn('Could not scan automatic review runs', error);
@@ -848,6 +935,7 @@ export function startMekaAutoReviewScheduler(deps: MekaAutoReviewSchedulerDeps) 
       if (rescanTimer) clearImmediate(rescanTimer);
       unsubscribe();
       scanning?.controller.abort();
+      capacityBackoff = undefined;
       tokenConflictBackoff.clear();
       invalidClaimBackoff.clear();
       for (const job of active.values()) job.controller.abort();
@@ -868,6 +956,7 @@ export function startMekaAutoReviewScheduler(deps: MekaAutoReviewSchedulerDeps) 
         armCircuit();
       } else {
         if (workspaceBackoff) workspaceBackoff.retryAt = 0;
+        if (capacityBackoff) capacityBackoff.retryAt = 0;
         for (const renew of wakeRenewals) renew();
       }
       tick();
@@ -875,6 +964,9 @@ export function startMekaAutoReviewScheduler(deps: MekaAutoReviewSchedulerDeps) 
     getWorkspaceError(accountKey: string) {
       return circuit?.accountKey === accountKey ? circuit.errorMessage
         : workspaceBackoff?.accountKey === accountKey ? workspaceBackoff.errorMessage : null;
+    },
+    getCapacityNotice(accountKey: string) {
+      return stopped ? null : capacityBackoff?.accountKey === accountKey ? capacityBackoff.notice : null;
     },
   };
 }
