@@ -47,11 +47,17 @@ export function isRetryablePsbError(error: unknown, allServerErrors = false): bo
   const value = submitErrorRecord(error);
   const status = value?.responseStatus;
   if (typeof status === 'number') {
-    return allServerErrors ? status >= 500 && status < 600 : [502, 503, 504].includes(status);
+    return status === 429 || (allServerErrors ? status >= 500 && status < 600 : [500, 502, 503, 504].includes(status));
   }
   const text = [value?.message, value?.code, submitErrorRecord(value?.cause)?.code, submitErrorRecord(value?.cause)?.message].join(' ');
   if (remoteRuntimeUnavailableError(text)) return false;
   return error instanceof MekaPsbTransportError || value?.name === 'TimeoutError' || networkError(text);
+}
+
+export function isRetryableHeartbeatError(error: unknown): boolean {
+  if (isRetryablePsbError(error)) return true;
+  const status = submitErrorRecord(error)?.responseStatus;
+  return status === 401 || status === 409;
 }
 
 export function classifyAutoReviewFault(error: unknown, safeMessage: string): AutoReviewFaultCode | undefined {

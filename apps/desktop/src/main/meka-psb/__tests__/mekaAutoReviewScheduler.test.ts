@@ -3,8 +3,10 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { DEFAULT_MEKA_AUTO_REVIEW_SETTINGS, type MekaAutoReviewSettings } from '../../../shared/meka-automation-readiness.js';
 import { createMekaReviewConfirmationStore, targetScopeHash } from '../../mcp-integrations/mekaReviewConfirmationStore.js';
 import { MekaAutoReviewPsbHttpError } from '../mekaAutoReviewPsbClient.js';
+import { isRetryableHeartbeatError, isRetryablePsbError } from '../mekaAutoReviewRecovery.js';
 import {
   startMekaAutoReviewScheduler,
+  type MekaAutoReviewHeartbeatResult,
   type MekaAutoReviewPsbPort,
   type MekaAutoReviewRun,
   type MekaAutoReviewSchedulerDeps,
@@ -12,7 +14,7 @@ import {
 } from '../mekaAutoReviewScheduler.js';
 
 const SCAN_MS = 10_000;
-const HEARTBEAT_MS = 30_000;
+const HEARTBEAT_MS = 15_000;
 const HEARTBEAT_RETRY_MS = 2_000;
 const DONE: AgentEvent = { type: 'done', data: {}, source: 'codex' };
 
@@ -39,7 +41,7 @@ function setup() {
       const run = runs.get(runId);
       return run ? { run, lease: { token: 'lease-' + runId, attemptId: 'attempt-' + ++nextAttempt } } : null;
     }),
-    heartbeat: vi.fn<MekaAutoReviewPsbPort['heartbeat']>(async () => true),
+    heartbeat: vi.fn<MekaAutoReviewPsbPort['heartbeat']>(async () => ({ owned: true })),
     prepareWorkspace: vi.fn<MekaAutoReviewPsbPort['prepareWorkspace']>(async run => {
       const workspace = workspaces.get(run.runId) ?? {
         workspaceId: 'space-' + run.runId,
@@ -65,7 +67,7 @@ function setup() {
     releaseWorkspace: vi.fn<MekaAutoReviewPsbPort['releaseWorkspace']>(async run => { workspaces.delete(run.runId); }),
     releaseLease: vi.fn<MekaAutoReviewPsbPort['releaseLease']>(async () => {}),
   };
-  const liveHeartbeat = vi.fn<MekaAutoReviewPsbPort['heartbeat']>(async () => true);
+  const liveHeartbeat = vi.fn<MekaAutoReviewPsbPort['heartbeat']>(async () => ({ owned: true }));
   const onSend = vi.fn<(emit: (event: AgentEvent) => void) => void>(emit => emit(DONE));
   const createSession = vi.fn(async (input: CreateSessionOptions) => {
     const listeners = new Set<(event: AgentEvent) => void>();
@@ -242,14 +244,14 @@ it('releases the lease directly when PSB cannot acknowledge an infrastructure fa
   await scheduler.stop();
 });
 
-it('renews at 30 seconds, avoids overlapping renewals and aborts if the lease is lost', async () => {
+it('renews at 15 seconds, avoids overlapping renewals and aborts if the lease is lost', async () => {
   const f = setup();
-  const renewal = Promise.withResolvers<boolean>();
+  const renewal = Promise.withResolvers<MekaAutoReviewHeartbeatResult>();
   f.psb.heartbeat.mockReturnValueOnce(renewal.promise);
   f.onSend.mockImplementation(() => {});
   f.addRun(step('review'));
   const scheduler = f.start();
-  await vi.advanceTimersByTimeAsync(29_999);
+  await vi.advanceTimersByTimeAsync(14_999);
   expect(f.psb.heartbeat).not.toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(2_000);
   expect(f.psb.heartbeat).toHaveBeenCalledTimes(1);
@@ -257,7 +259,7 @@ it('renews at 30 seconds, avoids overlapping renewals and aborts if the lease is
     step('review'), { token: 'lease-review', attemptId: 'attempt-1' },
   ]);
   f.psb.readAttemptResult.mockResolvedValueOnce({ reported: false });
-  renewal.resolve(false);
+  renewal.resolve({ owned: false, superseded: false, code: 'LEASE_LOST' });
   await vi.advanceTimersByTimeAsync(0);
   expect(f.psb.reportFallbackFailure).toHaveBeenCalledWith(
     step('review'), expect.anything(), { reason: 'lease_lost' }, expect.any(AbortSignal),
@@ -275,9 +277,9 @@ it('retries one transient renewal failure without aborting and starts fresh on t
   f.addRun(step('review'));
   f.onSend.mockImplementation(() => {});
   f.psb.heartbeat.mockRejectedValueOnce(new Error('Network disconnected'))
-    .mockResolvedValueOnce(true)
+    .mockResolvedValueOnce({ owned: true })
     .mockRejectedValueOnce(new DOMException('Renewal timed out', 'TimeoutError'))
-    .mockResolvedValueOnce(true);
+    .mockResolvedValueOnce({ owned: true });
   const scheduler = f.start();
   await vi.advanceTimersByTimeAsync(HEARTBEAT_MS + HEARTBEAT_RETRY_MS - 1);
   expect(f.psb.heartbeat).toHaveBeenCalledTimes(1);
@@ -297,10 +299,10 @@ it.each(['retry exhaustion', 'retry denied', 'first renewal denied'] as const)('
   f.onSend.mockImplementation(() => {});
   f.psb.readAttemptResult.mockResolvedValue({ reported: false });
   if (outcome === 'first renewal denied') {
-    f.psb.heartbeat.mockResolvedValueOnce(false);
+    f.psb.heartbeat.mockResolvedValueOnce({ owned: false, superseded: false, code: 'LEASE_LOST' });
   } else {
     f.psb.heartbeat.mockRejectedValueOnce(new Error('Network disconnected'));
-    if (outcome === 'retry denied') f.psb.heartbeat.mockResolvedValueOnce(false);
+    if (outcome === 'retry denied') f.psb.heartbeat.mockResolvedValueOnce({ owned: false, superseded: false, code: 'LEASE_LOST' });
     else f.psb.heartbeat.mockRejectedValue(new Error('Network still disconnected'));
   }
   const scheduler = f.start();
@@ -689,7 +691,7 @@ it('starts an immediate renewal after network recovery during a lease backoff', 
   f.onSend.mockImplementation(() => {});
   f.psb.heartbeat.mockRejectedValueOnce(new Error('Network disconnected'));
   const scheduler = f.start();
-  await vi.advanceTimersByTimeAsync(30_000);
+  await vi.advanceTimersByTimeAsync(HEARTBEAT_MS);
   expect(f.psb.heartbeat).toHaveBeenCalledOnce();
   scheduler.recover();
   await vi.advanceTimersByTimeAsync(0);
@@ -938,5 +940,79 @@ it('forwards resolved prepareRuntime on review/fix once without drifting, omits 
     }],
     [publishRun, expect.anything(), expect.any(AbortSignal)],
   ]));
+  await scheduler.stop();
+});
+
+it.each([429, 500, 401, 409] as const)('retries heartbeat HTTP %i without aborting the running session', async status => {
+  expect(isRetryableHeartbeatError(new MekaAutoReviewPsbHttpError(status, undefined, `HTTP ${status}`))).toBe(true);
+  if (status === 429 || status === 500) {
+    expect(isRetryablePsbError(new MekaAutoReviewPsbHttpError(status, undefined, `HTTP ${status}`))).toBe(true);
+  }
+  const f = setup();
+  f.addRun(step('retry-status'));
+  f.onSend.mockImplementation(() => {});
+  f.psb.heartbeat
+    .mockRejectedValueOnce(new MekaAutoReviewPsbHttpError(status, undefined, `HTTP ${status}`))
+    .mockResolvedValueOnce({ owned: true });
+  const scheduler = f.start();
+  await vi.advanceTimersByTimeAsync(HEARTBEAT_MS);
+  expect(f.psb.prepareWorkspace.mock.calls[0][2].aborted).toBe(false);
+  await vi.advanceTimersByTimeAsync(HEARTBEAT_RETRY_MS);
+  expect(f.psb.heartbeat).toHaveBeenCalledTimes(2);
+  expect(f.psb.prepareWorkspace.mock.calls[0][2].aborted).toBe(false);
+  expect(f.psb.reportFallbackFailure).not.toHaveBeenCalled();
+  await scheduler.stop();
+});
+
+it.each(['renewLease', 'sendActivity'] as const)('stops cleanly as superseded without fault, fallback, or circuit break via %s', async source => {
+  const f = setup();
+  const onSessionChanged = vi.fn();
+  let emit: ((event: AgentEvent) => void) | undefined;
+  f.onSend.mockImplementationOnce(listener => { emit = listener; });
+  f.addRun(step('superseded-run'));
+  f.psb.readAttemptResult.mockResolvedValue({ reported: false });
+  if (source === 'renewLease') {
+    f.psb.heartbeat.mockResolvedValueOnce({ owned: false, superseded: true, code: 'LEASE_SUPERSEDED', reason: 'upstream_updated' });
+  } else {
+    f.liveHeartbeat.mockImplementation(async (_run, _lease, _signal, _step, activity) => activity
+      ? { owned: false, superseded: true, code: 'LEASE_SUPERSEDED', reason: 'manual_cancel' }
+      : { owned: true });
+  }
+  const scheduler = startMekaAutoReviewScheduler({ ...f.deps, onSessionChanged });
+  await vi.advanceTimersByTimeAsync(source === 'renewLease' ? HEARTBEAT_MS : 1);
+  if (source === 'sendActivity') {
+    emit?.({ type: 'thinking', data: {} });
+    await vi.advanceTimersByTimeAsync(1);
+  }
+  expect(f.psb.reportFallbackFailure).not.toHaveBeenCalled();
+  expect(f.psb.releaseLease).not.toHaveBeenCalled();
+  expect(scheduler.getWorkspaceError('scope-1')).toBeNull();
+  const finished = onSessionChanged.mock.calls.find(call => call[3] === 'finished');
+  expect(finished?.[2]).toMatchObject({
+    status: 'superseded',
+    subAction: source === 'renewLease' ? '已被新提交取代' : '已取消',
+  });
+  await scheduler.stop();
+});
+
+it('does not hard-abort updating_submission when heartbeat loses ownership or exhausts retries', async () => {
+  const f = setup();
+  const run = { runId: 'publish-cas', action: 'updating_submission', jiraKey: 'TEST-42', reviewers: ['reviewer@example.test'] } as const;
+  const finishPublish = Promise.withResolvers<{ kind: 'baseline_drift' }>();
+  let publishSignal: AbortSignal | undefined;
+  f.addRun(run);
+  f.deps.publishViaUnifiedMekaSubmit.mockImplementationOnce(async ({ signal }) => {
+    publishSignal = signal;
+    return finishPublish.promise;
+  });
+  f.psb.heartbeat.mockResolvedValueOnce({ owned: false, superseded: true, code: 'LEASE_SUPERSEDED', reason: 'upstream_updated' });
+  const scheduler = f.start();
+  await vi.advanceTimersByTimeAsync(HEARTBEAT_MS);
+  expect(publishSignal?.aborted).toBe(false);
+  expect(f.psb.reportFallbackFailure).not.toHaveBeenCalled();
+  finishPublish.resolve({ kind: 'baseline_drift' });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.psb.reportPublishResult).toHaveBeenCalledExactlyOnceWith(run, expect.anything(), { kind: 'baseline_drift' }, expect.any(AbortSignal));
+  expect(f.psb.releaseWorkspace).toHaveBeenCalledTimes(1);
   await scheduler.stop();
 });

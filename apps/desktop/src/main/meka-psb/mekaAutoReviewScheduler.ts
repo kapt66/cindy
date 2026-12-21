@@ -19,13 +19,13 @@ import {
   type MekaAutoReviewSessionRunnerDeps,
 } from './mekaAutoReviewSessionRunner.js';
 import {
-  autoReviewExecutionKey, classifyAutoReviewFault, faultReport, isRetryablePsbError, psbReleaseBackoff, psbStatusBackoff,
+  autoReviewExecutionKey, classifyAutoReviewFault, faultReport, isRetryableHeartbeatError, isRetryablePsbError, psbReleaseBackoff, psbStatusBackoff,
   retryAutoReviewPsb, withAutoReviewDeadline, type AutoReviewFaultCode,
 } from './mekaAutoReviewRecovery.js';
 
 const SCAN_INTERVAL_MS = 10_000;
 const WORKSPACE_RETRY_MS = 30_000;
-const LEASE_HEARTBEAT_MS = 30_000;
+const LEASE_HEARTBEAT_MS = 15_000;
 const LEASE_RETRY_DELAYS_MS = [2_000, 4_000, 8_000, 15_000, 15_000];
 const LEASE_REQUEST_TIMEOUT_MS = 2_500;
 const CIRCUIT_DELAYS_MS = [30_000, 60_000, 120_000, 300_000];
@@ -46,6 +46,15 @@ type PublishRun = { runId: string; action: 'updating_submission'; jiraKey: strin
 export type MekaAutoReviewRun = SessionRun | PublishRun;
 export type MekaAutoReviewCandidate = { runId: string; action: RunAction };
 export type MekaAutoReviewLease = { token: string; attemptId: string };
+export type MekaAutoReviewLeaseLossCode = 'LEASE_SUPERSEDED' | 'LEASE_LOST';
+export type MekaAutoReviewHeartbeatResult =
+  | { readonly owned: true }
+  | {
+    readonly owned: false;
+    readonly superseded: boolean;
+    readonly code?: MekaAutoReviewLeaseLossCode;
+    readonly reason?: string;
+  };
 export type MekaAutoReviewClaim = { run: MekaAutoReviewRun; lease: MekaAutoReviewLease };
 export interface MekaAutoReviewWorkspace {
   workspaceId: string;
@@ -94,7 +103,7 @@ export interface MekaAutoReviewPsbPort {
     liveStep?: LiveStep,
     activity?: LiveActivity,
     runtimeMeta?: PsbRuntimeMeta,
-  ): Promise<boolean>;
+  ): Promise<MekaAutoReviewHeartbeatResult>;
   prepareWorkspace(
     run: MekaAutoReviewRun,
     lease: MekaAutoReviewLease,
@@ -206,6 +215,12 @@ function fallbackDetail(step: string, detail: string | undefined, nextStep: stri
   return [step, detail, nextStep].filter(Boolean).join(' · ');
 }
 
+function supersededLabel(reason?: string): string {
+  if (reason === 'manual_cancel') return '已取消';
+  if (reason === 'reassigned') return '已改派';
+  return '已被新提交取代';
+}
+
 export function startMekaAutoReviewScheduler(deps: MekaAutoReviewSchedulerDeps) {
   const active = new Map<string, { accountKey: string; controller: AbortController; settled: Promise<void> }>();
   let scanning: { accountKey: string; controller: AbortController } | undefined;
@@ -299,7 +314,10 @@ export function startMekaAutoReviewScheduler(deps: MekaAutoReviewSchedulerDeps) 
     settings: MekaAutoReviewSettings, signal: AbortSignal, assertCurrent: () => void, accountKey: string,
     execution: SessionExecution,
     onRuntimeMeta: (meta: PsbRuntimeMeta | undefined) => void,
-  ): Promise<{ disposition: WorkspaceDisposition } | { tokenConflict: true; error: MekaAutoReviewPsbHttpError } | Failure> {
+    onLeaseLoss: (loss: Extract<MekaAutoReviewHeartbeatResult, { owned: false }>) => void,
+    isSuperseded: () => boolean,
+    getSupersededReason: () => string | undefined,
+  ): Promise<{ disposition: WorkspaceDisposition } | { tokenConflict: true; error: MekaAutoReviewPsbHttpError } | { superseded: true } | Failure> {
     const phase = run.action === 'pending_review' ? 'review' : 'fix';
     const group = settings.modelSelection?.modelGroup;
     const groupKey = JSON.stringify([accountKey, group]);
@@ -352,7 +370,9 @@ export function startMekaAutoReviewScheduler(deps: MekaAutoReviewSchedulerDeps) 
       const call = stepRuntimeMeta
         ? psb.heartbeat(run, lease, AbortSignal.any([activitySignal, statusSignal()]), liveStep, liveActivity, stepRuntimeMeta)
         : psb.heartbeat(run, lease, AbortSignal.any([activitySignal, statusSignal()]), liveStep, liveActivity);
-      void call.catch(() => {}).finally(() => {
+      void call.then(result => {
+        if (!result.owned) onLeaseLoss(result);
+      }).catch(() => {}).finally(() => {
         sending = false;
         if (entry !== activity) sendActivity();
       });
@@ -398,6 +418,7 @@ export function startMekaAutoReviewScheduler(deps: MekaAutoReviewSchedulerDeps) 
       timeoutMs: SESSION_TIMEOUT_MS,
       signal,
       onFault: (code, detail) => {
+        if (isSuperseded()) return;
         const report = modelFault(accountKey, code, detail);
         if (group && report.transientInfra && ['rate_limited', 'upstream_5xx', 'network_transient'].includes(code)) {
           if (degraded.size >= 32) degraded.delete(degraded.keys().next().value!);
@@ -427,9 +448,15 @@ export function startMekaAutoReviewScheduler(deps: MekaAutoReviewSchedulerDeps) 
       },
     }).finally(() => activityLifetime.abort());
     if (entry) {
-      const status = result.exitKind === 'completed' && result.reportedToPsb ? 'completed' : 'failed';
-      deps.onSessionChanged?.(accountKey, run.runId, { ...entry, status }, 'finished');
+      const superseded = isSuperseded();
+      const status = superseded ? 'superseded' : result.exitKind === 'completed' && result.reportedToPsb ? 'completed' : 'failed';
+      deps.onSessionChanged?.(accountKey, run.runId, {
+        ...entry,
+        status,
+        ...(superseded && { subAction: supersededLabel(getSupersededReason()) }),
+      }, 'finished');
     }
+    if (isSuperseded()) return { superseded: true };
     return result.reportedToPsb && disposition
       ? { disposition }
       : {
@@ -468,8 +495,11 @@ export function startMekaAutoReviewScheduler(deps: MekaAutoReviewSchedulerDeps) 
     let releaseWorkspace = false;
     let leaseReleased = false;
     let leaseLost = false;
+    let leaseSuperseded = false;
+    let leaseSupersededReason: string | undefined;
     let tokenConflict = false;
     let leaseError: string | undefined;
+    const disableHeartbeatAbort = run.action === 'updating_submission';
     const renewal = new AbortController();
     const renewalSignal = AbortSignal.any([signal, renewal.signal]);
     let heartbeatTimer: ReturnType<typeof setTimeout> | undefined;
@@ -481,15 +511,27 @@ export function startMekaAutoReviewScheduler(deps: MekaAutoReviewSchedulerDeps) 
       heartbeatTimer = setTimeout(renewLease, delay);
       heartbeatTimer.unref();
     };
+    const handleLeaseLoss = (result: Extract<MekaAutoReviewHeartbeatResult, { owned: false }>) => {
+      if (renewalSignal.aborted) return;
+      if (disableHeartbeatAbort) {
+        warn('Automatic review lease lost during writeback; waiting for server CAS outcome', result.reason ?? result.code ?? 'LEASE_LOST', secrets);
+        renewal.abort();
+        return;
+      }
+      if (result.superseded || result.code === 'LEASE_SUPERSEDED') {
+        leaseSuperseded = true;
+        leaseSupersededReason = result.reason;
+        leaseReleased = true;
+        warn('Automatic review lease superseded', result.reason ?? 'LEASE_SUPERSEDED', secrets);
+      } else {
+        leaseLost = true;
+      }
+      controller.abort();
+    };
     const renewLease = () => {
       if (renewalSignal.aborted || renewing) return;
       clearTimeout(heartbeatTimer);
       renewing = true;
-      const loseLease = () => {
-        if (renewalSignal.aborted) return;
-        leaseLost = true;
-        controller.abort();
-      };
       void withAutoReviewDeadline(
         LEASE_REQUEST_TIMEOUT_MS,
         renewSignal => runtimeMeta
@@ -497,16 +539,16 @@ export function startMekaAutoReviewScheduler(deps: MekaAutoReviewSchedulerDeps) 
           : psb.heartbeat(run, lease, renewSignal),
         renewalSignal,
       )
-        .then(owned => {
-          if (!owned) return loseLease();
+        .then(result => {
+          if (!result.owned) return handleLeaseLoss(result);
           renewalFailures = 0;
           scheduleHeartbeat(LEASE_HEARTBEAT_MS);
         }, error => {
           if (renewalSignal.aborted) return;
           leaseError = warn('Could not renew automatic review lease', error, secrets);
           const delay = LEASE_RETRY_DELAYS_MS[renewalFailures++];
-          if (delay !== undefined && isRetryablePsbError(error)) scheduleHeartbeat(delay);
-          else loseLease();
+          if (delay !== undefined && isRetryableHeartbeatError(error)) scheduleHeartbeat(delay);
+          else handleLeaseLoss({ owned: false, superseded: false, code: 'LEASE_LOST' });
         }).finally(() => { renewing = false; });
     };
     scheduleHeartbeat(LEASE_HEARTBEAT_MS);
@@ -585,9 +627,14 @@ export function startMekaAutoReviewScheduler(deps: MekaAutoReviewSchedulerDeps) 
             account.key,
             execution!,
             next => { runtimeMeta = next; },
+            handleLeaseLoss,
+            () => leaseSuperseded,
+            () => leaseSupersededReason,
           );
           if ('disposition' in outcome) releaseWorkspace = outcome.disposition === 'release';
-          else if ('tokenConflict' in outcome) {
+          else if ('superseded' in outcome) {
+            releaseWorkspace = false;
+          } else if ('tokenConflict' in outcome) {
             tokenConflict = true;
             releaseWorkspace = true;
             if (!stopped) {
@@ -600,17 +647,19 @@ export function startMekaAutoReviewScheduler(deps: MekaAutoReviewSchedulerDeps) 
         }
       }
     } catch (error) {
-      const detail = warn('Automatic review step failed', error, secrets);
-      const psbUnavailable = isRetryablePsbError(error, true);
-      const code = psbUnavailable ? 'psb_unavailable' : classifyAutoReviewFault(error, detail ?? '');
-      failure = { reason: signal.aborted ? 'aborted' : 'crashed', ...(!signal.aborted && (code
-        ? modelFault(account.key, code, detail) : {
-        errorMessage: fallbackDetail(failingStep, error instanceof MekaAutoReviewPsbHttpError ? error.userDetail : detail,
-          '检查服务连接和本次执行记录后重试'),
-      })) };
+      if (!leaseSuperseded) {
+        const detail = warn('Automatic review step failed', error, secrets);
+        const psbUnavailable = isRetryablePsbError(error, true);
+        const code = psbUnavailable ? 'psb_unavailable' : classifyAutoReviewFault(error, detail ?? '');
+        failure = { reason: signal.aborted ? 'aborted' : 'crashed', ...(!signal.aborted && (code
+          ? modelFault(account.key, code, detail) : {
+          errorMessage: fallbackDetail(failingStep, error instanceof MekaAutoReviewPsbHttpError ? error.userDetail : detail,
+            '检查服务连接和本次执行记录后重试'),
+        })) };
+      }
     } finally {
       try {
-        if (failure) {
+        if (failure && !leaseSuperseded) {
           const report: Failure = leaseLost && failure.reason === 'aborted'
             ? { reason: 'lease_lost', ...(leaseError && { errorMessage: leaseError }) } : failure;
           const disposition = await writeStatus(
@@ -644,7 +693,7 @@ export function startMekaAutoReviewScheduler(deps: MekaAutoReviewSchedulerDeps) 
         }
       }
     }
-    return !failure && !tokenConflict && !signal.aborted;
+    return !failure && !tokenConflict && !leaseSuperseded && !signal.aborted;
   }
 
   function scheduleRescan() {

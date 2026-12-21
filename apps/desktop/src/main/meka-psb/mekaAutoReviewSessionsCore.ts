@@ -11,7 +11,7 @@ export const MEKA_AUTO_REVIEW_INTERRUPTED_ERROR = '应用重启导致自动审�
 
 const entrySchema = z.object({
   sessionId: z.string().min(1).max(256), phase: z.enum(['review', 'fix']), round: z.int().nonnegative(),
-  title: z.string(), engine: z.string().max(64), status: z.enum(['running', 'completed', 'failed']),
+  title: z.string(), engine: z.string().max(64), status: z.enum(['running', 'completed', 'failed', 'superseded']),
   startedAt: z.int().nonnegative(), lastActiveAt: z.int().nonnegative(), subAction: z.string().max(256),
 });
 const maxRuns = 100;

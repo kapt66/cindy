@@ -127,7 +127,7 @@ it('releases the acquired lease if the authoritative submission target is incomp
 it('renews a lease and releases it with the registered device ID and token', async () => {
   const { port, fetch, calls } = setup();
   fetch.mockResolvedValueOnce(noContent()).mockResolvedValueOnce(noContent());
-  await expect(port.heartbeat(review, lease, signal)).resolves.toBe(true);
+  await expect(port.heartbeat(review, lease, signal)).resolves.toEqual({ owned: true });
   await port.releaseLease(review, lease, signal);
   expect(calls()).toEqual([
     ['/api/auto-review/runs/run-1/heartbeat', 'POST', { deviceId: 'device-1', leaseToken, ttlSeconds: 90 }],
@@ -139,24 +139,54 @@ it('sends the current subaction and second-resolution activity timestamp with a 
   const { port, fetch, calls } = setup();
   fetch.mockResolvedValueOnce(noContent());
   const activity = { liveDetail: 'Codex · 思考分析中', liveActivityAt: 1_800_000_000 };
-  await expect(port.heartbeat(review, lease, signal, 'ai_first_review', activity)).resolves.toBe(true);
+  await expect(port.heartbeat(review, lease, signal, 'ai_first_review', activity)).resolves.toEqual({ owned: true });
   expect(calls()).toEqual([['/api/auto-review/runs/run-1/heartbeat', 'POST', {
     deviceId: 'device-1', leaseToken, ttlSeconds: 90, liveStep: 'ai_first_review', ...activity,
   }]]);
 });
 
-it.each([401, 403, 404, 409])('treats heartbeat HTTP %i as definite lease loss', async status => {
+it.each([403, 404])('treats heartbeat HTTP %i as definite lease loss', async status => {
   const { port, fetch } = setup();
   fetch.mockImplementation(async () => new Response(null, { status }));
-  await expect(port.heartbeat(review, lease, signal)).resolves.toBe(false);
-  expect(fetch).toHaveBeenCalledTimes(status === 401 ? 2 : 1);
+  await expect(port.heartbeat(review, lease, signal)).resolves.toEqual({ owned: false, superseded: false, code: 'LEASE_LOST' });
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it('throws persistent heartbeat HTTP 401 instead of misclassifying it as lease loss', async () => {
+  const { port, fetch } = setup();
+  fetch.mockImplementation(async () => new Response(null, { status: 401 }));
+  await expect(port.heartbeat(review, lease, signal)).rejects.toMatchObject({ responseStatus: 401 });
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+it('parses structured LEASE_SUPERSEDED, LEASE_LOST, legacy lease conflicts, and rejects non-lease 409', async () => {
+  const { port, fetch } = setup();
+  fetch
+    .mockResolvedValueOnce(Response.json({ error: { code: 'CONFLICT', details: { code: 'LEASE_SUPERSEDED', reason: 'upstream_updated' } } }, { status: 409 }))
+    .mockResolvedValueOnce(Response.json({ code: 'LEASE_SUPERSEDED', reason: 'manual_cancel' }, { status: 409 }))
+    .mockResolvedValueOnce(Response.json({ error: { code: 'CONFLICT', details: { code: 'LEASE_LOST', reason: 'expired' } } }, { status: 409 }))
+    .mockResolvedValueOnce(Response.json({ error: { code: 'LEASE_CONFLICT', message: 'Conflict' } }, { status: 409 }))
+    .mockResolvedValueOnce(Response.json({ error: { code: 'CONFLICT', message: 'Lease lost' } }, { status: 409 }))
+    .mockResolvedValueOnce(Response.json({ error: { code: 'INVALID_STATE', message: 'Busy' } }, { status: 409 }));
+  await expect(port.heartbeat(review, lease, signal)).resolves.toEqual({
+    owned: false, superseded: true, code: 'LEASE_SUPERSEDED', reason: 'upstream_updated',
+  });
+  await expect(port.heartbeat(review, lease, signal)).resolves.toEqual({
+    owned: false, superseded: true, code: 'LEASE_SUPERSEDED', reason: 'manual_cancel',
+  });
+  await expect(port.heartbeat(review, lease, signal)).resolves.toEqual({
+    owned: false, superseded: false, code: 'LEASE_LOST', reason: 'expired',
+  });
+  await expect(port.heartbeat(review, lease, signal)).resolves.toEqual({ owned: false, superseded: false, code: 'LEASE_LOST' });
+  await expect(port.heartbeat(review, lease, signal)).resolves.toEqual({ owned: false, superseded: false, code: 'LEASE_LOST' });
+  await expect(port.heartbeat(review, lease, signal)).rejects.toMatchObject({ responseStatus: 409, failureCode: 'INVALID_STATE' });
 });
 
 it('refreshes the scoped bearer on 401 and preserves the same heartbeat payload', async () => {
   const { port, fetch, tokens, calls } = setup();
   fetch.mockResolvedValueOnce(new Response(null, { status: 401 })).mockResolvedValueOnce(noContent());
   tokens.getToken.mockResolvedValueOnce(bearer).mockResolvedValueOnce('fixture-rotated');
-  await expect(port.heartbeat(review, lease, signal)).resolves.toBe(true);
+  await expect(port.heartbeat(review, lease, signal)).resolves.toEqual({ owned: true });
   expect(tokens.getToken).toHaveBeenCalledWith({ audience: 'org:meka-workspace', membershipId: 'member-1' });
   expect(tokens.invalidate).toHaveBeenCalledWith({
     audience: 'org:meka-workspace', membershipId: 'member-1', expectedToken: bearer,
@@ -658,7 +688,7 @@ it.each([
     .mockResolvedValueOnce(Response.json(body, { status: 400 }))
     .mockResolvedValueOnce(json({ workspaceDisposition: 'release' }));
   await port.issueMcpToken(review, 'review', lease.attemptId, lease, signal, runtimeMeta);
-  await expect(port.heartbeat(review, lease, signal, 'starting_session', undefined, runtimeMeta)).resolves.toBe(true);
+  await expect(port.heartbeat(review, lease, signal, 'starting_session', undefined, runtimeMeta)).resolves.toEqual({ owned: true });
   await expect(port.reportFallbackFailure(review, lease, { reason: 'timeout' }, signal, runtimeMeta)).resolves.toBe('release');
   expect(calls()).toEqual([
     ['/api/auto-review/runs/run-1/automation/token', 'POST', {

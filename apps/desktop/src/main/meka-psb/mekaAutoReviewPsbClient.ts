@@ -13,6 +13,7 @@ import { mekaSessionPrompt } from '../meka-injection/mekaPrompts.js';
 import type { AutomationReviewConfirmationTarget } from '../mcp-integrations/mekaReviewConfirmationStore.js';
 import type {
   MekaAutoReviewCandidate,
+  MekaAutoReviewHeartbeatResult,
   MekaAutoReviewLease,
   MekaAutoReviewPsbPort,
   MekaAutoReviewPublishReceipt,
@@ -44,7 +45,7 @@ const AUTO_REVIEW_PATH = '/api/auto-review';
 const LEASE_TTL_SECONDS = 90;
 const RESPONSE_LIMIT = 2 * 1024 * 1024;
 const ERROR_BODY_LIMIT = 4096;
-const LOST_LEASE_STATUSES = [401, 403, 404, 409];
+const LEGACY_LEASE_LOSS_PATTERN = /lease(?:[\s_-]+(?:lost|missing|expired|conflict|invalid|mismatch|superseded|not[\s_-]+found|revoked))?|租约(?:已)?(?:失效|丢失|过期|冲突|不存在|取代)/iu;
 const actions = { review: 'pending_review', fix: 'pending_fix', update_submission: 'updating_submission' } as const;
 const receiptKinds = {
   updated: 'success', no_changes: 'no_changes', drift: 'baseline_drift', exclusive_lock: 'exclusive_lock', failed: 'failure',
@@ -252,15 +253,33 @@ export class MekaAutoReviewPsbHttpError extends Error {
     detail: string,
     readonly userDetail = detail,
     readonly unrecognizedBodyKeys?: 'generic' | readonly string[],
+    readonly errorReason?: string,
   ) {
     super(`PSB automation request failed · ${detail}`);
   }
 }
 
+function classifyHeartbeatLoss(error: MekaAutoReviewPsbHttpError): Extract<MekaAutoReviewHeartbeatResult, { owned: false }> | null {
+  if (error.responseStatus === 403 || error.responseStatus === 404) {
+    return { owned: false, superseded: false, code: 'LEASE_LOST' };
+  }
+  if (error.responseStatus !== 409) return null;
+  if (error.failureCode === 'LEASE_SUPERSEDED') {
+    return { owned: false, superseded: true, code: 'LEASE_SUPERSEDED', ...(error.errorReason && { reason: error.errorReason }) };
+  }
+  if (error.failureCode === 'LEASE_LOST') {
+    return { owned: false, superseded: false, code: 'LEASE_LOST', ...(error.errorReason && { reason: error.errorReason }) };
+  }
+  if (error.failureCode === 'LEASE_CONFLICT' || LEGACY_LEASE_LOSS_PATTERN.test(error.message)) {
+    return { owned: false, superseded: false, code: 'LEASE_LOST', ...(error.errorReason && { reason: error.errorReason }) };
+  }
+  return null;
+}
+
 async function readPsbHttpFailure(
   response: Response,
   secrets: Iterable<string>,
-): Promise<{ detail: string; failureCode?: string; userDetail?: string; unrecognizedBodyKeys?: 'generic' | readonly string[] }> {
+): Promise<{ detail: string; failureCode?: string; userDetail?: string; unrecognizedBodyKeys?: 'generic' | readonly string[]; errorReason?: string }> {
   const status = `HTTP ${response.status}`;
   try {
     const raw = await readSubmitErrorBody(response, ERROR_BODY_LIMIT + 1);
@@ -274,6 +293,9 @@ async function readPsbHttpFailure(
       && /^[A-Z][A-Z0-9_]{0,127}$/u.test(value) && mekaOperationErrorDetail(value, secrets, 128) === value);
     const detail = mekaOperationErrorDetail(body ?? (/^[\[{]/u.test(text) ? undefined : text), secrets);
     const fields = submitErrorRecord(body?.details);
+    const rawReason = fields?.reason ?? body?.reason;
+    const errorReason = typeof rawReason === 'string' && /^[a-z][a-z0-9_]{0,63}$/iu.test(rawReason)
+      && mekaOperationErrorDetail(rawReason, secrets, 64) === rawReason ? rawReason : undefined;
     const rawMessage = fields?.message ?? body?.message ?? (/^[\[{]/u.test(text) ? undefined : text);
     const unrecognizedBodyKeys = readUnrecognizedBodyKeys(response.status, body?.details, rawMessage);
     const suggestion = fields?.suggestedActions ?? body?.suggestedActions;
@@ -288,6 +310,7 @@ async function readPsbHttpFailure(
       failureCode,
       userDetail: message ? `${message} (${codeLabel})` : codeLabel,
       unrecognizedBodyKeys,
+      errorReason,
     };
   } catch (error) {
     const detail = mekaOperationErrorDetail(error, secrets);
@@ -598,9 +621,9 @@ export function createMekaAutoReviewPsbPort(deps: MekaAutoReviewPsbClientDeps):
         if (failure === 'redirect') throw new Error(`PSB automation redirect rejected (HTTP ${response.status})`);
         return { ok: false };
       }
-      const { detail, failureCode, userDetail, unrecognizedBodyKeys } = await readPsbHttpFailure(response, secrets);
+      const { detail, failureCode, userDetail, unrecognizedBodyKeys, errorReason } = await readPsbHttpFailure(response, secrets);
       if (!usedSnapshot) assertCurrent(signal);
-      throw new MekaAutoReviewPsbHttpError(response.status, failureCode, detail, userDetail, unrecognizedBodyKeys);
+      throw new MekaAutoReviewPsbHttpError(response.status, failureCode, detail, userDetail, unrecognizedBodyKeys, errorReason);
     }
     if (!readData) {
       mekaCancelResponse(response);
@@ -721,16 +744,23 @@ export function createMekaAutoReviewPsbPort(deps: MekaAutoReviewPsbClientDeps):
       }
     },
     async heartbeat(run, lease, signal, liveStep, activity, runtimeMeta) {
-      const result = await requestWithRuntimeMeta(runPath(run.runId, '/heartbeat'), signal, {
-        body: { deviceId, ...leaseBody(lease), ttlSeconds: LEASE_TTL_SECONDS, ...(liveStep && { liveStep }), ...activity },
-        runtimeMeta,
-        ignored: LOST_LEASE_STATUSES,
-        readData: false,
-      });
-      if (result.ok && result.bearer && cleanupCredentials.get(lease)?.runId === run.runId) {
-        cleanupCredentials.set(lease, { runId: run.runId, bearer: result.bearer });
+      try {
+        const result = await requestWithRuntimeMeta(runPath(run.runId, '/heartbeat'), signal, {
+          body: { deviceId, ...leaseBody(lease), ttlSeconds: LEASE_TTL_SECONDS, ...(liveStep && { liveStep }), ...activity },
+          runtimeMeta,
+          readData: false,
+        });
+        if (result.ok && result.bearer && cleanupCredentials.get(lease)?.runId === run.runId) {
+          cleanupCredentials.set(lease, { runId: run.runId, bearer: result.bearer });
+        }
+        return { owned: true };
+      } catch (error) {
+        if (error instanceof MekaAutoReviewPsbHttpError) {
+          const loss = classifyHeartbeatLoss(error);
+          if (loss) return loss;
+        }
+        throw error;
       }
-      return result.ok;
     },
     async prepareWorkspace(run, lease, signal, prepareRuntime) {
       const response = await requestWithOptionalFields(runPath(run.runId, '/workspace/prepare'), signal, {
