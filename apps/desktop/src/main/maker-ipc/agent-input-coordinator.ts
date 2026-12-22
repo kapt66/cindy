@@ -6562,8 +6562,6 @@ export class AgentInputCoordinator {
     if (state.queueAbortPending) return 'abort-pending';
     if (state.queueInteractionLocks.length > 0) return 'interaction-lock';
     if (state.steeringQueueClientIds.length > 0) return 'steering-in-flight';
-    const head = state.pendingQueue[0];
-    if (!head) return 'queue-empty';
     if (
       state.recovery && state.recovery !== releasing
       && (state.recovery.kind === 'queue-head' || head.origin?.kind !== 'orca')

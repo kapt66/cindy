@@ -782,7 +782,7 @@ export class GhostNetworkSlot {
       const parsed = parseRequestHeaders(p.headers);
       if ('error' in parsed) return { ok: false, errorCode: 'NETWORK_INVALID_REQUEST', message: parsed.error };
       requestHeaders = parsed.headers;
-      credentialHeaders = (ghost.manifest.network.secrets ?? []).map(secret => secret.inject.header.toLowerCase());
+      credentialHeaders = (ghost.manifest.network.secrets ?? []).flatMap(secret => ghostSecretInjections(secret.inject).map(inject => inject.header.toLowerCase()));
       if (p.protocols !== undefined && (!Array.isArray(p.protocols) || p.protocols.length > 16 ||
           p.protocols.some(protocol => typeof protocol !== 'string' || !/^[!#$%&'*+.^_`|~A-Za-z0-9-]{1,128}$/.test(protocol)) || new Set(p.protocols).size !== p.protocols.length)) throw new Error('NETWORK_INVALID_REQUEST');
       const inflight = this.inflight.get(instanceKey) ?? 0;

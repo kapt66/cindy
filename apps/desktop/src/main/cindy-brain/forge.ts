@@ -126,6 +126,7 @@ export interface ForgePackOptions extends ForgeOutsideGrantOptions {
   iconPng?: Buffer;
   outputDir?: string;
   channel?: 'meka';
+  allowedSourceRoots?: readonly string[];
 }
 
 export type ForgePackResult =

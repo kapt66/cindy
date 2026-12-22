@@ -151,7 +151,10 @@ describe('withMekaPsbHostDeclarations', () => {
     expect(validated.ok).toBe(true);
     if (!validated.ok) return;
     expect(validated.manifest.network?.hosts).toEqual([MEKA_PSB_HOST, MEKA_PSB_TEST_HOST]);
-    expect(validated.manifest.network?.secrets?.[0]?.inject.hosts).toEqual([
+    const inject = validated.manifest.network?.secrets?.[0]?.inject;
+    expect(Array.isArray(inject)).toBe(false);
+    if (!inject || Array.isArray(inject)) return;
+    expect(inject.hosts).toEqual([
       MEKA_PSB_HOST,
       MEKA_PSB_TEST_HOST,
     ]);

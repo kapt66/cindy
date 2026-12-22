@@ -1205,7 +1205,7 @@ function UnifiedModelPanelContent({
         ...(resolvableEntries !== entries ? { resolveEntries: resolvableEntries } : {}),
         ...(resolveStoredProviderAlias ? { resolveStoredProviderAlias } : {}),
       }),
-    [deferCatalog, entries, boundPluginEntries, providers, resolvableEntries, resolveStoredProviderAlias, favorites, recentModels, resolveDeviceFavorite, resolvePluginFavorite, resolveBoundPluginFavorite, matchesPluginFavorite, query, listRail, routeAllEntries, routeAllResolvableEntries, routeAllPluginFavorite, effectiveEngineOf, providerOrder, catalogProviderOrder, t, recommendation, foldedProviderIds, scope, mekaPickerContains],
+    [deferCatalog, entries, boundPluginEntries, providers, resolvableEntries, resolveStoredProviderAlias, favorites, recentModels, resolveDeviceFavorite, resolvePluginFavorite, resolveBoundPluginFavorite, matchesPluginFavorite, query, listRail, routeAllEntries, routeAllResolvableEntries, routeAllPluginFavorite, effectiveEngineOf, providerOrder, catalogProviderOrder, t, foldedProviderIds, scope, mekaPickerContains],
   );
   const hiddenSections = useMemo(
     () =>

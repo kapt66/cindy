@@ -964,8 +964,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
 
   function patchMekaResultMeta(sessionId: string, persistId: string, patch: ReturnType<typeof readMekaResultMeta>) {
     if (!patch) return;
-    const ownerScope = captureOwnerScope();
-    enqueueWrite(`tool_result_receipt:${sessionId}:${persistId}`, async () => {
+    enqueueWrite(sessionId, `tool_result_receipt:${sessionId}:${persistId}`, async (ownerScope) => {
       const updated = await patchMessageAgentMetaWithResult(sessionId, persistId, patch);
       if (updated) await broadcastMessageAgentMetaUpdate(sessionId, persistId, ownerScope);
     });

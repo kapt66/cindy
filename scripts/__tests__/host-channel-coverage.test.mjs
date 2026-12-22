@@ -1610,29 +1610,33 @@ test('eight independent retirements merge pairwise and together without changing
   assert.equal(git('rev-parse', 'HEAD^{tree}'), mergedTree);
 });
 
-test('the Pack C format repair preserves frozen inputs and precedes the first retirement', t => {
+test('the Meka v2 cutover locks predecessor and target hashes, rejects extra shards, and enforces debt subset before retirement', t => {
   const { root, write, commit } = shardRepository(t);
-  const frozen = name => fs.readFileSync(new URL('../../' + name, import.meta.url), 'utf8').replaceAll('\r\n', '\n');
-  const document = frozen(DOC_REL_PATH), seed = frozen(DEBT_BASELINE_REL_PATH);
-  const repaired = frozen(formatPath);
-  const original = {
-    version: 2, document: 'b253a40a81848f6940e8aea47ff5d1e9348add57da99d968bd8110d20a838b65',
-    debt: '83d10d2edc32a5cc8a7d693ee80095af7f539693613960dd061d96b8ea542715',
-    routing: '8f0089c7417e4d862606c6458f640a984670eb1249c6541aed23dd01f21716cc',
-  };
+  const repoRoot = fileURLToPath(new URL('../../', import.meta.url));
+  const frozen = name => fs.readFileSync(path.join(repoRoot, name), 'utf8').replaceAll('\r\n', '\n');
+  const readAt = (ref, name) => execFileSync('git', ['-C', repoRoot, 'show', `${ref}:${name}`], { encoding: 'utf8', maxBuffer: 32 << 20 }).replaceAll('\r\n', '\n');
+  const oldDoc = readAt('6f988977', DOC_REL_PATH), oldSeed = readAt('6f988977', DEBT_BASELINE_REL_PATH);
+  const document = frozen(DOC_REL_PATH), seed = frozen(DEBT_BASELINE_REL_PATH), cutoverFormat = frozen(formatPath);
+  const sha = value => createHash('sha256').update(value).digest('hex');
   const encode = value => JSON.stringify(value, null, 2) + '\n';
-  write(DOC_REL_PATH, document);
-  write(DEBT_BASELINE_REL_PATH, seed);
-  write(formatPath, encode(original));
-  const base = commit('Pack C seeds with pre-merge format');
-  const rows = new Map([...document.matchAll(/^(\| `([^`]+)` \| (invoke|event) \| .*\|)$/gm)]
+  write(DOC_REL_PATH, oldDoc);
+  write(DEBT_BASELINE_REL_PATH, oldSeed);
+  fs.rmSync(path.join(root, formatPath), { force: true });
+  const base = commit('Meka 6f988977 predecessor');
+  const marker = '# Host 通道覆盖清单（脚本生成）\n';
+  const seedDoc = document.slice(document.indexOf(marker));
+  const rows = new Map([...seedDoc.matchAll(/^(\| `([^`]+)` \| (invoke|event) \| .*\|)$/gm)]
     .map(([, line, channel, kind]) => [kind + ':' + channel, line]));
   const debt = new Set(JSON.parse(seed).channels);
+  const oldDebt = new Set(JSON.parse(oldSeed).channels);
+  assert.ok([...debt].every(key => oldDebt.has(key)));
   const check = (ref = base, current = rows, debts = debt, checkOnly = true) =>
     reconcileShards(root, current, debts, { base: ref, checkOnly });
-  write(formatPath, repaired);
+  write(DOC_REL_PATH, document);
+  write(DEBT_BASELINE_REL_PATH, seed);
+  write(formatPath, cutoverFormat);
   assert.deepEqual(check().channels, [...debt]);
-  for (const [file, bytes] of [[DOC_REL_PATH, document], [DEBT_BASELINE_REL_PATH, seed]]) {
+  for (const [file, bytes] of [[DOC_REL_PATH, document], [DEBT_BASELINE_REL_PATH, seed], [formatPath, cutoverFormat]]) {
     write(file, bytes.replaceAll('\n', '\r\n'));
     assert.throws(() => check(), /Frozen channel inventory/);
     write(file, bytes);
@@ -1643,62 +1647,57 @@ test('the Pack C format repair preserves frozen inputs and precedes the first re
   const reduced = new Set(debt);
   reduced.delete(key);
   const changed = new Map(rows).set(key, rows.get(key).replace(/ \| A（[^|]+ \| /, ' | W | '));
-  assert.throws(() => check(base, changed, reduced, false), /cannot change channels/);
+  assert.throws(() => check(base, changed, reduced, false), /Meka cutover must match its clean v2 inventory without shards/);
   const channel = key.slice(key.indexOf(':') + 1), kind = key.slice(0, key.indexOf(':'));
   const shard = shardPath(kind, channel);
   write(shard, encode({ kind, channel, row: rows.get(key), retiredDebt: false }));
-  assert.throws(() => check(base, rows, debt, false), /cannot change channels/);
+  assert.throws(() => check(base, rows, debt, false), /Meka cutover must match its clean v2 inventory without shards/);
   fs.unlinkSync(path.join(root, shard));
-  write(formatPath, encode({ ...original, debt: JSON.parse(repaired).debt }));
-  const other = commit('different predecessor');
-  write(formatPath, repaired);
-  assert.throws(() => check(other), /Frozen channel inventory/);
-  const fixed = commit('repair');
+  const mutatedSeed = encode({ ...JSON.parse(seed), channels: [...debt].slice(0, -1) });
+  const mutatedFmt = encode({ ...JSON.parse(cutoverFormat), debt: sha(mutatedSeed) });
+  write(DEBT_BASELINE_REL_PATH, mutatedSeed);
+  write(formatPath, mutatedFmt);
+  assert.throws(() => check(base, rows, new Set([...debt].slice(0, -1))), /Frozen channel inventory/);
+  write(DEBT_BASELINE_REL_PATH, seed);
+  write(formatPath, cutoverFormat);
+  write(DOC_REL_PATH, oldDoc + '\n');
+  write(DEBT_BASELINE_REL_PATH, oldSeed);
+  fs.rmSync(path.join(root, formatPath), { force: true });
+  const wrongBase = commit('mutated predecessor');
+  write(DOC_REL_PATH, document);
+  write(DEBT_BASELINE_REL_PATH, seed);
+  write(formatPath, cutoverFormat);
+  assert.throws(() => check(wrongBase), /Frozen channel inventory/);
+  const fixed = commit('meka v2 cutover');
   check(fixed, changed, reduced, false);
   assert.deepEqual(check(fixed, changed, reduced).channels, [...reduced]);
   assert.equal(JSON.parse(fs.readFileSync(path.join(root, shard))).retiredDebt, true);
 });
 
-test('alignment repair moves only the four published contract rows and keeps every debt', t => {
-  const { root, write, commit } = shardRepository(t);
-  const frozen = name => fs.readFileSync(new URL('../../' + name, import.meta.url), 'utf8').replaceAll('\r\n', '\n');
-  const document = frozen(DOC_REL_PATH), seed = frozen(DEBT_BASELINE_REL_PATH);
-  const channels = ['apply', 'pending', 'plan', 'undo'].map(name => 'model-groups:alignment-' + name);
-  const moved = channels.map(channel => '| `' + channel + '` | invoke | contract | — | 0 | `model-groups/ipc.ts` |');
-  const damaged = document.replace(/^\| `model-groups:apply-switch-offer`/m, moved.join('\n') + '\n$&');
-  write(DOC_REL_PATH, damaged);
-  write(formatPath, frozen(formatPath));
+test('cutover and non-anchored format repairs reject modified seeds, mismatched predecessors, and channel edits', t => {
+  const { root, rows, seed, write, commit, reconcile } = shardRepository(t);
+  const sha = value => createHash('sha256').update(value).digest('hex');
+  const encode = value => JSON.stringify(value, null, 2) + '\n';
+  const [first] = rows.keys();
+  const doc = '# Host 通道覆盖清单（脚本生成）\n' + [...rows.values()].join('\n') + '\n';
+  const paths = [...rows.keys()].map(key => shardPath(key.slice(0, key.indexOf(':')), key.slice(key.indexOf(':') + 1)));
+  const fmt = encode({ version: 2, debt: sha(seed), document: sha(doc), routing: sha(paths.join('\n')) });
+  write(DOC_REL_PATH, doc);
   write(DEBT_BASELINE_REL_PATH, seed);
-  const base = commit('four rows written to frozen table');
-  const rows = new Map([...damaged.matchAll(/^(\| `([^`]+)` \| (invoke|event) \| .*\|)$/gm)]
-    .map(([, line, channel, kind]) => [kind + ':' + channel, line]));
-  const debt = new Set(JSON.parse(seed).channels);
-  const run = (current = rows, debts = debt, checkOnly = false, ref = base) =>
-    reconcileShards(root, current, debts, { base: ref, checkOnly });
-  assert.throws(() => run(), /Frozen channel inventory/);
-  write(DOC_REL_PATH, document);
-  assert.throws(() => run(rows, debt, true), /missing channel shard/);
-  const key = 'invoke:' + channels[0];
-  const incomplete = new Map(rows);
-  incomplete.delete(key);
-  for (const changed of [incomplete, new Map(rows).set(key, moved[1]), new Map(rows).set('invoke:extra', moved[0])]) {
-    assert.throws(() => run(changed), /Alignment relocation/);
-  }
-  assert.throws(() => run(rows, new Set([...debt, 'invoke:extra'])), /New or revived/);
-  assert.throws(() => run(rows, new Set([...debt].slice(1))), /Alignment relocation/);
-  write(DOC_REL_PATH, document + '\n');
-  assert.throws(() => run(), /Frozen channel inventory/);
-  write(DOC_REL_PATH, document);
-  assert.deepEqual(run().channels, [...debt]);
-  assert.deepEqual(run(rows, debt, true).channels, [...debt]);
-  for (const [i, channel] of channels.entries()) {
-    const shard = JSON.parse(fs.readFileSync(path.join(root, shardPath('invoke', channel)), 'utf8'));
-    assert.deepEqual(shard, { kind: 'invoke', channel, row: moved[i], retiredDebt: false });
-  }
-  const repaired = commit('relocate contract rows');
-  assert.deepEqual(run(rows, debt, true, repaired).channels, [...debt]);
-  write(DOC_REL_PATH, damaged);
-  assert.throws(() => run(rows, debt, true, repaired), /Frozen channel inventory/);
+  fs.rmSync(path.join(root, formatPath), { force: true });
+  const legacy = commit('synthetic legacy base');
+  write(formatPath, fmt);
+  const changed = new Map(rows).set(first, rows.get(first).replace(' | A |', ' | contract |'));
+  assert.throws(() => reconcile(changed, { base: legacy, checkOnly: true }), /Inventory transition cannot change channels/);
+  const shiftedDoc = doc + '| `extra:channel` | invoke | A | — | 0 | `test.ts` |\n';
+  write(DOC_REL_PATH, shiftedDoc);
+  write(formatPath, encode({ version: 2, debt: sha(seed), document: sha(shiftedDoc), routing: sha([...paths, shardPath('invoke', 'extra:channel')].join('\n')) }));
+  assert.throws(() => reconcile(rows, { base: legacy, checkOnly: true }), /Frozen channel inventory/);
+  write(DOC_REL_PATH, doc);
+  write(formatPath, fmt);
+  const cutoverCommit = commit('synthetic cutover');
+  write(formatPath, encode({ ...JSON.parse(fmt), routing: '0'.repeat(64) }));
+  assert.throws(() => reconcile(rows, { base: cutoverCommit, checkOnly: true }), /Frozen channel inventory/);
 });
 
 const desktopDeviceInvokes = [

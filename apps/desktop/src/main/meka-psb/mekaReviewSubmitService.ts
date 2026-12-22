@@ -255,7 +255,7 @@ type PsbReviewReader = {
   items<T>(raw: readonly unknown[] | null | undefined, prefix: string, read: (row: unknown, field: string) => T | undefined): T[];
 };
 
-const jiraSearchSchema = z.object({ projectKey: responseId, source: z.unknown(), items: responseList.nullish() });
+const jiraSearchSchema = z.object({ projectKey: responseId, source: z.unknown().optional(), items: responseList.nullish() });
 const jiraSourceSchema = z.enum(['live', 'cache']).nullish();
 const jiraIssueSchema = z.object({ key: responseId, summary: z.string(), status: z.string() });
 const jiraIssueMetadata = z.object({
@@ -344,7 +344,7 @@ const openReviewSchema = z.object({
   targetBranch: z.string().max(120).regex(/^[^\s\\\p{Cc}]+$/u).optional(),
   commitSha: z.string().regex(/^[0-9a-fA-F]{40}$/u).transform(value => value.toLowerCase()).optional(),
 });
-const openReviewList = z.object({ openReviews: z.unknown() });
+const openReviewList = z.object({ openReviews: z.unknown().optional() });
 function readOpenReviews(raw: unknown): MekaReviewOpenTarget[] | undefined {
   if (!Array.isArray(raw)) return;
   return raw.flatMap(value => {
@@ -389,7 +389,7 @@ function attachOpenReviews(candidates: readonly Candidate[], reviews: readonly M
 }
 
 const candidatesSchema = z.object({ batchId: responseId.nullish(), projectKey: responseId, jiraKey: z.string().nullish(),
-  candidates: responseList, warnings: z.unknown(), remoteScanPending: z.unknown(), openReviews: z.unknown() });
+  candidates: responseList, warnings: z.unknown().optional(), remoteScanPending: z.unknown().optional(), openReviews: z.unknown().optional() });
 function readCandidates(raw: unknown, sessionId: string) {
   return readPsbReviewResponse('psb_candidate_schema', sessionId, reader => {
     const { candidates, warnings, remoteScanPending, openReviews, ...result } = reader.require(candidatesSchema, raw);

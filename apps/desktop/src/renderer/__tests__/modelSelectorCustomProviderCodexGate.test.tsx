@@ -3,7 +3,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import React from 'react';
 import { __resetForTest as resetRecent, recordRecentModel } from '../state/recentModels';
-import { __resetForTest as resetFavorites, addModelFavorite } from '../state/modelFavorites';
+import { __resetForTest as resetFavorites } from '../state/modelFavorites';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/contexts/AuthContext', () => ({ useOptionalDataOwnerGeneration: () => 0, useOptionalAuthUser: () => null, useOptionalAuthDeviceId: () => null }));

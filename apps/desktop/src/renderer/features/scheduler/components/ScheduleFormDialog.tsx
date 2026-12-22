@@ -89,23 +89,20 @@ import {
 import type { RunMode, ScheduleFormState } from '../hooks/useScheduleForm';
 import { BoundSessionCard } from './BoundSessionCard';
 import {
-  requestPluginEnginesRefresh,
   revalidateRemotePluginEngines,
   useDevicesPluginEngines,
-  usePluginEngines,
-  useRemotePluginEngines,
 } from '@/hooks/usePluginEngines';
+import { normalizePluginEngineDeviceId, usePickerPluginEngines } from '@/hooks/usePickerPluginEngines';
 import { useModelRouteDevices } from '@/hooks/useModelRouteDevices';
 import { deviceDisplayName } from '@/lib/deviceName';
 import {
   controlledPluginEngineSources,
+  isSamePluginEngineChoice,
   remotePluginEngineChoices,
   resolveActivePluginEngine,
-  type PluginEngineChoice,
   type PluginEngineSelection,
   type PluginEngineSource,
 } from '@/lib/pluginEngineSelection';
-import { useRemoteProviderDisable } from '@/lib/remoteProviderDisable';
 import { useProviderShareAgentDevices } from '@/features/provider-share/useProviderShareAgentDevices';
 import { isPluginEngineKind } from '../../../../shared/pluginEngines';
 import { isProviderShareAgentDeviceId } from '../../../../shared/providerShare';
@@ -268,7 +265,7 @@ export function ScheduleFormDialog({
   const selectedAgentDeviceId = form.modelAgentDeviceId !== undefined
     ? form.modelAgentDeviceId || null
     : isBound ? boundAgentDeviceId : form.agentDeviceId || null;
-  const catalogDeviceId = modelCatalogKey(selectedAgentDeviceId ?? activeTargetDeviceId ?? undefined, activeTargetDeviceId ?? undefined);
+  const catalogDeviceId = form.pluginEngine ? null : modelCatalogKey(selectedAgentDeviceId ?? activeTargetDeviceId ?? undefined, activeTargetDeviceId ?? undefined);
   const activeCatalogDeviceId = open ? catalogDeviceId : null;
   const { availableVendors, loaded: agentsLoaded, loading: agentsLoading } = useAvailableAgents(activeCatalogDeviceId);
   const modelVisibilityVersion = useModelVisibilityVersion();
@@ -396,6 +393,16 @@ export function ScheduleFormDialog({
   });
   const pluginEnginesAllowed = !isScriptMode;
   const pluginEngineChoice = pluginEnginesAllowed ? form.pluginEngine ?? null : null;
+  const pickerPluginEngines = usePickerPluginEngines({
+    enabled: open && pluginEnginesAllowed && !isTargetHostOffline,
+    hostDeviceId: activeTargetDeviceId,
+    allowRemote: !form.primaryHostKey,
+    activeDeviceId: pluginEngineChoice?.deviceId ?? (pluginEngineChoice ? null : undefined),
+  });
+  const pluginEngineDeviceId = normalizePluginEngineDeviceId(
+    pluginEngineChoice?.deviceId,
+    pickerPluginEngines.localDeviceId,
+  );
   const pluginRouteActive = open && pluginEnginesAllowed && !form.primaryHostKey && !isTargetHostOffline;
   const pluginRouteDevices = useModelRouteDevices({
     controlledDeviceId: pluginRouteActive ? (activeTargetDeviceId ?? null) : undefined,
@@ -486,48 +493,31 @@ export function ScheduleFormDialog({
       setCheckingShare(false);
     }
   }, [open, initial?.id, activeTargetDeviceId, isTargetHostOffline, form]);
-  const remoteDisable = useRemoteProviderDisable();
-  const pluginEngineChoices = useMemo<readonly PluginEngineChoice[]>(() => {
-    const remote = remotePluginEngineChoices(
-      remotePluginSources,
-      remotePluginCatalogues,
-      deviceDisplayName,
-      hostPluginEngineList,
-      isRemoteHost ? undefined : remoteDisable,
-    );
-    return remote.length ? [...hostPluginEngineList, ...remote] : hostPluginEngineList;
-  }, [isRemoteHost, hostPluginEngineList, remotePluginSources, remotePluginCatalogues, remoteDisable]);
-  const hasLocalPluginEnginesRef = useRef(false);
-  hasLocalPluginEnginesRef.current = pluginEngineList.length > 0;
-  const readPluginEngineCatalogues = useCallback(() => {
-    if (isRemoteHost) {
-      remoteHostPluginCatalogue.refresh();
-      readRemotePluginCatalogues();
-      return;
-    }
-    if (hasLocalPluginEnginesRef.current) requestPluginEnginesRefresh();
-    readRemotePluginCatalogues();
-  }, [isRemoteHost, remoteHostPluginCatalogue, readRemotePluginCatalogues]);
+  const activePluginEngine = useMemo(
+    () => pluginEngineChoice ? { ...pluginEngineChoice, deviceId: pluginEngineDeviceId ?? undefined } : null,
+    [pluginEngineChoice, pluginEngineDeviceId],
+  );
   const hostPluginCatalogueUnknown = isRemoteHost
     && !activeRemotePluginDeviceId
-    && (remoteHostPluginCatalogue.engines === null || !remoteHostPluginCatalogue.settled);
+    && !pickerPluginEngines.isDeviceSettled?.(null);
   const remotePluginCatalogueUnknown = !!activeRemotePluginDeviceId
     && (!activeRemotePluginCatalogueKey
       || (remotePluginCatalogues.get(activeRemotePluginCatalogueKey) ?? null) === null);
-  const pluginEngineUnavailable = !!pluginEngineChoice
+  const pluginEngineUnavailable = !!activePluginEngine
     && !hostPluginCatalogueUnknown
     && !remotePluginCatalogueUnknown
-    && !resolveActivePluginEngine(pluginEngineChoices, pluginEngineChoice, undefined, providers);
+    && !pickerPluginEngines.catalogueLoading
+    && !resolveActivePluginEngine(pickerPluginEngines.engines, activePluginEngine, undefined, providers);
   const schedulePluginEngines = useMemo(
-    () => pluginEnginesAllowed && (pluginEngineChoices.length > 0 || remotePluginCatalogueKeys.length > 0 || !!pluginEngineChoice)
+    () => pluginEnginesAllowed && (pickerPluginEngines.engines.length > 0 || remotePluginCatalogueKeys.length > 0 || !!activePluginEngine)
       ? {
-          engines: pluginEngineChoices,
-          active: pluginEngineChoice,
-          readCatalogue: readPluginEngineCatalogues,
+          engines: pickerPluginEngines.engines,
+          active: activePluginEngine,
+          catalogueLoading: pickerPluginEngines.catalogueLoading,
+          readCatalogue: pickerPluginEngines.readCatalogue,
           onSelect: (selection: PluginEngineSelection) => {
-            const sameChoice = selection.providerId === pluginEngineChoice?.providerId
-              && (selection.deviceId ?? null) === (pluginEngineChoice?.deviceId ?? null);
-            const effort = selection.effort ?? (sameChoice ? pluginEngineChoice?.effort : undefined);
+            const effort = selection.effort ?? (isSamePluginEngineChoice(selection, activePluginEngine)
+              ? activePluginEngine?.effort : undefined);
             selectPluginEngine({
               providerId: selection.providerId,
               modelId: selection.modelId,
@@ -539,10 +529,11 @@ export function ScheduleFormDialog({
       : undefined,
     [
       pluginEnginesAllowed,
-      pluginEngineChoices,
+      pickerPluginEngines.engines,
+      pickerPluginEngines.catalogueLoading,
+      pickerPluginEngines.readCatalogue,
       remotePluginCatalogueKeys.length,
-      pluginEngineChoice,
-      readPluginEngineCatalogues,
+      activePluginEngine,
       selectPluginEngine,
     ],
   );

@@ -72,11 +72,19 @@ vi.mock('@/state/modelVisibilityPrefs', () => ({
   isModelEnabled: (_agent: string, _provider: string, model: { id: string; defaultEnabled?: boolean }) =>
     model.defaultEnabled !== false && !state.hiddenModels.has(model.id),
 }));
-vi.mock('@/hooks/useDeviceProviders', () => ({
+vi.mock('@/hooks/useDeviceProviders', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
   useDeviceProviders: () => ({ providers: state.remoteCatalogStatus === 'ready' ? [{ id: 'source', auth: { method: 'oauth' }, source: 'builtin', access: { kind: 'subscription' }, connected: true, agents: ['codex'], routing: { codex: {} },
     models: { codex: state.loading ? state.localModels : state.remoteModels } }] : [], loading: state.loading,
     unsupported: state.remoteCatalogStatus === 'unsupported',
     error: state.remoteCatalogStatus === 'ready' ? null : 'catalog unavailable' }),
+}));
+vi.mock('@/hooks/useControlledModelLocations', () => ({
+  useControlledModelLocations: (deviceId: string | null | undefined) => (
+    deviceId
+      ? state.routeDevices.map(({ deviceId: agentDeviceId, name, favoriteSource }) => ({ agentDeviceId, name, favoriteSource }))
+      : undefined
+  ),
 }));
 vi.mock('@/hooks/useModelRouteDevices', () => ({
   useModelRouteDevices: (input: { controlledDeviceId?: string | null; leadAgentDeviceId?: string | null }) => {

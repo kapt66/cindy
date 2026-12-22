@@ -1200,8 +1200,8 @@ export class PluginMarketService {
       ownerScopedUserDataPath('plugin-market', 'sources.v1.json'),
     ),
     options: PluginMarketServiceOptions = {},
-    private readonly rateLimits = new PluginMarketRateLimitTracker(),
     ports?: PluginMarketServicePorts,
+    private readonly rateLimits = new PluginMarketRateLimitTracker(),
   ) {
     if (sourceStoreOrOptions instanceof MarketSourceStore) {
       this.sourceStore = sourceStoreOrOptions;
@@ -3439,7 +3439,7 @@ export class PluginMarketService {
       return [];
     }
     const installedRuntimeIds = new Set(
-      getGhostManager()
+      this.ports.getGhostManager()
         .list()
         .map((ghost) => ghost.manifest.id),
     );
@@ -4838,7 +4838,7 @@ export class PluginMarketService {
     const api = this.api as PluginMarketApi & { isConfigured?: () => Promise<boolean> };
     return typeof api.isConfigured === 'function'
       ? api.isConfigured()
-      : Boolean(getClientEndpoint('pluginApiBaseUrl'));
+      : Boolean(this.ports.endpoint());
   }
 
   private serverMarketBinding(
@@ -5842,7 +5842,7 @@ export class PluginMarketService {
     let completed = true;
     let installSubject: string;
     try {
-      installSubject = defaultInstallSubject(owner);
+      installSubject = this.ports.defaultInstallSubject(owner);
     } catch {
       return true;
     }
@@ -5885,7 +5885,7 @@ export class PluginMarketService {
         const ledgerData = ledger.read();
         const optOuts = ledgerData.defaultInstallOptOuts[installSubject] ?? [];
         if (optOuts.includes(summary.id) || optOuts.includes(ghostId)) continue;
-        if (!isGhostAvailableForActiveSession(summary.ghostId)) continue;
+        if (!this.ports.isGhostAvailableForActiveSession(summary.ghostId)) continue;
         const local = await this.localInstallSnapshotAsync(
           owner,
           ledger,
@@ -5900,10 +5900,10 @@ export class PluginMarketService {
         if (binding.installState === 'update-available') {
           if (isPluginDowngrade(summary.currentRelease.version, binding.ghost)) continue;
           if (!binding.ghost || binding.ghost.approval.state !== 'approved') continue;
-          if (binding.target.namespace == null && isBuiltinGhostRemovedByUser(binding.target.ghostId)) {
+          if (binding.target.namespace == null && this.effects.isBuiltinGhostRemovedByUser(binding.target.ghostId)) {
             continue;
           }
-          if (isGhostBusy(binding.target, local.ghosts)) continue;
+          if (isGhostBusy(this.ports, binding.target, local.ghosts)) continue;
         }
         const detail = await this.api.detail(summary.id);
         requireSameMarketOwner(owner);

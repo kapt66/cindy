@@ -655,7 +655,7 @@ export function createHostOrca(ports: HostOrcaPorts) {
     createWorkerWorktree,
     discardWorkerWorktree,
     getAvailableModels: kind => maker().getCapabilities(kind).availableModels,
-    getProviderRoutingContext: async () => buildLocalProviderRoutingContext(await ports.readProviderViews(), undefined,
+    getProviderRoutingContext: async () => buildLocalProviderRoutingContext(await ports.readProviderViews(), undefined, undefined,
       async views => visibleDiscoveryProviders(views, readHostModelVisibility)),
     isSelfDeviceId: id => id === 'local' || id === ports.selfDeviceId(),
     readClaudeApiKey: ports.readClaudeApiKey,

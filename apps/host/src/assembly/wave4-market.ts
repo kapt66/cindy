@@ -109,6 +109,7 @@ const installedGhostFields = {
   approvedCindyModelActions: 'optional', approvedHarnesses: 'optional', approvedByokModelRelay: 'optional',
   deferredDownloadHosts: 'optional', approvedRuntimeDefaultOn: 'optional', approvedComposerPet: 'optional',
   approvedFileOpenerExtensions: 'optional', checksCapabilityApproved: 'optional',
+  approvedSessionHeaderActions: 'optional',
 } as const satisfies ResultFields<InstalledGhost>;
 const marketInstallResultFields = {
   'plugin-market:install': {

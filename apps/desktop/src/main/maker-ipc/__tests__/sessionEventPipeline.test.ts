@@ -15,8 +15,6 @@ import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { XdtHelperToolRegistry } from '../../../../../../packages/lizi-mcps/src/lizi_xdtHelperToolRegistry.js';
 import { registerSendToWorkerTool } from '../../../../../../packages/lizi-mcps/src/xdt-helper/send_to_worker.js';
 import { createAsyncQueue } from '../../../../../../packages/maker-core/src/agents/shared/async-queue.js';
-import { newRuntimeState, translateSdkMessage } from '../../../../../../packages/maker-core/src/agents/claude-code/translator.js';
-import { UsageTracker } from '../../../../../../packages/maker-core/src/agents/shared/usage-tracker.js';
 import { resolveModelSwitchContextTokens } from '../modelSwitchGateInput.js';
 import { createPiTranslateContext, translatePiEvent } from '../../../../../../packages/maker-core/src/agents/pi/translator.js';
 import { openAcpSession } from '../../../../../../packages/maker-core/src/agents/acp/session.js';

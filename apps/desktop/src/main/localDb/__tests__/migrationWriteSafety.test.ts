@@ -10,6 +10,7 @@ import { runMigrations } from '../migrate';
 import { readSchemaVersion, runMigrationReplay } from '../migrationRunner';
 import { configureMigrationRuntime } from '../migrationRuntime';
 
+const desktopDrizzle = fileURLToPath(new URL('../../../../drizzle/', import.meta.url));
 const writerScript = fileURLToPath(new URL('./fixtures/migrationBusinessWriter.ts', import.meta.url));
 const committed = [{ id: 'a', content: 'first' }, { id: 'b', content: 'second committed' }];
 let root: string;
@@ -75,6 +76,7 @@ function writeAfterBackup(scenario: string) {
 it.each(['explicit', 'automatic', 'uncontended'])(
   'keeps an acknowledged message across migration and restart (%s checkpoint scenario)',
   async scenario => {
+    fs.appendFileSync(path.join(migrations, '0180_schedule_group_delivery.sql'), '\nCREATE TABLE migration_backup_probe(id INTEGER); DROP TABLE migration_backup_probe;');
     let writer: ReturnType<typeof writeAfterBackup> | undefined;
     let snapshot: string | undefined;
     const backup = db.backup.bind(db);
@@ -210,6 +212,7 @@ it('rejects an unreadable schema version before attempting a backup or migration
 });
 
 it('keeps the backup failure code and diagnostic cause without running DDL', async () => {
+  fs.appendFileSync(path.join(migrations, '0180_schedule_group_delivery.sql'), '\nCREATE TABLE migration_backup_probe(id INTEGER); DROP TABLE migration_backup_probe;');
   const failure = Object.assign(new Error('backup read failed'), { code: 'SQLITE_IOERR_READ' });
   vi.spyOn(db, 'backup').mockRejectedValueOnce(failure);
   await expect(runMigrations(db, file)).rejects.toMatchObject({ code: failure.code, cause: failure });

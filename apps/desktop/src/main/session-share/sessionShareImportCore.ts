@@ -40,10 +40,11 @@ import {
 } from './xdtshareFormat.pure.js';
 import { buildLooseUrl, parseImageUrl, rewriteMediaUrls } from './mediaUrlRewrite.pure.js';
 import type { MediaMapEntry } from './sessionShareExportCore.js';
-import type {
-  ShareMekaBindingResolution,
-  ShareMekaPreview,
-  ShareMekaUnavailableReason,
+import {
+  NO_SHARE_MEKA_PREVIEW,
+  type ShareMekaBindingResolution,
+  type ShareMekaPreview,
+  type ShareMekaUnavailableReason,
 } from './mekaShareBinding.js';
 import type { XdtshareMekaManifest } from './xdtshareFormat.pure.js';
 
@@ -208,7 +209,7 @@ async function applyLocalWorkspaceMekaBinding(
   );
 }
 
-function toPreview(manifest: XdtshareManifest, meka: ShareMekaPreview = { present: false }): SharePreview {
+function toPreview(manifest: XdtshareManifest, meka: ShareMekaPreview = NO_SHARE_MEKA_PREVIEW): SharePreview {
   const acpWorkers = manifest.orca?.workers.filter((w) => w.agentKind === 'acp') ?? [];
   const hasAcpWorker = acpWorkers.length > 0;
   return {
@@ -825,7 +826,7 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
     });
     const meka = ports.resolveShareMekaBinding && ports.toShareMekaPreview && ports.getPreviewDbClient
       ? ports.toShareMekaPreview(await ports.resolveShareMekaBinding(manifest.meka, { getDbClient: ports.getPreviewDbClient }))
-      : { present: false as const };
+      : NO_SHARE_MEKA_PREVIEW;
     return { draftId, encrypted: false, preview: toPreview(manifest, meka) };
   }
 
@@ -837,7 +838,7 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
     if (draft.submission) throw codedError('PRECONDITION_FAILED', 'Share draft busy');
     const resolvePreviewMeka = async (m: XdtshareManifest): Promise<ShareMekaPreview> => {
       if (!ports.resolveShareMekaBinding || !ports.toShareMekaPreview || !ports.getPreviewDbClient) {
-        return { present: false };
+        return NO_SHARE_MEKA_PREVIEW;
       }
       return ports.toShareMekaPreview(await ports.resolveShareMekaBinding(m.meka, { getDbClient: ports.getPreviewDbClient }));
     };

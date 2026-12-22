@@ -23,7 +23,7 @@ const REASON_MODEL_SWITCH = 'codex_compaction_not_converging_model_switch';
 const LOCALES = {
   en, 'zh-CN': zhCN, 'zh-TW': zhTW, ja, ko, de, es, fr, id,
   'pt-BR': ptBR, 'pt-PT': ptPT, 'zh-Hant-x-lzh': lzhHant, 'zh-Hans-x-lzh': lzhHans,
-} as Record<
+} as unknown as Record<
   string,
   { logic: { errors: Record<string, string> } }
 >;

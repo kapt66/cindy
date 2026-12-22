@@ -1,8 +1,5 @@
 import { SHARED_TASK_DISCUSSION_MODE_CAPABILITY, sharedTaskGuestPeer } from '@cindy/device-link';
-import { readFileSync } from 'node:fs';
-import { runInNewContext } from 'node:vm';
-import { ScriptTarget, transpileModule } from 'typescript';
-import { parseSharedTaskPeer } from '@cindy/device-link';
+import { guardSharedTaskDelivery, revokeSharedTaskPeersForSessionWithDeps } from '../sharedTaskDelivery';
 import { getDeviceLinkInvokeContext } from '../invoke-context';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PLUGIN_OAUTH_CHANNEL, PROTOCOL_VERSION, SHARED_TASK_CAPABILITY, type LinkAcceptPayload, type OutboundSendGuard, type SharedTaskDetail } from '@cindy/device-link';
@@ -107,18 +104,18 @@ afterEach(() => {
 function accessModeFixture(transport: ReturnType<typeof client>) {
   let mode: CollabAccessMode = 'free';
   setSharedTaskCollabAccessModeReader(sessionId => sessionId === 'task' ? mode : undefined);
-  const source = readFileSync(new URL('../index.ts', import.meta.url), 'utf8');
-  const start = source.indexOf('function guardSharedTaskDelivery(');
-  const end = source.indexOf('export function initDeviceLinkService(', start);
-  const { outputText } = transpileModule(source.slice(start, end).replace('export function', 'function'), {
-    compilerOptions: { target: ScriptTarget.ES2022 },
-  });
   const facade = Object.assign(transport, { getPeerLinkSnapshots: () => [] });
-  const wired = runInNewContext(outputText + '\n({ revokeSharedTaskPeersForSession, guardSharedTaskDelivery });', {
-    captureSharedTaskPeer, invalidateSharedTaskCollabAccess, tryGetSharedTaskHost: () => host, getKnownControllerIds,
-    client: facade, parseSharedTaskPeer, purgeRevokedController, forgetControllerInvokeState,
-  }) as { revokeSharedTaskPeersForSession(sessionId: string): void; guardSharedTaskDelivery(target: typeof facade): typeof facade };
-  return { setMode: (value: CollabAccessMode) => { mode = value; }, ...wired, facade };
+  return {
+    setMode: (value: CollabAccessMode) => { mode = value; },
+    guardSharedTaskDelivery,
+    revokeSharedTaskPeersForSession: (sessionId: string) => revokeSharedTaskPeersForSessionWithDeps(sessionId, {
+      getClient: () => facade as never,
+      getHost: () => host,
+      purgeRevokedController,
+      forgetControllerInvokeState,
+    }),
+    facade,
+  };
 }
 
 describe('shared task temporary authority fences preserve membership', () => {

@@ -183,14 +183,6 @@ type PermissionResetErrorKey =
   | 'orca.createWorker.permissionRestoreFailed'
   | 'orca.createWorker.permissionRestoreWindowUnavailable';
 
-const LOCAL_WORKER_MODEL_MEMORY = {
-  getEffort: getProviderModelEffort,
-  setEffort: setProviderModelEffort,
-  setChoice: setProviderModelChoice,
-  getFast: getProviderModelFast,
-  setFast: setProviderModelFast,
-};
-
 export interface CreateWorkerForm extends BaseCreateWorkerForm {
   remoteHostId?: string;
 }

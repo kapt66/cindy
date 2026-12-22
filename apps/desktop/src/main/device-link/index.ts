@@ -256,8 +256,9 @@ import { getControllersForTopic } from './subscriptions';
 import { getKnownControllerIds } from './subscriptions';
 import { createDesktopSharedTaskWiring, startSharedTaskRuntime, stopSharedTaskRuntime, authorizeSharedTaskTransportRequest, notifySharedTaskRelayOnline, requestSharedTaskAuthoritySync, tryGetSharedTaskHost } from './sharedTaskRuntime.js';
 import {
-  captureSharedTaskPeer, invalidateSharedTaskCollabAccess, setSharedTaskCollabAccessModeReader,
+  captureSharedTaskPeer, setSharedTaskCollabAccessModeReader,
 } from './sharedTaskDispatch.js';
+import { guardSharedTaskDelivery, revokeSharedTaskPeersForSessionWithDeps } from './sharedTaskDelivery.js';
 import { readSessionCollabAccessMode } from '../discussion/discussionIpc.js';
 import { startProviderShareRuntime, stopProviderShareRuntime } from './providerShareRuntime.js';
 import { refreshProviderShareHost, ownedProviderShareGuestAccess } from './providerShareHost.js';
@@ -1462,38 +1463,13 @@ export function updateRemoteDaemonEdgeState(edge: RemoteDaemonEdgeState | null):
   }
 }
 
-function guardSharedTaskDelivery(target: PeerLinks): PeerLinks {
-  const sendPush: PeerLinks['sendPush'] = (dst, channel, payload, stamp, guard, allowClosed) => {
-    if (parseSharedTaskPeer(dst)?.role !== 'guest') return target.sendPush(dst, channel, payload, stamp, guard, allowClosed);
-    const capture = captureSharedTaskPeer(dst);
-    if (!capture) return;
-    return target.sendPush(dst, channel, payload, stamp, {
-      ...guard, isAuthorized: () => capture.isCurrent() && (guard?.isAuthorized() ?? true),
-    }, allowClosed);
-  };
-  const sendInvokeResult: PeerLinks['sendInvokeResult'] = (dst, id, payload, guard, allowClosed) => {
-    if (!payload.ok || parseSharedTaskPeer(dst)?.role !== 'guest') return target.sendInvokeResult(dst, id, payload, guard, allowClosed);
-    const capture = captureSharedTaskPeer(dst);
-    return target.sendInvokeResult(dst, id, payload, {
-      ...guard, isAuthorized: () => capture?.isCurrent() === true && (guard?.isAuthorized() ?? true),
-    }, allowClosed);
-  };
-  return { ...target, sendPush, sendInvokeResult };
-}
-
 export function revokeSharedTaskPeersForSession(sessionId: string): void {
-  invalidateSharedTaskCollabAccess(sessionId);
-  const host = tryGetSharedTaskHost();
-  const sharedTaskIds = new Set(host?.activeSharedTaskIds().filter(id => host.detail(id)?.sessionId === sessionId));
-  const peerIds = new Set([...getKnownControllerIds(), ...(client?.getPeerLinkSnapshots().map(peer => peer.deviceId) ?? [])]);
-  for (const id of peerIds) {
-    const peer = parseSharedTaskPeer(id);
-    if (peer?.role !== 'guest' || !sharedTaskIds.has(peer.sharedTaskId)) continue;
-    purgeRevokedController(id);
-    forgetControllerInvokeState(id);
-    client?.closeLink(id, 'revoked', 'inbound');
-  }
-  client?.scrubUnauthorizedPending?.();
+  revokeSharedTaskPeersForSessionWithDeps(sessionId, {
+    getClient: () => client,
+    getHost: tryGetSharedTaskHost,
+    purgeRevokedController,
+    forgetControllerInvokeState,
+  });
 }
 
 export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): void {

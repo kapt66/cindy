@@ -45,7 +45,9 @@ function fixture() {
       total_token_usage INTEGER, total_cost_usd REAL, context_tokens INTEGER, context_window INTEGER,
       fast_mode INTEGER, plan_mode_enabled INTEGER, agent_kind TEXT, orca_role TEXT, source TEXT,
       extra_dirs TEXT, codex_history_has_product_prompt INTEGER, cleared_at INTEGER, user_send_at INTEGER,
-      created_at INTEGER, updated_at INTEGER, remote_host_id TEXT, agent_device_id TEXT
+      created_at INTEGER, updated_at INTEGER, remote_host_id TEXT, agent_device_id TEXT,
+      meka_project_id TEXT, meka_role_id TEXT, meka_role TEXT, meka_target_json TEXT,
+      is_formal INTEGER, formal_type TEXT, formal_link TEXT, formal_ref TEXT, formal_content_json TEXT
     );
     CREATE TABLE messages (
       id TEXT PRIMARY KEY, client_id TEXT, session_id TEXT REFERENCES sessions(id), role TEXT,

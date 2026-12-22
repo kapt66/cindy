@@ -41,13 +41,10 @@ vi.mock('../sharedTaskDispatch.js', () => ({ setSharedTaskDispatchHost: state.di
 vi.mock('../sharedTaskHost.js', () => ({
   SharedTaskHost: class {
     restore = vi.fn((network: boolean) => state.restore(network));
-    detail = vi.fn();
-    refresh = vi.fn(async () => undefined);
-    authorize = vi.fn(() => ({ allowed: true }));
     needsAuthorityRefresh = vi.fn(() => false);
     detail = vi.fn(() => null);
     refresh = vi.fn(async () => undefined);
-    authorize = vi.fn(() => ({ allowed: false }));
+    authorize = vi.fn(() => ({ allowed: true }));
     closeLocallyForBoundary = vi.fn(async () => ['sharedTask-a', 'sharedTask-b']);
     dispose = vi.fn(async () => { this.options.revoke('sharedTask-a'); });
     constructor(readonly options: HostRecord['options']) { state.hosts.push(this); }

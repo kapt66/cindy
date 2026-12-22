@@ -1498,7 +1498,6 @@ import {
   setDeepLinkMainWindow,
   openMainWindowSession,
   openMainWindowSettingsNavigation,
-  openMainWindowSession,
   focusMainWindow as activateMainWindow,
   takePendingDeepLinkFromRenderer,
 } from './deepLink.js';

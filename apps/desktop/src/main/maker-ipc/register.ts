@@ -153,7 +153,7 @@ import { PluginFollowUpLookupError } from './pluginFollowUpLookupError.js';
 import { isPluginTaskPermissionAllowed, assertPluginTaskResult, createPluginTaskService, PluginTaskError, type PluginTaskService } from './pluginTaskService.js';
 import { readPluginTaskMessages } from './pluginTaskMessagesCore.js';
 import { getPluginTaskTeam, openPluginTask } from './pluginTaskCore.js';
-import { getGatewayModelPricing, getGatewayModelPricingForModel } from '../usage/modelPricing.js';
+import { getGatewayModelPricing } from '../usage/modelPricing.js';
 import {
   applyPluginTaskModelRoute,
   normalizeImProjectPermissionMode,
@@ -1383,7 +1383,6 @@ import {
 import { AgentInputCoordinator, type DirectInputRecoveryReceipt, markManualSchedulerContinuation, SESSION_REWIND_INPUT_LOCK_ID } from './agent-input-coordinator.desktop.js';
 import type { AgentInputSendOpts } from './agent-input-coordinator.js';
 import { applyQueueHold } from './queueHoldHandler.js';
-import type { AgentInputSendOpts } from './agent-input-coordinator.js';
 import { notifyAgentInputSessionStopped, setAgentInputSessionStopper } from './agentInputStopEvents.js';
 import { createAutomaticContinueEligibility, createScheduledQuotaDispatchGuard, isQuotaScheduleCurrent, isActiveCompanionFailoverSession, isStartupResumableBotSession } from './automaticContinueEligibility.js';
 import { bindSilentStopContinuationGeneration } from './silentStopContinuationBinding.js';

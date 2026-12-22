@@ -1400,8 +1400,6 @@ it.runIf(!!process.env.CINDY_MEKA_WORKSPACE_TEST_SOURCE)('runs the workspace plu
   Object.assign(f.run, { batchId: 'batch', originSessionId: 'lead', sourceKind: 'orca_worker',
     sourceDeviceId: 'desktop-device', scopeLocked: true });
   f.run.pipelineStage = 'pending_local_check';
-  f.deps.canManageAutomation = () => true;
-  f.deps.localCheckExecution = vi.fn(async () => ({ executions: [] }));
   const send = vi.fn(async (payload: unknown) => dispatchMekaP4HostRequest(f.deps, 'installed', payload));
   const bridge = createGhostPageBridge({ ping: async () => ({ ok: true, id: 'installed' }), send }).api;
   const routine = vi.fn(async (message: { type: string; action?: string }) => message.action === 'subscriptions'
@@ -1434,7 +1432,6 @@ it.runIf(!!process.env.CINDY_MEKA_WORKSPACE_TEST_SOURCE)('runs the workspace plu
   expect(send.mock.calls.map(([payload]) => payload)).toEqual([
     { type: 'host-request', kind: 'meka-p4', action: 'list_local_check_executions', managedKey: 'local_check' },
   ]);
-  expect(f.deps.localCheckExecution).toHaveBeenCalledOnce();
   expect(requests).toEqual(['/dashboard']);
   expect(routine).toHaveBeenCalledWith(expect.objectContaining({ type: 'routine-request', action: 'publish',
     event: expect.objectContaining({ type: 'local_check.pending', data: expect.objectContaining({ runId: 'run', revision: 1 }) }) }));

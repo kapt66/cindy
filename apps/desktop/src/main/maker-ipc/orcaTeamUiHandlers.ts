@@ -16,15 +16,6 @@ interface OrcaTeamUiDeps extends OrcaMemberCommandPorts {
   broadcastWorkerChanged(leadSessionId: string, scope?: DataOwnerBroadcastScope): void;
 }
 
-function parseWorkerRemoteHostId(value: unknown): string | undefined {
-  if (value === undefined || value === null) return undefined;
-  if (typeof value !== 'string') throwIpcError('INVALID_PARAMS', 'remoteHostId must be a string');
-  const remoteHostId = value.trim();
-  if (!remoteHostId) return undefined;
-  if (remoteHostId.length > 512) throwIpcError('INVALID_PARAMS', 'remoteHostId is too long');
-  return remoteHostId;
-}
-
 export function registerOrcaTeamUiHandlers(registry: IpcHandlerRegistry, deps: OrcaTeamUiDeps): void {
   const commands = createOrcaMemberCommands(deps);
   registry.handle(MAKER_INVOKE.SESSION_ENABLE_ORCA, commands.enable);

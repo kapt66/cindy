@@ -497,8 +497,11 @@ it.each([
       isActiveWorkerStatus: () => true,
       readCollaborationSettings: () => ({ workerSoftLimit: 3, workerHardLimit: 5 }),
       getLeadSessionRow: async () => ({
-        id: leadSessionId, agentKind: 'codex', workspaceKind: 'project', workingDir: leadCheckout,
+        id: leadSessionId, agentKind: 'codex', workspaceKind: 'project', workingDir: leadCheckout, mekaProjectId: null,
         model: 'live-model', effort: 'medium', permissionMode: 'auto', fastMode: false, providerId: provider.id, remoteHostId: null,
+      }),
+      resolveWorkerTarget: async ({ lead, requestedWorkingDir, requestedRemoteHostId }) => ({
+        ok: true, workingDir: requestedWorkingDir ?? lead.workingDir ?? project, remoteHostId: requestedRemoteHostId ?? lead.remoteHostId ?? undefined,
       }),
       getWorkerDefaults: () => ({}), getWorkerPermissionMode: () => 'auto',
       resolveWorkerWorkingDir: async directory => directory,

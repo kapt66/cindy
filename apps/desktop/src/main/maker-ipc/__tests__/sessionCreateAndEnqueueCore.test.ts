@@ -1483,6 +1483,7 @@ describe('runSessionCreateAndEnqueue', () => {
       sendWorkerReadyMessage: vi.fn(),
       notifyPluginSessionCreated: vi.fn(),
       broadcastSessionCreated: vi.fn(),
+      reconcileCreateOptsWithDb: vi.fn(async () => {}),
       logCreateSession,
       warnStderr: vi.fn(),
     });

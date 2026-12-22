@@ -148,7 +148,7 @@ PAT。支持宿主管理连接入口时还返回可选的 `hostManagedSetup:true
 此来源的注入形态固定为 `api.github.com` 的
 `Authorization: Bearer {value}`,不允许 exchange,也不要放进 `setup.requires`。
 
-**Cindy 企业身份断言(source:"oidc-token",可选)**:公共插件见 4.7.4。适用于接入 Cindy Connection
+**Cindy 企业身份断言(source:"oidc-token",可选)**:公共插件见 4.7.5。适用于接入 Cindy Connection
 Auth 的企业服务。主机只在当前登录账号属于组织 Membership，且满足以下任一安装基座时
 按需向 auth-server 换取短时 Connection JWT：①当前组织的 Plugin Market organization
 安装记录(source 必须是服务端 `market`)，且 namespace 属于当前组织、已批准整包 sha256 与记录一致；②企业作者
@@ -526,7 +526,7 @@ Grant(飞书、GitHub、微软等,常见于「扫码 / 命令行登录」)时,�
 与 `tokenBroker` / `brokerBounce` 互斥;服务端插件市场同步支持前,声明本字段的插件只适合本地
 `.cindy` 安装。
 
-## 4.7.4 公共插件使用 Cindy 身份(oidc-token)
+## 4.7.5 公共插件使用 Cindy 身份(oidc-token)
 
 **公共插件使用 Cindy 身份(source:"oidc-token",试点期仅官方插件)**:公共插件也可以声明
 `source:"oidc-token"`,让自己的后端知道"这是哪位 Cindy 用户"。注入形态、精确域名规则和上面的企业身份
@@ -699,7 +699,7 @@ func Verify(token string) (userKey, release, kind string, err error) {
 
 示例里的插件 id 是占位符,换成你自己的;国内区把签发方换成 `https://auth.cindy.com.cn/api/auth/plugin-identity`,并分别配置。
 
-## 4.7.5 多连接(connections)
+## 4.7.6 多连接(connections)
 
 **多连接(connections,可选)**:对接**自建实例**类服务(GitLab 私服、自托管
 API 等"每个用户地址都不一样"的场景)时用——静态 hosts 白名单写不出用户的

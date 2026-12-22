@@ -546,7 +546,6 @@ function WorkerMenuRows({
         kind={resolveWorkerListAttention(
           worker, taskAttention.get(worker.sessionId), current, attention.has(worker.workerId), leadSessionId,
         )}
-        label={(roleCounts.get(worker.role) ?? 0) > 1 ? worker.label : null}
         directoryLabel={directoryLabels?.get(worker.workerId)}
         onSelect={onSelect}
         onArchive={onArchive}
@@ -591,14 +590,13 @@ function WorkerMenuRows({
 }
 
 function WorkerMenuRow({
-  worker, workers, compact, current, kind, label, directoryLabel, onSelect, onArchive, onEdit,
+  worker, workers, compact, current, kind, directoryLabel, onSelect, onArchive, onEdit,
 }: {
   worker: WorkerInfo;
   workers: readonly WorkerInfo[];
   compact: boolean;
   current: boolean;
   kind?: AttentionKind;
-  label: string | null;
   directoryLabel?: string;
   onSelect: (workerId: string) => void;
   onArchive: (worker: WorkerInfo) => void;

@@ -19,7 +19,7 @@ import { holdError, type ProfileHold } from './profile-hold.js';
 import type { createHostProviderConfig } from './provider-config.js';
 
 type OneShot = ReturnType<typeof createOneShotCandidates>;
-type Maker = Parameters<OneShot['requestUtilityText']>[0];
+type Maker = NonNullable<Parameters<OneShot['requestUtilityText']>[0]>;
 
 const HOLD_CROSSED = 'A Cindy desktop app used this data while the request ran; try again';
 

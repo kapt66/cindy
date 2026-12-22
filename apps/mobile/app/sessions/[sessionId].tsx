@@ -1271,6 +1271,7 @@ function restoreRecoverableItemsToDraft(
 interface ImmediateComposerDraftScope {
   document: ComposerDocument;
   quotes: ReturnType<typeof getQuotes>;
+  ordered: ReturnType<typeof resolveOrderedQuoteDraft>;
 }
 
 function readImmediateComposerDraftScope(
@@ -1291,7 +1292,7 @@ function readImmediateComposerDraftScope(
   } else {
     document = migrateLegacyComposerDraft(visibleText, quotes, ordered?.encodedBody);
   }
-  return { document, quotes };
+  return { document, quotes, ordered };
 }
 
 function composerDraftScopeKey(accountGeneration: number, deviceId: string, sessionId: string, routeDraft: string | null): string {

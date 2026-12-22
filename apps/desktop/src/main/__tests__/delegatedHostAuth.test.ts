@@ -61,7 +61,7 @@ it('does not authorize an unbound signed-out Host snapshot', () => {
     generation: scope.generation,
     deviceId: 'fixture-device',
   });
-  delegatedHostAuth.state = hostSnapshot as NonNullable<typeof delegatedHostAuth.state>;
+  delegatedHostAuth.state = hostSnapshot as unknown as NonNullable<typeof delegatedHostAuth.state>;
 
   expect(hostSnapshot.isAuthenticated).toBe(false);
   expect(hostSnapshot.owner).toBeNull();
@@ -136,7 +136,7 @@ it('binds signed-out startup state to the current Host attachment across reconne
       deviceId: 'fixture-device',
     }),
     ok: true,
-  } as NonNullable<typeof delegatedHostAuth.state>;
+  } as unknown as NonNullable<typeof delegatedHostAuth.state>;
   const firstHostClient = {
     instanceId: 'host-a',
     request: async () => firstSnapshot,

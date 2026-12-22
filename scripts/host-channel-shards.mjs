@@ -119,6 +119,17 @@ export function reconcileShards(root, rows, debts, { base, checkOnly, retire = [
   const cutover = !previous.has(formatPath);
   const previousDocument = previous.get(DOC_REL_PATH);
   const packCFormatHash = 'c4cc993ea173e050990d9a3eea09eac8d57fdeed8c047dae242ee39e60646d04';
+  const mekaBaseDocumentHash = 'd83a65eb5272494f34e5755b7417377a71a3b20246e4f54bfdecdb667707f9f3';
+  const mekaBaseDebtHash = '9dd118ec4a2e236148606689c31a8ab53594613444ae291fd0cdbef3a0c67e83';
+  const mekaCutoverFormatHash = 'f9358c0615575682c095e5c0cd6e68b82b03f8831125e410270dfecb50772c54';
+  const rawDoc = fs.readFileSync(path.join(root, DOC_REL_PATH));
+  const rawStart = rawDoc.indexOf(Buffer.from(marker));
+  const mekaCutover = cutover && previous.size === 2
+    && hash(previousDocument) === mekaBaseDocumentHash
+    && hash(previous.get(DEBT_BASELINE_REL_PATH)) === mekaBaseDebtHash
+    && hash(fs.readFileSync(path.join(root, formatPath))) === mekaCutoverFormatHash
+    && rawStart >= 0 && hash(rawDoc.subarray(rawStart)) === metadata.document
+    && hash(fs.readFileSync(path.join(root, DEBT_BASELINE_REL_PATH))) === metadata.debt;
   const relocateAlignment = previous.size === 3 && !cutover
     && hash(previousDocument) === '17d7ddc8fca0d541e24f07f0422eeb1f989032618d1d794f4985a892dcb95d98'
     && hash(previous.get(formatPath)) === packCFormatHash
@@ -131,7 +142,7 @@ export function reconcileShards(root, rows, debts, { base, checkOnly, retire = [
     && [DOC_REL_PATH, DEBT_BASELINE_REL_PATH].every(name =>
       fs.readFileSync(path.join(root, name)).equals(Buffer.from(previous.get(name))));
   if (start < 0 || metadata.version !== 2 || hash(seedDoc) !== metadata.document || hash(seedJson) !== metadata.debt ||
-      previous.get(DEBT_BASELINE_REL_PATH) !== seedJson || (!relocateAlignment && previousDocument !== (cutover ? seedDoc : document)) ||
+      (!mekaCutover && (previous.get(DEBT_BASELINE_REL_PATH) !== seedJson || (!relocateAlignment && previousDocument !== (cutover ? seedDoc : document)))) ||
       (!cutover && !repair && previous.get(formatPath) !== files.get(formatPath))) fail('Frozen channel inventory changed');
   const baseline = JSON.parse(seedJson);
   const seedDebt = new Set(baseline.channels);
@@ -156,7 +167,8 @@ export function reconcileShards(root, rows, debts, { base, checkOnly, retire = [
     const colon = key.indexOf(':');
     const kind = key.slice(0, colon), channel = key.slice(colon + 1);
     const raw = changed ? JSON.stringify({ kind, channel, row, retiredDebt }, null, 2) + '\n' : undefined;
-    if ((cutover || repair) && (changed || record)) fail('Inventory transition cannot change channels: ' + key);
+    if (mekaCutover && (changed || record)) fail('Meka cutover must match its clean v2 inventory without shards: ' + key);
+    if (((cutover && !mekaCutover) || repair) && (changed || record)) fail('Inventory transition cannot change channels: ' + key);
     if (relocateAlignment && (row !== (beforeRelocation.get(key) ?? null) || retiredDebt || (record && raw !== record.raw))) {
       fail('Alignment relocation must preserve the original rows and all debt: ' + key);
     }

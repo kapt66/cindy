@@ -27,7 +27,6 @@ export interface WorkerInfo {
   teamId?: string;
   leadSessionId?: string;
   sessionId: string;
-  workingDir?: string;
   worktreeBranch?: string;
   role: string;
   bot?: WorkerBotIdentity;

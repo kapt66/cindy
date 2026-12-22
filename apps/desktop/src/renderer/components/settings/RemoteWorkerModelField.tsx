@@ -8,7 +8,7 @@ import { useModelRouteDevices } from '@/hooks/useModelRouteDevices';
 import { findPluginEngineForDisplay, isSamePluginEngineChoice, resolvePluginEngineEffort } from '@/lib/pluginEngineSelection';
 import { isPluginEngineEffort } from '../../../shared/pluginEngines';
 import { collaborationSettings } from './CollaborationSection.settings-search';
-import { useSettingsPluginEngines } from './useSettingsPluginEngines';
+import { usePickerPluginEngines } from '@/hooks/usePickerPluginEngines';
 
 type PickerSource = { agent: string; model: string; providerId: string; deviceId?: string };
 
@@ -52,7 +52,7 @@ export function RemoteWorkerModelField({ value: saved, onChange }: {
   const agent = value && value.agent !== 'acp' ? value.agent : 'codex';
   const agents = useModelPickerAgents(agent, builtinDeviceId);
   const { devices } = useModelRouteDevices({ controlledDeviceId: null, leadAgentDeviceId: builtinDeviceId });
-  const plugins = useSettingsPluginEngines(value?.agent === 'acp' ? source?.deviceId : null);
+  const plugins = usePickerPluginEngines({ activeDeviceId: value?.agent === 'acp' ? source?.deviceId : undefined });
   const matches = value?.agent === 'acp' && !source ? plugins.engines.filter(engine =>
     engine.providerId === value.providerId && engine.models.some(model => model.id === value.model)) : [];
   const pluginDeviceId = source?.deviceId ?? (matches.length === 1 ? matches[0].deviceId : undefined);

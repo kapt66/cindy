@@ -20,7 +20,7 @@ import { toggleModelGroupFavorite } from '@/features/model-groups/modelGroupFavo
 import { refreshModelGroups } from '@/features/model-groups/modelGroupsClient';
 import { BuddyModelPanel } from '@/components/settings/BuddyModelPanel';
 import { CollaborationSection } from '@/components/settings/CollaborationSection';
-import * as settingsPluginEngines from '@/components/settings/useSettingsPluginEngines';
+import * as pickerPluginEngines from '@/hooks/usePickerPluginEngines';
 import { BotModelChainEditor } from '@/features/bots/BotModelChainEditor';
 import type { BotModelRoute } from '../../shared/botModelChain';
 import { modelCatalogKey } from '../../shared/controlledModelCatalog';
@@ -5401,8 +5401,8 @@ it('configures the remote Worker model and effort through a single picker', asyn
 it.each([undefined, 'studio'])('shows the remote Worker plugin choice from %s immediately and retains its effort', async deviceId => {
   const providerId = 'acp-plugin:_root__cindy-antigravity-acp:agy';
   setDataOwnerGeneration('worker-picker');
-  const catalogue = vi.spyOn(settingsPluginEngines, 'useSettingsPluginEngines').mockReturnValue({
-    hasSources: true, readCatalogue: vi.fn(), engines: [{
+  const catalogue = vi.spyOn(pickerPluginEngines, 'usePickerPluginEngines').mockReturnValue({
+    hasSources: true, localDeviceId: null, findEngine: () => null, readCatalogue: vi.fn(), engines: [{
       providerId, deviceId, key: '_root__cindy-antigravity-acp:agy', ghostId: '_root__cindy-antigravity-acp',
       harnessId: 'agy', name: 'Antigravity', availability: { state: 'available' },
       models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', efforts: ['high', 'xhigh'], defaultEffort: 'xhigh' }],
@@ -5434,7 +5434,7 @@ it.each([undefined, 'studio'])('shows the remote Worker plugin choice from %s im
   render(<CollaborationSection />);
   const restored = await screen.findByRole('button', { name: /^settings\.collaboration\.remoteWorkerModel/ });
   expect(restored.textContent).toContain('Gemini 4 Neon');
-  expect(catalogue).toHaveBeenLastCalledWith(deviceId);
+  expect(catalogue).toHaveBeenLastCalledWith({ activeDeviceId: deviceId });
   await act(async () => { fireEvent.click(restored); });
   await waitFor(() => expect(row()?.getAttribute('aria-selected')).toBe('true'));
   expect(row().querySelector('[data-plugin-engine-effort]')?.getAttribute('data-plugin-engine-effort')).toBe('high');

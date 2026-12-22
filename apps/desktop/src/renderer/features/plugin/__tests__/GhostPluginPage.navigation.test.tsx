@@ -221,6 +221,7 @@ beforeEach(() => {
       listSync: () => ({ ghosts: [] }),
       legacyRecoveryStatus: vi.fn().mockResolvedValue({ state: 'none' }),
       recentUsageSync: () => ({ ids: [] }),
+      errandPrefsSync: () => ({ config: {}, auxiliaryModelLabel: null, ready: true }),
       onChanged: () => () => {},
       onRecentUsageChanged: () => () => {},
     },
@@ -1062,7 +1063,7 @@ describe('plugin page return navigation', () => {
       changed.forEach(callback => callback({ ghosts }));
       completeDetail(market);
     });
-    const action = await screen.findByRole('button', { name: 'settings.ghosts.detail.chatAction' });
+    const action = await screen.findByRole('button', { name: 'settings.ghosts.page.chatAction' });
     expect(detailRenders).toHaveBeenCalled();
     expect(screen.queryByRole('heading', { name: 'settings.ghosts.detail.configurationTitle' })).toBeNull();
     const marketReviewTab = screen.getByRole('tab', { name: 'settings.ghosts.reviews.tab' });
@@ -3226,6 +3227,7 @@ it('opens the exact installed plugin’s reviews directly without fetching revie
 });
 
 it('returns to the installed list on Back from its review shortcut', async () => {
+  vi.stubGlobal('AbortController', transferableAbortController().constructor);
   auth.mode = 'cloud';
   auth.isAuthenticated = true;
   setupInstalledHistory();

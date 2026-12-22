@@ -56,7 +56,7 @@ export interface ShareMekaPreview {
   reason: 'none' | ShareMekaUnavailableReason;
 }
 
-const NO_SHARE_MEKA_PREVIEW: ShareMekaPreview = {
+export const NO_SHARE_MEKA_PREVIEW: ShareMekaPreview = {
   present: false,
   status: 'unavailable',
   projectId: null,

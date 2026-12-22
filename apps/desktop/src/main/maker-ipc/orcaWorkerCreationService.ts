@@ -126,7 +126,7 @@ async function resolveWorkerWorkspacePlacement(
   lead: Pick<OrcaLeadSessionSnapshot, 'workspaceKind' | 'workingDir' | 'projectDir' | 'remoteHostId'>,
   resolvedBaseDir: string,
   canonicalizeDirectory?: (dir: string) => Promise<string>,
-): Promise<{ workspaceKind: 'project' | 'dialogue'; projectDir?: string }> {
+): Promise<{ workspaceKind: 'project' | 'dialogue' | 'meka'; projectDir?: string }> {
   if (params.workerDialogue === true) return { workspaceKind: 'dialogue' };
   if (params.workingDir === undefined) {
     return {

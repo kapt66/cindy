@@ -144,8 +144,11 @@ export function MekaAutoReviewSettingsForm({
         <SettingsRow
           {...(isDialog ? { 'data-auto-review-focus': 'enable' } : enabledSetting.anchorProps)}
           title={enabledSetting.title}
-          trailing={<Switch {...(isDialog ? {} : enabledSetting.controlProps)} aria-label={enabledSetting.title} checked={settings.enabled} disabled={disabled}
-            onCheckedChange={enabled => void save({ enabled })} />}
+          trailing={isDialog
+            ? <Switch data-settings-search-action="Toggle automatic review in quick setup dialog" aria-label={enabledSetting.title} checked={settings.enabled} disabled={disabled}
+                onCheckedChange={enabled => void save({ enabled })} />
+            : <Switch {...enabledSetting.controlProps} aria-label={enabledSetting.title} checked={settings.enabled} disabled={disabled}
+                onCheckedChange={enabled => void save({ enabled })} />}
         />
         <SettingsField {...(isDialog ? { 'data-auto-review-focus': 'model' } : modelSetting.anchorProps)} title={modelSetting.title} hint={modelSetting.description}>
           <PluginTaskPrefs ghostId={MEKA_AUTO_REVIEW_MODEL_PREFS_ID} showTaskRows={false} disabled={disabled}
@@ -157,9 +160,13 @@ export function MekaAutoReviewSettingsForm({
         <SettingsRow
           {...(isDialog ? { 'data-auto-review-focus': 'concurrency' } : concurrencySetting.anchorProps)}
           title={concurrencySetting.title}
-          trailing={<Select {...(isDialog ? {} : concurrencySetting.controlProps)} label={concurrencySetting.title} value={String(settings.maxConcurrency)} options={concurrencyOptions}
-            size="compact" width="xs" disabled={disabled}
-            onValueChange={value => void save({ maxConcurrency: Number(value) })} />}
+          trailing={isDialog
+            ? <Select data-settings-search-action="Select automatic review concurrency in quick setup dialog" label={concurrencySetting.title} value={String(settings.maxConcurrency)} options={concurrencyOptions}
+                size="compact" width="xs" disabled={disabled}
+                onValueChange={value => void save({ maxConcurrency: Number(value) })} />
+            : <Select {...concurrencySetting.controlProps} label={concurrencySetting.title} value={String(settings.maxConcurrency)} options={concurrencyOptions}
+                size="compact" width="xs" disabled={disabled}
+                onValueChange={value => void save({ maxConcurrency: Number(value) })} />}
         />
       </SettingsCard>
     </div>

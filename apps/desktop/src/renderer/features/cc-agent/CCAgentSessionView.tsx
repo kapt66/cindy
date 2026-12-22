@@ -3892,14 +3892,13 @@ function CCAgentSessionContent({
       initialDraft,
     };
   }, [botChatIdentity, composerDraftKey, createWorkerOpen, messages]);
-  const allowCollabToggle = !orcaMode && collabPolicyEligible;
   const teamProgressViewId = useId();
   const {
     run: teamEnableRun,
     blockingRun: blockingTeamEnableRun,
     viewing: viewingTeamEnableRun,
     suppressPassiveReveal: suppressPassiveOrcaWorkersReveal,
-  } = useOrcaTeamEnableRun(collabSessionId, teamProgressViewId, rightSidebarDeviceLinkDeviceId);
+  } = useOrcaTeamEnableRun(sessionId, teamProgressViewId, rightSidebarDeviceLinkDeviceId);
   const passiveOrcaWorkersRevealSessionRef = useRef<string | null>(null);
   const routeWorkerHint = useMemo(() => {
     const params = new URLSearchParams(location.search);
@@ -4047,6 +4046,7 @@ function CCAgentSessionContent({
     skipQuery: collabEntry.skipProjectQuery,
     deviceId: collabEntry.policyDeviceId ?? null,
   });
+  const allowCollabToggle = !orcaMode && collabPolicyEligible;
   const collabSessionId = sessionId;
   const collabProjectionLeadId = collabEnabled ? collabSessionId : undefined;
   useWorkerProjectionOwner(collabProjectionLeadId);

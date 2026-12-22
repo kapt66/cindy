@@ -3,7 +3,7 @@ import { runInNewContext } from 'node:vm';
 import { Schema } from '@tiptap/pm/model';
 import { EditorState, TextSelection } from '@tiptap/pm/state';
 import { undo, history } from '@tiptap/pm/history';
-import { ScriptTarget, transpileModule } from 'typescript';
+import { JsxEmit, ScriptTarget, transpileModule } from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 import { discussionMentionNames, discussionMentionText, discussionPasteParagraphs, hasDiscussionAttachment, isDiscussionTextDraft } from '../discussionGroupComposer';
 
@@ -15,20 +15,19 @@ const schema = new Schema({ nodes: {
   hardBreak: { inline: true, group: 'inline' },
 } });
 const paragraph = (text: string) => schema.node('paragraph', null, text ? [schema.text(text)] : []);
-const source = readFileSync(new URL('../ChatInput.tsx', import.meta.url), 'utf8');
-const viewSource = readFileSync(new URL('../../../features/cc-agent/CCAgentSessionView.tsx', import.meta.url), 'utf8');
+const source = readFileSync(new URL('../ChatInput.tsx', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+const viewSource = readFileSync(new URL('../../../features/cc-agent/CCAgentSessionView.tsx', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 
 function evaluate<T>(code: string, bindings: Record<string, unknown>): T {
   return runInNewContext(transpileModule(code, {
-    compilerOptions: { target: ScriptTarget.ES2022 },
+    compilerOptions: { target: ScriptTarget.ES2022, jsx: JsxEmit.React },
   }).outputText, bindings) as T;
 }
 
 function createDispatch(onSend: () => Promise<boolean>, attached = false) {
   const start = source.indexOf('    async (deliveryMode:', source.indexOf('  const dispatchSend ='));
   const end = source.indexOf('      if (sessionModelLoading) return;', start);
-  expect(start).toBeGreaterThan(0);
-  expect(end).toBeGreaterThan(start);
+  if (start <= 0 || end <= start) throw new Error('dispatchSend discussion branch not found');
   const owner = {};
   const doc = schema.node('doc', null, [paragraph('/plan'), paragraph('@AI hello')]);
   const isRestoringRef = { current: false };
@@ -48,7 +47,7 @@ function createDispatch(onSend: () => Promise<boolean>, attached = false) {
     captureSendFocusForRestore: vi.fn(), setSendDispatchInFlight: vi.fn(), clearComposerTypingActivity: vi.fn(),
     draftSaveSchedulerRef: { current: { flush: vi.fn() } }, isRestoringRef, flushComposerDraft: vi.fn(),
     getComposerDraft: (key: string) => drafts.get(key), clearComposerDraft,
-    onSend, sendModel: '', sendEffort: '', activePermissionMode: 'default',
+    onSend, sendModel: '', sendEffort: '', activePermissionMode: 'default', bindReviewAction: () => undefined,
     historyIndexRef: { current: 0 }, hydratedHistoryDocumentRef: { current: null }, draftRef: { current: null },
   });
   return { dispatch, clearContent, clearComposerDraft, toast, editor, drafts, storageKeyForDraftRef, isRestoringRef };
@@ -130,8 +129,7 @@ describe('team chat composer', () => {
   ] as const)('reports only a valid receipt to the composer after navigation (%j)', async (receipt, accepted) => {
     const start = viewSource.indexOf("      if (sessionId && discussionBridge && discussion === 'group') {");
     const end = viewSource.indexOf("      const deliveryMode = opts?.deliveryMode ?? 'queue';", start);
-    expect(start).toBeGreaterThan(0);
-    expect(end).toBeGreaterThan(start);
+    if (start <= 0 || end <= start) throw new Error('sessionDiscussion group send branch not found');
     let current = true;
     const requestFollowLatest = vi.fn();
     const refreshDiscussion = vi.fn();
@@ -141,6 +139,8 @@ describe('team chat composer', () => {
       sessionId: 'task', discussion: 'group', discussionScope: {}, discussionDeviceId: undefined,
       discussionBridge: { post: async () => { current = false; return receipt; } },
       discussionCurrent: () => current, getDiscussionMode: () => 'group',
+      collabSendState: { current: { dualCollab: false, groupChannel: false, localSingleMode: undefined, aiCollabReadOnly: false } },
+      composerLocalMode: undefined, groupChannel: false, showDiscussionRetry: vi.fn(),
       message: '@AI hello', files: [], mentions: [],
       opts: { expectedDiscussionMode: 'group', firstMessageIdentity: { clientId: 'input' }, onInputCreated, onDeferredAccepted },
       requestFollowLatest, refreshDiscussion,
@@ -178,8 +178,7 @@ describe('team chat composer', () => {
         const tag = `${name}={`;
         const start = viewSource.indexOf(tag, section) + tag.length;
         const end = viewSource.indexOf('\n        }}', start);
-        expect(start).toBeGreaterThan(section);
-        expect(end).toBeGreaterThan(start);
+        if (start <= section || end <= start) throw new Error(`drop handler ${name} not found`);
         evaluate<(value: typeof event) => void>(`(${viewSource.slice(start, end)} })`, bindings)(event);
       }
       expect(event.dataTransfer.dropEffect).toBe('none');
@@ -194,8 +193,37 @@ describe('team chat composer', () => {
   );
 
   it('suppresses the inline composer plugin header and its portal in team chat', () => {
-    expect(source).toContain('const pluginHeader = !isDiscussionGroup && pluginUiCandidates.header');
-    expect(viewSource).toContain('const showComposerHeader = !discussionGroup && hasComposerHeader');
-    expect(viewSource).toContain('composerHeaderTarget={!discussionGroup && showComposerHeader');
+    const headerStart = source.indexOf('  const pluginHeader =');
+    const headerEnd = source.indexOf('\n\n  const permissionControlsDisabled', headerStart);
+    if (headerStart <= 0 || headerEnd <= headerStart) throw new Error('pluginHeader not found');
+    const computePluginHeader = (isDiscussionGroup: boolean) => evaluate<unknown>(
+      `(() => { ${source.slice(headerStart, headerEnd)} return pluginHeader; })()`,
+      { isDiscussionGroup, pluginUiCandidates: { header: true }, remoteHostId: null, deviceLinkDeviceId: null, sessionId: 'task', PluginUiSlot: () => 'slot', React: { createElement: (type: unknown, props: unknown) => ({ type, props }) } },
+    );
+    expect(computePluginHeader(true)).toBeNull();
+    expect(computePluginHeader(false)).toBeTruthy();
+
+    const showStart = viewSource.indexOf('  const showComposerHeader =');
+    const showEnd = viewSource.indexOf('\n  const composerCenter', showStart);
+    if (showStart <= 0 || showEnd <= showStart) throw new Error('showComposerHeader not found');
+    const computeShowHeader = (discussionGroup: unknown) => evaluate<boolean>(
+      `(() => { ${viewSource.slice(showStart, showEnd)} return showComposerHeader; })()`,
+      { discussionGroup, hasComposerHeader: true, session: { remoteHostId: null }, originDeviceId: null },
+    );
+    expect(computeShowHeader({ executorRoleName: 'AI' })).toBe(false);
+    expect(computeShowHeader(null)).toBe(true);
+
+    const targetTag = 'composerHeaderTarget={';
+    const targetStart = viewSource.indexOf(targetTag) + targetTag.length;
+    const targetEnd = viewSource.indexOf('}\n', targetStart);
+    if (targetStart <= targetTag.length || targetEnd <= targetStart) throw new Error('composerHeaderTarget not found');
+    const targetNode = {};
+    const computeTarget = (discussionGroup: unknown, showComposerHeader: boolean) => evaluate<unknown>(
+      `(${viewSource.slice(targetStart, targetEnd)})`,
+      { discussionGroup, showComposerHeader, voiceModeOpen: false, voiceSurfaceAvailable: false, composerHeaderTarget: targetNode },
+    );
+    expect(computeTarget({ executorRoleName: 'AI' }, true)).toBeNull();
+    expect(computeTarget(null, false)).toBeNull();
+    expect(computeTarget(null, true)).toBe(targetNode);
   });
 });

@@ -109,6 +109,8 @@ export function createOwnerRefreshBridge(context: Context, ownerId: string, port
               const result = listed ?? await catalog(true, guard.signal);
               guard.signal.throwIfAborted();
               if (result.error) throw new Error(result.error);
+            } else if (id === 'meka') {
+              throw new Error('Cindy Meka model refresh is not configured');
             } else {
               await ports.refreshProvider(id, guard);
             }

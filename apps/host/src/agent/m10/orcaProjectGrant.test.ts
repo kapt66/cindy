@@ -75,7 +75,7 @@ async function setup(t: TestContext) {
       state.after();
       return team;
     },
-    async createWorker(input, check) {
+    async createWorker(input, check?: () => void) {
       assert.equal(input.workingDir, project);
       ++state.calls;
       const worker = await addOrUpdateWorker({

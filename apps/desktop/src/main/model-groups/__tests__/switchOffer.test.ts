@@ -880,7 +880,6 @@ function bindPendingRoute(
     routeNotePorts: {} as never,
     isDeviceLink: () => false,
     deviceLinkOrigin: () => undefined,
-    readSessionTarget: async () => null,
     markPendingModelGroupPick: registry.markModelGroupPick,
   } as unknown as Parameters<typeof createModelGroupHandlers>[0]);
   return handlers.bindSession({ sessionId, selection: { type: 'route', id: 'r1' }, route }, () => {});
@@ -1930,7 +1929,7 @@ describe('model group session bindings', () => {
     await expect(runModelGroupBeforeSend({
       readSession: async () => ({ ...ROW, remoteHostId }), readDeferredChoice: store.read,
       resolveDeferredSelection: resolver.resolve, applySameEngineRoute, performCrossSwitch,
-      evaluateTurnRouting: vi.fn(),
+      commitRoutePick: vi.fn(), evaluateTurnRouting: vi.fn(),
     }, id)).resolves.toMatchObject({ switched: true });
     expect(applySameEngineRoute).toHaveBeenCalledWith(expect.objectContaining({ providerId: 'acct-b' }));
     expect(performCrossSwitch).not.toHaveBeenCalled();

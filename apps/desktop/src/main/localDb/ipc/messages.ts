@@ -1049,7 +1049,7 @@ export async function updateMessageContent(
   const isCurrent = () => isOwnerBroadcastScopeCurrent(ownerScope) && finalSnapshot?.isCurrent() !== false;
   const [original] = finalSnapshot
     ? await db.select().from(messages).where(and(eq(messages.sessionId, sessionId),
-      eq(messages.clientId, clientId), eq(messages.role, finalSnapshot.role ?? 'assistant'), isNull(messages.rewindAt))).limit(1)
+      eq(messages.clientId, clientId), sql`${messages.role} = ${finalSnapshot.role ?? 'assistant'}`, isNull(messages.rewindAt))).limit(1)
     : [];
   if (finalSnapshot && (!original || !isCurrent())) return null;
   invalidateSessionGetFlight(sessionId);

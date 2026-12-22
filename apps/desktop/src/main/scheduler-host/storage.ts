@@ -2256,6 +2256,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
         workspaceKind: schedules.workspaceKind,
         workingDir: schedules.workingDir,
         projectConfigId: schedules.projectConfigId,
+        legacySessionFallback: schedules.legacySessionFallback,
         sessionTitle: sessions.title,
         sessionWorkspaceKind: sessions.workspaceKind,
         sessionWorkingDir: sessions.workingDir,

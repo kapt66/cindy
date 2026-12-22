@@ -1209,7 +1209,7 @@ describe('remoteCodexRoute granular rejection reasons', () => {
     );
 
     installPsbStatus(mekaPsbStatus({
-      occupancy: { occupied: false, byMe: false, personId: null, personName: null },
+      occupancy: { occupied: false, byMe: false, personId: null, personName: '' },
     }));
     await expect(resolveRemoteCodexRoute(mekaRouteInput())).rejects.toThrow(
       /is not occupied; occupy the workspace/u,

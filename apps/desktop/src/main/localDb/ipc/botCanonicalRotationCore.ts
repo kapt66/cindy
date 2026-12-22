@@ -104,7 +104,8 @@ export function evaluateBotCanonicalRotation(
   return { shouldRotate: false };
 }
 
-export type BotCanonicalRotationSessionPatch = BotsRestoreRotatedCanonicalSessionPatch & {
+export type BotCanonicalRotationSessionPatch = Omit<BotsRestoreRotatedCanonicalSessionPatch, 'workspaceKind'> & {
+  workspaceKind?: 'project' | 'dialogue' | 'meka';
   status?: 'active' | 'archived';
   sdkSessionId?: null;
   contextTokens?: 0;

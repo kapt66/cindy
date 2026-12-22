@@ -93,6 +93,7 @@ describe('discussion delivery receipts', () => {
     expect(await sendDiscussionPost(key, 'original', post)).toEqual({ kind: 'accepted' });
     expect(JSON.parse(storage.get(key)!)).toEqual({ clientId: 'original', status: 'confirmed' });
 
+    // reset-modules: simulate remount with fresh receipt and draft store caches
     vi.resetModules();
     const reopened = await import('../session/discussionPostReceipt');
     const drafts = await import('../session/composerDraftStore');
@@ -151,6 +152,7 @@ const usePageDraftSource = ts.transpileModule(`
 `, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 
 async function mountDraft(initial: ComposerDocument, props = { deviceId: scope.deviceId, generation: 1 }) {
+  // reset-modules: isolate per-test draft and quote store module caches
   vi.resetModules();
   const drafts = await import('../session/composerDraftStore');
   const quotes = await import('../session/chatQuoteStore');
@@ -168,6 +170,15 @@ async function mountDraft(initial: ComposerDocument, props = { deviceId: scope.d
     getMobileAuthOwner: () => ({ accountKey: scope.accountKey }),
     isMobileAuthOwnerCurrent: () => true,
     isSharedTaskPeer: () => true,
+    Platform: { OS: 'ios' },
+    readRouteParam: () => undefined,
+    params: {},
+    boundByokNeedsReselection: false,
+    setModelSheetOpen: vi.fn(),
+    exitQuestionReading: vi.fn(),
+    composerDraftEditedAt: () => undefined,
+    readSyncedComposerDraft: async () => undefined,
+    preserveRecoveredLocalDraft: vi.fn(),
     reconcileMobileOutboxDrafts: async () => {},
     attachments: [], attachmentsRef: { current: [] }, pendingUploads: [], getPendingUploadCount: () => 0,
     setError, formatRemoteError: String,

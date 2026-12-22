@@ -20,6 +20,7 @@ import { inspectMarketCommit } from '../../../../desktop/src/main/cindy-brain/pl
 import { getCurrentDbClientSnapshot } from '../../../../desktop/src/main/localDb/client/current.js';
 import { PluginMarketApi, type Fetcher } from '../../../../desktop/src/main/plugin-market/api.js';
 import { PluginMarketBackgroundSyncScheduler, type PluginMarketRetryTrigger } from '../../../../desktop/src/main/plugin-market/backgroundSyncScheduler.js';
+import type { PluginDownloadOptions, PluginDownloadProgressCallbacks } from '../../../../desktop/src/main/plugin-market/download.js';
 import { downloadVerifiedPluginObject } from '../../../../desktop/src/main/plugin-market/downloadVerifiedPluginCore.js';
 import { PluginMarketLedger } from '../../../../desktop/src/main/plugin-market/ledger.js';
 import type { PluginMarketRateLimitEvent } from '../../../../desktop/src/main/plugin-market/rateLimit.js';
@@ -379,7 +380,38 @@ export function createHostMarketRemovalEffects(ports: {
     commitCustomMarketPlugin: unsupportedDesktopEffect,
     tempRoot: resolveTempRoot,
     selectDirectory: unsupportedDesktopEffect,
-    async downloadVerifiedPlugin(url, expected, destPath, progress) {
+    async downloadVerifiedPlugin(
+      url: string,
+      expected: { sizeBytes: number; sha256: string },
+      destPath: string,
+      progressOrOptions?: PluginDownloadProgressCallbacks | PluginDownloadOptions,
+      optionsArg?: PluginDownloadOptions,
+    ) {
+      const legacy =
+        optionsArg === undefined &&
+        progressOrOptions !== undefined &&
+        !('onRetry' in progressOrOptions) &&
+        !('onVerifying' in progressOrOptions);
+      const progress = legacy
+        ? undefined
+        : (progressOrOptions as PluginDownloadProgressCallbacks | undefined);
+      const options = legacy ? progressOrOptions : optionsArg;
+      const forwardProgress: PluginDownloadProgressCallbacks | undefined =
+        options?.onProgress
+          ? {
+              ...progress,
+              onProgress: (event) => {
+                progress?.onProgress?.(event);
+                try {
+                  options.onProgress?.({
+                    downloadedBytes: event.loaded,
+                    totalBytes: event.total ?? expected.sizeBytes,
+                  });
+                } catch {
+                }
+              },
+            }
+          : progress;
       const checkWrite = ports.readWriteAssert() ?? unavailable();
       checkWrite();
       const fetcher = ports.downloadFetch ?? ((target: string, init?: RequestInit) =>
@@ -389,7 +421,7 @@ export function createHostMarketRemovalEffects(ports: {
         expected,
         destPath,
         ports.urlOptions?.(),
-        progress,
+        forwardProgress,
         async (target, init) => {
           checkWrite();
           const response = await fetcher(target, init);

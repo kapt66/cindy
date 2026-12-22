@@ -464,7 +464,7 @@ describe('visible provider defaults for new remote Workers', () => {
       ...(source === 'remote-default' ? { useCreationPrefs: true } : choice),
     }, {
       id: remoteLead.leadSessionId, agentKind: 'codex', model: workerModel, providerId: 'qa-a', workspaceKind: 'dialogue',
-      workingDir: null, effort: null, permissionMode: 'auto', fastMode: false, remoteHostId: null,
+      workingDir: null, mekaProjectId: null, effort: null, permissionMode: 'auto', fastMode: false, remoteHostId: null,
     }, { getProviderRoutingContext: vi.fn(), getAvailableModels: vi.fn() }, choice);
     expect(resolved).toMatchObject({ ok: true, defaults: { source } });
     if (!resolved.ok) throw new Error(resolved.message);

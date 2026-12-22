@@ -10217,7 +10217,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           }
           const acceptTeamLeadInput = shouldEnableCollab && effectiveCollab.team
             ? orcaTeamEnableRuns.captureLeadInputAcceptance(newSession.id) : undefined;
-          const setGoal = () => window.electronAPI.maker.setGoal({ sessionId: newSession.id, goalObjective, limits });
+          const setGoal = () => window.electronAPI.maker.setGoal({ sessionId: newSession.id, objective: goalObjective, limits });
           if (newTaskTeam) {
             await deliverRecoverableHandoff(newSession.id, async () => {
               await setGoal();

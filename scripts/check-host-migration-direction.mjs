@@ -792,13 +792,23 @@ export function renderReport(result) {
   return lines.join('\n');
 }
 
+function resolveDefaultBaseRef(repo, head = 'HEAD') {
+  for (const candidate of ['meka/main', 'origin/meka/main', 'origin/main', 'main']) {
+    try {
+      return execFileSync('git', ['-C', repo, 'merge-base', candidate, head], { encoding: 'utf8' }).trim();
+    } catch {
+    }
+  }
+  throw new Error('Unable to resolve Host migration direction baseline ref');
+}
+
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
   const args = process.argv.slice(2);
   const option = (name) => { const at = args.indexOf(name); return at >= 0 ? args[at + 1] : undefined; };
   const repo = option('--repo') ?? scriptRoot;
   const head = option('--head');
-  const base = option('--base') ?? execFileSync('git', ['-C', repo, 'merge-base', 'origin/main', head ?? 'HEAD'], { encoding: 'utf8' }).trim();
+  const base = option('--base') ?? resolveDefaultBaseRef(repo, head);
   let coveragePath = option('--coverage-json');
   let tempDir = null;
   let coverageError;

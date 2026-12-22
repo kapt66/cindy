@@ -2277,9 +2277,13 @@ describe('dynamic lizi MCP session context', () => {
   it('isolates concurrent shared Orca servers on the same deps across distinct sessions', async () => {
     const deps = createOrcaDeps({
       getWorkspaceInfo: vi.fn(async ({ leadSessionId }) => ({
-        ok: true,
-        team_id: `team-${leadSessionId}`,
-        status: 'active',
+        ok: true as const,
+        workflow: {
+          workflow_id: `team-${leadSessionId}`,
+          lead_session_id: leadSessionId,
+          status: 'active',
+        },
+        ui_capacity: 1,
         worker_count: leadSessionId === 'lead-a' ? 1 : 2,
         workers: [],
       })),

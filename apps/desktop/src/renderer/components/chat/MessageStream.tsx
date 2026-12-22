@@ -7783,7 +7783,6 @@ const MessageItem = memo(function MessageItem({
   askUserSourceTarget,
   reopenAskFollowUp = false,
   onJumpToMessage,
-  ownerDeviceId,
 }: {
   pluginUi: PluginUiMessageCandidates;
   ownerDeviceId?: string | null;

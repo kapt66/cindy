@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { GHOST_MANIFEST_SUMMARY_MAX_CHARS } from "@cindy/plugin-protocol";
 import {
   createCindyGhostsMcpServer,
   extractAgentToolUseId,

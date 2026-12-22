@@ -516,7 +516,6 @@ export interface ModelGroupSessionTarget {
   sdkSessionId?: string | null;
   remoteHostId?: string | null;
   agentKind?: string | null;
-  remoteHostId?: string | null;
   providerId?: string | null;
   model?: string | null;
   agentDeviceId?: string | null;

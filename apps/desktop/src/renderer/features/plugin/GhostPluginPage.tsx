@@ -90,6 +90,7 @@ import { cn, basename } from '@/lib/utils';
 import { AttentionDot } from '@/components/sidebar/AttentionDot';
 import {
   useGhostUnread,
+  useGhostUnreadEntries,
   useGhostUnreadSummary,
 } from '@/cindy-brain/ghostUnreadStore';
 import { getLastWorkingDir, subscribeToLastWorkingDir } from '@/state/lastWorkingDir';
@@ -938,6 +939,9 @@ function LocalPluginCatalogSource({
       scopeDir === null ? globallyEnabled : globallyEnabled && !projectDisabled.has(id),
     [projectDisabled, scopeDir],
   );
+  const [recentGhostIds, setRecentGhostIds] = useState<string[]>(
+    () => (isMekaSurface ? window.electronAPI.ghosts.recentUsageSync().ids : []),
+  );
   useEffect(() => window.electronAPI.ghosts.onWorkdirPrefsChanged?.((policy, ownerStamp) => {
     if (!scopeDirRef.current || !isDataOwnerPushCurrent(ownerStamp)) return;
     if (scopeKeyRef.current === undefined) { handlePickScope(scopeDirRef.current); return; }
@@ -958,6 +962,16 @@ function LocalPluginCatalogSource({
       }),
     [],
   );
+  useEffect(() => {
+    if (!isMekaSurface) {
+      setRecentGhostIds((prev) => (prev.length === 0 ? prev : []));
+      return;
+    }
+    setRecentGhostIds(window.electronAPI.ghosts.recentUsageSync().ids);
+    return window.electronAPI.ghosts.onRecentUsageChanged(({ ids }) => {
+      setRecentGhostIds(ids);
+    });
+  }, [isMekaSurface]);
   useEffect(() => {
     legacyRecoveryStatusRequestRef.current += 1;
     legacyRecoveryRetryRequestRef.current += 1;
@@ -3096,11 +3110,6 @@ function LocalPluginCatalogSource({
                 key={item.id}
                 item={item}
                 sourceLabel={item.origin ? t(`settings.ghosts.page.origin.${item.origin}`) : undefined}
-                marketItem={item.marketItem}
-                author={item.author}
-                updateVersion={item.marketUpdate?.version ?? item.githubUpdate?.version}
-                updateNeedsConsent={item.marketUpdate?.updateRequiresConsent === true}
-                updateScheduled={item.marketUpdate?.updateScheduled === true}
                 updateBusy={
                   ((item.marketUpdate !== null || item.githubUpdate !== null) && marketBusyId !== null) ||
                   batchRunning

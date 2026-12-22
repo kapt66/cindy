@@ -73,6 +73,8 @@ export async function commitContextRebuildWithPorts(
   meta: {
     reason: ContextRebuildReason;
     sourceUserClientId: string | null;
+    handoffCoverage?: HandoffCoverage;
+    accountReplay?: UserReplayHandoff;
     sourceAgentKind?: 'cc' | 'codex' | 'pi' | 'acp';
     sourceModel?: string | null;
     sourceProviderId?: string | null;

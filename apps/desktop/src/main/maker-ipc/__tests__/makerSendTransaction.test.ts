@@ -1,5 +1,4 @@
 import { buildTaskDeepLink } from '@cindy/maker-shared/brand-identity';
-import { createSessionOptionsReconciler } from '../sessionOptionsReconciler.js';
 import { DeviceLinkError } from '@cindy/device-link';
 import { createWorkingDirectoryPreflight } from '../workingDirectoryPreflight';
 import { PluginEngineAccountModelUnavailableError } from '../../plugin-engine-accounts/accountSelectionFailure.js';

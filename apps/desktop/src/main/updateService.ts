@@ -1853,7 +1853,15 @@ function prepareMacOSUpdate(zipPath: string): () => Promise<void> {
     log.error('pre-update stat failed:', err);
   }
 
-  return () => handoffMacOSUpdate({ pid, appPath, appName, zipPath, lockFilePath, logPath });
+  return () => handoffMacOSUpdate({
+    pid,
+    appPath,
+    appName,
+    zipPath,
+    lockFilePath,
+    logPath,
+    expectedArch: process.arch === 'arm64' ? 'arm64' : 'x64',
+  });
 }
 
 async function executeUpdateMacOS(zipPath: string, applyAttempts: number | undefined): Promise<void> {
