@@ -1576,7 +1576,8 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
         if (!emails.length || emails.some(email => !z.email().max(254).safeParse(email).success)) {
           throw createIpcError('MEKA_REVIEW_INVALID_INPUT', '请选择至少 1 位评审人');
         }
-        const updating = params.items.some(item => item.submissionMode === 'update');
+        const updating = params.items.some(item => item.submissionMode === 'update')
+          || (Boolean(native?.updateReviewId) && params.items.some(item => item.targetType === 'psb_remote_p4'));
         const prepare = async (ctx: ReturnType<typeof context>) => {
           if (exclusive) {
             await deps.assertCanSubmit?.();
@@ -1610,7 +1611,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
             }
           }
           const { projectKey, batchId: candidateBatchId, candidates, deviceId, wireCandidates, originScope } = await resolveCandidates({ sessionId: params.originSessionId, jiraKey,
-            extraRemoteProjectIds: params.extraRemoteProjectIds, refreshRemoteVcs: exclusive }, ctx, 'submit', params.items,
+            extraRemoteProjectIds: params.extraRemoteProjectIds, refreshRemoteVcs: exclusive || (Boolean(native) && params.items.some(item => item.targetType === 'psb_remote_p4')) }, ctx, 'submit', params.items,
             undefined, previouslyScanned, undefined, reusableScans);
           if (!projectKey) throw createIpcError('MEKA_REVIEW_UNAVAILABLE', '当前任务没有可用的 Jira 项目。');
           const batchId = candidateBatchId ?? randomUUID();
@@ -1629,9 +1630,15 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
               throw createIpcError('MEKA_REVIEW_SELECTION_CHANGED', '提审仓库已变化，请重新扫描。');
             }
             submitted.add(identity);
-            const updateTarget = item.submissionMode === 'update' ? targets.find(target => target.runId === item.updateRunId &&
-              target.repoKey === candidate.repoKey && isMekaReviewP4TargetType(target.targetType) === isMekaReviewP4TargetType(candidate.targetType)) : undefined;
-            if (item.submissionMode === 'update' && (!updateTarget || updatedRuns.has(updateTarget.runId) ||
+            const updatingRemoteP4ByReviewId = candidate.targetType === 'psb_remote_p4' && Boolean(native?.updateReviewId) && item.submissionMode !== 'update';
+            const updateTarget = item.submissionMode === 'update'
+              ? targets.find(target => target.runId === item.updateRunId &&
+                target.repoKey === candidate.repoKey && isMekaReviewP4TargetType(target.targetType) === isMekaReviewP4TargetType(candidate.targetType))
+              : updatingRemoteP4ByReviewId
+                ? targets.find(target => target.reviewId === native!.updateReviewId &&
+                  target.repoKey === candidate.repoKey && isMekaReviewP4TargetType(target.targetType))
+                : undefined;
+            if ((item.submissionMode === 'update' || updatingRemoteP4ByReviewId) && (!updateTarget || updatedRuns.has(updateTarget.runId) ||
                 (item.expectedRevision !== undefined && item.expectedRevision !== updateTarget.revision))) {
               throw createIpcError('MEKA_REVIEW_SELECTION_CHANGED', '原提审已关闭、发生变更或无法核验。请刷新后重试，或切换为新建评审。');
             }
@@ -1645,7 +1652,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
             const updateReview = native?.updateReviewId && selected.map(file => file.submittedReview).find(review =>
               review && isP4SubmittedReview(review) && review.reviewId === native.updateReviewId);
             const nativeCl = native?.changelist ?? (updateReview && isP4SubmittedReview(updateReview) ? Number(updateReview.changelistId) : undefined);
-            if (native?.updateReviewId && !nativeCl) {
+            if (candidate.targetType === 'local_p4' && native?.updateReviewId && !nativeCl) {
               throw new SubmitError(toStructuredSubmitError(undefined, { code: 'SWARM_CHANGE_REQUIRED', layer: 'swarm', stage: 'preflight',
                 summary: 'Specify the pending changelist that belongs to Swarm review #' + native.updateReviewId }));
             }
@@ -1781,7 +1788,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
               const { candidate, selectedPaths, itemSummary, item, identity, updateTarget } = row;
               const p4Title = (titleFor(itemSummary, item.description) ?? '').trim().slice(0, 255).trim();
               const p4Description = textFor(itemSummary, item.description).p4(authorEmail ?? '');
-              const workspaceKey = candidate.targetKey.startsWith('psb:') ? candidate.targetKey : candidate.workspaceId ?? candidate.targetKey;
+              const workspaceKey = candidate.targetKey.startsWith('psb:') ? candidate.targetKey : candidate.workspaceId ? (candidate.workspaceId.startsWith('psb:') ? candidate.workspaceId : 'psb:' + candidate.workspaceId) : candidate.targetKey;
               try {
                 publishCtx.beforeDispatch();
                 native?.beginPublication?.();
@@ -1960,11 +1967,19 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
           let usedLegacyFallback = false;
           let batchErrorDetails: StructuredSubmitError | undefined;
           if (publishedSelections.length) {
+            const clipBatchText = (value: string | undefined, max = 1000) => value?.trim().slice(0, max).trim() || undefined;
+            const batchJiraTitle = clipBatchText(jiraTitle);
+            const batchSubmitSummary = clipBatchText(params.submitSummary);
+            const batchSubmitTitle = clipBatchText(submitTitle);
             const batchItems = publishedSelections.map(({ candidate, identity, selectedPaths, itemSummary, item, updateTarget }) => {
               const local = localReviews.get(identity);
               const remoteP4 = psbP4Reviews.get(identity);
               const remote = remoteReviews.get(identity);
               const isP4 = isMekaReviewP4TargetType(candidate.targetType);
+              const batchWorkspaceId = remoteP4?.submissionOrigin.workspaceId ?? candidate.workspaceId;
+              const batchRepositoryId = remoteP4?.submissionOrigin.repositoryId ?? candidate.repositoryId;
+              const itemDisplayName = clipBatchText(candidate.displayName);
+              const clippedItemSummary = clipBatchText(itemSummary);
               return {
                 idempotencyKey: batchId + ':' + createHash('sha256').update(identity).digest('hex').slice(0, 24),
                 sourceKind: candidate.sourceKind,
@@ -1973,8 +1988,8 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
                 repoKey: remote?.repoKey ?? candidate.repoKey,
                 targetKey: candidate.targetKey,
                 selectedPaths,
-                ...(candidate.workspaceId ? { workspaceId: candidate.workspaceId } : {}),
-                ...(candidate.repositoryId ? { repositoryId: candidate.repositoryId } : {}),
+                ...(batchWorkspaceId ? { workspaceId: batchWorkspaceId } : {}),
+                ...(batchRepositoryId ? { repositoryId: batchRepositoryId } : {}),
                 ...(updateTarget ? {
                   updateRunId: updateTarget.runId,
                   expectedRevision: item.expectedRevision ?? updateTarget.revision,
@@ -1982,9 +1997,9 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
                 ...(item.localCheckAssignee !== undefined ? { localCheckAssignee: item.localCheckAssignee } : {}),
                 ...(isP4 && item.allowReopenFromChangelists?.length ? { allowReopenFromChangelists: item.allowReopenFromChangelists } : {}),
                 ...(item.description ? { description: item.description } : {}),
-                ...(candidate.displayName ? { displayName: candidate.displayName } : {}),
+                ...(itemDisplayName ? { displayName: itemDisplayName } : {}),
                 ...(candidate.rootCheckout !== undefined ? { rootCheckout: candidate.rootCheckout } : {}),
-                ...(itemSummary ? { submitSummary: itemSummary } : {}),
+                ...(clippedItemSummary ? { submitSummary: clippedItemSummary } : {}),
                 ...(params.autoMerge !== undefined ? { autoMerge: Boolean(params.autoMerge) } : {}),
                 ...(local ? { externalP4Review: local.externalP4Review } : {}),
                 ...(remoteP4 ? {
@@ -2010,9 +2025,9 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
                   originSessionId: params.originSessionId,
                   batchId,
                   ...(deviceId ? { sourceDeviceId: deviceId } : {}),
-                  ...(jiraTitle ? { jiraTitle } : {}),
-                  ...(params.submitSummary?.trim() ? { submitSummary: params.submitSummary.trim() } : {}),
-                  ...(submitTitle ? { submitTitle } : {}),
+                  ...(batchJiraTitle ? { jiraTitle: batchJiraTitle } : {}),
+                  ...(batchSubmitSummary ? { submitSummary: batchSubmitSummary } : {}),
+                  ...(batchSubmitTitle ? { submitTitle: batchSubmitTitle } : {}),
                   ...(params.autoMerge !== undefined ? { autoMerge: Boolean(params.autoMerge) } : {}),
                   reviewers: emails,
                   items: batchItems,

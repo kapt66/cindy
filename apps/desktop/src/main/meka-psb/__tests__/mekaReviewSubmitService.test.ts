@@ -2038,4 +2038,120 @@ describe('Meka review submission', () => {
     expect(request.mock.lastCall?.[0].summary).toContain('提审后将还原远程工作区 P4 文件');
     expect(request.mock.lastCall?.[0].summary).not.toContain('提审后将还原房主本地 P4 文件');
   });
+
+  it('refreshes remote VCS and resolves updateRunId from openReviews for native psb_remote_p4 updateReviewId without local changelist', async () => {
+    const { service, deps } = fixture(false, workspaceScope);
+    const baseRequest = deps.request.getMockImplementation()!;
+    let capturedResolve: Record<string, unknown> | undefined;
+    let capturedPublish: Record<string, unknown> | undefined;
+    let capturedBatch: Record<string, unknown> | undefined;
+    deps.request.mockImplementation(async (route, ctx, body) => {
+      if (route.startsWith('/api/submissions/jira/issues')) {
+        return { projectKey: 'SAGA', source: 'cache', items: [{ key: jiraKey, summary: 'Remote P4 issue', status: 'Open' }] };
+      }
+      if (route === '/api/auto-review/candidates/resolve') {
+        capturedResolve = body as Record<string, unknown>;
+        return { projectKey: 'SAGA', jiraKey, batchId: 'b-nat-upd', candidates: [remoteP4Candidate] };
+      }
+      if (route.startsWith('/api/auto-review/runs?')) {
+        return { openReviews: [{
+          ...p4OpenTarget, targetType: 'local_p4', repoKey: remoteP4Candidate.repoKey, runId: 'run-p4-native',
+          revision: 9, reviewId: '42', changelist: 777001, reviewUrl: 'https://swarm.example.test/reviews/42',
+        }] };
+      }
+      if (route === '/api/auto-review/remote-p4/publish') {
+        capturedPublish = body as Record<string, unknown>;
+        return remoteP4Receipt({ status: 'updated' });
+      }
+      if (route === '/api/auto-review/runs/batch') {
+        capturedBatch = body as Record<string, unknown>;
+        const payload = body as { batchId: string; items: Array<{ repoKey: string; targetKey: string }> };
+        return { batchId: payload.batchId, runs: payload.items.map((entry, idx) => ({
+          attached: false, updated: true, run: { id: 'run-p4-native-' + idx, repoKey: entry.repoKey, targetKey: entry.targetKey, pipelineStage: 'collecting' },
+        })) };
+      }
+      return baseRequest(route, ctx, body);
+    });
+    const res = await service.submitBatch({
+      originSessionId, jiraKey, reviewers,
+      items: [{
+        targetType: 'psb_remote_p4', targetKey: remoteP4Candidate.targetKey, repoKey: remoteP4Candidate.repoKey,
+        workspaceId: remoteP4Candidate.workspaceId, repositoryId: remoteP4Candidate.repositoryId,
+        sourceKind: remoteP4Candidate.sourceKind, sessionId: originSessionId, selectedPaths: ['src/hero.ts'],
+      }],
+    }, { signal: new AbortController().signal, updateReviewId: '42' });
+    expect(capturedResolve?.refreshRemoteVcs).toBe(true);
+    expect(capturedPublish).toMatchObject({ updateRunId: 'run-p4-native', updateReviewId: 42 });
+    expect((capturedBatch?.items as Array<Record<string, unknown>>)?.[0]).toMatchObject({ updateRunId: 'run-p4-native', expectedRevision: 9 });
+    expect(res.runs[0]).toMatchObject({ publishStatus: 'created', updated: true, psbStatus: 'queued' });
+
+    capturedPublish = undefined;
+    await expect(service.submitBatch({
+      originSessionId, jiraKey, reviewers,
+      items: [{
+        targetType: 'psb_remote_p4', targetKey: remoteP4Candidate.targetKey, repoKey: remoteP4Candidate.repoKey,
+        workspaceId: remoteP4Candidate.workspaceId, repositoryId: remoteP4Candidate.repositoryId,
+        sourceKind: remoteP4Candidate.sourceKind, sessionId: originSessionId, selectedPaths: ['src/hero.ts'],
+      }],
+    }, { signal: new AbortController().signal, updateReviewId: '999' })).rejects.toMatchObject({ code: 'MEKA_REVIEW_SELECTION_CHANGED' });
+    expect(capturedPublish).toBeUndefined();
+  });
+
+  it('prefixes bare workspaceId for remote-p4/publish, forwards Stage 1 submissionOrigin and clips >1000-char titles for runs/batch', async () => {
+    const { service, deps } = fixture(false, workspaceScope);
+    const baseRequest = deps.request.getMockImplementation()!;
+    const bareCandidate = {
+      ...remoteP4Candidate,
+      targetKey: 'work-1',
+      workspaceId: 'work-1',
+      repositoryId: 'p4:orig',
+      displayName: 'D'.repeat(1200),
+    };
+    let capturedPublish: Record<string, unknown> | undefined;
+    let capturedBatch: Record<string, unknown> | undefined;
+    deps.request.mockImplementation(async (route, ctx, body) => {
+      if (route === '/api/auto-review/candidates/resolve') {
+        return { projectKey: 'SAGA', jiraKey, batchId: 'b-clip', candidates: [bareCandidate] };
+      }
+      if (route === '/api/auto-review/remote-p4/publish') {
+        capturedPublish = body as Record<string, unknown>;
+        return remoteP4Receipt({
+          submissionOrigin: {
+            kind: 'psb_remote_p4', workspaceId: 'psb:canon-ws', repositoryId: 'p4:canon',
+            clientId: 'psb_pub_1', changelist: 777001,
+          },
+        });
+      }
+      if (route === '/api/auto-review/runs/batch') {
+        capturedBatch = body as Record<string, unknown>;
+        const payload = body as { batchId: string; items: Array<{ repoKey: string; targetKey: string }> };
+        return { batchId: payload.batchId, runs: payload.items.map((entry, idx) => ({
+          attached: false, run: { id: 'run-clip-' + idx, repoKey: entry.repoKey, targetKey: entry.targetKey, pipelineStage: 'collecting' },
+        })) };
+      }
+      return baseRequest(route, ctx, body);
+    });
+    const res = await service.submitBatch({
+      originSessionId, jiraKey, reviewers,
+      jiraTitle: 'J'.repeat(1200),
+      submitSummary: 'S'.repeat(1200),
+      items: [{
+        targetType: 'psb_remote_p4', targetKey: bareCandidate.targetKey, repoKey: bareCandidate.repoKey,
+        workspaceId: bareCandidate.workspaceId, repositoryId: bareCandidate.repositoryId,
+        sourceKind: bareCandidate.sourceKind, sessionId: originSessionId, selectedPaths: ['src/hero.ts'],
+      }],
+    });
+    expect(res.runs[0]).toMatchObject({ publishStatus: 'created', psbStatus: 'queued' });
+    expect(capturedPublish?.workspaceId).toBe('psb:work-1');
+    const batchItem = (capturedBatch?.items as Array<Record<string, unknown>>)?.[0];
+    expect(batchItem).toMatchObject({
+      workspaceId: 'psb:canon-ws',
+      repositoryId: 'p4:canon',
+    });
+    expect(String(batchItem?.displayName)).toHaveLength(1000);
+    expect(String(batchItem?.submitSummary)).toHaveLength(1000);
+    expect(String(capturedBatch?.jiraTitle)).toHaveLength(1000);
+    expect(String(capturedBatch?.submitTitle)).toHaveLength(1000);
+    expect(String(capturedBatch?.submitSummary)).toHaveLength(1000);
+  });
 });

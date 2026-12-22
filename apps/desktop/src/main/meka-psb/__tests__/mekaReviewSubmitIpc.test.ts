@@ -1799,6 +1799,9 @@ it('binds psb_remote_p4 scope, skips local unopened check, forwards capability h
   });
   mocks.readUnopenedAdds.mockClear();
   const resolveHeaders: Array<Record<string, string> | undefined> = [];
+  const resolveRefreshFlags: Array<boolean | undefined> = [];
+  const publishBodies: Array<Record<string, unknown>> = [];
+  const batchBodies: Array<Record<string, unknown>> = [];
   const fetch = vi.fn(async (input: URL | string, init?: RequestInit) => {
     const url = new URL(input);
     if (url.pathname === '/api/submissions/jira/issues') {
@@ -1808,9 +1811,19 @@ it('binds psb_remote_p4 scope, skips local unopened check, forwards capability h
     if (url.pathname === '/api/auto-review/candidates/resolve') {
       const headers = new Headers(init?.headers);
       resolveHeaders.push({ 'X-Meka-Submit-Capabilities': headers.get('X-Meka-Submit-Capabilities') ?? '' });
+      const body = init?.body ? JSON.parse(String(init.body)) as { refreshRemoteVcs?: boolean } : {};
+      resolveRefreshFlags.push(body.refreshRemoteVcs);
       return Response.json({ data: { projectKey: 'SAGA', jiraKey: 'SAGA-202', batchId: 'b-rp4', candidates: [candidate] } });
     }
+    if (url.pathname === '/api/auto-review/runs') {
+      return Response.json({ data: { openReviews: [{
+        targetType: 'local_p4', repoKey: 'p4:SAGA', runId: 'run-open-55', revision: 7,
+        pipelineStage: 'waiting_human_approval', updatedAt: 100, authorizedPaths: ['src/hero.ts'],
+        changelist: 888001, reviewId: '55', reviewUrl: 'https://swarm.example.test/reviews/55',
+      }] } });
+    }
     if (url.pathname === '/api/auto-review/remote-p4/publish') {
+      publishBodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
       return Response.json({ data: {
         status: 'created',
         externalP4Review: {
@@ -1826,6 +1839,7 @@ it('binds psb_remote_p4 scope, skips local unopened check, forwards capability h
     }
     if (url.pathname === '/api/auto-review/runs/batch') {
       const payload = JSON.parse(String(init?.body)) as { batchId: string; items: Array<{ repoKey: string; targetKey: string }> };
+      batchBodies.push(payload as unknown as Record<string, unknown>);
       return Response.json({ data: { batchId: payload.batchId, runs: payload.items.map((item, idx) => ({
         attached: false, run: { id: 'rp4-run-' + idx, repoKey: item.repoKey, targetKey: item.targetKey, pipelineStage: 'collecting' },
       })) } });
@@ -1844,6 +1858,7 @@ it('binds psb_remote_p4 scope, skips local unopened check, forwards capability h
     { jiraKey: 'SAGA-202', jiraTitle: 'Remote P4', reviewers: [reviewer] },
     beginPublication,
   );
+  expect(resolveRefreshFlags).toEqual([false, true, true]);
   expect(beginPublication).toHaveBeenCalledOnce();
   expect(mocks.readUnopenedAdds).not.toHaveBeenCalled();
   expect(mocks.publishP4).not.toHaveBeenCalled();
@@ -1852,4 +1867,18 @@ it('binds psb_remote_p4 scope, skips local unopened check, forwards capability h
     localRevert: { status: 'reverted', revertedCount: 1 },
     staleBaseFiles: [{ path: 'src/hero.ts', haveRev: 2, headRev: 4 }],
   });
+
+  resolveRefreshFlags.length = 0;
+  publishBodies.length = 0;
+  batchBodies.length = 0;
+  const updateReceipt = await ports.p4Review(
+    { jiraKey: 'SAGA-202', summary: 'Remote P4 update', description: 'Update hero', reviewers: [reviewer.email],
+      workspaceId: 'psb:ws-p4::p4:game', files: ['src/hero.ts'], updateReviewId: '55', revertAfterShelve: true },
+    { jiraKey: 'SAGA-202', jiraTitle: 'Remote P4', reviewers: [reviewer] },
+    vi.fn(),
+  );
+  expect(resolveRefreshFlags).toEqual([true, true]);
+  expect(publishBodies.at(-1)).toMatchObject({ updateRunId: 'run-open-55', updateReviewId: 55 });
+  expect((batchBodies.at(-1)?.items as Array<Record<string, unknown>>)?.[0]).toMatchObject({ updateRunId: 'run-open-55', expectedRevision: 7 });
+  expect(updateReceipt).toMatchObject({ runId: 'rp4-run-0', publishStatus: 'created', updated: true, psbStatus: 'queued' });
 });

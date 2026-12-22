@@ -901,7 +901,7 @@ function createNativeVcsRuntime() {
         },
         async p4Review(input, identity, beginPublication) {
           if (psb && origin?.originScope.kind === 'remote_workspace') {
-            const { candidates } = await review.listCandidates({ sessionId, jiraKey: identity.jiraKey, scope: 'remote', refreshRemoteVcs: false }, signal);
+            const { candidates } = await review.listCandidates({ sessionId, jiraKey: identity.jiraKey, scope: 'remote', refreshRemoteVcs: true }, signal);
             const candidate = matchPsbP4Candidate(candidates.filter(row => row.targetType === 'psb_remote_p4'), input.workspaceId);
             beforeDispatch();
             return publish(candidate, input.files, input, identity, { changelist: input.changelist ? Number(input.changelist) : undefined,
