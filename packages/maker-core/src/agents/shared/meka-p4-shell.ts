@@ -15,7 +15,7 @@ export function mekaReviewShellGuidance(tool: string, input: unknown, p4Guard: b
     const line = posix ? segment.replace(/\\\r?\n/gu, '') : segment.replace(/\x60\r?\n/gu, '');
     const match = executable.exec(line);
     const program = (match?.[1] ?? match?.[2] ?? match?.[3])?.toLowerCase();
-    if (p4Guard && program === 'p4') return 'Use meka_p4_exec for Perforce operations or meka_p4_request_review to shelve and request review.';
+    if (p4Guard && program === 'p4') return 'Use meka_p4_exec for Perforce operations, and use meka_pick_review_info with meka_p4_request_review to shelve and request review.';
     if (!program || !match) return;
     const tail = line.slice(match[0].length).trimStart();
     if (/^(?:bash|sh|zsh|cmd|powershell|pwsh)$/u.test(program)) {
@@ -36,7 +36,7 @@ export function mekaReviewShellGuidance(tool: string, input: unknown, p4Guard: b
         return;
       } else if (!arg.startsWith('-')) {
         if (/^(?:commit|push)$/u.test(arg) && !/^['"]?--?h(?:elp)?['"]?$/u.test(args[index + 1] ?? '')) {
-          return '[MEKA_GIT_REVIEW_REQUIRED] Inspect changes with meka_git_exec and publish with meka_git_request_mr. Confirm the Jira key and reviewers with the user before requesting review.';
+          return '[MEKA_GIT_REVIEW_REQUIRED] Inspect or sync changes with meka_git_exec, and publish with meka_pick_review_info + meka_git_request_mr. Confirm the Jira key and reviewers with the user before requesting review.';
         }
         return;
       }
@@ -61,12 +61,12 @@ export function mekaReviewShellGuidance(tool: string, input: unknown, p4Guard: b
   return check(command.slice(start));
 }
 
-export function claudeRemoteMekaGitReviewHook() {
+export function claudeRemoteMekaGitReviewHook(p4Guard = false) {
   const source = [
     "import { readFileSync } from 'node:fs';",
     "const input = JSON.parse(readFileSync(0, 'utf8'));",
     "const guide = (" + mekaReviewShellGuidance.toString() + ");",
-    "const reason = guide(input.tool_name, input.tool_input, false, true);",
+    `const reason = guide(input.tool_name, input.tool_input, ${p4Guard ? 'true' : 'false'}, true);`,
     "if (reason) console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } }));",
   ].join('\n');
   const payload = Buffer.from(source).toString('base64');

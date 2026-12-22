@@ -269,18 +269,32 @@ it.each(['1', ''])('scopes the Pi Bash review guard to the host launch flag %j',
   const hookEnd = source.indexOf('    const permission = currentPermissionState();', hookStart);
   const code = source.slice(guardStart, guardEnd) + source.slice(hookStart, hookEnd) + '});';
   const hooks = new Map<string, (event: { toolName: string; input: { command: string } }) => Promise<unknown>>();
+  let submitConnected = false;
   runInNewContext(ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, {
     process: { env: { CINDY_PI_MEKA_GIT_REVIEW: flag } },
     pi: { on: hooks.set.bind(hooks) },
     guestToolGate: null,
     toolsDisabledForTurn: () => false,
-    mcpGateway: { isConnectedServer: () => false },
+    mcpGateway: { isConnectedServer: (name: string) => name === 'meka_submit' && submitConnected },
   });
   const call = (command: string) => hooks.get('tool_call')!({ toolName: 'bash', input: { command } });
   for (const command of ['git -C /repo commit -m update', 'git push']) {
-    if (flag === '1') await expect(call(command)).resolves.toMatchObject({ block: true, reason: expect.stringContaining('MEKA_GIT_REVIEW_REQUIRED') });
-    else await expect(call(command)).resolves.toBeUndefined();
+    if (flag === '1') {
+      const result = await call(command) as { block: boolean; reason: string };
+      expect(result.block).toBe(true);
+      expect(result.reason).toContain('MEKA_GIT_REVIEW_REQUIRED');
+      expect(result.reason).toContain('meka_git_exec');
+      expect(result.reason).toContain('meka_pick_review_info');
+      expect(result.reason).toContain('meka_git_request_mr');
+    } else await expect(call(command)).resolves.toBeUndefined();
   }
+  await expect(call('p4 opened')).resolves.toBeUndefined();
+  submitConnected = true;
+  const p4Result = await call('p4 opened') as { block: boolean; reason: string };
+  expect(p4Result.block).toBe(true);
+  expect(p4Result.reason).toContain('meka_p4_exec');
+  expect(p4Result.reason).toContain('meka_pick_review_info');
+  expect(p4Result.reason).toContain('meka_p4_request_review');
   for (const command of ['git status', 'git diff']) await expect(call(command)).resolves.toBeUndefined();
 });
 

@@ -2765,7 +2765,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         settings.skillOverrides = { ...settings.skillOverrides, ...disabledSkillOverrides };
       }
       if (opts.remoteHostId && gitReviewRequired) {
-        settings.hooks = { ...settings.hooks, PreToolUse: [...settings.hooks?.PreToolUse ?? [], claudeRemoteMekaGitReviewHook()] };
+        settings.hooks = { ...settings.hooks, PreToolUse: [...settings.hooks?.PreToolUse ?? [], claudeRemoteMekaGitReviewHook(registeredMcpServerNames.has('meka_submit'))] };
       }
       if (hosted?.guest) {
         settings.disableAllHooks = true;

@@ -72,7 +72,7 @@ MCP／技能落地、技能快照挂载、`vendorOptions` 的 Meka 键，或进�
 | 层 | 文件 | 职责 | 禁止 |
 | --- | --- | --- | --- |
 | 0 文本常量 | `meka-injection/mekaPrompts.ts` | 平台注入段文本的**唯一来源**：`roleContextPrompt:23-32`（段 60）、marker `MEKA_PROJECT_REFERENCES_MARKER:68`、根作用范围显示常量 `MEKA_PROJECT_REFERENCES_ROOT_SCOPE_LABEL:71`、`mekaProjectReferencesPrompt:88-106`（段 65）、`MEKA_SESSION_PROMPT_MARKER` + `mekaSessionPrompt`（段 75，2026-12-01 新增，见 §3.4）。原文件 `mekaCombatPrompts.ts` 里的战斗段产出器、战斗 ID 解析（`parseCombatSkillIdFromUserPrompt` 等）、范围审批判定与 `removeCombatStartupGate` 已随 workflow 机制整体删除（2026-09-29） | 不做 I/O、不碰 opts、不读 deps |
-| 1 计划类型 + order 表 | `meka-injection/mekaInjectionTypes.ts` | `MekaPromptSegmentId`（**5 个 id**）、`MEKA_PROMPT_SEGMENT_ORDER`、`MekaPromptSegment`、段落工厂 `createMekaPromptSegment`、计划契约 `MekaInjectionPlan`（含 `frozen`、空诊断容器） | 不含业务分支 |
+| 1 计划类型 + order 表 | `meka-injection/mekaInjectionTypes.ts` | `MekaPromptSegmentId`（**5 个 id**）、`MEKA_PROMPT_SEGMENT_ORDER`、`MekaPsbWorkspaceContext`、`MekaPromptSegment`、段落工厂 `createMekaPromptSegment`、计划契约 `MekaInjectionPlan`（含 `frozen`、空诊断容器） | 不含业务分支 |
 | 2 解析 | `meka-injection/mekaResolvePlan.ts` | 把 create opts + 外部依赖（持久化绑定、运行期配置、平台技能、技能快照、MCP）解析成结构化 plan。**全部 I/O 都在这一层**（入口 `resolveMekaInjection:414`、resume 短路 `resolveFrozenInjection:195`、常规创建 `resolveBootstrapInjection:240`；2026-11-20 起 `resolveBootstrapInjection` 对任意有会话 id 的 create opts 读持久行，**只有旧 `kind='meka'` 或成对绑定**才回填；2026-11-23 起 `deps.readPersistedSession` 的生产实现换成下面「数据源」里的 `ensurePersistedMekaSessionBinding`） | 不写 `opts`、不改注入文本 |
 | 数据源 | `meka-injection/persistedBinding.ts` | **两个函数，都不是入口**：① `readPersistedMekaSessionBinding`：从 `sessions` 行只读投影 `workspaceKind` / `mekaProjectId` / `mekaRoleId` / `mekaRole`（2026-11-20 新增；2026-11-23 后**已无生产调用方**，仅测试与将来只需要读的场景使用）；② `ensurePersistedMekaSessionBinding`（2026-11-23 新增，**生产形态 A 的唯一数据源**）：读行 + 「行未绑定且工作区是本机 Meka 项目目录」时按路径补一次成对绑定并写回同一行（`IS NULL` 条件 UPDATE；半绑定 / 远端行不修；已绑定行零写入；账号切换中途抛错）。桌面 bootstrap、IM / 官方 hook 冷启动、Goal 恢复的 `deps.readPersistedSession` 统一用它 | 不判定身份（判定仍走 `shared/mekaAssistantSession.ts`）、不做第二套会话投影 |
 | 启动前建行（非本层，但形态 A 的前置） | `localDb/sessionProvisioning.ts` | `insertProvisionedSessionRow`：桌面 `bootstrapSessionOnce` 在 Agent 启动前，把创建侧（`localDb/sessionIdentity.ts` 的 `resolveSessionIdentityForCreate`）已解析好的身份随 `sessions` 行**同一次 INSERT** 落库（`onConflictDoNothing` 幂等，不覆盖已有行）；启动失败由 bootstrap 删除本次空行（`sdkSessionId IS NULL` 条件）。原因：`maker.createSession` 的 `SessionMeta` 不携带显式 Meka 绑定，`OwnerSessionStorage.create` 只能按路径兜底 | 不做身份解析、不做模型准入 / git 初始化；不得绕过它让身份在启动后补写 |
@@ -173,6 +173,7 @@ MCP／技能落地、技能快照挂载、`vendorOptions` 的 Meka 键，或进�
 | 65 | `meka.project-references` | `[MEKA_PROJECT_REFERENCES]`（角色的 `agents-md`／`rule` 的「**作用范围 \| 绝对路径 \| 描述**」清单；**正文一律不内联**，集合为空 ⇒ **整段不渲染**） | 3 | `mekaPrompts.ts:88-106`（`mekaProjectReferencesPrompt`，marker `:68`、根作用范围显示常量 `:71`）；推入 `mekaResolvePlan.ts:357-362` |
 | 70 | `meka.role-prompt` | 角色 `promptText`（`runtimeConfig.ts` 产出的 `promptText`，当前在 `runtimeConfig.ts:1033`：角色 `prompt` + `rules[].text` + `promptFragments` 逐条并入；fragment 读盘遇 ENOENT 会跳过并告警，见 §8 的 T4） | 4 | `mekaResolvePlan.ts:353-356` |
 | 75 | `meka.session-prompt` | `[MEKA_SESSION_PROMPT]`（PSB「提示词注入」下发的会话提示词：多条按接口返回顺序拼接，只在该会话**首次启动**注入一次；失败 / 空 / 畸形整段不渲染；正文/标题里的平台 marker token 会被中和） | 5 | `mekaPrompts.ts` 的 `mekaSessionPrompt`；推入 `mekaResolvePlan.ts`（Meka 分支 + psb 远程工作区分支，见 §3.4） |
+| 80 | `meka.psb-workspace-vcs` | `[MEKA_PSB_WORKSPACE_VCS]`（PSB 隔离/临时远程工作区 VCS 与提审统一约束：零凭据、免 `p4 edit`/`add`，P4 走 `meka_p4_exec`、Git 远端操作走 `meka_git_exec`、提审走 `meka_pick_review_info` + `meka_p4_request_review` / `meka_git_request_mr`，禁要求用户配凭据或 `p4 protect`；同步读 `readPsbWorkspaceContext`，独立于 `sessionPromptText` 与首启判据，见 §3.5） | 6 | `mekaResolvePlan.ts` 的 `mekaPsbWorkspaceVcsPrompt`（psb 远程工作区分支 + `opts.remoteHostId` 为 `psb:` 的 frozen 分支，按 marker 去重） |
 
 **本轮收敛（2026-09-29）：10 档 → 3 档，且没有重编号。** 原 `10 / 20 / 30 / 35 / 40 / 50 / 80`
 七档全部是战斗段，随 workflow 机制**整体删除**；保留下来的三段**沿用它们原来的数值**
@@ -182,10 +183,11 @@ MCP／技能落地、技能快照挂载、`vendorOptions` 的 Meka 键，或进�
 与任何存活段冲突，但会与历史文档里的旧号码重名，新增段时要在本表注明取代关系）。
 **2026-12-01 追加**：空档 **75** 已被 `meka.session-prompt`（§3.4）占用（角色段之后的追加段），
 当前可用空档收敛为 **5 / 15 / 25 / 35 / 40 / 45 / 50 / 55 / 80 / 85 及以后**；同样**未重排**任何既有档。
+**2026-12-22 追加**：原退役空档 **80** 已被 `meka.psb-workspace-vcs`（§3.5）复用（取代 2026-09-29 删除的旧战斗段 80 号），当前可用空档收敛为 **5 / 15 / 25 / 35 / 40 / 45 / 50 / 55 / 85 及以后**；60 / 65 / 70 / 75 原地冻结未动。
 
 **规则**：
 
-- **新增段落只能插空档（当前可用：5 / 15 / 25 / 35 / 40 / 45 / 50 / 55 / 80 / 85+），不得重排既有段落。**
+- **新增段落只能插空档（当前可用：5 / 15 / 25 / 35 / 40 / 45 / 50 / 55 / 85+），不得重排既有段落。**
   order 数值一经发布即冻结；改既有段的 order = 改注入顺序 = 破坏 system prompt 前缀稳定性与
   `maker-core-and-agent-behavior.md` §3.1/§4 的门禁，属于必须 owner 确认的改动。
   `meka.project-references`（2026-09-23 新增）占 **65**：那是 60 与 70 之间当时**唯一**的空档
@@ -199,11 +201,7 @@ MCP／技能落地、技能快照挂载、`vendorOptions` 的 Meka 键，或进�
   `role-context`，与最终 order 相反），`mekaApplyPlan` 只按 order 渲染；
   「执行次序」不再是语义，只有 order 是语义。
 
-`plan.frozen === true`（resume 短路，§5 I4）时，**角色段 60 / 65 / 70 都不注入**，
-且**本路径现在注入零个段落**：`resolveFrozenInjection`（`mekaResolvePlan.ts:195-232`）不再 push
-任何段（它原来 push 的都是战斗契约段），只保留机制本身 —— 参数校验、快照物化、原生技能挂载、
-早返回、**不落到 bootstrap**。65 与角色段同进同出，不得为了 resume 注入它们而在 frozen
-路径上新增 `resolveRuntimeConfig` 调用（I4：resume 不重解析项目/角色）。
+**2026-12-22 现状（order 80）**：`meka.psb-workspace-vcs`（§3.5）是 `psb:` 隔离/临时工作区的窄例外，在 `resolveBootstrapInjection` 与 `opts.remoteHostId` 为 `psb:` 的 `resolveFrozenInjection`（§5 I4）中同步判定注入，不调用 `resolveRuntimeConfig`、不写绑定或 `vendorOptions`。非 `psb:` 的 frozen 会话仍注入**零个段落**。
 
 ### 3.1 项目参考路径注入、vendorOptions 新键与精确路径白名单（2026-09-22）
 
@@ -537,6 +535,14 @@ Bearer、空列表、400 与畸形 fail-open、401 只失效精确 audience 且�
 200 响应（PSB 部署证据显示该读口尚未用真实 Cindy JWT 验收）、真实 Electron 会话里模型对这段
 配置的行为影响、跨电脑（`agentDeviceId`）会话的实机行为。
 
+### 3.5 PSB 隔离工作区 VCS 约束段（order 80；2026-12-22 新增）
+
+**来源与判据**：`ApplyMekaRuntimeConfigDeps.readPsbWorkspaceContext?(psbSessionId)` 同步读取会话关联的 PSB 工作区元数据 `{ workspaceId, isolationMode?, ephemeral? }`（零阻塞网络调用）。当 `psbSessionId` 存在且返回 `isolationMode === 'isolated' || ephemeral === true` 时注入 `meka.psb-workspace-vcs`（order `80`，marker `[MEKA_PSB_WORKSPACE_VCS]`）。
+
+**生命周期与去重**：独立于 `sessionPromptText` 与 `isFirstTopLevelLaunch`，覆盖顶层会话、Orca Worker、resume 会话以及 `opts.remoteHostId` 为 `psb:` 的 `frozen` 短路会话（在 `resolveBootstrapInjection` 中于 push `meka.session-prompt` 之前判定，避免远端会话提示词伪造 marker 屏蔽本段），靠 `builder.hasMarker` 去重；`legacy` 且非 `ephemeral` 的持久工作区不注入。
+
+**文案与写入面**：统一约束所有 Perforce 操作走 `meka_p4_exec`（严禁在 Shell 直接执行 `p4`）、Git 远端同步与操作走 `meka_git_exec`（严禁在 Shell 直接执行 `git push` / `git fetch` / `git pull`）、提审统一走 `meka_pick_review_info` + `meka_p4_request_review` / `meka_git_request_mr`；注明零凭据、免 `p4 edit` / `p4 add`，严禁要求用户配置 P4 账号、SSH 私钥或 `p4 protect`。只写 `opts.userPrompt`，不写绑定 / `vendorOptions` / 技能 / MCP，`didApply` 保持 `false`。
+
 ## 4. `MEKA_AGENT_CAPABILITIES` 矩阵与 D1 裁决的取代
 
 `mekaAgentMatrix.ts:41`（`Readonly<Record<AgentKind, MekaAgentCapabilities>>`，三层 `Object.freeze`）：
@@ -598,9 +604,9 @@ Bearer、空列表、400 与畸形 fail-open、401 只失效精确 audience 且�
 | I1 | **存活注入文本逐字节不变**：仍存在的 prompt 段（`roleContextPrompt` / `mekaProjectReferencesPrompt` / 角色 `promptText`）的文本、相对顺序、分隔符（段间 `\n\n`、段内 `\n`）与收敛前完全一致 —— 两个构建器随文件改名**原样搬迁**，不参与本次对照的只有被删除的 7 个战斗段。| 文本唯一来源 `mekaPrompts.ts`（**全文件**：`roleContextPrompt:23-32`、`mekaProjectReferencesPrompt:88-106`、`mekaSessionPrompt`；2026-09-29 前同名内容在 `mekaCombatPrompts.ts` 里）；渲染 `mekaApplyPlan.ts:51-75` | 基线用例断言 `opts.userPrompt` **全文**（收敛后文件为 14 个逐个 `it` + 2 组 `it.each`，战斗基线整组删除；**2026-11-19 定向实跑 19 例通过**，见 §6） |
 | I2 | **存活 `vendorOptions` 键名、取值、写入时机不变**：`source` / `mekaRuntimeResolved` / `mekaProjectId` / `mekaRoleId` / `mekaMcpProviderIds` / `mekaMcpInlineConfigs` / `mekaPolicyProviderRefs` 这 7 个键的键名、取值与写入时机不变；**`opts.vendorOptions` 自己的**键插入顺序也是契约。注意范围：契约只到 `vendorOptions` 内部，**`opts` 整体的键插入顺序不是契约**（无消费者，见 §7 D2.2）。被删除的战斗键（`mekaCombat*` / `mekaWorkflow` / `codexNativeSubagentsDisabled`）不在本不变量范围 | patch 构造 `mekaResolvePlan.ts:368-383`（bootstrap；resume 短路**不再产出任何 patch**，`vendorOptionsPatch` 为空 ⇒ 保持对象引用不写，`mekaApplyPlan.ts:84-87`）；写入 `mekaApplyPlan.ts:86` | 基线用例断言 `Object.keys(opts.vendorOptions)` 顺序；`mekaRuntimeInjection.test.ts` |
 | I3 | **技能快照冻结语义不变**：首次 materialize 固定 revision，resume 复用同一 revision；远端会话不暴露本地快照路径 | `mekaResolvePlan.ts:156-162`（`nativeSkillMount`：`opts.remoteHostId` ⇒ null）；物化 bootstrap `:351`、resume 短路 `:220`；`meka-projects/skillSnapshot.ts` 的 `materializeMekaSkillSnapshot:361`（`readBoundRevision:338` 复用） | WL-11.6；`mekaRuntimeInjection.test.ts` |
-| I4 | **`mekaRuntimeResolved === true` 短路分支行为不变**：resume 不重解析项目/角色、不重算 MCP、**不注入角色段（60 / 65 / 70 一并缺席）**；65 与角色段同进同出，frozen 路径**不得**新增 `resolveRuntimeConfig` 调用。**2026-09-29 起该路径 push 零个注入段**（它原先补的都是战斗契约段，那些段已随 workflow 机制删除）；校验 / 快照物化 / 原生技能挂载 / 早返回这些**机制仍在** | `mekaResolvePlan.ts:195-232`（`resolveFrozenInjection`）、`:421-428`（分流） | 基线用例（resume 短路 + 项目参考段不注入） |
+| I4 | **`mekaRuntimeResolved === true` 短路分支行为不变**：resume 不重解析项目/角色、不重算 MCP、**不注入角色段（60 / 65 / 70 一并缺席）**；65 与角色段同进同出，frozen 路径**不得**新增 `resolveRuntimeConfig` 调用。非 `psb:` 会话仍 push 零个注入段；`opts.remoteHostId` 为 `psb:` 的隔离/临时工作区会话仅同步追加 order 80 `meka.psb-workspace-vcs`（见 §3.5） | `mekaResolvePlan.ts`（`resolveFrozenInjection`、`resolveMekaInjection`） | 基线用例（resume 短路 + 项目参考段不注入）；`psbWorkspaceVcsPrompt.test.ts` |
 | I5 | ~~**WL-15**：战斗总控 Skill 只注入冻结正文的绝对路径…~~ **已退役（2026-09-29）**：`[SAGA2_COMBAT_CONTROLLER_SKILL]` 段与冻结的 `combat-skill-configuration/SKILL.md` 随内容删除一并消失，本不变量当前**没有载体**（行号保留以维持 I1–I8 编号与 WL 交叉引用） | ~~`mekaCombatPrompts.ts:55-91`~~ **原实现已删除**；技能侧「只给地址不内联正文」的存活形态是 `meka.project-references`（order 65）与 harness 原生 catalog | 原文：`mekaRuntimeInjection.test.ts` 的正向 + **反向**断言（正文不得出现）；战斗段删除后该断言随战斗基线一并移除 |
-| I6 | **非 Meka 会话零影响**：`workspaceKind !== 'meka'` 且无成对绑定、**且不是 PSB 远程工作区会话（`psb:`）** 时 `didApply=false`、不注入任何 prompt 段、不写任何 Meka 键；唯一写入是**持久化绑定回填**（`:253-271` 读持久绑定，`:272-288` 只回填绑定后早返回），该副作用是现状。`psb:` 会话是 2026-12-01 起的**窄例外**：只允许追加 `meka.session-prompt`（首启、fail-soft），仍不写绑定 / vendorOptions / 技能 / MCP（见 §3.4） | `mekaResolvePlan.ts:272-288`；`index.ts:51`（plan 为 null ⇒ 空结果，零写入）；psb transport 分支（`mekaResolvePlan.ts` 的 `resolveBootstrapInjection` 内、早于绑定回填判定） | 基线用例 `writes nothing for a non-Meka session`（含 `not.toContain(MEKA_SESSION_PROMPT_MARKER)`） |
+| I6 | **非 Meka 会话零影响**：`workspaceKind !== 'meka'` 且无成对绑定、**且不是 PSB 远程工作区会话（`psb:`）** 时 `didApply=false`、不注入任何 prompt 段、不写任何 Meka 键；唯一写入是**持久化绑定回填**（`:253-271` 读持久绑定，`:272-288` 只回填绑定后早返回），该副作用是现状。`psb:` 会话是窄例外：只允许追加 `meka.session-prompt`（order 75，首启、fail-soft，见 §3.4）与 `meka.psb-workspace-vcs`（order 80，隔离/临时工作区同步判定，见 §3.5），仍不写绑定 / vendorOptions / 技能 / MCP | `mekaResolvePlan.ts`（`resolveBootstrapInjection`、`resolveFrozenInjection`）；`index.ts`（plan 为 null ⇒ 空结果，零写入） | 基线用例 `writes nothing for a non-Meka session`（含 `not.toContain(MEKA_SESSION_PROMPT_MARKER)`）；`psbWorkspaceVcsPrompt.test.ts` |
 | I7 | **注入不进入 maker-core**：Meka 注入只落在 `apps/desktop/src/main/`；maker-core 只以 `opts.nativeSkillPluginPath` / `vendorOptions` 消费者身份出现 | `packages/maker-core/src/agents/base-agent.ts:1893`（类型）、`claude-code/index.ts:3529-3530`、`codex/index.ts:5224` | 见 `architecture-invariants.md` §1 |
 | I8 | **main 进程禁止运行时动态 `import()`**：本层依赖一律顶层静态 import | `meka-injection/**.ts` 全部为静态 import | 见 `architecture-invariants.md` §2 |
 

@@ -1,5 +1,6 @@
+import { spawnSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
-import { mekaGitReviewRequired, mekaReviewShellGuidance } from '../meka-p4-shell.js';
+import { claudeRemoteMekaGitReviewHook, mekaGitReviewRequired, mekaReviewShellGuidance } from '../meka-p4-shell.js';
 
 const mekaP4ShellGuidance = (tool: string, input: unknown) => mekaReviewShellGuidance(tool, input, true, false);
 
@@ -21,7 +22,10 @@ describe('Meka Perforce shell guidance', () => {
     ['PowerShell', 'cmd.exe /d /c "p4 submit -c 42"'],
     ['PowerShell', 'powershell.exe -NoProfile -Command "p4 shelve -c 42"'],
   ])('redirects a direct %s command', (tool, command) => {
-    expect(mekaP4ShellGuidance(tool, { command })).toContain('meka_p4_request_review');
+    const reason = mekaP4ShellGuidance(tool, { command });
+    expect(reason).toContain('meka_p4_exec');
+    expect(reason).toContain('meka_pick_review_info');
+    expect(reason).toContain('meka_p4_request_review');
   });
 
   it.each(['pnpm build', './build.ps1', 'python build.py --provider p4', 'echo p4', 'git log --grep=p4',
@@ -50,6 +54,7 @@ describe('Meka Git review shell guidance', () => {
     const reason = mekaReviewShellGuidance(tool, { command }, false, mekaGitReviewRequired('mcpr:game-1'));
     expect(reason).toContain('[MEKA_GIT_REVIEW_REQUIRED]');
     expect(reason).toContain('meka_git_exec');
+    expect(reason).toContain('meka_pick_review_info');
     expect(reason).toContain('meka_git_request_mr');
     expect(reason).toContain('Jira key and reviewers');
     expect(mekaReviewShellGuidance(tool, { command }, false, mekaGitReviewRequired(undefined))).toBeUndefined();
@@ -79,5 +84,44 @@ describe('Meka Git review shell guidance', () => {
     expect(mekaGitReviewRequired('psb:ws\x7f1')).toBe(false);
     expect(mekaGitReviewRequired('psb:ws-1', { source: 'scheduler' })).toBe(false);
     expect(mekaGitReviewRequired('mcpr:game-1', { source: 'scheduler' })).toBe(false);
+  });
+
+  it.each([true, false])('generates a runnable remote Claude hook with p4Guard=%s', (p4Guard) => {
+    const hook = claudeRemoteMekaGitReviewHook(p4Guard);
+    const script = hook.hooks[0].command.match(/ -e "(.*)"$/u)?.[1];
+    if (!script) throw new Error('Missing remote Claude hook script');
+    const run = (command: string) => {
+      const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+        input: JSON.stringify({ tool_name: 'Bash', tool_input: { command } }),
+        encoding: 'utf8',
+      });
+      expect(result.status, result.stderr).toBe(0);
+      return result.stdout.trim();
+    };
+    const p4Output = run('p4 opened');
+    if (p4Guard) {
+      const parsed = JSON.parse(p4Output);
+      expect(parsed).toMatchObject({
+        hookSpecificOutput: {
+          permissionDecision: 'deny',
+          permissionDecisionReason: expect.stringContaining('meka_p4_exec'),
+        },
+      });
+      expect(parsed.hookSpecificOutput.permissionDecisionReason).toContain('meka_pick_review_info');
+      expect(parsed.hookSpecificOutput.permissionDecisionReason).toContain('meka_p4_request_review');
+    } else {
+      expect(p4Output).toBe('');
+    }
+    const gitOutput = JSON.parse(run('git push origin topic'));
+    expect(gitOutput).toMatchObject({
+      hookSpecificOutput: {
+        permissionDecision: 'deny',
+        permissionDecisionReason: expect.stringContaining('[MEKA_GIT_REVIEW_REQUIRED]'),
+      },
+    });
+    expect(gitOutput.hookSpecificOutput.permissionDecisionReason).toContain('meka_git_exec');
+    expect(gitOutput.hookSpecificOutput.permissionDecisionReason).toContain('meka_pick_review_info');
+    expect(gitOutput.hookSpecificOutput.permissionDecisionReason).toContain('meka_git_request_mr');
+    expect(run('git status')).toBe('');
   });
 });

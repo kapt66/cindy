@@ -7,6 +7,7 @@ import type { AppliedMekaRuntimeConfig, ApplyMekaRuntimeConfigDeps } from './mek
 export type {
   AppliedMekaRuntimeConfig,
   ApplyMekaRuntimeConfigDeps,
+  MekaPsbWorkspaceContext,
   PersistedMekaSessionBinding,
 } from './mekaInjectionTypes.js';
 

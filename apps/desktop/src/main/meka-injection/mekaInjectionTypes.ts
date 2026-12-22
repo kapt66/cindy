@@ -30,6 +30,12 @@ export type MekaSessionPromptReader = (
   input: MekaSessionPromptInput,
 ) => Promise<readonly MekaSessionPromptEntry[] | null>;
 
+export interface MekaPsbWorkspaceContext {
+  readonly workspaceId: string;
+  readonly isolationMode?: 'isolated' | 'legacy';
+  readonly ephemeral?: boolean;
+}
+
 export interface ApplyMekaRuntimeConfigDeps {
   resolveRuntimeConfig?: (projectId: string, roleId: string) => Promise<MekaRuntimeConfig>;
   resolvePlatformSkills?: () => Promise<MekaRuntimeSkill[]>;
@@ -43,6 +49,7 @@ export interface ApplyMekaRuntimeConfigDeps {
   ) => Promise<MekaSkillSnapshot | null>;
   readPersistedSession?: (sessionId: string) => Promise<PersistedMekaSessionBinding | null>;
   readSessionPrompts?: MekaSessionPromptReader;
+  readPsbWorkspaceContext?: (psbSessionId: string) => MekaPsbWorkspaceContext | undefined;
 }
 
 export interface AppliedMekaRuntimeConfig {
@@ -65,13 +72,15 @@ export type MekaPromptSegmentId =
   | 'meka.role-context'
   | 'meka.project-references'
   | 'meka.role-prompt'
-  | 'meka.session-prompt';
+  | 'meka.session-prompt'
+  | 'meka.psb-workspace-vcs';
 
 export const MEKA_PROMPT_SEGMENT_ORDER: Readonly<Record<MekaPromptSegmentId, number>> = {
   'meka.role-context': 60,
   'meka.project-references': 65,
   'meka.role-prompt': 70,
   'meka.session-prompt': 75,
+  'meka.psb-workspace-vcs': 80,
 };
 
 export interface MekaPromptSegment {

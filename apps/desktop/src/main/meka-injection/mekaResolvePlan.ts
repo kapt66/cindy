@@ -152,15 +152,49 @@ function mergePlatformMcp(current: readonly MekaRoleMcpEntry[]): MekaRoleMcpEntr
     'providerId' in required && entry.providerId === required.providerId && entry.enabled !== false)), ...current];
 }
 
+export const MEKA_PSB_WORKSPACE_VCS_MARKER = '[MEKA_PSB_WORKSPACE_VCS]';
+
+function mekaPsbWorkspaceVcsPrompt(): string {
+  return [
+    MEKA_PSB_WORKSPACE_VCS_MARKER,
+    '当前为 PSB 隔离远程工作区（零凭据，免 `p4 edit` / `p4 add`）。',
+    '- 所有 Perforce 操作统一使用 `meka_p4_exec`（严禁在 Shell 直接执行 `p4`）。',
+    '- Git 远端同步与操作统一使用 `meka_git_exec`（严禁在 Shell 直接执行 `git push` / `git fetch` / `git pull`）。',
+    '- 提审统一使用 `meka_pick_review_info` + `meka_p4_request_review` / `meka_git_request_mr`。',
+    '- 严禁要求用户配置 P4 账号、SSH 私钥或 `p4 protect`。',
+    '[/MEKA_PSB_WORKSPACE_VCS]',
+  ].join('\n');
+}
+
+function resolvePsbWorkspaceVcsPrompt(input: {
+  psbSessionId: string;
+  deps: ApplyMekaRuntimeConfigDeps;
+  builder: MekaPlanBuilder;
+}): string | null {
+  const { psbSessionId, deps, builder } = input;
+  if (!deps.readPsbWorkspaceContext) return null;
+  if (builder.hasMarker(MEKA_PSB_WORKSPACE_VCS_MARKER)) return null;
+  const context = deps.readPsbWorkspaceContext(psbSessionId);
+  if (!context) return null;
+  if (context.isolationMode !== 'isolated' && context.ephemeral !== true) return null;
+  return mekaPsbWorkspaceVcsPrompt();
+}
+
 async function resolveFrozenInjection(input: {
   opts: MakerSessionCreateOpts;
+  deps: ApplyMekaRuntimeConfigDeps;
   sessionId: string;
   currentUserPrompt: unknown;
   materialize: MaterializeSkillSnapshot;
 }): Promise<MekaInjectionPlan> {
-  const { opts, sessionId, currentUserPrompt, materialize } = input;
+  const { opts, deps, sessionId, currentUserPrompt, materialize } = input;
   assertMekaUserPromptType(opts.userPrompt);
   const builder = createPlanBuilder(currentUserPrompt);
+  const psbSessionId = parsePsbRemoteHostId(opts.remoteHostId);
+  if (psbSessionId) {
+    const psbWorkspaceVcsPrompt = resolvePsbWorkspaceVcsPrompt({ psbSessionId, deps, builder });
+    if (psbWorkspaceVcsPrompt) builder.pushSegment('meka.psb-workspace-vcs', psbWorkspaceVcsPrompt);
+  }
 
   if (!sessionId.trim()) {
     return buildPlan({
@@ -277,9 +311,11 @@ async function resolveBootstrapInjection(input: {
   if (psbSessionId) {
     assertMekaUserPromptType(opts.userPrompt);
     const sessionPromptText = await resolveSessionPromptText({ opts, deps, persisted, builder });
-    if (!sessionPromptText) return null;
+    const psbWorkspaceVcsPrompt = resolvePsbWorkspaceVcsPrompt({ psbSessionId, deps, builder });
+    if (!sessionPromptText && !psbWorkspaceVcsPrompt) return null;
     builder.sessionBindingPatch = null;
-    builder.pushSegment('meka.session-prompt', sessionPromptText);
+    if (sessionPromptText) builder.pushSegment('meka.session-prompt', sessionPromptText);
+    if (psbWorkspaceVcsPrompt) builder.pushSegment('meka.psb-workspace-vcs', psbWorkspaceVcsPrompt);
     return buildPlan({
       frozen: false,
       builder,
@@ -417,6 +453,7 @@ export async function resolveMekaInjection(
   if (existingVendorOptions?.mekaRuntimeResolved === true) {
     return resolveFrozenInjection({
       opts,
+      deps,
       sessionId: input.sessionId,
       currentUserPrompt,
       materialize,

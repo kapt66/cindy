@@ -1646,10 +1646,16 @@ describe('remote sessions share the same permission semantics', () => {
     }
   });
 
-  it('sends a runnable PreToolUse Git guard to MCPRouter even in Full Access mode', async () => {
+  it.each([true, false])('sends a runnable PreToolUse guard to MCPRouter with meka_submit=%s even in Full Access mode', async hasMekaSubmit => {
     process.env.CLAUDE_CONFIG_DIR = await makeTempDir();
     const workingDir = await makeTempDir();
     const deps = createDeps();
+    if (hasMekaSubmit) {
+      deps.mcpProviders = [{
+        name: 'meka_submit',
+        toClaudeSdkConfig: () => ({ type: 'sdk', name: 'meka_submit', instance: {} }),
+      }];
+    }
     const openTunnel = vi.fn<NonNullable<AgentDeps['remoteCcQueryFactory']>>(async () => createFakeQuery() as never);
     deps.remoteCcQueryFactory = openTunnel;
     const handle = await new ClaudeCodeAgent(deps).startSession({
@@ -1674,6 +1680,14 @@ describe('remote sessions share the same permission semantics', () => {
         expect(JSON.parse(invoke(denied))).toMatchObject({ hookSpecificOutput: {
           permissionDecision: 'deny', permissionDecisionReason: expect.stringContaining('MEKA_GIT_REVIEW_REQUIRED'),
         } });
+      }
+      const p4Result = invoke('p4 opened');
+      if (hasMekaSubmit) {
+        expect(JSON.parse(p4Result)).toMatchObject({ hookSpecificOutput: {
+          permissionDecision: 'deny', permissionDecisionReason: expect.stringContaining('meka_p4_exec'),
+        } });
+      } else {
+        expect(p4Result).toBe('');
       }
       for (const allowed of ['git -C /repo status', 'git diff']) expect(invoke(allowed)).toBe('');
     } finally {

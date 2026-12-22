@@ -619,6 +619,7 @@ describe('meka project references segment (order 65)', () => {
       'meka.project-references': 65,
       'meka.role-prompt': 70,
       'meka.session-prompt': 75,
+      'meka.psb-workspace-vcs': 80,
     });
     const orders = Object.values(MEKA_PROMPT_SEGMENT_ORDER);
     expect(orders).toEqual([...orders].sort((left, right) => left - right));
@@ -626,6 +627,7 @@ describe('meka project references segment (order 65)', () => {
     expect(orders.indexOf(65)).toBe(orders.indexOf(60) + 1);
     expect(orders.indexOf(65)).toBe(orders.indexOf(70) - 1);
     expect(orders.indexOf(75)).toBe(orders.indexOf(70) + 1);
+    expect(orders.indexOf(80)).toBe(orders.indexOf(75) + 1);
   });
 
   it('never injects the reference segment on the frozen/resume short-circuit', async () => {

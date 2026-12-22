@@ -42,14 +42,16 @@ it('renders the configured prompt segments in order', () => {
   expect(MEKA_PROMPT_SEGMENT_ORDER).toEqual({
     'meka.role-context': 60, 'meka.project-references': 65,
     'meka.role-prompt': 70, 'meka.session-prompt': 75,
+    'meka.psb-workspace-vcs': 80,
   });
   const existing = [
     createMekaPromptSegment('meka.role-context', 'Role\ncontext'),
     createMekaPromptSegment('meka.project-references', 'Project\nreferences'),
     createMekaPromptSegment('meka.role-prompt', 'Role\ninstructions'),
     createMekaPromptSegment('meka.session-prompt', 'Session\nconfiguration'),
+    createMekaPromptSegment('meka.psb-workspace-vcs', 'Workspace\nVCS'),
   ];
-  const previous = 'Role\ncontext\n\nProject\nreferences\n\nRole\ninstructions\n\nSession\nconfiguration\n\nUser request';
+  const previous = 'Role\ncontext\n\nProject\nreferences\n\nRole\ninstructions\n\nSession\nconfiguration\n\nWorkspace\nVCS\n\nUser request';
   expect(renderMekaPromptSegments('User request', existing.toReversed())).toBe(previous);
 });
 
