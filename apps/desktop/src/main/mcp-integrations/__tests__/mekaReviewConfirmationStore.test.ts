@@ -14,6 +14,10 @@ describe('review confirmation store', () => {
       workspacePath: 'c:/repo/', changelist: 'DEFAULT', files: ['a.ts', 'b.ts'],
     } }, 'win32'));
     expect(binding.targetScopeHash).not.toBe(targetScopeHash({ ...scope, scope: { ...scope.scope, changelist: '42' } }, 'win32'));
+    expect(targetScopeHash({ ...scope, scope: { ...scope.scope, workspaceId: 'psb:ws-1' } }, 'win32'))
+      .not.toBe(targetScopeHash({ ...scope, scope: { ...scope.scope, workspaceId: 'psb:ws-2' } }, 'win32'));
+    expect(targetScopeHash({ ...scope, scope: { ...scope.scope, workspaceId: 'psb:ws-1' } }, 'win32'))
+      .not.toBe(binding.targetScopeHash);
     const git = { vcsKind: 'gitlab_mr', scope: { instanceId: 'repo', paths: ['a', 'b'], submodulePath: 'lib/x' } } as const;
     expect(targetScopeHash({ ...git, scope: { ...git.scope, paths: ['b', 'a'], instanceName: 'Game' } }))
       .toBe(targetScopeHash({ ...git, scope: { ...git.scope, paths: ['a', 'b'] } }));

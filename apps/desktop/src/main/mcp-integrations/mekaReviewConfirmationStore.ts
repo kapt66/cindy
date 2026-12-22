@@ -42,9 +42,9 @@ function sorted(values?: string[]) {
 
 export function targetScopeHash(target: MekaReviewTarget, platform = process.platform) {
   const scope = target.vcsKind === 'p4_review' ? (() => {
-    const { workspacePath, changelist, updateReviewId, files, allowReopenFromChangelists } = target.scope;
+    const { workspaceId, workspacePath, changelist, updateReviewId, files, allowReopenFromChangelists } = target.scope;
     const root = workspacePath?.replaceAll('\\', '/').replace(/\/$/u, '');
-    return [platform === 'win32' ? root?.toLowerCase() : root, changelist?.toLowerCase() === 'default' ? undefined : changelist,
+    return [workspaceId, platform === 'win32' ? root?.toLowerCase() : root, changelist?.toLowerCase() === 'default' ? undefined : changelist,
       updateReviewId, sorted(files), sorted(allowReopenFromChangelists)];
   })() : [target.scope.instanceId, target.scope.submodulePath, target.scope.targetBranch, sorted(target.scope.paths)];
   return createHash('sha256').update(JSON.stringify([target.vcsKind, scope])).digest('hex');

@@ -77,7 +77,7 @@ const reviewRounds = {
   reviewRound: roundNumber.nullish(),
   maxReviewRounds: z.number().int().positive().safe().nullish(),
 };
-const targetType = z.enum(['local_p4', 'psb_remote_git', 'mcpr_remote_git', 'git']);
+const targetType = z.enum(['local_p4', 'psb_remote_p4', 'psb_remote_git', 'mcpr_remote_git', 'git']);
 const taskKindSchema = z.enum(['review', 'conflict_sync']);
 const conflictSyncContextSchema = z.object({
   targetBranch: z.string().max(512).nullish(),
@@ -481,7 +481,7 @@ function sessionInstructions(
   const inlineDiffTruncated = Boolean(step.inlineDiffTruncated ?? context?.inlineDiffTruncated);
   const hasCompleteInlineDiff = Boolean(inlineDiff?.trim()) && !inlineDiffTruncated;
   const paths = step.authorizedPaths ?? step.context?.authorizedPaths ?? run?.authorizedPaths ?? [];
-  const p4 = submissionType === 'local_p4';
+  const p4 = submissionType === 'local_p4' || submissionType === 'psb_remote_p4';
   const mergeRequestIid = run?.externalReview?.mergeRequestIid ?? run?.reviewId;
   const target = p4
     ? [run?.clNumber && `P4 CL ${run.clNumber}`, run?.reviewId && `Swarm review ${run.reviewId}`].filter(Boolean).join(', ')
@@ -589,14 +589,17 @@ function confirmationTarget(
   run: z.infer<typeof leasedRun>, workspace: z.infer<typeof workspaceData>, dataOwnerId: string,
 ): AutomationReviewConfirmationTarget {
   const sessionId = workspace.psbSessionId ?? workspace.workspaceId;
-  if (run.targetType === 'local_p4') {
+  if (run.targetType === 'local_p4' || run.targetType === 'psb_remote_p4') {
     const updateReviewId = run.reviewId;
     if (!updateReviewId || !/^[1-9]\d{0,15}$/u.test(updateReviewId) || !Number.isSafeInteger(Number(updateReviewId))) {
       throw new Error('Invalid PSB review target for writeback');
     }
     return {
       dataOwnerId, sessionId, vcsKind: 'p4_review',
-      scope: { workspacePath: workspace.workingDir, updateReviewId, files: run.authorizedPaths ?? undefined },
+      scope: {
+        ...(run.targetType === 'psb_remote_p4' ? { workspaceId: workspace.workspaceId } : {}),
+        workspacePath: workspace.workingDir, updateReviewId, files: run.authorizedPaths ?? undefined,
+      },
     };
   }
   if ((run.targetType === 'psb_remote_git' || run.targetType === 'mcpr_remote_git') && run.authorizedPaths?.length) {

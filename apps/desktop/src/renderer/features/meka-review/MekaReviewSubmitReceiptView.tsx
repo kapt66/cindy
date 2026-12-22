@@ -76,6 +76,8 @@ function localRevertLabel(t: TFunction, result: MekaReviewLocalRevertReceipt): s
     });
     case 'failed': return t('mekaReviewSubmit.p4RevertFailed', '还原失败，剩余本地文件已保留');
     case 'skipped': return t('mekaReviewSubmit.p4RevertSkipped', '未还原本地文件');
+    case 'kept': return t('mekaReviewSubmit.p4RevertKept', '已保留工作区文件');
+    case 'reopened': return t('mekaReviewSubmit.p4RevertReopened', '已重新打开工作区文件');
   }
 }
 

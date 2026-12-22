@@ -45,11 +45,26 @@ export function readPsbReviewFailure(error: Record<string, unknown>, stage: Stru
   const failure = submitErrorRecord(error.failure);
   const psbCode = safePsbCode(error.code ?? failure?.code);
   const detailsCode = safePsbCode(error.detailsCode ?? details?.code);
-  const message = [details?.message, details?.messageZh, error.message, failure?.message].map(text => safeReviewText(text)).find(Boolean);
+  const lockedFiles = Array.isArray(details?.lockedFiles)
+    ? details.lockedFiles.map(entry => submitErrorRecord(entry)).filter((entry): entry is Record<string, unknown> => Boolean(entry))
+    : [];
+  const lockedPaths = lockedFiles.map(entry => safeReviewText(entry.path)).filter(Boolean);
+  const firstLock = lockedFiles[0];
+  const firstLockHolder = firstLock
+    ? [safeReviewText(firstLock.lockOwner), safeReviewText(firstLock.lockClient)].filter(Boolean).join('@') || undefined
+    : undefined;
+  const message = [details?.userSummary, details?.message, details?.messageZh, error.message, failure?.message]
+    .map(text => safeReviewText(text)).find(Boolean);
+  const parsedCause = readSubmitErrorCause(details);
   const structuredError = readStructuredSubmitError(error) ?? toStructuredSubmitError(undefined, {
     code: detailsCode ?? psbCode ?? (status === undefined ? 'PSB_REQUEST_FAILED' : 'PSB_HTTP_' + status),
     layer: 'psb', stage, summary: message || (status === undefined ? 'PSB returned an error without a message' : 'PSB returned HTTP ' + status),
-    cause: { ...readSubmitErrorCause(details), httpStatus: status, upstreamCode: psbCode },
+    cause: {
+      ...parsedCause,
+      ...(lockedPaths.length && !parsedCause?.conflictingPaths?.length ? { conflictingPaths: lockedPaths } : {}),
+      ...(firstLockHolder && !parsedCause?.lockedBy ? { lockedBy: firstLockHolder } : {}),
+      httpStatus: status, upstreamCode: safePsbCode(details?.upstreamCode) ?? psbCode,
+    },
     recoveryStrategy: stage === 'register_psb' && (status === undefined || status >= 500) ? 'readonly_reconcile' : 'user_action',
   });
   return { psbCode, detailsCode, message: structuredError.summary, structuredError };

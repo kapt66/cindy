@@ -71,6 +71,7 @@ export type MekaPickedPerson = Pick<MekaReviewReviewerOption, 'email' | 'name'>;
 export type MekaReviewLocalCheckAssignee = { email: string; name?: string };
 
 export interface MekaP4ReviewScope {
+  workspaceId?: string;
   workspacePath?: string;
   changelist?: string;
   updateReviewId?: string;
@@ -161,7 +162,7 @@ export interface MekaReviewMergePreviewRun {
   repoKey: string;
   repoDisplayName: string;
   remoteRepoAddress: string | null;
-  targetType: 'local_p4' | 'psb_remote_git' | 'mcpr_remote_git';
+  targetType: 'local_p4' | 'psb_remote_p4' | 'psb_remote_git' | 'mcpr_remote_git';
   provider: 'p4' | 'gitlab';
   clNumber: number | null;
   reviewId: string | null;
@@ -428,6 +429,19 @@ export function isP4SubmittedReview(
   return review.kind === 'p4';
 }
 
+export interface MekaReviewP4FileLock {
+  lockOwner?: string;
+  lockClient?: string;
+  exclusive?: boolean;
+  isOwnWorkspaceLock?: boolean;
+}
+
+export interface MekaReviewStaleBaseFile {
+  path: string;
+  haveRev: number;
+  headRev: number;
+}
+
 export interface MekaReviewChangedFile {
   unopened?: boolean;
   path: string;
@@ -437,14 +451,23 @@ export interface MekaReviewChangedFile {
   shelved?: boolean;
   conflict?: boolean;
   lockedBy?: string | null;
+  haveRev?: number | null;
+  headRev?: number | null;
+  otherLock?: MekaReviewP4FileLock;
   movedFile?: string | null;
   submittedReview?: MekaReviewFileSubmittedReview;
 }
 
-export type MekaReviewTargetType = 'local_p4' | 'psb_remote_git' | 'mcpr_remote_git';
+export type MekaReviewTargetType = 'local_p4' | 'psb_remote_p4' | 'psb_remote_git' | 'mcpr_remote_git';
+
+export function isMekaReviewP4TargetType(targetType: MekaReviewTargetType): targetType is 'local_p4' | 'psb_remote_p4' {
+  return targetType === 'local_p4' || targetType === 'psb_remote_p4';
+}
 
 export function maxSelectedFilesForTarget(targetType: MekaReviewTargetType): number {
-  return targetType === 'mcpr_remote_git' ? 128 : 4096;
+  if (targetType === 'mcpr_remote_git') return 128;
+  if (targetType === 'psb_remote_p4') return 200;
+  return 4096;
 }
 
 export type MekaReviewSubmissionMode = 'create' | 'update';
@@ -689,7 +712,7 @@ export interface MekaReviewExternalP4Review {
   diffStats?: { addedLines: number; deletedLines: number };
 }
 
-export type MekaReviewLocalRevertStatus = 'reverted' | 'partial' | 'skipped' | 'failed';
+export type MekaReviewLocalRevertStatus = 'reverted' | 'partial' | 'skipped' | 'failed' | 'kept' | 'reopened';
 
 export interface MekaReviewLocalRevertReceipt {
   status: MekaReviewLocalRevertStatus;
@@ -715,6 +738,7 @@ export interface MekaReviewSubmitBatchRunReceipt {
   submitSummary?: string;
   remoteRepoAddress?: string;
   changelistId?: string;
+  sourceChangelist?: number;
   reviewId?: string;
   reviewUrl?: string;
   branch?: string;
@@ -730,6 +754,7 @@ export interface MekaReviewSubmitBatchRunReceipt {
   publishError?: string;
   publishErrorDetails?: StructuredSubmitError;
   localRevert?: MekaReviewLocalRevertReceipt;
+  staleBaseFiles?: MekaReviewStaleBaseFile[];
   psbStatus?: 'queued' | 'failed';
   psbError?: string;
   psbErrorDetails?: StructuredSubmitError;
@@ -903,7 +928,7 @@ export function resolveMekaReviewRepoKind(
   targetType: MekaReviewTargetType,
   rootCheckout?: boolean,
 ): MekaReviewRepoKind {
-  if (targetType === 'local_p4') return 'p4';
+  if (isMekaReviewP4TargetType(targetType)) return 'p4';
   return rootCheckout ? 'git_root' : 'git_submodule';
 }
 

@@ -28,7 +28,7 @@ const mergePreviewSchema = z.object({
   runs: z.array(z.object({
     runId: mergeRunIdSchema, revision: z.int().positive(), jiraKey: label, jiraUrl, displayTitle: label,
     repoKey: label, repoDisplayName: label, remoteRepoAddress: detail.nullable(),
-    targetType: z.enum(['local_p4', 'psb_remote_git', 'mcpr_remote_git']), provider: z.enum(['p4', 'gitlab']),
+    targetType: z.enum(['local_p4', 'psb_remote_p4', 'psb_remote_git', 'mcpr_remote_git']), provider: z.enum(['p4', 'gitlab']),
     clNumber: z.int().positive().nullable(), reviewId: label.nullable(), sourceBranch: label.nullable(),
     targetBranch: label.nullable(), reviewUrl: detail.nullable(),
     pipelineStage: label, stageLabel: label, alreadyLanded: z.boolean(), landedRef: label.nullable(),

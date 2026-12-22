@@ -443,7 +443,7 @@ export function inferBottlenecks(input: Sections | Pick<MekaReviewDiagnosticsRep
     { kind: 'relogin', label: '重新登录' });
   if (connectivity?.gitlab === 'auth_required') add('warning', 'GITLAB_AUTH_REQUIRED', 'GitLab 需要授权', '已配置的 GitLab 凭证未通过校验。', '更新 GitLab 插件授权后复检。',
     { kind: 'open_plugin_settings', label: '打开插件设置' });
-  const needsP4 = candidates.some(repo => repo.repoKind === 'p4' || repo.targetType === 'local_p4');
+  const needsP4 = candidates.some(repo => repo.repoKind === 'p4' || repo.targetType === 'local_p4' || repo.targetType === 'psb_remote_p4');
   const canUseLocalP4 = session.reviewScope !== 'remote_workspace' && session.reviewScope !== 'remote_project';
   if (canUseLocalP4 && (p4.found === false || p4.installed === false || p4.errorCode === 'P4_CLI_NOT_FOUND')) {
     add(needsP4 ? 'critical' : 'warning', 'P4_CLI_NOT_FOUND', '未检测到 P4 工具', 'Cindy 没有找到可用的 P4 工具。', '确认已安装 P4，或联系技术支持检查配置。');
