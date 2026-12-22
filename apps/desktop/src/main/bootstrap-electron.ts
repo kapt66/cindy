@@ -8084,6 +8084,25 @@ const registerIpcHandlers = () => {
           });
           return true;
         },
+        async readSessionModels(sessionIds, isCurrent) {
+          const db = getCurrentDbClientSnapshot();
+          if (!db || !isCurrent()) return null;
+          const models: Record<string, string> = {};
+          for (let offset = 0; offset < sessionIds.length; offset += 200) {
+            if (getCurrentDbClientSnapshot() !== db || !isCurrent()) return null;
+            const chunk = sessionIds.slice(offset, offset + 200);
+            const placeholders = chunk.map(() => '?').join(', ');
+            const rows = await db.client.query<{ id: string; model: string }>(
+              `SELECT id, model FROM sessions WHERE id IN (${placeholders}) AND status <> 'deleted' AND model IS NOT NULL AND model <> ''`,
+              chunk,
+            );
+            if (getCurrentDbClientSnapshot() !== db || !isCurrent()) return null;
+            for (const row of rows) {
+              if (typeof row.id === 'string' && typeof row.model === 'string') models[row.id] = row.model;
+            }
+          }
+          return models;
+        },
         async openSession(sessionId, isCurrent) {
           const db = getCurrentDbClientSnapshot();
           if (!isCurrent()) return 'permission_denied';

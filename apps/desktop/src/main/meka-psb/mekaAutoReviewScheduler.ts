@@ -470,12 +470,19 @@ export function startMekaAutoReviewScheduler(deps: MekaAutoReviewSchedulerDeps) 
       },
       onSessionCreated(meta) {
         const { providerId, model, ...sessionMeta } = meta;
-        setRuntimeMeta(sanitizePsbRuntimeMeta({
+        const createdRuntimeMeta = sanitizePsbRuntimeMeta({
           engine: sessionMeta.engine,
           providerId: providerId ?? stepRuntimeMeta?.providerId,
           model: model ?? stepRuntimeMeta?.model,
-        }));
-        entry = { ...sessionMeta, status: 'running', lastActiveAt: sessionMeta.startedAt, subAction: '等待模型输出' };
+        });
+        setRuntimeMeta(createdRuntimeMeta);
+        entry = {
+          ...sessionMeta,
+          ...(createdRuntimeMeta?.model && { model: createdRuntimeMeta.model }),
+          status: 'running',
+          lastActiveAt: sessionMeta.startedAt,
+          subAction: '等待模型输出',
+        };
         deps.onSessionChanged?.(accountKey, run.runId, entry, 'created');
       },
       onLiveActivity(activity) {

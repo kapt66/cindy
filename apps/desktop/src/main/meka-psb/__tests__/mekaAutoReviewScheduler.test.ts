@@ -130,7 +130,7 @@ it('publishes the session lifecycle and renews live activity on changes or after
   onTestFinished(() => scheduler.stop());
   await vi.advanceTimersByTimeAsync(1);
   expect(onSessionChanged.mock.calls[0]).toEqual(['scope-1', 'live-run', expect.objectContaining({
-    status: 'running', subAction: '等待模型输出',
+    model: 'chosen-model', status: 'running', subAction: '等待模型输出',
   }), 'created']);
   const activity = () => f.liveHeartbeat.mock.calls.flatMap(call => call[4] ? [call[4]] : []);
   expect(activity().map(item => item.liveDetail)).toEqual(['Codex · 等待模型输出']);
@@ -148,8 +148,21 @@ it('publishes the session lifecycle and renews live activity on changes or after
   emit!(DONE);
   await vi.advanceTimersByTimeAsync(0);
   expect(onSessionChanged.mock.lastCall).toEqual(['scope-1', 'live-run', expect.objectContaining({
-    status: 'completed', subAction: '分析代码与规则中', lastActiveAt: now,
+    model: 'chosen-model', status: 'completed', subAction: '分析代码与规则中', lastActiveAt: now,
   }), 'finished']);
+});
+
+it('omits unsanitized model secrets from persisted session entries', async ({ onTestFinished }) => {
+  const f = setup();
+  const onSessionChanged = vi.fn();
+  f.deps.resolveSessionExecution.mockReturnValueOnce({ engine: 'pi', model: 'sk-1234567890abcdef' });
+  f.addRun(step('secret-model-run'));
+  const scheduler = startMekaAutoReviewScheduler({ ...f.deps, onSessionChanged });
+  onTestFinished(() => scheduler.stop());
+  await vi.advanceTimersByTimeAsync(0);
+  const created = onSessionChanged.mock.calls.find(call => call[3] === 'created')?.[2];
+  expect(created).toBeDefined();
+  expect(created).not.toHaveProperty('model');
 });
 afterEach(() => {
   vi.clearAllTimers();

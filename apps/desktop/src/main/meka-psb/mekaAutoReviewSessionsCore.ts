@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { Schedule, ScheduleAgentKind, ScheduleRun } from '@cindy/maker-scheduler';
 import { z } from 'zod';
 import type { MekaAutoReviewRunSessionEntry, MekaAutoReviewSessionsByRunId } from '../../shared/meka-automation-readiness.js';
+import { sanitizePsbRuntimeMeta } from '../../shared/psb-remote-workspace.js';
 import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile.js';
 
 export const MEKA_AUTO_REVIEW_SCHEDULE_ID = 'meka-auto-review';
@@ -11,7 +12,8 @@ export const MEKA_AUTO_REVIEW_INTERRUPTED_ERROR = '应用重启导致自动审�
 
 const entrySchema = z.object({
   sessionId: z.string().min(1).max(256), phase: z.enum(['review', 'fix']), round: z.int().nonnegative(),
-  title: z.string(), engine: z.string().max(64), status: z.enum(['running', 'completed', 'failed', 'superseded']),
+  title: z.string(), engine: z.string().max(64), model: z.string().min(1).max(256).optional(),
+  status: z.enum(['running', 'completed', 'failed', 'superseded']),
   startedAt: z.int().nonnegative(), lastActiveAt: z.int().nonnegative(), subAction: z.string().max(256),
 });
 const maxRuns = 100;
@@ -280,6 +282,43 @@ export function createMekaAutoReviewSessionsStore(readScope: () => MekaAutoRevie
     owns(sessionId: string): boolean {
       if (!current()) return false;
       return [...sessions.values()].some(({ history }) => history.some(entry => entry.sessionId === sessionId));
+    },
+    missingModelSessionIds(): string[] {
+      if (!current()) return [];
+      const missing = new Set<string>();
+      for (const { latest, history } of sessions.values()) {
+        if (!latest.model) missing.add(latest.sessionId);
+        for (const entry of history) {
+          if (!entry.model) missing.add(entry.sessionId);
+        }
+      }
+      return [...missing];
+    },
+    backfillModels(modelsBySessionId: Readonly<Record<string, string>>): boolean {
+      const active = current();
+      if (!active) return false;
+      let changed = false;
+      const fill = (entry: MekaAutoReviewRunSessionEntry): MekaAutoReviewRunSessionEntry => {
+        if (entry.model || !Object.hasOwn(modelsBySessionId, entry.sessionId)) return entry;
+        const raw = modelsBySessionId[entry.sessionId];
+        if (typeof raw !== 'string') return entry;
+        if (entry.engine !== 'claude-code' && raw.trim() === 'claude-sonnet-4-6') return entry;
+        const cleaned = sanitizePsbRuntimeMeta({ engine: entry.engine, model: raw })?.model;
+        if (!cleaned) return entry;
+        changed = true;
+        return { ...entry, model: cleaned };
+      };
+      for (const [runId, value] of sessions) {
+        const latest = fill(value.latest);
+        const history = value.history.map(fill);
+        if (latest !== value.latest || history.some((item, index) => item !== value.history[index])) {
+          sessions.set(runId, { latest, history });
+        }
+      }
+      if (!changed) return false;
+      try { atomicWriteFileSync(active.filePath, JSON.stringify(Object.fromEntries(sessions))); }
+      catch (error) { warn(error); }
+      return true;
     },
     record(runId: string, entry: MekaAutoReviewRunSessionEntry, persist: boolean) {
       const active = current();

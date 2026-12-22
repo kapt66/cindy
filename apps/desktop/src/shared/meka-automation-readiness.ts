@@ -64,6 +64,7 @@ export interface MekaAutoReviewRunSessionEntry {
   readonly round: number;
   readonly title: string;
   readonly engine: string;
+  readonly model?: string;
   readonly status: 'running' | 'completed' | 'failed' | 'superseded';
   readonly startedAt: number;
   readonly lastActiveAt: number;

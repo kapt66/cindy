@@ -730,6 +730,117 @@ it('reconciles residual running schedule_runs on runtime startup and account swi
   expect(reconcileInterruptedScheduleRuns).toHaveBeenCalledTimes(2);
 });
 
+it('loads legacy session history without model and backfills missing models safely with atomic persistence', async ({ onTestFinished }) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'meka-auto-review-model-backfill-'));
+  onTestFinished(() => rm(directory, { recursive: true, force: true }));
+  const filePath = path.join(directory, 'sessions.json');
+  const scope = () => ({ ownerScope: 'owner-1', filePath });
+  const base = { phase: 'review' as const, round: 0, title: 'AI 首审', status: 'completed' as const,
+    startedAt: 1, lastActiveAt: 2, subAction: '整理审查结论中' };
+  const claudeMissing = { ...base, sessionId: 'sess-claude', engine: 'claude-code' };
+  const codexDefault = { ...base, sessionId: 'sess-codex', engine: 'codex' };
+  const piLatest = { ...base, sessionId: 'sess-pi-latest', engine: 'pi', model: 'pi-already-set' };
+  const piHistory = { ...base, sessionId: 'sess-pi-old', engine: 'pi' };
+  const acpSecret = { ...base, sessionId: 'sess-acp-secret', engine: 'acp' };
+  await writeFile(filePath, JSON.stringify({
+    'run-a': { latest: claudeMissing, history: [claudeMissing, codexDefault] },
+    'run-b': { latest: piLatest, history: [piLatest, piHistory, acpSecret] },
+  }));
+  const warnFn = vi.fn();
+  const store = createMekaAutoReviewSessionsStore(scope, warnFn);
+  expect(store.missingModelSessionIds()).toEqual(['sess-claude', 'sess-codex', 'sess-pi-old', 'sess-acp-secret']);
+  expect(store.backfillModels({
+    'sess-claude': 'claude-sonnet-4-6',
+    'sess-codex': 'claude-sonnet-4-6',
+    'sess-pi-old': 'gpt-5-codex',
+    'sess-acp-secret': 'sk-1234567890abcdef',
+  })).toBe(true);
+  expect(store.backfillModels({ 'sess-codex': 'claude-sonnet-4-6', 'sess-acp-secret': 'sk-1234567890abcdef' })).toBe(false);
+  const reloaded = createMekaAutoReviewSessionsStore(scope, warnFn).read();
+  expect(reloaded['run-a'].latest.model).toBe('claude-sonnet-4-6');
+  expect(reloaded['run-a'].history[0].model).toBe('claude-sonnet-4-6');
+  expect(reloaded['run-a'].history[1]).not.toHaveProperty('model');
+  expect(reloaded['run-b'].latest.model).toBe('pi-already-set');
+  expect(reloaded['run-b'].history[1].model).toBe('gpt-5-codex');
+  expect(reloaded['run-b'].history[2]).not.toHaveProperty('model');
+  expect(warnFn).not.toHaveBeenCalled();
+});
+
+it('backfills session models once per ownerScope, pushes only on changes, guards account switches and retries after failure', async ({ onTestFinished }) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'meka-auto-review-runtime-backfill-'));
+  onTestFinished(() => rm(directory, { recursive: true, force: true }));
+  const f = fixture(false);
+  const fileFor = (ownerScope: string) => path.join(directory, ownerScope + '.json');
+  const readSessionHistoryScope = () => {
+    const ownerScope = f.getAuthState().dataOwnerId!;
+    return { ownerScope, filePath: fileFor(ownerScope) };
+  };
+  const legacy = (sessionId: string, engine: string) => ({
+    sessionId, phase: 'review' as const, round: 0, title: 'AI 首审', engine,
+    status: 'completed' as const, startedAt: 1, lastActiveAt: 2, subAction: '完成',
+  });
+  await writeFile(fileFor('owner-1'), JSON.stringify({
+    'run-1': { latest: legacy('sess-1', 'codex'), history: [legacy('sess-1', 'codex')] },
+  }));
+  await writeFile(fileFor('owner-2'), JSON.stringify({
+    'run-2': { latest: legacy('sess-2', 'pi'), history: [legacy('sess-2', 'pi')] },
+  }));
+  const onSessionOverviewChanged = vi.fn();
+  let resolveOwner1: ((value: Record<string, string> | null) => void) | undefined;
+  const readSessionModels = vi.fn(async (sessionIds: readonly string[], isCurrent: () => boolean) => {
+    if (sessionIds.includes('sess-1')) {
+      return new Promise<Record<string, string> | null>(resolve => { resolveOwner1 = resolve; });
+    }
+    return isCurrent() ? { 'sess-2': 'gemini-2.5-pro' } : null;
+  });
+  const runtime = f.start({ readSessionHistoryScope, readSessionModels, onSessionOverviewChanged });
+  onTestFinished(() => runtime.stop());
+  await vi.advanceTimersByTimeAsync(0);
+  expect(readSessionModels).toHaveBeenCalledTimes(1);
+  expect(readSessionModels).toHaveBeenCalledWith(['sess-1'], expect.any(Function));
+  f.patch({ enabled: false });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(readSessionModels).toHaveBeenCalledTimes(1);
+  f.switchAccount();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(readSessionModels).toHaveBeenCalledTimes(2);
+  expect(onSessionOverviewChanged).toHaveBeenCalledTimes(1);
+  expect(onSessionOverviewChanged.mock.calls[0]![0].sessionsByRunId?.['run-2']?.latest.model).toBe('gemini-2.5-pro');
+  resolveOwner1?.({ 'sess-1': 'o3' });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(onSessionOverviewChanged).toHaveBeenCalledTimes(1);
+  expect(getMekaAutoReviewRuntimeSnapshot().sessionsByRunId?.['run-2']?.latest.model).toBe('gemini-2.5-pro');
+  expect(getMekaAutoReviewRuntimeSnapshot().sessionsByRunId?.['run-1']).toBeUndefined();
+
+  await runtime.stop();
+  await writeFile(fileFor('owner-3'), JSON.stringify({
+    'run-3': { latest: legacy('sess-3', 'pi'), history: [legacy('sess-3', 'pi')] },
+  }));
+  const fRetry = fixture(false);
+  fRetry.switchAccount();
+  fRetry.switchAccount();
+  const retryRead = vi.fn<NonNullable<Parameters<typeof startMekaAutoReviewRuntime>[0]['readSessionModels']>>()
+    .mockRejectedValueOnce(new Error('db busy'))
+    .mockResolvedValueOnce({});
+  const retryPush = vi.fn();
+  const retryRuntime = fRetry.start({
+    readSessionHistoryScope: () => {
+      const ownerScope = fRetry.getAuthState().dataOwnerId!;
+      return { ownerScope, filePath: fileFor(ownerScope) };
+    },
+    readSessionModels: retryRead,
+    onSessionOverviewChanged: retryPush,
+  });
+  onTestFinished(() => retryRuntime.stop());
+  await vi.advanceTimersByTimeAsync(0);
+  expect(retryRead).toHaveBeenCalledTimes(1);
+  expect(warn).toHaveBeenCalledWith(expect.stringContaining('Could not backfill automatic review session models'));
+  fRetry.refreshRoute();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(retryRead).toHaveBeenCalledTimes(2);
+  expect(retryPush).not.toHaveBeenCalled();
+});
+
 it.each(['disable', 'stop'] as const)('drains claimed work on %s and releases its lease', async action => {
   const f = fixture();
   f.fetch.mockResolvedValueOnce(json([{ runId: 'run-review', step: 'review', revision: 1 }]))

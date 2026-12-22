@@ -44,6 +44,7 @@ interface RuntimeDeps {
   maker: MekaAutoReviewSchedulerDeps['sessionRunnerDeps']['maker'];
   registerAutoReviewSession?: MekaAutoReviewSchedulerDeps['sessionRunnerDeps']['registerAutoReviewSession'];
   reconcileInterruptedScheduleRuns?(activeSessionIds: ReadonlySet<string>, isCurrent: () => boolean): Promise<boolean>;
+  readSessionModels?(sessionIds: readonly string[], isCurrent: () => boolean): Promise<Record<string, string> | null>;
   readSessionHistoryScope?(): MekaAutoReviewHistoryScope | null;
   openSession?(sessionId: string, isCurrent: () => boolean, signal: AbortSignal): Promise<MekaAutoReviewSessionOpenResult>;
   onSessionOverviewChanged?(snapshot: MekaAutoReviewRuntimeSnapshot, isCurrent: () => boolean): void;
@@ -130,6 +131,7 @@ export function startMekaAutoReviewRuntime(deps: RuntimeDeps) {
   let sessionPushScope: string | undefined;
   let lastSessionPush = 0;
   let reconciledOwnerScope: string | undefined;
+  let backfilledOwnerScope: string | undefined;
   let lastEmittedStatusKey: string | undefined;
   const activeSessionIds = new Set<string>();
   const lastWarnings = new Map<string, { message: string; at: number }>();
@@ -294,6 +296,29 @@ export function startMekaAutoReviewRuntime(deps: RuntimeDeps) {
     });
   }
 
+  function backfillSessionModels() {
+    if (stopped || deps.isScopeBlocked() || !deps.readSessionHistoryScope || !deps.readSessionModels) return;
+    const ownerScope = deps.readSessionHistoryScope()?.ownerScope;
+    if (!ownerScope || backfilledOwnerScope === ownerScope) return;
+    const sessionIds = sessions.missingModelSessionIds();
+    backfilledOwnerScope = ownerScope;
+    if (sessionIds.length === 0) return;
+    const isCurrent = () => !stopped && !deps.isScopeBlocked()
+      && deps.readSessionHistoryScope?.()?.ownerScope === ownerScope;
+    void deps.readSessionModels(sessionIds, isCurrent).then(models => {
+      if (!isCurrent()) return;
+      if (!models) {
+        if (backfilledOwnerScope === ownerScope) backfilledOwnerScope = undefined;
+        return;
+      }
+      const activeKey = currentScope()?.key;
+      if (sessions.backfillModels(models) && activeKey) pushSessions(activeKey, true);
+    }, error => {
+      if (backfilledOwnerScope === ownerScope) backfilledOwnerScope = undefined;
+      log.warn('Could not backfill automatic review session models · ' + mekaOperationErrorDetail(error));
+    });
+  }
+
   function refresh(force = false, modelRecovery = false) {
     const scope = currentScope();
     if (sessionPushScope !== scope?.key) {
@@ -306,6 +331,7 @@ export function startMekaAutoReviewRuntime(deps: RuntimeDeps) {
     const route = routeKey(settings);
     clearStaleAccount(scope?.key);
     reconcileInterruptedRuns();
+    backfillSessionModels();
     const retainAdmission = settings.enabled && scope && admitted?.key === scope.key && admitted.route === route;
     if (waitingForDevice?.key !== scope?.key || waitingForDevice?.route !== route || !settings.enabled) waitingForDevice = undefined;
     if (settings.enabled && scope && !force && (
@@ -456,6 +482,7 @@ export function startMekaAutoReviewRuntime(deps: RuntimeDeps) {
     checking = undefined;
     cached = undefined;
     reconciledOwnerScope = undefined;
+    backfilledOwnerScope = undefined;
     activeSessionIds.clear();
     confirmations.reset();
     resetSchedulerStatus();
