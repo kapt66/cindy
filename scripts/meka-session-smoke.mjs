@@ -13,6 +13,7 @@ import {
   collectMekaSmokeDatabase,
   formatDatabaseDiagnostics,
   normalizePathKey,
+  selectMainDesktopPageTarget,
 } from './shared/meka-smoke-support.mjs';
 import {
   COUNT_ASSISTANT_REPLIES_SQL,
@@ -1696,11 +1697,7 @@ async function main() {
     console.error(`desktop:session-smoke: 连不上 CDP 端口 ${port}（先跑 pnpm restart:desktop:remote）：${error.message}`);
     return 2;
   }
-  const auxiliaryWindowPattern = /\?(sidebarWindow|resourceUsageWindow|remoteDesktopViewer|view=)/;
-  const pageTargets = targets.filter(
-    (t) => t.type === 'page' && !auxiliaryWindowPattern.test(t.url ?? ''),
-  );
-  const target = pageTargets.find((t) => !(t.url ?? '').includes('?')) ?? pageTargets[0];
+  const target = selectMainDesktopPageTarget(targets);
   if (!target?.webSocketDebuggerUrl) {
     console.error(`desktop:session-smoke: 端口 ${port} 上没有找到主窗口页面目标`);
     return 2;

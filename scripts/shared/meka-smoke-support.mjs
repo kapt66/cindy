@@ -7,6 +7,8 @@ const DB_FILE_PATTERN = /^cindy-meka-.*\.db$/;
 const ENSURE_READY_EVENT = '"localDb.ensureReady.open"';
 const LOG_TAIL_BYTES = 1_500_000;
 const INSTANCE_START_SKEW_MS = 120_000;
+const MAIN_APP_PROTOCOL_PATTERN = /^(?:https?|file):\/\//i;
+const AUXILIARY_WINDOW_PATTERN = /[?&](?:(?:sidebarWindow|resourceUsageWindow|remoteDesktopViewer)(?:[=&]|$)|view=|mode=direct(?:&|$))/;
 
 export function normalizePathKey(value) {
   if (typeof value !== 'string' || !value.trim()) return '';
@@ -321,6 +323,16 @@ export function collectMekaSmokeDatabase({
   }
 
   return { ...base, sourceDetail: '在任何候选 userData 目录里都没有找到 cindy-meka-*.db' };
+}
+
+export function selectMainDesktopPageTarget(targets) {
+  if (!Array.isArray(targets)) return undefined;
+  const pageTargets = targets.filter((target) => {
+    if (target?.type !== 'page' || typeof target.url !== 'string') return false;
+    const baseUrl = target.url.split('#')[0];
+    return MAIN_APP_PROTOCOL_PATTERN.test(baseUrl) && !AUXILIARY_WINDOW_PATTERN.test(baseUrl);
+  });
+  return pageTargets.find((target) => !target.url.split('#')[0].includes('?')) ?? pageTargets[0];
 }
 
 export function formatDatabaseDiagnostics(result) {

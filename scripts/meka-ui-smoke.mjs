@@ -12,7 +12,10 @@ import {
   dismissStartupResumeDialog,
   mergeResumeDialogEvidence,
 } from './shared/meka-smoke-dialogs.mjs';
-import { candidateUserDataDirs } from './shared/meka-smoke-support.mjs';
+import {
+  candidateUserDataDirs,
+  selectMainDesktopPageTarget,
+} from './shared/meka-smoke-support.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DEFAULT_PORT = 9222;
@@ -623,12 +626,7 @@ async function main() {
     console.error(`desktop:ui-smoke: 连不上 CDP 端口 ${port}（先跑 pnpm restart:desktop:remote）：${error.message}`);
     return 2;
   }
-  const auxiliaryWindowPattern = /\?(sidebarWindow|resourceUsageWindow|remoteDesktopViewer|view=)/;
-  const pageTargets = targets.filter(
-    (t) => t.type === 'page' && !auxiliaryWindowPattern.test(t.url ?? ''),
-  );
-  const target =
-    pageTargets.find((t) => !(t.url ?? '').includes('?')) ?? pageTargets[0];
+  const target = selectMainDesktopPageTarget(targets);
   if (!target?.webSocketDebuggerUrl) {
     console.error(`desktop:ui-smoke: 端口 ${port} 上没有找到主窗口页面目标`);
     return 2;
