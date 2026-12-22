@@ -12,7 +12,8 @@ import { app } from 'electron';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { serverApiFetch } from '../../serverApiClient.desktop.js';
-import { createDesktopPluginMarketApi } from '../api.desktop.js';
+import { PluginMarketApi } from '../api.js';
+import { desktopMarketFactory } from '../servicePorts.js';
 
 import {
   applyDevPluginIdentityOverride,
@@ -31,6 +32,15 @@ vi.mock('../../serverApiClient.desktop.js', () => ({ serverApiFetch: vi.fn() }))
 vi.mock('../../clientEndpointsService.js', () => ({
   getClientEndpoint: () => 'https://cindy-plugin.test.invalid',
 }));
+vi.mock('../../authManager.js', () => ({ getAccessToken: () => null, getAuthState: () => ({}) }));
+vi.mock('../../cindy-brain/index.js', () => ({}));
+vi.mock('../../i18n.desktop.js', () => ({ getResolvedMainLocale: () => 'en' }));
+vi.mock('../../plugin-usage/current.js', () => ({ capturePluginUsageOperationReporter: () => undefined }));
+vi.mock('../defaultInstallSubject.js', () => ({ defaultInstallSubject: () => 'subject' }));
+vi.mock('../download.js', () => ({ downloadVerifiedPlugin: vi.fn() }));
+vi.mock('../install.js', () => ({ commitCustomMarketPlugin: vi.fn(), packCustomMarketPlugin: vi.fn() }));
+
+import '../service.desktop.js';
 
 const REPO_ROOT = new URL('../../../../../../', import.meta.url);
 const REPO_ROOT_PATH = fileURLToPath(REPO_ROOT);
@@ -560,9 +570,8 @@ describe('渠道构造点的身份收口（源码级断言）', () => {
 
   it('两条市场渠道从 clientIdentity 取版本，Desktop 使用自己的 API 工厂', () => {
     expect(registerSource).toContain("new MekaPluginMarketApi(pluginClientVersionReader('meka'),");
-    const desktopServiceSource = readRepoFile('apps/desktop/src/main/plugin-market/service.desktop.ts');
     expect(serviceSource).toContain('this.api = api ?? desktopMarketFactory().createApi();');
-    expect(desktopServiceSource).toContain('createApi: () => createDesktopPluginMarketApi(),');
+    expect(desktopMarketFactory().createApi()).toBeInstanceOf(PluginMarketApi);
     expect(desktopApiSource).toContain("pluginClientVersionReader('cindy'),");
     expect(apiSource).toMatch(/constructor\(identityVersionReader: \(\) => string,\s*private readonly ports: MekaPluginMarketPorts\)/);
     expect(apiSource).toMatch(/},\s*identityVersionReader,/);
@@ -648,7 +657,7 @@ it('Desktop 默认工厂上报同步基线与迁移头，空间头默认关闭',
     nextCursor: null,
   });
 
-  await createDesktopPluginMarketApi().listAll();
+  await desktopMarketFactory().createApi().listAll();
 
   expect(serverApiFetch).toHaveBeenCalledExactlyOnceWith(
     expect.stringMatching(/^\/api\/plugins\?/),
