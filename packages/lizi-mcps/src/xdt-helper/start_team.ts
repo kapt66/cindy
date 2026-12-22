@@ -1,8 +1,9 @@
-import { BRAND_NAME } from "@cindy/maker-shared/branding";
-import { z } from "zod";
-import type { XdtHelperToolRegistry } from "../lizi_xdtHelperToolRegistry.js";
-import type { ControlResult } from "../lizi_xdtHelperMcpServer.js";
-import { okPayload, errorPayload } from "./_payload.js";
+import { BRAND_NAME } from '@cindy/maker-shared/branding';
+import { z } from 'zod';
+import type { XdtHelperToolRegistry } from '../lizi_xdtHelperToolRegistry.js';
+import type { ControlResult } from '../lizi_xdtHelperMcpServer.js';
+import { savedTeamCreationInput, type SavedTeamStart } from '../orca/savedTeamCreation.js';
+import { okPayload, errorPayload } from './_payload.js';
 
 export interface StartTeamDeps {
   sessionId: string | undefined;
@@ -11,20 +12,22 @@ export interface StartTeamDeps {
     sessionId?: string;
     vendorOptions?: Record<string, unknown>;
   };
+  supportsSavedTeams?: boolean;
   startTeam: (params: {
     leadSessionId: string;
-    workerPermissionMode?: "auto" | "bypassPermissions";
+    workerPermissionMode?: 'auto' | 'bypassPermissions';
+    savedTeam?: SavedTeamStart;
   }) => Promise<
     ControlResult<
       {
         teamId: string;
-        workerPermissionMode: "auto" | "bypassPermissions";
+        workerPermissionMode: 'auto' | 'bypassPermissions';
         reused?: boolean;
-        firstWorkerPermissionMode?: "auto" | "bypassPermissions";
+        firstWorkerPermissionMode?: 'auto' | 'bypassPermissions';
         firstWorkerPermissionModeUpgraded?: true;
-        firstWorkerPermissionModeReason?: "remote-worker-requires-full-access";
+        firstWorkerPermissionModeReason?: 'remote-worker-requires-full-access';
       },
-      "USER_CANCELLED" | "CONFIRM_TIMEOUT"
+      'USER_CANCELLED' | 'CONFIRM_TIMEOUT' | 'ALREADY_ENABLED' | 'CONFLICT'
     >
   >;
 }
@@ -40,15 +43,18 @@ const DESCRIPTION =
 
 const READ_ONLY_WORKFLOW_LOCK_VENDOR_OPTION = "mekaLockWorkerPermissionMode";
 
+const SAVED_TEAM_DESCRIPTION = '\n注: 用户要用常用团队开启协同时，传入 list_saved_teams 返回的 saved_team_id。可同时传 expected_revision；找不到模板或版本冲突时不会开启协同。协同已开启时，请改用 create_workers。协同开启后按模板顺序创建成员；已创建的成员会保留，请按回执如实报告成功数量和逐项失败原因。模板只创建成员，不派发任务；成员建好后，有具体任务再派。本机创建仍会有 Worker 就绪的占位回合。仍须通过现有权限、目录和成员审批；模板里的 Full access 不代表用户已授权。';
+
 export function registerStartTeamTool(
   registry: XdtHelperToolRegistry,
   deps: StartTeamDeps,
 ): void {
   registry.register({
-    name: "start_team",
-    category: "control",
-    description: DESCRIPTION,
+    name: 'start_team',
+    category: 'control',
+    description: DESCRIPTION + (deps.supportsSavedTeams ? SAVED_TEAM_DESCRIPTION : ''),
     inputShape: {
+      ...(deps.supportsSavedTeams ? savedTeamCreationInput : {}),
       worker_permission_mode: z
         .enum(["auto", "bypassPermissions"])
         .optional()
@@ -56,7 +62,7 @@ export function registerStartTeamTool(
           "Worker 创建默认权限。未显式指定且没有团队权限记录时，完全访问的 Lead 默认 bypassPermissions，其余沿用已保存偏好；没有保存过偏好时初始为 bypassPermissions（full access），但可显式选择 auto，手动选择后 UI 与后续 create_worker/create_workers 都沿用该模式。Auto 需要用户原话或插件委派才允许写，没有用户直接参与的 Worker（尤其远程 Worker）不要选 auto；远程 Worker 在 auto 下会被主机强制升级为 full access 并在创建结果回显。当前 session 已是 Lead 时须显式指定才能更新默认值。",
         ),
     },
-    handler: async ({ worker_permission_mode }) => {
+    handler: async ({ worker_permission_mode, saved_team_id, expected_revision }) => {
       const ctx = deps.getSessionContext?.() ?? deps;
       if (!ctx.sessionId) {
         return errorPayload(
@@ -71,18 +77,20 @@ export function registerStartTeamTool(
           "start_team 是 Orca worker 协同入口,不是 subagent 入口。若用户明确要求 subagent / 子代理,请使用你自己的原生 subagent 机制(如 Codex 的 spawn_agent、Claude Code 的 Task/Agent 工具),不要使用 Orca start_team / create_worker。没有原生 subagent 机制时如实告知用户,Orca 协同不是它的替代品。",
         );
       }
-      if (role === "lead" && worker_permission_mode === undefined) {
+      if (role === 'lead' && worker_permission_mode === undefined && saved_team_id === undefined) {
         return errorPayload(
           "ALREADY_ENABLED",
           "当前 session 已是 Lead, 已有 active workflow。",
         );
       }
 
+      if (expected_revision !== undefined || saved_team_id !== undefined) {
+        return errorPayload('INVALID_PARAMS', 'expected_revision 只能与 saved_team_id 一起传。');
+      }
       const effectiveWorkerPermissionMode =
         ctx.vendorOptions?.[READ_ONLY_WORKFLOW_LOCK_VENDOR_OPTION] === true
-          ? "auto"
+          ? 'auto'
           : worker_permission_mode;
-
       const result = await deps.startTeam({
         leadSessionId: ctx.sessionId,
         workerPermissionMode: effectiveWorkerPermissionMode,

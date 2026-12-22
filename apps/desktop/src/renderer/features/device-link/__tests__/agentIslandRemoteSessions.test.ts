@@ -232,7 +232,7 @@ describe('buildAgentIslandRemoteSessionInputs', () => {
       expect(state.sessions.get('a-1')).toMatchObject({ phase: 'completed', unread: true, completionNotification: 'silent' });
       expect(state.activeTransientSessionId).toBeNull();
       relay.publish([activity]);
-      relay.publish([{ ...activity, phase: 'error' }]);
+      relay.publish([{ ...activity, phase: 'error', lastActivityAtMs: Date.now() }]);
       expect(events).toEqual(['error']);
     } finally {
       relay.dispose();
@@ -360,7 +360,7 @@ describe('buildAgentIslandRemoteSessionInputs', () => {
       expect(cardIds()).toEqual(['a-1', 'a-2']);
 
       remoteProjectsStore.applyPatch(deviceId, 'a-1', { status: 'archived' });
-      expect(getRemoteSessionActivity('a-1', deviceId)?.phase).toBe('error');
+      expect(getRemoteSessionActivity('a-1', deviceId)).toBeUndefined();
       sync();
       expect(cardIds()).toEqual(['a-2']);
 

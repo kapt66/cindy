@@ -111,3 +111,4 @@ it('records zero visible wait when recovery begins and ends entirely in the back
   render('recovered');
   expect(last()).toEqual({ state: 'recovered', elapsedMs: 0, foregroundElapsedMs: 0, wallElapsedMs: 10000 });
 });
+

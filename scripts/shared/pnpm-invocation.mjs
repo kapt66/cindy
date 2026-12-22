@@ -58,7 +58,7 @@ function resolveWindowsNpmExecPath(npmExecPath, execPath) {
   );
 }
 
-function resolveWindowsPnpmThroughCmd(pnpmCommand, args, comSpec = process.env.ComSpec) {
+export function resolveWindowsPnpmThroughCmd(pnpmCommand, args, comSpec = process.env.ComSpec) {
   const env = {};
   const commandLine = [pnpmCommand, ...args]
     .map((arg, index) => {

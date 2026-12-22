@@ -33,6 +33,7 @@ interface WorkspaceState {
   newSessionPreferencesLoaded: boolean;
   selectDialogueWorkspace(): void;
   selectRecentProject(path: string): void;
+  chooseWorkingDir(path: string): void;
   openProjectBrowse(): void;
   switchDevice(deviceId: string): void;
 }
@@ -40,7 +41,7 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root | undefined;
 afterEach(() => { act(() => root?.unmount()); root = undefined; });
 
-function mountWorkspace(options: { initialWorkingDir?: string; restoredKind?: NewSessionWorkspaceKind; collabDraft?: OrcaWorkerFormValue; suggestion?: string; routeDraft?: string | string[]; deviceExplicit?: boolean } = {}) {
+function mountWorkspace(options: { initialWorkingDir?: string; restoredKind?: NewSessionWorkspaceKind; collabDraft?: OrcaWorkerFormValue; suggestion?: string; routeDraft?: string | string[]; deviceExplicit?: boolean; cachedPreferences?: NewSessionStoredPreferences } = {}) {
   let resolveRead!: (value: NewSessionStoredPreferences) => void;
   const pendingRead = new Promise<NewSessionStoredPreferences>((resolve) => { resolveRead = resolve; });
   const deviceOptions = [{ deviceId: 'a', name: 'A' }, { deviceId: 'b', name: 'B' }];
@@ -65,6 +66,7 @@ function mountWorkspace(options: { initialWorkingDir?: string; restoredKind?: Ne
     loadBrowsePath: vi.fn(async () => {}), devicePickerOpen: false,
     setAttachments: vi.fn(), setAttachmentError: vi.fn(), setBrowseOpen: vi.fn(),
     setBrowseError: vi.fn(), setShowHiddenDirectories: vi.fn(), setWorkspacePickerOpen: vi.fn(),
+    onUserWorkspaceChange: vi.fn(),
   };
   vi.mocked(readNewSessionPreferences).mockImplementation(() => pendingRead);
   vi.mocked(saveNewSessionPreferences).mockClear();
@@ -73,7 +75,7 @@ function mountWorkspace(options: { initialWorkingDir?: string; restoredKind?: Ne
   function Harness() {
     const [selectedDeviceId, setSelectedDeviceId] = useState(bindings.routeDeviceId);
     const [, setSelectedDeviceName] = useState(bindings.routeDeviceName);
-    const [newSessionPreferences, setNewSessionPreferences] = useState<NewSessionStoredPreferences | null>(null);
+    const [newSessionPreferences, setNewSessionPreferences] = useState<NewSessionStoredPreferences | null>(options.cachedPreferences ?? null);
     const [newSessionPreferencesLoaded, setNewSessionPreferencesLoaded] = useState(false);
     const [draft, setDraft] = useState(() => createInitialNewSessionDraft({
       initialWorkingDir, visualInitialDraft: null, routeDraft: options.routeDraft,
@@ -275,6 +277,26 @@ describe('new session workspace page effects', () => {
       expect.objectContaining({ workingDirForDevice: expect.anything() }),
     );
     expect(page.bindings.loadBrowsePath).not.toHaveBeenCalled();
+  });
+
+  it('waits for fresh preferences before applying a cached workspace directory', async () => {
+    const page = mountWorkspace({
+      cachedPreferences: {
+        workspaceKind: 'project',
+        device: { deviceId: 'a', name: 'A' },
+        agentKind: null,
+        permissionModeByAgent: {},
+        workingDirByDevice: { a: '/projects/old-a' },
+        workspaceKindByDevice: { a: 'project' },
+        remoteAgentByDevice: {},
+      },
+    });
+    expect(page.current.newSessionPreferencesLoaded).toBe(false);
+    expect(page.current.draft.workingDir).toBe('');
+
+    await page.resolvePreferences('project', 'a', { a: '/projects/new-a' }, { a: 'project' });
+
+    expect(page.current.draft).toMatchObject({ workspaceKind: 'project', workingDir: '/projects/new-a' });
   });
 
   it('uses the directory chosen in this session after switching devices and back, not the stale stored one (#4103 Codex P2)', async () => {
@@ -1231,5 +1253,23 @@ describe('new task page reads the host project catalog', () => {
       }));
     });
     expect(current.selectedDeviceId).toBe('mbp');
+  });
+
+  it('notifies onUserWorkspaceChange on manual workspace selections without firing for internal initial selection', async () => {
+    const page = mountWorkspace();
+    await page.resolvePreferences('project', 'a', { a: '/init/a' });
+    expect(page.bindings.onUserWorkspaceChange).not.toHaveBeenCalled();
+
+    act(() => page.current.selectRecentProject('/manual/other'));
+    expect(page.bindings.onUserWorkspaceChange).toHaveBeenCalledTimes(1);
+
+    act(() => page.current.selectDialogueWorkspace());
+    expect(page.bindings.onUserWorkspaceChange).toHaveBeenCalledTimes(2);
+
+    act(() => page.current.chooseWorkingDir('/manual/browsed'));
+    expect(page.bindings.onUserWorkspaceChange).toHaveBeenCalledTimes(3);
+
+    act(() => page.current.openProjectBrowse());
+    expect(page.bindings.onUserWorkspaceChange).toHaveBeenCalledTimes(4);
   });
 });

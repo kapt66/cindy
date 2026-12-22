@@ -107,6 +107,7 @@ export function assistantDisplayContent(content: string, botStarterOptions?: rea
 }
 
 interface AssistantMessageProps {
+  messageSnapshot?: object;
   pluginUi: PluginUiMessageCandidates;
   workingDir: string;
   allowPrivilegedLinks?: boolean;
@@ -146,6 +147,7 @@ interface AssistantMessageProps {
 }
 
 export const AssistantMessage = memo(function AssistantMessage({
+  messageSnapshot,
   pluginUi,
   workingDir,
   allowPrivilegedLinks = true,
@@ -184,7 +186,6 @@ export const AssistantMessage = memo(function AssistantMessage({
   ghostReplyPending,
 }: AssistantMessageProps) {
   const { t } = useTranslation();
-  const [hovered, setHovered] = useState(false);
   const renderCardEntry = useSyncExternalStore(subscribeGhostCards, () =>
     messageClientId ? getGhostCardEntry(messageClientId) : undefined,
   );
@@ -269,7 +270,6 @@ export const AssistantMessage = memo(function AssistantMessage({
       copyText={copyText}
       copyLinkText={messageDeepLink}
       align="left"
-      hovered={hovered}
       simplifiedBotConversation={simplifiedBotConversation}
       readAloudMessage={!sharedGuest && !ghostReplyPending && currentSessionId && messageClientId
         ? { sessionId: currentSessionId, messageId: messageClientId, text: displayContent === content ? copyText : richAnswerText(displayContent) }
@@ -298,9 +298,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   return (
     <div
       data-selection-quote-scope=""
-      className={cn('flex w-full flex-col items-start gap-1.5', botBubble && 'group/message chat-bubble-layout')}
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
+      className={cn('flex w-full flex-col items-start gap-1.5', 'group/message', botBubble && 'chat-bubble-layout')}
       onCopy={handleAssistantCopy}
     >
       <ChatBubble
@@ -341,6 +339,7 @@ export const AssistantMessage = memo(function AssistantMessage({
             />
           ) : (
             <MarkdownRenderer
+              messageSnapshot={!isStreaming && messageSnapshot && !hasRichAnswer(content) ? messageSnapshot : undefined}
               renderRichAnswers
               workingDir={workingDir}
               content={displayContent}

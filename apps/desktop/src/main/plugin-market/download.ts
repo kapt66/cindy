@@ -1,7 +1,9 @@
-import { PLUGIN_MEMBER_UPLOAD_MAX_ARCHIVE_BYTES } from '@cindy/plugin-protocol';
-import { createDownloader, DownloadError, type DownloadOptions } from '../downloader/index.js';
+import '../downloader/transport.desktop.js';
+import { PLUGIN_MEMBER_UPLOAD_MAX_ARCHIVE_BYTES, parsePluginObjectUrl } from '@cindy/plugin-protocol';
+import { createDownloader, DownloadError, type DownloadOptions } from '../downloader/service.js';
 import { createIpcError } from '../../shared/ipc-errors.js';
-import { pluginObjectUrlAllowed, pluginObjectUrlOptions } from './objectUrlPolicy.js';
+import { pluginObjectUrlOptions } from './objectUrlPolicy.js';
+import { downloadVerifiedPluginObject } from './downloadVerifiedPluginCore.js';
 
 const download = createDownloader();
 
@@ -53,6 +55,9 @@ export async function downloadVerifiedPlugin(
   const legacyOptions = isLegacyDownloadOptions(progressOrOptions, arguments.length >= 5);
   const progress = legacyOptions ? undefined : progressOrOptions;
   const options = legacyOptions ? progressOrOptions : optionsArg;
+  if (options.maxBytes === undefined && options.onProgress === undefined) {
+    return downloadVerifiedPluginObject(url, expected, targetPath, pluginObjectUrlOptions(), progress);
+  }
   const channelMaxBytes = options.maxBytes ?? PLUGIN_MEMBER_UPLOAD_MAX_ARCHIVE_BYTES;
   if (
     !Number.isSafeInteger(expected.sizeBytes) ||
@@ -71,7 +76,9 @@ export async function downloadVerifiedPlugin(
     const urlOptions = pluginObjectUrlOptions();
     await download({
       url,
-      isUrlAllowed: (candidate) => pluginObjectUrlAllowed(candidate, urlOptions),
+      isUrlAllowed: (candidate) => {
+        try { parsePluginObjectUrl(candidate, 'download.url', urlOptions); return true; } catch { return false; }
+      },
       targetPath,
       sha256: expected.sha256,
       expectedSize: expected.sizeBytes,

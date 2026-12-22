@@ -10,7 +10,6 @@ import { runMigrations } from '../migrate';
 import { readSchemaVersion, runMigrationReplay } from '../migrationRunner';
 import { configureMigrationRuntime } from '../migrationRuntime';
 
-const desktopDrizzle = fileURLToPath(new URL('../../../../drizzle/', import.meta.url));
 const writerScript = fileURLToPath(new URL('./fixtures/migrationBusinessWriter.ts', import.meta.url));
 const committed = [{ id: 'a', content: 'first' }, { id: 'b', content: 'second committed' }];
 let root: string;

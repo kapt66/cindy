@@ -43,7 +43,7 @@
   新守卫），并**删除** `googleAccountsMigration.ts` 与 `__tests__/filoGoogleClientConfig.test.ts`。
 - `2ce5ab565e feat(desktop): 伙伴并入侧栏第一层，与任务列表并存 (#5943)` —— 侧栏结构再次变化
   （WL-2 的 Meka 入口需按新结构重实现）。
-- `24320dc07e feat(mcp-apps): 支持标准 MCP Apps 与通用交互卡片 (#6057)`。
+- `24320dc07e feat(mcp-apps): 支持标准交互视图与通用交互卡片 (#6057)`。
 - `ae54765a32 feat(provider-share): 同账号任意电脑管理供应商组…(#6069)`、
   `4f26df40fa feat(provider-share): 分享来的供应商经组转给他人需原拥有者逐人同意 (#6100)`、
   `2c1d7e54c4 feat(provider-group): 同一台电脑上的多个账号按电脑聚合显示与计数 (#6156)`。

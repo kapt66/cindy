@@ -19,6 +19,7 @@ import { SUBSCRIPTION_ACCOUNTS_CHANGED } from '../../../desktop/src/shared/subsc
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
 import { getCurrentDbClientUserId } from '../../../desktop/src/main/localDb/client/current.js';
 import { getAllSpendDays, localDayKey } from '../../../desktop/src/main/localDb/dailySpend.js';
+import { currentProviderYears } from '../../../desktop/src/main/usage/providerPartyUsageStore.js';
 import { getModelUsageSince } from '../../../desktop/src/main/localDb/dailyModelUsage.js';
 import { getSessionUsageSince, getUsageTaskMeta } from '../../../desktop/src/main/localDb/dailySessionUsage.js';
 import { readRemoteBotSessionAccessBatch } from '../../../desktop/src/main/localDb/ipc/botRemoteSessionAccess.js';
@@ -186,6 +187,7 @@ export type HostUsageAccountResult =
   | null;
 
 export interface HostUsageService {
+  cachedEnterpriseQuota(): ClaudeAccountUsageSnapshot | ClaudeQuotaClear | null;
   readApiKeyPresent(): { present: boolean };
   readToday(agentKind: unknown): Promise<AgentTodayUsage>;
   readAccount(agentKind: unknown, providerId?: unknown): Promise<HostUsageAccountResult>;
@@ -474,6 +476,7 @@ export function createHostUsageService(args: HostUsageServiceArgs): HostUsageSer
 
   const cachedUsageHistory = createCachedUsageHistoryReader({
     historyDeps: {
+      getProviderYears: currentProviderYears,
       getUsageCatalog: () => usagePorts?.getUsageCatalog?.() ?? getActiveCatalog(),
       getAllSpendDays: () => (usagePorts?.readAllSpendDays ?? getAllSpendDays)(),
       getModelUsageSince: (sinceDayKey) => (usagePorts?.readModelUsageSince ?? getModelUsageSince)(sinceDayKey),
@@ -498,6 +501,10 @@ export function createHostUsageService(args: HostUsageServiceArgs): HostUsageSer
   });
 
   return {
+    cachedEnterpriseQuota() {
+      assertCurrent();
+      return usagePorts?.readClaudeAccountUsageSnapshot?.() ?? usagePorts?.readClaudeAccountQuotaClear?.() ?? null;
+    },
     readApiKeyPresent() {
       assertCurrent();
       return { present: Boolean(usagePorts?.readApiKey?.()) };
@@ -544,6 +551,7 @@ export function createHostUsageService(args: HostUsageServiceArgs): HostUsageSer
         {
           getAllSpendDays,
           getModelUsageSince,
+          getProviderYears: currentProviderYears,
           getSessionUsageSince,
           remoteVisibleTaskIds: async (ids) => {
             const access = await readRemoteBotSessionAccessBatch(ids, 'session');

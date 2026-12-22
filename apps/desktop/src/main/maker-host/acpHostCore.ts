@@ -24,6 +24,7 @@ import {
   notifyPluginEngineTurnActivity,
   recordPluginHarnessActivity,
   trackPluginEngineSession,
+  trackRevokedByokEngineStop,
   type PluginHarness,
   type PluginHarnessSpawnOptions,
 } from '../cindy-brain/pluginHarnesses.js';
@@ -64,7 +65,7 @@ export interface BuildAcpAgentCoreOpts {
   spawnHarness(key: string, options?: PluginHarnessSpawnOptions): Promise<NodeWorkerProcess>;
   openHostModelProxy?(
     key: string,
-    route: { providerId: string; model?: string },
+    route: NonNullable<import('@cindy/maker-core').AcpEndpointConnectOptions['hostModelRoute']>,
     sessionId?: string,
   ): Promise<PluginHarnessModelProxyHandle>;
   resolveHarnessDisplayName?(key: string): string | null;
@@ -178,6 +179,8 @@ export function buildAcpAgentCore(opts: BuildAcpAgentCoreOpts): AcpAgent {
             ...(options?.guestWorkspace ? { guestWorkspace: true } : {}),
             ...(options?.hostToolsOnly ? { hostToolsOnly: true } : {}),
             ...(options?.accountDir ? { accountDir: options.accountDir } : {}),
+            ...(!options?.remoteWorkspace && !options?.guestWorkspace && !options?.hostToolsOnly && options?.workingDir
+              ? { workingDir: options.workingDir } : {}),
             ...(modelProxy ? {
               hostModelProxy: {
                 url: modelProxy.url,
@@ -219,8 +222,15 @@ export function buildAcpAgentCore(opts: BuildAcpAgentCoreOpts): AcpAgent {
           return proxyClosePromise;
         };
         const detachRevoked = activeProxy.onRevoked?.(() => {
-          if (activeProxy.byokRelay) proc.hostStopReason = 'byok-model-relay-revoked';
-          void transport.close().catch(() => {});
+          if (activeProxy.byokRelay) {
+            proc.hostStopReason = 'byok-model-relay-revoked';
+            if (activeProxy.byokRelay.bindingRemoved?.()) proc.byokBindingRemoved = true;
+            const ref = parsePluginEngineProviderId(`acp-plugin:${key}`);
+            const exited = new Promise<void>(resolve => { transport.onClose(() => resolve()); });
+            const stop = transport.close();
+            if (ref) trackRevokedByokEngineStop(ref.ghostId, stop, exited);
+            void stop.catch(() => {});
+          } else void transport.close().catch(() => {});
         });
         transport.onClose(() => {
           detachRevoked?.();
@@ -228,6 +238,7 @@ export function buildAcpAgentCore(opts: BuildAcpAgentCoreOpts): AcpAgent {
         });
         return {
           ...transport,
+          ...(activeProxy.byokModelEffort ? { byokModelEffort: activeProxy.byokModelEffort } : {}),
           async close() {
             detachRevoked?.();
             try {

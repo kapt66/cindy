@@ -16,8 +16,7 @@ const state = vi.hoisted(() => ({
   accountId: 'owner', region: 'global', authenticated: true,
   session: { mode: 'cloud', dataOwnerId: 'owner', generation: 1 }, boundary: false,
   db: { client: { query: vi.fn(), exec: vi.fn() }, clientEpoch: 1 },
-  hosts: [] as HostRecord[], dispatch: vi.fn(), forgetList: vi.fn(),
-  restore: vi.fn(),
+  hosts: [] as HostRecord[], dispatch: vi.fn(), forgetList: vi.fn(), restore: vi.fn(), logWarn: vi.fn(), logDebug: vi.fn(),
   captureClose: vi.fn(), close: vi.fn(), journalClose: vi.fn(), journalPrepare: vi.fn(), journalRollback: vi.fn(), journalFinalize: vi.fn(),
 }));
 vi.mock('../../localDb/client/current.js', () => ({ getCurrentDbClientSnapshot: () => state.db }));
@@ -36,7 +35,7 @@ vi.mock('../../authManager.js', () => ({
   getAuthState: () => ({ isAuthenticated: state.authenticated }), getCurrentUserId: () => state.accountId,
   getDeviceId: () => 'host-device', getActiveAuthRealm: () => state.region,
 }));
-vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: vi.fn(), debug: vi.fn() }) }));
+vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: state.logWarn, debug: state.logDebug }) }));
 vi.mock('../sharedTaskApi.js', () => ({ sharedTaskApi: {}, captureSharedTaskBoundaryClose: state.captureClose, forgetSharedTaskList: state.forgetList }));
 vi.mock('../sharedTaskDispatch.js', () => ({ setSharedTaskDispatchHost: state.dispatch }));
 vi.mock('../sharedTaskHost.js', () => ({
@@ -46,6 +45,9 @@ vi.mock('../sharedTaskHost.js', () => ({
     refresh = vi.fn(async () => undefined);
     authorize = vi.fn(() => ({ allowed: true }));
     needsAuthorityRefresh = vi.fn(() => false);
+    detail = vi.fn(() => null);
+    refresh = vi.fn(async () => undefined);
+    authorize = vi.fn(() => ({ allowed: false }));
     closeLocallyForBoundary = vi.fn(async () => ['sharedTask-a', 'sharedTask-b']);
     dispose = vi.fn(async () => { this.options.revoke('sharedTask-a'); });
     constructor(readonly options: HostRecord['options']) { state.hosts.push(this); }
@@ -58,11 +60,13 @@ import {
   closeSharedTasksBeforeLogout,
   prepareSharedTaskClosureForTask,
   notifySharedTaskRelayOnline,
+  requestSharedTaskAuthoritySync,
   requireSharedTaskHost,
   rollbackPreparedSharedTaskClosure,
   startSharedTaskRuntime,
   stopSharedTaskRuntime,
 } from '../sharedTaskRuntime';
+import { classifyAgentNetSharingError } from '../agentNetSharingDiagnostics';
 
 const delegation: DelegationRequest = {
   id: 'request', kind: 'shared-task', resourceId: 'sharedTask-a', networkId: 'network', hostDeviceId: 'host-device',
@@ -84,7 +88,7 @@ beforeEach(async () => {
   state.accountId = 'owner'; state.region = 'global'; state.authenticated = true; state.boundary = false;
   state.session = { mode: 'cloud', dataOwnerId: 'owner', generation: 1 };
   state.db = { client: { query: vi.fn(), exec: vi.fn() }, clientEpoch: 1 };
-  state.hosts.length = 0; state.dispatch.mockClear();
+  state.hosts.length = 0; state.dispatch.mockClear(); state.logWarn.mockClear(); state.logDebug.mockClear();
   state.restore.mockReset().mockResolvedValue(undefined);
   state.forgetList.mockClear();
   state.captureClose.mockReset().mockReturnValue(state.close);
@@ -347,5 +351,59 @@ describe('shared runtime stable owner recommit', () => {
     expect(() => requireSharedTaskHost()).toThrow('PRECONDITION_FAILED');
     await vi.advanceTimersByTimeAsync(10_000);
     expect(state.hosts).toHaveLength(1);
+  });
+
+  it('logs deduplicated sanitized warnings when authority restore fails and triggers immediate resync on demand', async () => {
+    start();
+    const host = state.hosts[0];
+    host.needsAuthorityRefresh.mockReturnValue(true);
+    host.restore.mockRejectedValue(new Error('Conflicting sharedTask revision'));
+    state.logWarn.mockClear();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(state.logWarn).toHaveBeenCalledWith('sharedTask authority refresh failed', {
+      code: 'SHARED_TASK_CONFLICTING_REVISION',
+    });
+    state.logWarn.mockClear();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(state.logWarn).not.toHaveBeenCalled();
+    host.restore.mockResolvedValue(undefined);
+    state.forgetList.mockClear();
+    requestSharedTaskAuthoritySync();
+    await Promise.resolve();
+    expect(state.forgetList).toHaveBeenCalledOnce();
+    expect(host.restore).toHaveBeenLastCalledWith(true);
+  });
+
+  it('logs sanitized denial reasons and classifies sharedTask and ServerApiError failures', async () => {
+    start();
+    const denied = await authorizeSharedTaskTransportRequest({
+      id: 'req-1',
+      kind: 'shared-task',
+      resourceId: 'secret-task-id',
+      hostDeviceId: 'host-device',
+      networkId: 'account:test',
+      guestDeviceId: 'guest-device',
+      guestSigningKey: 'k',
+      guestTransportKey: 't',
+      requestedAt: 1,
+      expiresAt: 1000,
+      scope: { memberId: 'member-1', guestSubject: 'guest-1', memberVersion: 1 },
+    });
+    expect(denied).toBe(false);
+    expect(state.logWarn).toHaveBeenCalledWith('sharedTask transport authorization denied', expect.objectContaining({
+      reason: 'not-admitted',
+      memberVersion: 1,
+    }));
+    expect(JSON.stringify(state.logWarn.mock.calls)).not.toContain('secret-task-id');
+    expect(classifyAgentNetSharingError(new Error('Conflicting sharedTask revision'))).toEqual({
+      code: 'SHARED_TASK_CONFLICTING_REVISION',
+    });
+    expect(classifyAgentNetSharingError(Object.assign(new Error('请求失败 (503)'), { code: 'SERVER_ERROR', statusCode: 503 }))).toEqual({
+      code: 'SERVER_ERROR',
+      status: 503,
+    });
+    expect(classifyAgentNetSharingError(Object.assign(new Error('Shared task service unreachable'), { code: 'DEVICE_LINK_NOT_CONNECTED' }))).toEqual({
+      code: 'DEVICE_LINK_NOT_CONNECTED',
+    });
   });
 });

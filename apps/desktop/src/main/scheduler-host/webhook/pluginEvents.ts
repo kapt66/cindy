@@ -14,7 +14,7 @@ export interface PluginEventPublishResult {
   duplicate: boolean;
 }
 
-type Sink = (plugin: string, event: PluginPublishedEvent) => Promise<PluginEventPublishResult>;
+type Sink = (plugin: string, event: PluginPublishedEvent, assertBeforeAccept?: () => void) => Promise<PluginEventPublishResult>;
 
 export type PluginScheduleDelivery = { scheduler: Scheduler; schedule: Schedule } & (
   | { state: 'queued'; plugin: string; event: PluginPublishedEvent }
@@ -126,9 +126,17 @@ export function setPluginEventSink(next: Sink): () => void {
   };
 }
 
-export async function publishPluginEvent(plugin: string, event: PluginPublishedEvent): Promise<PluginEventPublishResult> {
+export function pluginEventSinkReady(): boolean {
+  return sink !== null;
+}
+
+export async function publishPluginEvent(
+  plugin: string,
+  event: PluginPublishedEvent,
+  assertBeforeAccept?: () => void,
+): Promise<PluginEventPublishResult> {
   if (!sink) return { accepted: 0, duplicate: false };
-  const result = await sink(plugin, event);
+  const result = await sink(plugin, event, assertBeforeAccept);
   lastEvents.set(plugin, Date.now());
   return result;
 }

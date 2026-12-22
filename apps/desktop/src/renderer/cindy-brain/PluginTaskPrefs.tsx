@@ -36,7 +36,7 @@ import { isProviderShareAgentDeviceId } from '../../shared/providerShare';
 import { toast } from '@/lib/toast';
 import { useMekaModelAllowlist } from '@/lib/useMekaModelAllowlist';
 
-const TASK_EFFORTS = new Set(['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
+const TASK_EFFORTS = new Set(['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']);
 
 interface TaskConfig {
   agentKind?: 'cc' | 'codex' | 'pi' | 'acp';

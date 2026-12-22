@@ -83,6 +83,7 @@ function isSvgIconSrc(src: string): boolean {
 export function GhostPluginIcon({
   iconDataUrl,
   placeholderIconDataUrl,
+  iconAbsent = false,
   iconId,
   iconName,
   officialCatalog = false,
@@ -96,6 +97,7 @@ export function GhostPluginIcon({
 }: {
   iconDataUrl?: string;
   placeholderIconDataUrl?: string;
+  iconAbsent?: boolean;
   iconId: string;
   iconName: string;
   officialCatalog?: boolean;
@@ -111,6 +113,7 @@ export function GhostPluginIcon({
   const [imageState, setImageState] = useState({ source: iconDataUrl, failed: false });
   const [placeholderState, setPlaceholderState] = useState({ source: placeholderIconDataUrl, failed: false });
   const [loadedSource, setLoadedSource] = useState<string | undefined>(undefined);
+  const [retainedLoaded, setRetainedLoaded] = useState<{ iconId: string; src: string } | undefined>(undefined);
   if (imageState.source !== iconDataUrl) {
     setImageState({ source: iconDataUrl, failed: false });
   }
@@ -121,13 +124,29 @@ export function GhostPluginIcon({
   const placeholderFailed = placeholderState.source === placeholderIconDataUrl && placeholderState.failed;
   const antigravity = isAntigravityPluginId(iconId) || (officialCatalog && isAntigravityPluginName(iconName));
   const primarySource = !antigravity ? ghostPluginIconSource(iconDataUrl) : undefined;
+  const suppressedPrimary = !antigravity && Boolean(iconDataUrl) && !primarySource;
+  const unavailablePrimary = suppressedPrimary || iconAbsent;
   const resolvedIconDataUrl = primarySource && !failed ? primarySource : undefined;
   const ready = resolvedIconDataUrl ? isInstantIconSrc(resolvedIconDataUrl) || loadedSource === resolvedIconDataUrl : false;
+  if (resolvedIconDataUrl && ready && (retainedLoaded?.iconId !== iconId || retainedLoaded.src !== resolvedIconDataUrl)) {
+    setRetainedLoaded({ iconId, src: resolvedIconDataUrl });
+  } else if ((antigravity || unavailablePrimary) && retainedLoaded?.iconId === iconId) {
+    setRetainedLoaded(undefined);
+  }
   const normalizedPlaceholder = !antigravity && !placeholderFailed ? ghostPluginIconSource(placeholderIconDataUrl) : undefined;
-  const resolvedPlaceholder =
-    primarySource && (!resolvedIconDataUrl || !ready) && normalizedPlaceholder && normalizedPlaceholder !== primarySource
-      ? normalizedPlaceholder
+  const retainedPlaceholder =
+    !antigravity && !unavailablePrimary && retainedLoaded?.iconId === iconId && retainedLoaded.src !== primarySource
+      ? retainedLoaded.src
       : undefined;
+  const candidatePlaceholder =
+    normalizedPlaceholder && normalizedPlaceholder !== primarySource
+      ? normalizedPlaceholder
+      : retainedPlaceholder;
+  const resolvedPlaceholder =
+    !unavailablePrimary && (!resolvedIconDataUrl || !ready) && candidatePlaceholder
+      ? candidatePlaceholder
+      : undefined;
+  const usingExplicitPlaceholder = Boolean(resolvedPlaceholder && resolvedPlaceholder === normalizedPlaceholder);
   const svg = resolvedIconDataUrl ? isSvgIconSrc(resolvedIconDataUrl) : false;
   const FallbackIcon = FALLBACK_ICONS[fallbackKind ?? ghostFallbackIconKind(iconName, iconId)];
 
@@ -157,10 +176,14 @@ export function GhostPluginIcon({
             onLoad={() => {
               rememberLoadedIconSource(resolvedIconDataUrl);
               setLoadedSource(resolvedIconDataUrl);
+              setRetainedLoaded({ iconId, src: resolvedIconDataUrl });
               onIconLoad?.();
             }}
             onError={() => {
               loadedIconSources.delete(resolvedIconDataUrl);
+              if (retainedLoaded?.src === resolvedIconDataUrl) {
+                setRetainedLoaded(undefined);
+              }
               setImageState({ source: iconDataUrl, failed: true });
               onIconLoadError?.();
             }}
@@ -179,7 +202,11 @@ export function GhostPluginIcon({
                 draggable={false}
                 referrerPolicy="no-referrer"
                 onError={() => {
-                  setPlaceholderState({ source: placeholderIconDataUrl, failed: true });
+                  if (usingExplicitPlaceholder) {
+                    setPlaceholderState({ source: placeholderIconDataUrl, failed: true });
+                  } else {
+                    setRetainedLoaded(undefined);
+                  }
                 }}
                 className={cn(
                   'pointer-events-none absolute inset-0 m-auto',
@@ -203,7 +230,11 @@ export function GhostPluginIcon({
           draggable={false}
           referrerPolicy="no-referrer"
           onError={() => {
-            setPlaceholderState({ source: placeholderIconDataUrl, failed: true });
+            if (usingExplicitPlaceholder) {
+              setPlaceholderState({ source: placeholderIconDataUrl, failed: true });
+            } else {
+              setRetainedLoaded(undefined);
+            }
           }}
           className={cn(
             isSvgIconSrc(resolvedPlaceholder) ? SVG_ICON_CLASSES[size] : 'size-full object-cover',

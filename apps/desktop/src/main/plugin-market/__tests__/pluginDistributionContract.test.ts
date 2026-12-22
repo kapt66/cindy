@@ -652,7 +652,7 @@ it('Desktop 默认工厂上报同步基线与迁移头，空间头默认关闭',
     expect.stringMatching(/^\/api\/plugins\?/),
     expect.objectContaining({
       headers: {
-        [CINDY_CLIENT_VERSION_HEADER]: '0.1.172',
+        [CINDY_CLIENT_VERSION_HEADER]: MEKA_UPSTREAM_CINDY_SYNC_BASELINE.version,
         'x-cindy-plugin-migrations': 'simulator-id-v1',
       },
     }),

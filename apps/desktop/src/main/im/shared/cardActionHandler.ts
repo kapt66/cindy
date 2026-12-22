@@ -1,16 +1,15 @@
-import { getImMaker as getMaker, readImRuntimePorts } from './runtimePorts.js';
+import { getImMaker as getMaker, readImRuntimePorts, type ImRuntimePorts } from './runtimePorts.js';
 import type { DesktopCcPrefs } from '../index.js';
 import { withSendToSessionLock } from '../../maker-ipc/sendToSessionLock.js';
 import { imText } from './imText';
 import fs from 'node:fs';
 
 import type { ChannelIM, IMCardActionEvent } from '@cindy/im';
-import {
-  hasSessionPermissionUpdates,
-  type Effort,
-  type EngineKind,
-  type InteractionDecision,
-  type PermissionMode,
+import type {
+  Effort,
+  EngineKind,
+  InteractionDecision,
+  PermissionMode,
 } from '@cindy/maker-core';
 
 import { createLogger } from '../../logger';
@@ -71,6 +70,7 @@ import {
   buildPlanDenyDecision,
   encodeAskOptionAnswers,
   formatAskAnswersForDisplay,
+  isAlwaysAllowPermissionDecision,
   MAX_OPTIONS,
   PERMISSION_USER_DENIED_REASON,
   PLAN_USER_REJECTED_REASON,
@@ -92,6 +92,7 @@ export function createCardActionHandler(
   adapter: ImChannelAdapter,
   cards: ImCardBuilders,
   turnRunner: ImTurnRunner,
+  inbound?: ImRuntimePorts['runInbound'],
 ): (im: ChannelIM) => () => void {
   const runtime = readImRuntimePorts();
   const { getTaskDefaults: getDesktopCcPrefs, resolveLenientSessionRoute, listPluginEngineViews } = runtime;
@@ -1412,7 +1413,7 @@ export function createCardActionHandler(
     switch (d.kind) {
       case 'permission':
         if (d.behavior === 'deny') return ui.cards.permission.resolvedDeny;
-        return hasSessionPermissionUpdates(d)
+        return isAlwaysAllowPermissionDecision(d)
           ? ui.cards.permission.resolvedAllowAlways
           : ui.cards.permission.resolvedAllowOnce;
       case 'plan_review':
@@ -1435,7 +1436,7 @@ export function createCardActionHandler(
   ]);
 
   return function attachCardActionHandler(im: ChannelIM): () => void {
-    return im.onCardAction(async (event: IMCardActionEvent) => {
+    const handle = async (event: IMCardActionEvent) => {
       const accountGeneration = captureImAccountGeneration();
       if (accountGeneration === null) {
         log.info(`drop card action after account boundary closed channel=${channel}`);
@@ -1541,7 +1542,7 @@ export function createCardActionHandler(
             return;
           }
 
-          const resolved = resolvePending(requestId, decision);
+          const resolved = resolvePending(requestId, decision, event);
           if (!resolved) {
             log.warn(
               `no pending interaction for requestId=...${requestId.slice(-8)} (already resolved? user double-tapped?)`,
@@ -1575,6 +1576,10 @@ export function createCardActionHandler(
         }
         throw err;
       }
-    });
+    };
+    const runInbound = inbound ?? runtime.runInbound;
+    return im.onCardAction(event => runInbound
+      ? runInbound(channel, () => handle(event))
+      : handle(event));
   };
 }

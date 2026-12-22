@@ -1,3 +1,4 @@
+import { isTaskListSession } from '@cindy/maker-shared/session-identity';
 import { BOT_GROUP_ASSISTANT_SESSION_LINK_REL, BOT_GROUP_REMOTE_RESOURCE_KIND } from '@cindy/maker-shared/botGroupChat';
 import type { TaskInboxSection } from '@cindy/maker-shared/live-task-priority';
 import { isSessionProjectNotificationsMuted, type ProjectAliasesByDevice } from '@cindy/maker-shared/project-alias-sync';
@@ -13,10 +14,11 @@ import {
 import { getSessionListActivityAt } from '@cindy/maker-shared/session-activity';
 import type { RemoteSessionLiveActivity } from '@cindy/maker-shared/session-list';
 import { teammateFolderName, teammateFolderOfProjectPath } from '@cindy/maker-shared/teammate-project';
-import { aggregateTeammateStatus, type TeammateStatus } from '@cindy/maker-shared/teammate-status';
 import { sessionProjectDirectory } from '@cindy/maker-shared/worktree-paths';
 import type { HostedRemoteCollectionItem } from '@/device-link/remoteResources';
 import type { MobileHomePresentation } from '@cindy/maker-shared/mobile-home';
+import { useStableValue } from '@/utils/useStableValue';
+import { mapContentEqual, sameArrayIdentity } from '@/utils/valueEquality';
 import { isTeammateTask, taskTeammateId, taskTeammateKey } from './teammateTaskSource';
 import type { RemoteSession } from './types';
 
@@ -211,7 +213,7 @@ export function createMobileTeammateKeyResolver(input: {
 
   const isExplicitPartnerSession = (session: RemoteSession): boolean => {
     if (isTeammateTask(session)) return true;
-    if (session.companion?.role === 'collab' && session.orcaRole !== 'worker') return true;
+    if (session.companion?.role === 'collab' && isTaskListSession(session)) return true;
     if (session.createdBySession?.botId) return true;
     const folder = teammateFolderOfProjectPath(sessionProjectDirectory(session));
     if (folder !== null && folder !== 'cindy-default') return true;
@@ -314,7 +316,7 @@ export function groupHomeTeammateTasks(input: {
   });
 
   const eligibleSessions = sessions.filter(session =>
-    session.status !== 'deleted' && session.orcaRole !== 'worker' &&
+    session.status !== 'deleted' && isTaskListSession(session) &&
     !mainSessionKeys.has(mobileSessionIdentityKey(session)),
   );
   const { sessionsByGroupId, claimedByGroup } = collectMobileGroupAssistantSessions(
@@ -348,8 +350,8 @@ export function groupHomeTeammateTasks(input: {
   for (const [groupId, list] of sessionsByGroupId) {
     const summary = classifyMobileTeammateTasks(list, signals, nowMs, { groupAssistant: true });
     byGroupId.set(groupId, summary);
-    for (const item of summary.sidebarTasks) {
-      if (!item.session.pinnedAt) {
+    for (const item of summary.allTasks) {
+      if (item.session.status === 'active' && !item.session.pinnedAt) {
         claimedSessionKeys.add(mobileSessionIdentityKey(item.session));
       }
     }
@@ -358,18 +360,88 @@ export function groupHomeTeammateTasks(input: {
   return { byTeammateKey, byGroupId, claimedSessionKeys, groupAssistantSessionKeys: claimedByGroup };
 }
 
-export function mergeMobileTeammateStatus(
-  base: TeammateStatus,
-  summary?: MobileTeammateTasksSummary,
-): TeammateStatus {
-  if (!summary || summary.sidebarTasks.length === 0) return base;
-  const statuses: TeammateStatus[] = [];
-  if (summary.errorCount > 0) statuses.push('error');
-  if (summary.awaitingCount > 0) statuses.push('awaiting');
-  if (summary.workingCount > 0) statuses.push('running');
-  if (summary.unreadDoneCount > 0) statuses.push('done');
-  if (statuses.length === 0) return base;
-  return aggregateTeammateStatus([base, ...statuses]);
+type FieldEquality<T extends object> = { [K in keyof T]-?: (a: T[K], b: T[K]) => boolean };
+
+function sameValue(a: unknown, b: unknown): boolean {
+  return a === b;
+}
+
+function sameOwnFields<T extends object>(
+  a: T | null | undefined,
+  b: T | null | undefined,
+  fields: FieldEquality<T>,
+): boolean {
+  if (!a || !b) return false;
+  const keys = Object.keys(a);
+  if (keys.length !== Object.keys(fields).length || keys.length !== Object.keys(b).length) return false;
+  const rules = fields as Record<string, ((x: unknown, y: unknown) => boolean) | undefined>;
+  const left = a as Record<string, unknown>;
+  const right = b as Record<string, unknown>;
+  for (const key of keys) {
+    const rule = rules[key];
+    if (!rule || !Object.prototype.hasOwnProperty.call(right, key) || !rule(left[key], right[key])) return false;
+  }
+  return true;
+}
+
+const TASK_ITEM_EQUALITY: FieldEquality<MobileTeammateTaskItem> = {
+  session: sameValue,
+  status: sameValue,
+  bucket: sameValue,
+  inboxSection: sameValue,
+  unreadDone: sameValue,
+  isRunning: sameValue,
+  isSidebarTask: sameValue,
+  activityAtMs: sameValue,
+};
+
+function sameTaskItems(a: readonly MobileTeammateTaskItem[], b: readonly MobileTeammateTaskItem[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let index = 0; index < a.length; index += 1) {
+    if (!sameOwnFields(a[index], b[index], TASK_ITEM_EQUALITY)) return false;
+  }
+  return true;
+}
+
+const SUMMARY_EQUALITY: FieldEquality<MobileTeammateTasksSummary> = {
+  allTasks: sameTaskItems,
+  sidebarTasks: sameTaskItems,
+  inbox: sameTaskItems,
+  working: sameTaskItems,
+  snoozed: sameTaskItems,
+  archived: sameTaskItems,
+  inboxCount: sameValue,
+  workingCount: sameValue,
+  snoozedCount: sameValue,
+  archivedCount: sameValue,
+  awaitingCount: sameValue,
+  errorCount: sameValue,
+  unreadDoneCount: sameValue,
+  unreadDoneKeys: sameArrayIdentity,
+};
+
+function sameTeammateTasksSummary(
+  a: MobileTeammateTasksSummary | null | undefined,
+  b: MobileTeammateTasksSummary | null | undefined,
+): boolean {
+  return sameOwnFields(a, b, SUMMARY_EQUALITY);
+}
+
+export function sameTeammateTaskGroupingMaps(
+  a: ReadonlyMap<string, MobileTeammateTasksSummary> | undefined,
+  b: ReadonlyMap<string, MobileTeammateTasksSummary> | undefined,
+): boolean {
+  if (!a || !b) return a === b;
+  return mapContentEqual(a, b, sameTeammateTasksSummary);
+}
+
+export function useStableTeammateTaskGrouping(grouping: MobileHomeTeammateTasksGrouping): MobileHomeTeammateTasksGrouping {
+  const byTeammateKey = useStableValue(grouping.byTeammateKey, sameTeammateTaskGroupingMaps);
+  const byGroupId = useStableValue(grouping.byGroupId, sameTeammateTaskGroupingMaps);
+  return byTeammateKey === grouping.byTeammateKey && byGroupId === grouping.byGroupId
+    ? grouping
+    : { ...grouping, byTeammateKey, byGroupId };
 }
 
 export function omitClaimedTeammateTasks(

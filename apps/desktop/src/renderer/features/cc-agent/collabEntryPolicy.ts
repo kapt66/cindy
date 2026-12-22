@@ -1,5 +1,8 @@
+import { isSharedTaskPeer } from '@cindy/device-link';
+import type { Session } from '@/lib/ccAgent.types';
 import { PSB_REMOTE_HOST_PREFIX } from '../../../shared/psb-remote-workspace';
 import { resolveDraftTargetKind, type DraftTargetKind } from '@/state/newMakerDraft';
+import { isRemoteSessionWriteBlocked } from './lib/remoteSessionWriteGuard';
 
 export interface CollabEntryTarget {
   targetKind?: DraftTargetKind;
@@ -60,4 +63,33 @@ export function resolveCollabEntryPolicy(target: CollabEntryTarget): CollabEntry
       remoteHostId !== null ||
       (target.workspaceKind === 'dialogue' && workingDir === null),
   };
+}
+
+export function isRemoteFirstTeamLead(
+  session: Pick<Session, 'id' | 'status' | 'workspaceKind' | 'workingDir' | 'orcaRole' | 'orcaRemoteLead'
+    | 'remoteHostId' | 'source' | 'deviceLinkDeviceId' | 'deviceLinkConnectionStatus'> | null | undefined,
+  sessionId: string | null | undefined,
+  deviceId: string,
+): boolean {
+  return Boolean(session && session.id === sessionId && session.status === 'active'
+    && !session.orcaRole && !session.orcaRemoteLead && !session.remoteHostId
+    && (!session.deviceLinkDeviceId || session.deviceLinkDeviceId === deviceId)
+    && (!session.source || session.source === 'desktop')
+    && !isRemoteSessionWriteBlocked(session) && resolveCollabEntryPolicy(session).eligible);
+}
+
+export function resolveRemoteFirstTeamDevice({
+  session, sessionId, deviceId, mappedDeviceId, writeBlocked, companionChat, hostClientMode,
+}: {
+  session: Parameters<typeof isRemoteFirstTeamLead>[0];
+  sessionId: string | null | undefined;
+  deviceId?: string;
+  mappedDeviceId: string | null | undefined;
+  writeBlocked: boolean;
+  companionChat: boolean;
+  hostClientMode: boolean;
+}): string | undefined {
+  return deviceId && deviceId === mappedDeviceId && !isSharedTaskPeer(deviceId)
+    && !writeBlocked && !companionChat && !hostClientMode
+    && isRemoteFirstTeamLead(session, sessionId, deviceId) ? deviceId : undefined;
 }

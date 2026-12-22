@@ -6931,7 +6931,7 @@ Codex/Claude/Pi 原生读 `AGENTS.md`/`CLAUDE.md`/`SKILL.md`，不看我们的 m
 - **本轮主导上游改动**：`93f1393143 feat(plugins): 按 namespace 识别并隔离插件实例 (#5753)`
   （插件基座最大一笔，`GhostManager.ts` +1134 行，并**删除** Filo Google 自动搬账与构建期
   OAuth client 注入）、`2ce5ab565e`（伙伴并入侧栏第一层，侧栏第二次重构）、
-  `24320dc07e`（标准 MCP Apps）、供应商分享/供应商组三笔
+  `24320dc07e`（标准交互视图）、供应商分享/供应商组三笔
   （`ae54765a32` / `4f26df40fa` / `2c1d7e54c4`）、`58761bbac0`（安装包裁剪与运行依赖去重，
   `forge.config.ts` 新增 `prunePackagedRuntime` / `forge-runtime-deps`）、`f2f5ba54ed`（Linux 托盘）、
   Orca 供应商切换一组（`5f89c8c711` / `d7ac0545f5` / `3c2af7b5e5` / `8b7e52204c` / `158122c02e`）、

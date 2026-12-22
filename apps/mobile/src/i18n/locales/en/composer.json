@@ -15,7 +15,6 @@
     "removeFailed": "Remove failed attachment {{name}}",
     "cancelUpload": "Cancel uploading {{name}}",
     "uploadFailed": "{{name}} · Upload failed",
-    "uploadInProgressHint": "Uploading. Leaving this conversation, switching apps, or locking the screen will stop the upload.",
     "collapsedBadge": "{{count}} attachments, tap to expand",
     "imageNotAnnotatable": "This image can't be annotated or forwarded.",
     "downloadOriginalFailed": "Couldn't download the original image. Try again later (HTTP {{status}}).",
@@ -134,6 +133,9 @@
     "releaseToEdit": "Release to edit",
     "secondsLeft": "{{seconds}}s left",
     "tapToSend": "Tap Send when you’re done",
+    "minimize": "Collapse",
+    "expand": "Expand",
+    "listeningInComposer": "Listening…",
     "tapLimitReached": "{{seconds}}s limit reached. Tap Send",
     "cancel": "Cancel",
     "edit": "Edit",
@@ -142,7 +144,6 @@
     "preparing": "Preparing speech recognition…",
     "accessibilityAction": "Hold to talk",
     "notice": {
-      "notHeard": "Didn’t catch that. Try again",
       "micDenied": "Allow microphone access first",
       "unsupported": "On-device speech recognition isn’t available on this device",
       "failed": "Couldn’t start listening. Hold to try again"

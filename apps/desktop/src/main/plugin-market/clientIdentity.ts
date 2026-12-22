@@ -20,9 +20,9 @@ const PLUGIN_VERSION_SPACES: Record<PluginEdition, PluginVersionSpace> = {
 };
 
 export const MEKA_UPSTREAM_CINDY_SYNC_BASELINE = {
-  version: '0.1.172',
-  upstreamCommit: 'd84f8278c1666f9738c0b2aeb2e73b7dda4c50bf',
-  syncedAt: '2026-12-10',
+  version: '0.1.198',
+  upstreamCommit: 'c2753dc8cbcd086e170f6a632249f2e80d50a51d',
+  syncedAt: '2026-12-22',
 } as const;
 
 export function basePluginClientVersionForEdition(

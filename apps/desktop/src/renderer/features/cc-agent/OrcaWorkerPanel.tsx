@@ -20,9 +20,11 @@ import { CreateWorkerPopover, type WorkerLeadModelDefault } from './CreateWorker
 import { EditWorkerPopover } from './EditWorkerPopover';
 import { RemoteWorkerSessionPane } from './RemoteWorkerSessionPane';
 import { WorkerListToolbar } from './RolePillDropdown';
+import { workerDeviceName } from './workerArchive';
 import { useOrcaWorkerSelection } from './hooks/useOrcaWorkerSelection';
 import { useWorkerAgentDevices } from './hooks/useWorkerAgentDevices';
 import { useWorkerDirectoryLabels } from './hooks/useWorkerDirectoryLabel';
+import { getLeadWorkerCreationDialog, useOrcaWorkerCreationDialog } from './useOrcaWorkerCreationDialog';
 import { subscribeNewWorkerShortcut } from './lib/newWorkerShortcut';
 import type { ConversationSearchJump } from '../../../shared/conversationSearchJump';
 import { isMekaAssistantSession } from '../../../shared/mekaAssistantSession';
@@ -30,6 +32,7 @@ import { isActiveWorkerStatus } from '../../../shared/orca-worker-status';
 
 export interface OrcaWorkerPanelProps {
   leadSessionId: string;
+  leadTaskTitle?: string;
   leadBotId?: string | null;
   deviceId?: string | null;
   agentDeviceId?: string | null;
@@ -82,6 +85,7 @@ function sameVisibleSessionPayload(
 
 export function OrcaWorkerPanel({
   leadSessionId,
+  leadTaskTitle,
   leadBotId,
   deviceId,
   agentDeviceId,
@@ -115,6 +119,7 @@ export function OrcaWorkerPanel({
     refreshCreationState,
     selectedWorkerRecord,
     selectedWorkerId,
+    focusSync,
     workerSessionId,
     createOpen,
     setCreateOpen,
@@ -137,6 +142,7 @@ export function OrcaWorkerPanel({
   });
   const [leadSession, setLeadSession] = useState<Session | null>(null);
   const directoryLabels = useWorkerDirectoryLabels(workers, isMekaAssistantSession(leadSession));
+  const restoreEditFocus = useRef<(() => void) | undefined>(undefined);
   const lastAgentIslandPayloadRef = useRef<string | string[] | null>(null);
   const [splitWorkerId, setSplitWorkerId] = useState<string | null>(null);
   useEffect(() => {
@@ -149,6 +155,12 @@ export function OrcaWorkerPanel({
     if (pinned) return pinned;
     return workers.find((w) => w.workerId !== shownWorker.workerId) ?? null;
   }, [shownWorker, splitWorkerId, workers]);
+  const handlePanelSwitchFocus = useCallback((workerId: string) => {
+    if (shownWorker && secondaryWorker?.workerId === workerId) {
+      setSplitWorkerId(shownWorker.workerId);
+    }
+    handleSwitchFocus(workerId);
+  }, [handleSwitchFocus, secondaryWorker, shownWorker]);
   const handleToggleSplitWorker = useCallback(() => {
     if (secondaryWorker) {
       setSplitWorkerId(null);
@@ -178,18 +190,14 @@ export function OrcaWorkerPanel({
     deviceId !== undefined &&
     (!editingRemote || editCapabilities.capabilities?.supportsOrcaWorkerUpdate === true);
 
-  const handleOpenCreate = useCallback(async () => {
-    const result = await refreshCreationState();
-    if (result.status !== 'applied') {
-      toast.error(t('newChat.collaboration.createWorkerRefreshFailed'));
-      return;
-    }
-    const activeCount = result.workers.filter((worker) =>
-      isActiveWorkerStatus(worker.status),
-    ).length;
-    if (result.hardLimit !== null && activeCount >= result.hardLimit) return;
-    setCreateOpen(true);
-  }, [refreshCreationState, setCreateOpen, t]);
+  const { openCreate: openLocalCreate, dialog: createDialog } = useOrcaWorkerCreationDialog({
+    leadSessionId, leadTitle: leadTaskTitle || t('ccAgent.common.unnamedSession'), deviceId, sshRemote,
+    viewVisible, open: createOpen, setOpen: setCreateOpen, refreshCreationState,
+  });
+  const openCreate = useCallback((mode: 'default' | 'single' = 'default', isActive?: () => boolean) => {
+    const open = getLeadWorkerCreationDialog(leadSessionId, deviceId) ?? openLocalCreate;
+    return open(mode, isActive);
+  }, [deviceId, leadSessionId, openLocalCreate]);
 
   const handleOpenSettings = useCallback(() => {
     navigate('/settings?section=collaboration');
@@ -229,24 +237,16 @@ export function OrcaWorkerPanel({
   useEffect(() => {
     if (!viewVisible) return;
     let active = true;
-    const unsubscribe = subscribeNewWorkerShortcut(async () => {
-      const result = await refreshCreationState();
-      if (!active) return true;
-      if (result.status !== 'applied') {
-        toast.error(t('newChat.collaboration.createWorkerRefreshFailed'));
-        return true;
-      }
-      const activeCount = result.workers.filter((worker) =>
-        isActiveWorkerStatus(worker.status),
-      ).length;
-      if (result.hardLimit !== null && activeCount < result.hardLimit) setCreateOpen(true);
+    const unsubscribe = subscribeNewWorkerShortcut(async (targetLeadId) => {
+      if (targetLeadId && targetLeadId !== leadSessionId) return false;
+      await openCreate('single', () => active);
       return true;
-    });
+    }, leadSessionId);
     return () => {
       active = false;
       unsubscribe();
     };
-  }, [refreshCreationState, setCreateOpen, t, viewVisible]);
+  }, [leadSessionId, openCreate, viewVisible]);
 
   useEffect(() => {
     if (!isAgentIslandSupported()) return;
@@ -278,16 +278,20 @@ export function OrcaWorkerPanel({
           worker={selectedWorkerRecord ?? focusedWorker}
           workers={workers}
           selectedWorkerId={selectedWorkerId}
+          focusSync={focusSync}
           activeWorkerCount={activeWorkerCount}
           softLimit={softLimit}
           hardLimit={hardLimit}
           directoryLabels={directoryLabels}
-          onSwitchFocus={handleSwitchFocus}
-          onOpenCreate={() => void handleOpenCreate()}
+          onSwitchFocus={handlePanelSwitchFocus}
+          onOpenCreate={() => void openCreate()}
           onOpenSettings={isSidebarWindow() || deviceId !== null ? undefined : handleOpenSettings}
           pluginEngineDeviceId={typeof deviceId === 'string' ? deviceId : undefined}
           onArchiveWorker={handleArchiveWorker}
-          onEditWorker={canEditWorker ? handleOpenEditWorker : undefined}
+          onEditWorker={canEditWorker ? (workerId, restoreFocus) => {
+            restoreEditFocus.current = restoreFocus;
+            handleOpenEditWorker(workerId);
+          } : undefined}
           clearAttentionWhenVisible={workerConversationVisible}
           trailingActions={
             !isSidebarWindow() && workers.length >= 2 ? (
@@ -354,7 +358,7 @@ export function OrcaWorkerPanel({
                 <span className="min-w-0 truncate">{shownWorker.bot?.name ?? shownWorker.role}</span>
                 {shownWorker.executionDevice?.deviceName ? (
                   <span className="shrink-0 truncate text-10 font-normal text-[var(--text-tertiary)]">
-                    · {shownWorker.executionDevice.deviceName}
+                    · {workerDeviceName(t, shownWorker.executionDevice)}
                   </span>
                 ) : null}
               </div>
@@ -385,7 +389,7 @@ export function OrcaWorkerPanel({
                 <span className="min-w-0 truncate">{shownWorker.bot?.name ?? shownWorker.role}</span>
                 {shownWorker.executionDevice?.deviceName ? (
                   <span className="shrink-0 truncate text-10 font-normal text-[var(--text-tertiary)]">
-                    · {shownWorker.executionDevice.deviceName}
+                    · {workerDeviceName(t, shownWorker.executionDevice)}
                   </span>
                 ) : null}
               </div>
@@ -425,7 +429,7 @@ export function OrcaWorkerPanel({
                 <span className="min-w-0 truncate">{secondaryWorker.bot?.name ?? secondaryWorker.role}</span>
                 {secondaryWorker.executionDevice?.deviceName ? (
                   <span className="shrink-0 truncate text-10 font-normal text-[var(--text-tertiary)]">
-                    · {secondaryWorker.executionDevice.deviceName}
+                    · {workerDeviceName(t, secondaryWorker.executionDevice)}
                   </span>
                 ) : null}
               </span>
@@ -465,9 +469,7 @@ export function OrcaWorkerPanel({
         ) : null}
       </div>
       <CreateWorkerPopover
-        leadSessionId={leadSessionId}
-        open={createOpen}
-        onClose={() => setCreateOpen(false)}
+        {...createDialog}
         onCreate={handleCreateWorker}
         deviceId={deviceId ?? undefined}
         leadSession={leadSession}
@@ -488,6 +490,7 @@ export function OrcaWorkerPanel({
         open={!!editWorker}
         worker={editWorker}
         onClose={handleCloseEditWorker}
+        restoreFocus={restoreEditFocus.current}
         onSave={handleUpdateWorker}
       />
     </div>

@@ -2,6 +2,22 @@ import type { NavIconResult, NavIconWarning } from '@cindy/plugin-protocol/nav-i
 import type { z } from 'zod';
 import type { ForgeSimulationScenario } from './ghost/forgeSimulationSchema.js';
 
+export type GhostRosterItem = Pick<CindyGhostInfo, 'id' | 'name' | 'command' | 'recall' | 'namespace'> & {
+  instanceKey?: string;
+};
+
+export interface GhostRosterRank {
+  score: number;
+  lastUsedAt?: number;
+  installedAt?: number;
+}
+
+export interface GhostRosterOptions {
+  now?: number;
+  ranking?: ReadonlyMap<string, GhostRosterRank>;
+  readBrief?(item: GhostRosterItem): string | undefined;
+}
+
 export interface CindyGhostToolInfo {
   name: string;
   description: string;
@@ -136,9 +152,30 @@ export interface CindyGhostManualIndexItem {
 
 export type CindyGhostManualErrorCode =
   | CindyGhostInfoErrorCode
+  | "MANUAL_INVALID_ARGUMENT"
   | "MANUAL_PATH_NOT_FOUND"
   | "MANUAL_UNAVAILABLE"
   | "INTERNAL";
+
+export interface CindyGhostManualRequest {
+  ghostId?: string;
+  namespace?: string | null;
+  path?: string;
+  query?: string;
+  section?: string;
+  toc?: boolean;
+  offset?: number;
+  limit?: number;
+}
+
+export interface CindyGhostManualHit {
+  ghost_id: string;
+  namespace?: string | null;
+  path: string;
+  section: string | null;
+  line: number;
+  snippet: string;
+}
 
 export interface CindyGhostManualResult {
   ok: boolean;
@@ -146,6 +183,13 @@ export interface CindyGhostManualResult {
   content: string;
   errorCode?: CindyGhostManualErrorCode;
   message?: string;
+  toc?: Array<{ section: string; line: number; depth: number }>;
+  hits?: CindyGhostManualHit[];
+  totalHits?: number;
+  truncated?: boolean;
+  totalChars?: number;
+  remainingChars?: number;
+  nextOffset?: number;
 }
 
 export type CindyGhostCallResult =
@@ -154,6 +198,7 @@ export type CindyGhostCallResult =
       result: unknown;
       setup?: CindyGhostSetupAssessment;
       producedMedia?: string[];
+      xdt_saved_files?: { url: string; size: number }[];
       images?: Array<{ data: string; mimeType: string }>;
       imagesOmitted?: number;
     }
@@ -181,7 +226,20 @@ export type CindyForgeInstallChannel = 'meka';
 export interface CindyForgePackRequest {
   dir: string;
   channel?: CindyForgeInstallChannel;
-  intent?: 'publish';
+  intent?: 'check' | 'publish';
+}
+
+export interface CindyForgeAuthoringReview {
+  pluginIcon: { source: 'default' | 'bundled' | 'generated'; file?: string };
+  composerButtons?: Array<{
+    id: string;
+    placement: 'toolbar-start' | 'toolbar-middle' | 'above-composer';
+    label: 'icon' | 'text' | 'dynamic';
+    opens: 'inline' | 'popover' | 'sidebar' | 'tool';
+    initiallyVisible?: boolean;
+  }>;
+  omittedComposerButtons?: number;
+  notes?: string[];
 }
 
 export type CindyForgePackResult =
@@ -194,6 +252,16 @@ export type CindyForgePackResult =
       navIcon?: { changes: string[]; warnings: NavIconWarning[] };
       publishToken?: string;
       publishTargets?: Array<'organization' | 'public'> | null;
+      authoring?: CindyForgeAuthoringReview;
+      note: string;
+    }
+  | {
+      ok: true;
+      checked: true;
+      id: string;
+      name: string;
+      version: string;
+      authoring: CindyForgeAuthoringReview;
       note: string;
     }
   | { ok: false; errorCode: CindyForgePackErrorCode; message: string; navIcon?: Extract<NavIconResult, { ok: false }> & { file: string } };
@@ -209,6 +277,7 @@ export type CindyForgeInstallResult =
       instanceId?: string;
       namespace?: string | null;
       publishTargets?: Array<'organization' | 'public'> | null;
+      authoring?: CindyForgeAuthoringReview;
       note: string;
     }
   | {
@@ -343,6 +412,7 @@ export interface CindyGhostsMcpDeps {
   pluginAutomationHost?(target: PluginManagementTarget, operation: PluginAutomationHostAction, signal?: AbortSignal): Promise<Record<string, unknown>>;
   connectAccount?(target: { kind: 'plugin'; id: string; namespace?: string | null; reauthorize?: boolean; organization?: string } | { kind: 'host'; id: CindyHostConnectionId; reauthorize?: boolean }, signal?: AbortSignal): Promise<Record<string, unknown>>;
   callEvaluate?(request: CindyEvaluateToolRequest, signal?: AbortSignal): Promise<Record<string, unknown>>;
+  deliverFiles?(files: { path: string; title?: string }[]): Promise<Record<string, unknown>>;
   callMedia?(request: CindyMediaToolRequest): Promise<Record<string, unknown>>;
   onGhostToolResult?(receipt: {
     ghostId: string;
@@ -355,11 +425,7 @@ export interface CindyGhostsMcpDeps {
   }): void;
   listAwakeGhosts(): Promise<CindyGhostInfo[]>;
   getAwakeGhost(ghostId: string, namespace?: string | null): Promise<CindyGhostInfoHostResult>;
-  readGhostManual(request: {
-    ghostId: string;
-    namespace?: string | null;
-    path?: string;
-  }): Promise<CindyGhostManualResult>;
+  readGhostManual(request: CindyGhostManualRequest): Promise<CindyGhostManualResult>;
   callGhostTool(request: {
     ghostId: string;
     namespace?: string | null;
@@ -374,7 +440,8 @@ export interface CindyGhostsMcpDeps {
     setupPlan?: CindyGhostSetupPlan;
     agentToolUseId?: string;
   }): Promise<CindyGhostCallResult>;
-  getRosterItems?(): Array<Pick<CindyGhostInfo, 'id' | 'name' | 'command' | 'recall' | 'namespace'>>;
+  getRosterItems?(): GhostRosterItem[];
+  getRosterOptions?(): GhostRosterOptions | undefined;
   startupTools?: readonly {
     name: string;
     ghostId: string;
@@ -392,6 +459,7 @@ export interface CindyGhostsMcpDeps {
     id: string;
     name: string;
     description?: string;
+    whenToUse?: string;
     minCindyVersion?: string;
   }): Promise<CindyForgeScaffoldResult>;
   forgePack(

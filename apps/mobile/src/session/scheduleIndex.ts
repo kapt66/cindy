@@ -371,7 +371,15 @@ export async function loadSharedSessionScheduleIndex(
         && invalidationVersion === getScheduleIndexInvalidationVersion(deviceId)) {
         const failedScheduleIds = new Set<string>();
         for (const info of index.values()) {
-          if (info.latestFailedRun || info.hasUnreadFailedRun) failedScheduleIds.add(info.scheduleId);
+          if (info.failedScheduleIds?.length) {
+            for (const id of info.failedScheduleIds) failedScheduleIds.add(id);
+          }
+          if (info.latestFailedRun?.scheduleId) {
+            failedScheduleIds.add(info.latestFailedRun.scheduleId);
+          }
+          if (info.hasUnreadFailedRun || (info.latestFailedRun && !info.latestFailedRun.scheduleId)) {
+            failedScheduleIds.add(info.scheduleId);
+          }
         }
         scheduleBoundSessionsByDevice.set(deviceId, {
           sessionIds: new Set(index.keys()),
@@ -500,11 +508,17 @@ function scheduleInfoEqual(a: RemoteSessionScheduleInfo, b: RemoteSessionSchedul
     && a.unreadCount === b.unreadCount
     && !!a.hasUnreadFailedRun === !!b.hasUnreadFailedRun
     && stringListsEqual(a.unreadFailedRunIds ?? [], b.unreadFailedRunIds ?? [])
+    && stringListsEqual(a.failedScheduleIds ?? [], b.failedScheduleIds ?? [])
     && a.latestFailedRun?.runId === b.latestFailedRun?.runId
     && a.latestFailedRun?.firedAt === b.latestFailedRun?.firedAt
     && a.latestFailedRun?.finishedAt === b.latestFailedRun?.finishedAt
     && a.latestFailedRun?.scheduleId === b.latestFailedRun?.scheduleId
     && a.latestFailedRun?.scheduleStatus === b.latestFailedRun?.scheduleStatus
+    && a.latestFailedRun?.preRunBlocked === b.latestFailedRun?.preRunBlocked
+    && a.latestFailedRun?.scheduleName === b.latestFailedRun?.scheduleName
+    && a.latestFailedRun?.precheckContext?.code === b.latestFailedRun?.precheckContext?.code
+    && a.latestFailedRun?.precheckContext?.script === b.latestFailedRun?.precheckContext?.script
+    && a.latestFailedRun?.precheckContext?.failures === b.latestFailedRun?.precheckContext?.failures
     && a.latestFailedRun?.failureKind === b.latestFailedRun?.failureKind
     && a.latestFailedRun?.nextFireAt === b.latestFailedRun?.nextFireAt
     && a.latestFailedRun?.errorMsg === b.latestFailedRun?.errorMsg

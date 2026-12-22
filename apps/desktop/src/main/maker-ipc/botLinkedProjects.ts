@@ -1,5 +1,4 @@
-import { createHash } from 'node:crypto';
-import { stat } from 'node:fs/promises';
+import { listBotProjectOptions } from './botProjectOptionsCore.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../appSessionState.js';
 import { getBotRemoteSettingsSource } from '../localDb/ipc/bots.js';
 import { listRecentWorkdirs } from '../localDb/ipc/recentWorkdirs.js';
@@ -11,15 +10,11 @@ import { extractDisplayName } from '../../shared/projectDisplayName.js';
 import { normalizeWorkingDirForStorage } from '../../shared/workingDir.js';
 import type { BotLinkedProject, BotProjectOption } from '../../shared/botWorkbench.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
-import { linkedProjectDirectoryKey, readBotLinkedProjects, setBotLinkedProject } from './botLinkedProjectStore.js';
+import { readBotLinkedProjects, setBotLinkedProject } from './botLinkedProjectStore.js';
 import { broadcastBotRemoteResourceChanged } from './botRemoteResourceInvalidation.js';
 import { withBotProfileLocks } from './botProfileLock.js';
 import { resolveTeammateMainCaller } from './botTaskCreation.js';
 import { assertTaskActionCurrent, captureTaskActionSyncGuard, hasTaskActionAuthorization } from './taskActionAuthorization.js';
-
-const groupKey = (directory: string) => projectKeyComparisonKey(`local:${directory}`, process.platform);
-const projectId = (project: Pick<BotLinkedProject, 'path' | 'deviceId'>) => createHash('sha256')
-  .update(JSON.stringify([project.deviceId ?? null, project.deviceId ? project.path : linkedProjectDirectoryKey(project.path)])).digest('hex');
 
 export async function botLinkedProjectAccess(botId: string) {
   const owner = activeOwnerScopeKey();
@@ -31,7 +26,7 @@ export async function botLinkedProjectAccess(botId: string) {
   assertCurrent();
   await getBotRemoteSettingsSource(botId);
   assertCurrent();
-  const read = async (): Promise<BotProjectOption[]> => {
+  const read = async () => {
     assertCurrent();
     const [linked, registered, aliases, mekaEntries] = await Promise.all([
       readBotLinkedProjects(root, botId), listRecentWorkdirs(), listProjectAliases(),

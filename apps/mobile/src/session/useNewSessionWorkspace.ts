@@ -38,6 +38,18 @@ import {
 } from "./projectCatalogReadPacing";
 import type { drainStashedNewSessionDraft as drainStashedDraft } from "./newSessionCreation";
 import type { restoreNewSessionDraft } from "./newSessionForm";
+import { getMobileAuthOwner } from "@/auth/authOwnerGeneration";
+import { getActiveSelfHostedRelay, getSelfHostedRelayRouteGeneration } from "@/device-link/selfHostedRelayRouting";
+import { coldStartRelayKey } from "./mobileColdStartCache";
+import {
+  captureRegisteredProjectsScope,
+  deleteCachedRegisteredProjectsDevice,
+  getCachedRegisteredProjects,
+  getRegisteredProjectsCacheVersion,
+  putCachedRegisteredProjects,
+  removeCachedRegisteredProjectRow,
+  subscribeRegisteredProjectsCache,
+} from "./registeredProjectsCache";
 
 type RestoredDraftArgs =
   Parameters<typeof restoreNewSessionDraft> extends [unknown, ...infer Rest]
@@ -194,7 +206,7 @@ export function useNewSessionWorkspacePreferences(
   const appliedInitialWorkspaceKindRef = useRef(false);
   useEffect(() => {
     let cancelled = false;
-    setNewSessionPreferencesLoaded(false);
+    if (!newSessionPreferences) setNewSessionPreferencesLoaded(false);
     void readNewSessionPreferences()
       .then((preferences) => {
         if (cancelled) return;
@@ -295,6 +307,7 @@ export interface NewSessionWorkspaceActionsInput extends Pick<
   setBrowseError: Setter<string | null>;
   setShowHiddenDirectories: Setter<boolean>;
   setWorkspacePickerOpen: Setter<boolean>;
+  onUserWorkspaceChange?: () => void;
 }
 
 export function useNewSessionWorkspaceActions(
@@ -315,6 +328,7 @@ export function useNewSessionWorkspaceActions(
     setWorkspacePickerOpen,
     initialWorkspaceKeyRef,
     loadBrowsePath,
+    onUserWorkspaceChange,
   } = input;
   const selectWorkingDir = useCallback(
     (workingDir: string) => {
@@ -354,14 +368,16 @@ export function useNewSessionWorkspaceActions(
   );
   const chooseWorkingDir = useCallback(
     (workingDir: string) => {
+      onUserWorkspaceChange?.();
       const remembered = rememberWorkingDirForDevice(workingDir);
       if (remembered)
         void saveNewSessionPreferences({ workingDirForDevice: remembered });
       selectWorkingDir(workingDir);
     },
-    [rememberWorkingDirForDevice, selectWorkingDir],
+    [onUserWorkspaceChange, rememberWorkingDirForDevice, selectWorkingDir],
   );
   const selectDialogueWorkspace = useCallback(() => {
+    onUserWorkspaceChange?.();
     userTouchedWorkspaceRef.current = true;
     if (selectedDeviceId) {
       if (workspaceKindPreferenceOverridesRef) {
@@ -395,9 +411,10 @@ export function useNewSessionWorkspaceActions(
     setWorkspacePickerOpen(false);
     setBrowseOpen(false);
     setShowHiddenDirectories(false);
-  }, [patchDraft, selectedDeviceId]);
+  }, [onUserWorkspaceChange, patchDraft, selectedDeviceId]);
   const selectRecentProject = useCallback(
     (workingDir: string) => {
+      onUserWorkspaceChange?.();
       userTouchedWorkspaceRef.current = true;
       const remembered = rememberWorkingDirForDevice(workingDir);
       void saveNewSessionPreferences({
@@ -409,9 +426,10 @@ export function useNewSessionWorkspaceActions(
       setBrowseOpen(false);
       setShowHiddenDirectories(false);
     },
-    [patchDraft, rememberWorkingDirForDevice],
+    [onUserWorkspaceChange, patchDraft, rememberWorkingDirForDevice],
   );
   const openProjectBrowse = useCallback(() => {
+    onUserWorkspaceChange?.();
     userTouchedWorkspaceRef.current = true;
     void saveNewSessionPreferences({ workspaceKind: "project" });
     patchDraft({ workspaceKind: "project" });
@@ -422,6 +440,7 @@ export function useNewSessionWorkspaceActions(
   }, [
     draft.workingDir,
     loadBrowsePath,
+    onUserWorkspaceChange,
     patchDraft,
     selectedDeviceId,
     initialWorkingDir,
@@ -494,6 +513,7 @@ export interface RegisteredProjectsCatalog {
 }
 
 interface RegisteredProjectsState {
+  scopeStamp: string;
   deviceId: string;
   rows: RegisteredProjectRow[];
   allRows: RemoteRecentWorkdirRow[];
@@ -504,6 +524,7 @@ interface RegisteredProjectsState {
 }
 
 interface RegisteredProjectsSnapshot {
+  stale?: boolean;
   rows: RegisteredProjectRow[];
   allRows: RemoteRecentWorkdirRow[];
 }
@@ -536,14 +557,34 @@ export function useRegisteredProjects(
   connectionEpoch?: number,
 ): RegisteredProjectsCatalog {
   const [state, setState] = useState<RegisteredProjectsState | null>(null);
+  useSyncExternalStore(
+    subscribeRegisteredProjectsCache,
+    getRegisteredProjectsCacheVersion,
+    getRegisteredProjectsCacheVersion,
+  );
+  const currentOwner = getMobileAuthOwner();
+  const scopeStamp = JSON.stringify([
+    currentOwner.accountKey,
+    currentOwner.generation,
+    coldStartRelayKey(getActiveSelfHostedRelay()),
+    getSelfHostedRelayRouteGeneration(),
+  ]);
   const unresponsiveDevices = useSyncExternalStore(
     unresponsiveDevicesStore.subscribe,
     unresponsiveDevicesStore.getSnapshot,
   );
   const breakerOpen = deviceId ? unresponsiveDevices.has(deviceId) : false;
+  const scopeStampRef = useRef(scopeStamp);
   const readsRef = useRef(new Map<string, RegisteredProjectsRead>());
   const pacingRef = useRef(new Map<string, ProjectCatalogReadPacing>());
   const lastCompleteRef = useRef(new Map<string, RegisteredProjectsSnapshot>());
+  if (scopeStampRef.current !== scopeStamp) {
+    scopeStampRef.current = scopeStamp;
+    for (const pendingRead of readsRef.current.values()) pendingRead.cancelled = true;
+    readsRef.current.clear();
+    pacingRef.current.clear();
+    lastCompleteRef.current.clear();
+  }
   const [refreshToken, setRefreshToken] = useState(0);
   const pacingFor = useCallback((id: string): ProjectCatalogReadPacing => {
     let pacing = pacingRef.current.get(id);
@@ -558,14 +599,14 @@ export function useRegisteredProjects(
     id: string,
     lastReadFailed: boolean,
   ): RegisteredProjectsState => {
-    if (previous?.deviceId === id) {
+    if (previous?.deviceId === id && previous.scopeStamp === scopeStamp) {
       return { ...previous, settled: true, lastReadFailed: lastReadFailed || previous.lastReadFailed };
     }
-    const lastComplete = lastCompleteRef.current.get(id);
+    const lastComplete = lastCompleteRef.current.get(id) ?? getCachedRegisteredProjects(id);
     return lastComplete
-      ? { deviceId: id, ...lastComplete, authoritative: true, settled: true, lastReadFailed, unsupported: false }
-      : { deviceId: id, rows: [], allRows: [], authoritative: false, settled: true, lastReadFailed, unsupported: false };
-  }, []);
+      ? { scopeStamp, deviceId: id, ...lastComplete, authoritative: !lastComplete.stale, settled: true, lastReadFailed, unsupported: false }
+      : { scopeStamp, deviceId: id, rows: [], allRows: [], authoritative: false, settled: true, lastReadFailed, unsupported: false };
+  }, [scopeStamp]);
   const refresh = useCallback(() => {
     if (!deviceId) return;
     const current = readsRef.current.get(deviceId);
@@ -596,6 +637,7 @@ export function useRegisteredProjects(
   const retry = useCallback(() => requestRead(true), [requestRead]);
   const removeLocalRow = useCallback((path: string) => {
     if (!deviceId) return;
+    removeCachedRegisteredProjectRow(deviceId, path);
     const lastComplete = lastCompleteRef.current.get(deviceId);
     if (lastComplete) {
       lastCompleteRef.current.set(deviceId, {
@@ -642,10 +684,13 @@ export function useRegisteredProjects(
       return;
     }
     if (!read) {
+      const cachedAtStart = getCachedRegisteredProjects(deviceId);
       setState((previous) => (
-        previous?.deviceId === deviceId && previous.settled
-          ? { ...previous, settled: false }
-          : previous
+        previous?.deviceId === deviceId && previous.scopeStamp === scopeStamp
+          ? (previous.settled ? { ...previous, settled: false } : previous)
+          : (cachedAtStart
+              ? { scopeStamp, deviceId, ...cachedAtStart, authoritative: !cachedAtStart.stale, settled: false, lastReadFailed: false, unsupported: false }
+              : (previous?.scopeStamp === scopeStamp ? previous : null))
       ));
       const created: RegisteredProjectsRead = {
         promise: Promise.resolve(),
@@ -686,6 +731,7 @@ export function useRegisteredProjects(
       readsRef.current.delete(deviceId);
       setRefreshToken((token) => token + 1);
     };
+    const cacheScope = captureRegisteredProjectsScope();
     read.promise.then(
       (result) => {
         if (!disposed) {
@@ -693,9 +739,11 @@ export function useRegisteredProjects(
           if (strict.ok) {
             const complete = { rows: parseRegisteredProjects(strict.rows), allRows: strict.rows };
             lastCompleteRef.current.set(deviceId, complete);
-            setState({ deviceId, ...complete, authoritative: true, settled: true, lastReadFailed: false, unsupported: false });
+            putCachedRegisteredProjects(cacheScope, deviceId, strict.rows);
+            setState({ scopeStamp, deviceId, ...complete, authoritative: true, settled: true, lastReadFailed: false, unsupported: false });
           } else {
             setState({
+              scopeStamp,
               deviceId,
               rows: parseRegisteredProjects(result),
               allRows: [],
@@ -711,7 +759,10 @@ export function useRegisteredProjects(
       (error) => {
         if (disposed) return;
         if (isHostProjectOrderChannelMissing(error) || isWorktreeChannelNotAllowedError(error)) {
+          lastCompleteRef.current.delete(deviceId);
+          deleteCachedRegisteredProjectsDevice(deviceId);
           setState({
+            scopeStamp,
             deviceId,
             rows: [],
             allRows: [],
@@ -730,8 +781,26 @@ export function useRegisteredProjects(
     return () => {
       disposed = true;
     };
-  }, [deviceId, invoke, availability, connectionEpoch, breakerOpen, refreshToken, keepPreviousRows, pacingFor]);
-  if (!state || state.deviceId !== deviceId) {
+  }, [deviceId, invoke, availability, connectionEpoch, breakerOpen, refreshToken, keepPreviousRows, pacingFor, scopeStamp]);
+  if (!state || state.deviceId !== deviceId || state.scopeStamp !== scopeStamp) {
+    const cached = deviceId
+      ? (lastCompleteRef.current.get(deviceId) ?? getCachedRegisteredProjects(deviceId))
+      : null;
+    if (cached) {
+      const reachable = availability !== false && !breakerOpen;
+      return {
+        rows: cached.rows,
+        allRows: cached.allRows,
+        authoritative: !cached.stale,
+        settled: true,
+        incomplete: false,
+        refreshing: reachable,
+        refresh,
+        refreshOnOpen,
+        retry,
+        removeLocalRow,
+      };
+    }
     const settled = !deviceId || availability === false;
     return {
       rows: NO_REGISTERED_PROJECTS,

@@ -53,14 +53,6 @@ export function requiredUnpackedMatchers(platform, arch) {
     },
   });
 
-  if (platform === 'win32') {
-    matchers.push({
-      id: 'loudness-win-helper',
-      description: 'node_modules/loudness/impl/windows/adjust_get_current_system_volume_vista_plus.exe',
-      test: (file) => file === 'node_modules/loudness/impl/windows/adjust_get_current_system_volume_vista_plus.exe',
-    });
-  }
-
   matchers.push({
     id: 'sherpa-onnx-runtime',
     description: `node_modules/sherpa-onnx-${platformName}-${arch}/**/*.{dll,dylib,so}`,

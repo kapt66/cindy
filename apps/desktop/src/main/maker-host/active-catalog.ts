@@ -685,6 +685,7 @@ function alignOpenAiPiWithAccount(
     ...model,
     id: normalizePiModelId('openai', model.id),
   }));
+  const accountIds = new Set(account.map((model) => model.id));
   const ordered = account.length > 0 ? sortModelsByOrder(applyAccountOrder(pi, account)) : [...pi];
   return ordered.map((model) => {
     const bare = model.id.startsWith(CHATGPT_MODEL_PREFIX)
@@ -693,9 +694,11 @@ function alignOpenAiPiWithAccount(
     const entry =
       registry?.models.find((candidate) => candidate.id === `openai/${bare}`) ??
       findModelRegistryRoute(registry, 'openai', bare)?.entry;
-    return entry?.defaultEnabled === false && model.defaultEnabled !== false
-      ? { ...model, defaultEnabled: false }
-      : model;
+    return {
+      ...model,
+      membershipSource: accountIds.has(model.id) ? 'account-catalog' : 'public-catalog',
+      ...(entry?.defaultEnabled === false ? { defaultEnabled: false } : {}),
+    };
   });
 }
 
@@ -1028,6 +1031,19 @@ function projectXdGatewayMediaModels(
     ...(imageModels[0] ? { imageDefaults: { standard: imageModels[0].id } } : {}),
     ...(videoModels[0] ? { videoDefaults: { standard: videoModels[0].id } } : {}),
     ...(embeddingModels[0] ? { embeddingDefaults: { standard: embeddingModels[0].id } } : {}),
+  };
+}
+
+function withoutCodexOnlyCapabilities(model: CatalogModel): CatalogModel {
+  if (!model.supportsUltrafastMode && !model.efforts.includes('persistent') &&
+      !model.displayEfforts?.includes('persistent') && model.defaultEffort !== 'persistent') return model;
+  const efforts = model.efforts.filter(effort => effort !== 'persistent');
+  return {
+    ...model,
+    efforts,
+    ...(model.displayEfforts ? { displayEfforts: model.displayEfforts.filter(effort => effort !== 'persistent') } : {}),
+    defaultEffort: model.defaultEffort === 'persistent' ? defaultEffortForCapabilities(efforts) : model.defaultEffort,
+    ...(model.supportsUltrafastMode ? { supportsUltrafastMode: false } : {}),
   };
 }
 
@@ -1575,6 +1591,7 @@ function computeMerged(codexModels: readonly CatalogModel[] = discoveredCodex, c
       const model: CatalogModel = {
         ...applyExistingModelLocalPatch(provider.id, 'pi', addition, localOverrides),
         id, piApi,
+        ...(isOpenAiSubscriptionProvider(provider) ? { membershipSource: 'user-configured' as const } : {}),
         ...(existing ? { contextWindowMax: Math.max(
           existing.contextWindowMax ?? existing.contextWindow, addition.contextWindow,
         ) } : {}),
@@ -1707,8 +1724,7 @@ function computeMerged(codexModels: readonly CatalogModel[] = discoveredCodex, c
   }));
   providers = providers.map(provider => ({ ...provider, models: Object.fromEntries(
     Object.entries(provider.models).map(([agent, models]) => [agent,
-      agent === 'codex' ? models : models?.map(model => model.supportsUltrafastMode
-        ? { ...model, supportsUltrafastMode: false } : model),
+      agent === 'codex' ? models : models?.map(withoutCodexOnlyCapabilities),
     ]),
   ) }));
   providers = providers.map(provider => {
@@ -2039,34 +2055,34 @@ export function setDiscoveredCodexModels(
   const previous = new Map(discoveredCodex.map((model) => [model.id, model]));
   discoveredCodex =
     options.source === 'list'
-      ? models.map((model) => {
-          const known = previous.get(model.id);
-          if (!known) return model;
-          return {
-            ...model,
-            discoveredMetadata: {
-              ...(model.discoveredMetadata ?? catalogModelMetadata(model)),
+        ? models.map((model) => {
+            const known = previous.get(model.id);
+            if (!known) return model;
+            const supportsImageInput = model.supportsImageInput ?? known.supportsImageInput;
+            const supportsAudioInput = model.supportsAudioInput ?? known.supportsAudioInput;
+            return {
+              ...model,
+              discoveredMetadata: {
+                ...(model.discoveredMetadata ?? catalogModelMetadata(model)),
+                ...(known.contextWindowVerified === true
+                  ? { contextWindow: known.contextWindow }
+                  : {}),
+                ...(supportsImageInput !== undefined ? { supportsImageInput } : {}),
+                ...(supportsAudioInput !== undefined ? { supportsAudioInput } : {}),
+              },
               ...(known.contextWindowVerified === true
-                ? { contextWindow: known.contextWindow }
+                ? {
+                    contextWindow: known.contextWindow,
+                    contextWindowVerified: true,
+                  }
                 : {}),
-              ...(known.supportsImageInput !== undefined
-                ? { supportsImageInput: known.supportsImageInput }
+              ...(known.contextWindowMax !== undefined
+                ? { contextWindowMax: known.contextWindowMax }
                 : {}),
-            },
-            ...(known.contextWindowVerified === true
-              ? {
-                  contextWindow: known.contextWindow,
-                  contextWindowVerified: true,
-                }
-              : {}),
-            ...(known.contextWindowMax !== undefined
-              ? { contextWindowMax: known.contextWindowMax }
-              : {}),
-            ...(known.supportsImageInput !== undefined
-              ? { supportsImageInput: known.supportsImageInput }
-              : {}),
-          };
-        })
+              ...(supportsImageInput !== undefined ? { supportsImageInput } : {}),
+              ...(supportsAudioInput !== undefined ? { supportsAudioInput } : {}),
+            };
+          })
       : [...models];
   markChanged();
 }

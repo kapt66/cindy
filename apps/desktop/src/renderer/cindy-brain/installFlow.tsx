@@ -1,6 +1,11 @@
 import type { TFunction } from 'i18next';
 
 import { createLogger } from '@/lib/logger';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  type DataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 import { toast } from '@/lib/toast';
 import { extractIpcError } from '@/utils/ipcError';
 import {
@@ -21,9 +26,11 @@ interface InstallFlowDeps {
   t: TFunction;
   onInstalled?: (ghost: InstalledGhost) => Promise<void>;
   openPluginPanel?: (ghostId: string) => void;
+  alwaysConfirm?: boolean;
 }
 
-async function showInstallError(error: unknown, deps: InstallFlowDeps): Promise<void> {
+function showInstallError(error: unknown, deps: InstallFlowDeps, owner: DataOwnerGeneration): void {
+  if (!isDataOwnerGenerationCurrent(owner)) return;
   const code = extractIpcError(error)?.code;
   if (code === 'MUTATION_CANCELLED') return;
   toast.error(deps.t(ghostInstallErrorKey(code)));
@@ -52,6 +59,7 @@ async function runUpdate(
   packageSha256: string,
   installed: InstalledGhost,
   deps: InstallFlowDeps,
+  owner: DataOwnerGeneration,
 ): Promise<boolean> {
   const { t } = deps;
   try {
@@ -59,13 +67,16 @@ async function runUpdate(
       expectedPackageSha256: packageSha256,
       expectedInstalledApproval: ghostInstallApprovalToken(installed.approval),
       expectedInstalledInstanceId: installedGhostStoragePart(installed),
+      ...(deps.alwaysConfirm ? { alwaysConfirm: true } : {}),
     });
+    if (!isDataOwnerGenerationCurrent(owner)) return false;
     await deps.onInstalled?.(ghost).catch((err) => {
       installFlowLog.warn('record plugin channel after update failed', {
         ghostId: ghost.manifest.id,
         err,
       });
     });
+    if (!isDataOwnerGenerationCurrent(owner)) return false;
     toast.success(
       t('settings.ghosts.toast.updated', {
         name: ghost.manifest.name,
@@ -74,7 +85,7 @@ async function runUpdate(
     );
     return true;
   } catch (err) {
-    await showInstallError(err, deps);
+    showInstallError(err, deps, owner);
     return false;
   }
 }
@@ -82,30 +93,40 @@ async function runUpdate(
 export async function installGhostFromFile(
   lizFilePath: string,
   deps: InstallFlowDeps,
+  owner = getDataOwnerGeneration(),
+  selectedDigest?: string,
 ): Promise<void> {
+  if (!isDataOwnerGenerationCurrent(owner)) return;
   let manifest: GhostManifest;
   let packageSha256: string;
   try {
     const inspected = await window.electronAPI.ghosts.inspect(lizFilePath);
+    if (!isDataOwnerGenerationCurrent(owner)) return;
+    if (selectedDigest !== undefined && selectedDigest !== inspected.packageSha256) {
+      toast.error(deps.t('cindyFiles.invalid'));
+      return;
+    }
     manifest = inspected.manifest;
     packageSha256 = inspected.packageSha256;
   } catch (err) {
-    await showInstallError(err, deps);
+    showInstallError(err, deps, owner);
     return;
   }
 
-  await installInspectedGhostFromFile(lizFilePath, { manifest, packageSha256 }, deps);
+  await installInspectedGhostFromFile(lizFilePath, { manifest, packageSha256 }, deps, owner);
 }
 
 export async function installInspectedGhostFromFile(
   lizFilePath: string,
   { manifest, packageSha256 }: { manifest: GhostManifest; packageSha256: string },
   deps: InstallFlowDeps,
+  owner = getDataOwnerGeneration(),
 ): Promise<boolean> {
+  if (!isDataOwnerGenerationCurrent(owner)) return false;
   const { t } = deps;
   const installed = findInstalledLocalForFile(manifest.id);
   if (installed) {
-    return runUpdate(lizFilePath, packageSha256, installed, deps);
+    return runUpdate(lizFilePath, packageSha256, installed, deps, owner);
   }
 
   const willOpenPanel = manifest.panel?.position === 'tab' && deps.openPluginPanel !== undefined;
@@ -114,29 +135,30 @@ export async function installInspectedGhostFromFile(
       enable: true,
       expectedPackageSha256: packageSha256,
     });
+    if (!isDataOwnerGenerationCurrent(owner)) return false;
     await deps.onInstalled?.(ghost).catch((err) => {
       installFlowLog.warn('record plugin channel after install failed', {
         ghostId: ghost.manifest.id,
         err,
       });
     });
-    toast.success(
-      t('settings.ghosts.toast.installed', { name: ghost.manifest.name }),
-    );
+    if (!isDataOwnerGenerationCurrent(owner)) return false;
+    toast.success(t('settings.ghosts.toast.installed', { name: ghost.manifest.name }));
     if (willOpenPanel) {
       deps.openPluginPanel?.(installedGhostStoragePart(ghost));
     }
     return true;
   } catch (err) {
-    await showInstallError(err, deps);
+    showInstallError(err, deps, owner);
     return false;
   }
 }
 
 export async function pickAndUpdateGhost(expectedId: string, deps: InstallFlowDeps): Promise<void> {
   const { t } = deps;
+  const owner = getDataOwnerGeneration();
   const picked = await window.electronAPI.ghosts.pickFile().catch(() => null);
-  if (!picked || 'canceled' in picked) return;
+  if (!picked || 'canceled' in picked || !isDataOwnerGenerationCurrent(owner)) return;
 
   const installed = findInstalled(expectedId);
   let manifest: GhostManifest;
@@ -154,9 +176,10 @@ export async function pickAndUpdateGhost(expectedId: string, deps: InstallFlowDe
     manifest = inspected.manifest;
     packageSha256 = inspected.packageSha256;
   } catch (err) {
-    await showInstallError(err, deps);
+    showInstallError(err, deps, owner);
     return;
   }
+  if (!isDataOwnerGenerationCurrent(owner)) return;
   if (installed && manifest.id !== installed.manifest.id) {
     toast.error(
       t('settings.ghosts.errors.updateIdMismatch', {
@@ -176,5 +199,5 @@ export async function pickAndUpdateGhost(expectedId: string, deps: InstallFlowDe
     toast.error(t('settings.ghosts.errors.generic'));
     return;
   }
-  await runUpdate(picked.filePath, packageSha256, installed, deps);
+  await runUpdate(picked.filePath, packageSha256, installed, deps, owner);
 }

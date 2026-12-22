@@ -1,3 +1,6 @@
+> **当前通道清单**：运行 `node scripts/host-channel-coverage.mjs --stdout`。
+> 下方为切换提交父版 `6f988977` 的固定底表。之后的逐键变更见 [通道分片](debt-shards/)。
+
 # Host 通道覆盖清单（脚本生成）
 
 > 由 `node scripts/host-channel-coverage.mjs` 生成，不要手工修改。本文件只有固定说明和逐通道一行（按通道名排序），

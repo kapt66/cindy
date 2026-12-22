@@ -69,7 +69,7 @@ export function GeneratedPluginPackage({
   const label = matched
     ? hasView
       ? 'chat.ghostCall.linkConfirmOpen'
-      : 'settings.ghosts.detail.useAction'
+      : 'settings.ghosts.page.useAction'
     : local
       ? 'settings.ghosts.installConsent.confirmUpdate'
       : 'settings.ghosts.market.install';

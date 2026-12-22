@@ -1,10 +1,14 @@
-import type { ProviderView } from '@cindy/model-providers';
+import { effectiveSourceIdForModel, type ProviderView } from '@cindy/model-providers';
 import {
+  isBelowReserveUnavailable,
+  isCreditsExcludedFallback,
+  isExpandedModelGroupId,
   type ModelGroupAgentKind,
   type ModelGroupResolveRequest,
   type ModelGroupResolveResult,
   type ModelGroupSelection,
 } from '../../../shared/modelGroups';
+import { isExhaustedRemoteOpenAiFallback } from '../../../shared/providerQuotaSource';
 import { resolveModelGroup } from './modelGroupsClient';
 import { resolveDeviceModelGroup } from './remoteModelGroups';
 
@@ -17,24 +21,48 @@ export function modelGroupOwnerDevice(
 
 export function isExcludedDraftFallback(
   providers: readonly ProviderView[],
-  fallback: { providerId?: string | null; model: string; persistedAgentKind: ModelGroupAgentKind },
+  fallback: { providerId?: string | null; model: string; persistedAgentKind: ModelGroupAgentKind; agentDeviceId?: string | null },
   result: ModelGroupResolveResult | null,
 ): boolean {
+  if (fallback.agentDeviceId) {
+    return isExhaustedRemoteOpenAiFallback(result, providers.find(view => view.id === fallback.providerId), {
+      agentDeviceId: fallback.agentDeviceId,
+      agentKind: fallback.persistedAgentKind,
+      model: fallback.model,
+    });
+  }
   if (providers.some(view => view.id === fallback.providerId && view.subscriptionPoolAlias)) return true;
-  return result?.outcome === 'unavailable' && result.trace.some(entry =>
+  if (result?.outcome !== 'unavailable') return false;
+  if (isBelowReserveUnavailable(result)) return true;
+  if (result.trace.some(entry =>
     !entry.agentDeviceId && entry.providerId === fallback.providerId && entry.model === fallback.model
-    && entry.agentKind === fallback.persistedAgentKind && (entry.accountId !== undefined || entry.why === 'off'));
+    && entry.agentKind === fallback.persistedAgentKind && (entry.accountId !== undefined || entry.why === 'off'))) return true;
+  if (!result.creditsExcludedSources || fallback.persistedAgentKind === 'acp') return false;
+  const agent = fallback.persistedAgentKind === 'cc' ? 'claude-code' : fallback.persistedAgentKind;
+  const providerId = effectiveSourceIdForModel([...providers], fallback.providerId, fallback.model, agent);
+  return isCreditsExcludedFallback(result, { providerId });
 }
 
 export async function resolveDraftModelGroup(
   selection: ModelGroupSelection,
-  options: { draftDeviceId?: string | null; context?: ModelGroupResolveRequest['context']; remoteHostId?: string },
+  options: {
+    draftDeviceId?: string | null;
+    draftFastMode?: boolean | 'ultrafast';
+    context?: ModelGroupResolveRequest['context'];
+    remoteHostId?: string;
+    sshHostId?: string;
+  },
 ): Promise<ModelGroupResolveResult | null> {
-  const { draftDeviceId, context, remoteHostId } = options;
-  if (draftDeviceId) return resolveDeviceModelGroup(draftDeviceId, selection, context, undefined, { remoteHostId });
-  if (remoteHostId) {
+  const { draftDeviceId, draftFastMode, remoteHostId, sshHostId } = options;
+  const hostId = remoteHostId ?? sshHostId;
+  const hostOption = hostId ? { remoteHostId: hostId } : undefined;
+  const context = draftFastMode && isExpandedModelGroupId(selection.id) && !options.context?.fastMode
+    ? { ...options.context, fastMode: draftFastMode }
+    : options.context;
+  if (draftDeviceId) return resolveDeviceModelGroup(draftDeviceId, selection, context, undefined, hostOption);
+  if (hostId) {
     if (selection.deviceId) return null;
-    return resolveModelGroup(selection, context, undefined, { remoteHostId });
+    return resolveModelGroup(selection, context, undefined, hostOption);
   }
   if (!selection.deviceId) return resolveModelGroup(selection, context);
   const owner = selection.deviceId;

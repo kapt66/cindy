@@ -333,7 +333,12 @@ function projectHistorySourceView<T extends HistoryMessageSource>(
     return timestamp(item);
   };
   const rowHashCache = new Map<HistoryMessageSource, RowHashPair>();
-  const group = (run: SourceItem<T>[], active: boolean, boundary: number | null): GroupItem<T> => {
+  const group = (
+    run: SourceItem<T>[],
+    active: boolean,
+    boundary: number | null,
+    runningToolIndexes: readonly number[] = [],
+  ): GroupItem<T> => {
     const first = run[0].row;
     const last = run[run.length - 1].row;
     const anchor = run.find((item) => item.activity && item.row.role !== 'tool_result')?.row ?? first;
@@ -344,6 +349,7 @@ function projectHistorySourceView<T extends HistoryMessageSource>(
     const endedAtMs = run.reduce((end, item) => Math.max(end, rowEndMs(item.row)), 0);
     const hash = historyRowsHash(run.map((item) => item.row), rowHashCache);
     const mekaSubmitReceipts = run.flatMap(({ row }) => receiptsByRow.get(row) ?? []);
+    const hasRunningTools = runningToolIndexes.length > 0;
     const pluginCalls = run.flatMap<HistoryPluginCall>(({ row }, index) => {
       if (row.role !== 'tool_use' || (row.agentMeta as { parentUuid?: unknown } | null)?.parentUuid) return [];
       const tool = parseMessageToolUse(row);
@@ -373,7 +379,8 @@ function projectHistorySourceView<T extends HistoryMessageSource>(
       messageCount: run.length,
       toolCount: run.filter((item) => item.row.role === 'tool_use').length,
       isStreaming: active,
-      revision: `${last.id}:${run.length}:${hash}`,
+      ...(hasRunningTools ? { hasRunningTools: true } : {}),
+      revision: `${last.id}:${run.length}:${hash}${hasRunningTools ? `:running:${runningToolIndexes.join(',')}` : ''}`,
     } };
   };
   const nest = (result: GroupItem<T>, children: HistoryViewItem<T>[]): GroupItem<T> => {
@@ -383,8 +390,23 @@ function projectHistorySourceView<T extends HistoryMessageSource>(
   const toViewItem = (item: Item): HistoryViewItem<T> => item.type === 'group'
     ? { type: 'work', key: item.summary.key, summary: item.summary, ...(item.children ? { children: item.children } : {}) }
     : { type: 'messages', key: item.row.clientId || item.row.id, messages: [item.row] };
-  const activityGroup = (run: SourceItem<T>[], active: boolean, boundary: number | null): GroupItem<T> => {
-    const result = group(run, active, boundary);
+  const activityGroup = (
+    run: SourceItem<T>[],
+    active: boolean,
+    boundary: number | null,
+    activeTurn = false,
+  ): GroupItem<T> => {
+    const runningToolIndexes = activeTurn && !active
+      ? run.flatMap(({ row }, index) => {
+          if (row.role !== 'tool_use') return [];
+          const tool = parseMessageToolUse(row);
+          const settled = tool.toolUseId
+            ? settledTools.has(tool.toolUseId)
+            : run[index + 1]?.row.role === 'tool_result';
+          return settled ? [] : [index];
+        })
+      : [];
+    const result = group(run, active, boundary, runningToolIndexes);
     const calls = new Set(run.filter((item) => item.row.role === 'tool_use').map((item) => parseMessageToolUse(item.row).toolUseId));
     const isUnpairedResult = (item: SourceItem<T>) => item.row.role === 'tool_result'
       && !receiptsByRow.has(item.row) && !calls.has(item.row.toolUseId ?? undefined);
@@ -392,7 +414,7 @@ function projectHistorySourceView<T extends HistoryMessageSource>(
       const children: HistoryViewItem<T>[] = [];
       let segment: SourceItem<T>[] = [];
       const flush = () => {
-        if (segment.length) children.push(toViewItem(activityGroup(segment, active, boundary)));
+        if (segment.length) children.push(toViewItem(activityGroup(segment, active, boundary, activeTurn)));
         segment = [];
       };
       for (const item of run) {
@@ -407,6 +429,15 @@ function projectHistorySourceView<T extends HistoryMessageSource>(
       const tail = run.slice(indexes[Math.max(0, indexes.length - 5)] ?? 0);
       const { mekaSubmitReceipts: _previewReceipts, ...preview } = group(tail, true, boundary).summary;
       result.summary.preview = { ...preview, key: `preview-${result.summary.key}` };
+    } else if (runningToolIndexes.length > 0) {
+      const keptRunning = runningToolIndexes.slice(-5);
+      const startIndex = keptRunning[0] ?? 0;
+      const tail = run.slice(startIndex);
+      const { mekaSubmitReceipts: _previewReceipts, ...preview } = group(tail, false, boundary, keptRunning.map((index) => index - startIndex)).summary;
+      result.summary.preview = {
+        ...preview,
+        key: `running-preview-${result.summary.key}`,
+      };
     }
     return result;
   };
@@ -426,7 +457,7 @@ function projectHistorySourceView<T extends HistoryMessageSource>(
     endTimestamp,
     boundaryTimestamp,
     userBoundaryEnd: (item, previous) => timestamp(item) ?? previous,
-    createGroup: (run, _next, active, boundary) => activityGroup(run, active, boundary),
+    createGroup: (run, _next, active, boundary, activeTurn) => activityGroup(run, active, boundary, activeTurn === true),
     createCompletedGroup: (run, _next, boundary) => {
       if (!run.some((item) => !item.activity)) return activityGroup(run, false, boundary);
       const result = group(run, false, boundary);

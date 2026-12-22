@@ -70,6 +70,7 @@ export {
   createEncryptedContentRecoveryRule,
   createResponsesReasoningContentRecoveryRule,
   createResponsesToolAudioRecoveryRule,
+  createResponsesCumulativeAudioRecoveryRule,
   stripResponsesToolAudioFromBody,
   createImageGenerationIdRecoveryRule,
   createResponsesItemIdPrefixRecoveryRule,
@@ -107,6 +108,11 @@ export {
 } from './xai-model-input.js';
 export { createVllmResponsesCompatibilityRule } from './vllm-responses-compatibility.js';
 export { createAnthropicEffortCompatibilityRule } from './anthropic-effort-compatibility.js';
+export {
+  createAnthropicThinkingTypeCompatibilityRule,
+  rewriteAdaptiveAnthropicThinking,
+  rewriteAdaptiveAnthropicThinkingBody,
+} from './anthropic-thinking-compatibility.js';
 export { createThreadStripController } from './thread-strip-controller.js';
 export type { ThreadStripController } from './thread-strip-controller.js';
 export {

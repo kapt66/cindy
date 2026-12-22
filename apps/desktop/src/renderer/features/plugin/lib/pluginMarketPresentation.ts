@@ -8,6 +8,7 @@ import {
 } from '../../../../shared/pluginIdentity';
 import type { PluginMarketItem } from '../../../../shared/pluginMarket';
 import type { PluginMarketSurface } from './pluginMarketSurface';
+import { installedPluginIdentitySource, type PluginIdentitySource } from '../../../../shared/ghostPermissionDetail';
 import { isLegacySimulatorListing, isSimulatorMigrationTarget, LEGACY_SIMULATOR_ID, SIMULATOR_ID } from '../../../../shared/simulatorIdentityMigration';
 
 export type PluginPresentationOrigin =
@@ -74,6 +75,15 @@ export function pluginPresentationOrigin(
   }
   if (item?.scope === 'personal' && surface === 'meka') return 'personal-meka';
   return 'local';
+}
+
+export function pluginIdentitySourceOfOrigin(
+  origin: PluginPresentationOrigin | undefined,
+  installed?: { ghost: Parameters<typeof installedPluginIdentitySource>[0]; membershipKind: 'personal' | 'org' | null | undefined },
+): PluginIdentitySource {
+  if (origin === 'public') return 'public';
+  if (origin !== 'organization' && installed) return installedPluginIdentitySource(installed.ghost, installed.membershipKind);
+  return 'organization';
 }
 
 export function isOrganizationAdoptedPlugin(

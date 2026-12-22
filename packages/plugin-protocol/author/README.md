@@ -1,10 +1,10 @@
 # Cindy plugin manifest for authors
 
-Use the v3.8.0 [TypeScript declaration](v3.8.0/ghost.d.ts) and
-[JSON Schema](v3.8.0/ghost.schema.json) together when writing a v3 `ghost.json`.
+Use the v3.13.0 [TypeScript declaration](v3.13.0/ghost.d.ts) and
+[JSON Schema](v3.13.0/ghost.schema.json) together when writing a v3 `ghost.json`.
 
-For the Meka build, use the v3.8.0-meka.1 [TypeScript declaration](v3.8.0-meka.1/ghost.d.ts)
-and [JSON Schema](v3.8.0-meka.1/ghost.schema.json) together.
+For the Meka build, use the v3.13.0-meka.1 [TypeScript declaration](v3.13.0-meka.1/ghost.d.ts)
+and [JSON Schema](v3.13.0-meka.1/ghost.schema.json) together.
 
 You can copy the standalone declaration to your project and import
 `GhostManifest` with `import type`. In an editor that supports JSON Schema,

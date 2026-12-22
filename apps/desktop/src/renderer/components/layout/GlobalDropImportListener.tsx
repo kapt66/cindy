@@ -7,11 +7,13 @@ import { isSessionLinkDropTarget } from '@/lib/sessionLinkDrop';
 import { importCindyFile } from '@/cindy-brain/importCindyFile';
 import { createPendingInstallAttribution } from '@/cindy-brain/pendingInstallAttribution';
 import { useAuth } from '@/contexts/AuthContext';
+import { getDataOwnerGeneration, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import {
   classifyGlobalDropPath,
   markGlobalDropIntercepted,
 } from '@/lib/globalDropIntercept';
 import { createLogger } from '@/lib/logger';
+import { isSecondaryWindow } from '@/lib/secondaryWindow';
 import { openNewTaskInProject } from '@/features/cc-agent/lib/newTaskEntry';
 import { CINDY_MIME_TYPE, SHARE_MIME_TYPE } from '../../../shared/fileTypes';
 
@@ -39,15 +41,18 @@ export function GlobalDropImportListener({
   const openThemes = useCallback(() => navigate('/settings?tab=appearance'), [navigate]);
 
   useEffect(() => {
+    if (isSecondaryWindow()) return;
+    let disposed = false;
     const consumePending = async () => {
-      const { filePath, channel } = await window.electronAPI.ghosts.takePendingInstall();
-      if (filePath) {
+      if (!getDataOwnerGeneration().dataOwnerId) return;
+      const pending = await window.electronAPI.ghosts.peekPendingInstall();
+      if (!disposed && pending) {
         const onInstalled = createPendingInstallAttribution(
-          channel,
+          pending.channel ?? null,
           dataOwnerId,
           window.electronAPI.mekaPluginMarket.markLocalInstall,
         );
-        await importCindyFile(filePath, {
+        await importCindyFile(pending, {
           t,
           openPluginPanel,
           openThemes,
@@ -55,10 +60,17 @@ export function GlobalDropImportListener({
         });
       }
     };
-    void consumePending().catch((err) => log.warn('consume pending cindy install failed', err));
-    return window.electronAPI.ghosts.onInstallRequested(() => {
+    const consume = () => {
       void consumePending().catch((err) => log.warn('consume pending cindy install failed', err));
-    });
+    };
+    const unsubscribeInstall = window.electronAPI.ghosts.onInstallRequested(consume);
+    const unsubscribeOwner = subscribeDataOwnerGeneration(consume);
+    consume();
+    return () => {
+      disposed = true;
+      unsubscribeOwner();
+      unsubscribeInstall();
+    };
   }, [dataOwnerId, openPluginPanel, openThemes, t]);
 
   useEffect(() => {

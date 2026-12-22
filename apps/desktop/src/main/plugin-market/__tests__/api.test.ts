@@ -34,6 +34,7 @@ import { getMekaRouterService } from '../../meka-settings/ipc.js';
 import { pluginObjectUrlOptions } from '../objectUrlPolicy.js';
 import { assertDetailMatchesSummary } from '../officialModelPageCore.js';
 import opsFixture from '../../../../../../packages/plugin-protocol/src/__tests__/fixtures/plugin-operations-contract-v1.json';
+import * as pluginProtocol from '@cindy/plugin-protocol';
 import type { PluginUsageOperationInput } from '@cindy/plugin-protocol';
 
 function mekaApi(version = pluginClientVersionReader('meka'), space?: 'meka') {
@@ -379,10 +380,12 @@ describe('PluginMarketApi', () => {
   });
 
   it('reads one catalog page and preserves complete query counts without following its cursor', async () => {
-    const fetcher = pagedFetcher({ plugins: [summary(PLUGIN_A, 'alpha')], nextCursor: 'next-page',
+    const whenToUse = 'Read project schedules and availability';
+    const fetcher = pagedFetcher({ plugins: [{ ...summary(PLUGIN_A, 'alpha'), whenToUse }], nextCursor: 'next-page',
       counts: { all: 200, public: 200, organization: 0, personal: 0, official: 145, community: 53 } });
     const result = await new PluginMarketApi(fetcher).catalog({ query: 'alpha', limit: 12 });
     expect(result.plugins).toHaveLength(1);
+    expect(result.plugins[0]).toMatchObject({ whenToUse });
     expect(result.counts).toMatchObject({ all: 200, official: 145, community: 53 });
     expect(result.nextCursor).toBe('next-page');
     expect(fetcher).toHaveBeenCalledTimes(1);
@@ -510,6 +513,7 @@ describe('PluginMarketApi', () => {
   });
 
   it('sends the client version on detail and download unchanged', async () => {
+    const whenToUse = 'Read project schedules and availability';
     const fetcher = vi.fn()
       .mockResolvedValueOnce({
         schemaVersion: 2,
@@ -520,6 +524,7 @@ describe('PluginMarketApi', () => {
             manifest: {
               schemaVersion: 2, id: 'alpha', name: 'alpha', version: '1.0.0', kind: 'chip',
               entry: 'index.js', slots: ['tool'], tools: [{ name: 'help', description: 'Help' }],
+              whenToUse: ` \u202e${whenToUse}\u200f `,
             },
           },
         },
@@ -531,11 +536,36 @@ describe('PluginMarketApi', () => {
         sizeBytes: 42,
       });
     const api = new PluginMarketApi(fetcher, () => '0.0.0-dev');
-    await api.detail(PLUGIN_A);
+    await expect(api.detail(PLUGIN_A)).resolves.toMatchObject({ whenToUse });
     await api.download(PLUGIN_A, 'release-alpha');
     expect(fetcher.mock.calls[0]?.[1]).toMatchObject({ headers: { 'x-cindy-version': '0.0.0-dev' } });
     expect(fetcher.mock.calls[1]?.[1]).toMatchObject({ headers: { 'x-cindy-version': '0.0.0-dev' } });
     expect(fetcher.mock.calls.map((call) => call[1]?.headers?.['x-cindy-version'])).toEqual(['0.0.0-dev', '0.0.0-dev']);
+  });
+
+  it.each([
+    { label: 'whitespace only', whenToUse: ' \n\t ' },
+    { label: 'directional controls only', whenToUse: '\u202e\u200f\u0007' },
+    { label: 'over the limit', whenToUse: 'x'.repeat(pluginProtocol.GHOST_MANIFEST_SUMMARY_MAX_CHARS + 1) },
+  ])('omits the manifest fallback from detail when the decoded hint is $label', async ({ whenToUse }) => {
+    const listing = summary(PLUGIN_A, 'alpha');
+    const response = { schemaVersion: 2, plugin: {
+      ...listing,
+      currentRelease: { ...listing.currentRelease, manifest: {
+        schemaVersion: 2, id: 'alpha', name: 'alpha', version: '1.0.0', kind: 'chip',
+        entry: 'index.js', slots: ['tool'], tools: [{ name: 'help', description: 'Help' }],
+      } },
+    } };
+    const decoded = pluginProtocol.parseGetPluginResponse(response);
+    decoded.plugin.currentRelease.manifest.whenToUse = whenToUse;
+    const parser = vi.spyOn(pluginProtocol, 'parseGetPluginResponse').mockReturnValueOnce(decoded);
+    try {
+      const detail = await new PluginMarketApi(pagedFetcher(response)).detail(PLUGIN_A);
+      expect(detail).toMatchObject({ id: PLUGIN_A });
+      expect(detail).not.toHaveProperty('whenToUse');
+    } finally {
+      parser.mockRestore();
+    }
   });
 
   it('keeps validated top-level update history on detail requests that opt in', async () => {

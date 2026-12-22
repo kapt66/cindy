@@ -24,6 +24,7 @@ import { captureScheduledOwnerGuard } from '../../../desktop/src/main/maker-ipc/
 import { DrizzleScheduleStorage } from '../../../desktop/src/main/scheduler-host/storage.ts';
 import { getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.ts';
 import { registerOfficialBoundTasks, registerScheduledOfficial } from '../../../desktop/src/main/hook-control/taskCards.ts';
+import { saveGroupRunDelivery } from '../../../desktop/src/main/scheduler-host/cindyGroupDeliveryStore.ts';
 import { deliveryFingerprint, readScheduleGrant, saveRunDelivery, writeScheduleGrant } from '../../../desktop/src/main/scheduler-host/feishuDeliveryStore.ts';
 import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { atomicWriteFileSync } from '../../../desktop/src/main/utils/atomicWriteFile.ts';
@@ -350,7 +351,7 @@ async function createProductionSchedulerHarness(t, groupPorts = {}) {
     listProviders: async () => [],
     agents: () => [],
     bootstrapSession: unusable,
-    quietArchive: { lastUserActionAt: () => null, isBusy: () => false, hasPendingInput: () => false, publish: unusable },
+    quietArchive: { getLiveSession: () => undefined, lastUserActionAt: () => null, isBusy: () => false, hasPendingInput: () => false, publish: unusable },
     schedulerQueue: () => ({ isSessionBusy: () => false, hasQueuedPrompt: () => false, enqueuePrompt: unusable }),
     logger: {},
     publish: event => { publishedEvents.push(event); },
@@ -379,6 +380,10 @@ async function createProductionSchedulerHarness(t, groupPorts = {}) {
     runtime,
     sqlite,
     profileDir,
+    restart: async () => {
+      await runtime.stop();
+      await runtime.start({ maker: {}, getDb: () => dbClient.drizzle });
+    },
     clearDbSnapshot: () => clearCurrentDbClient(dbClient),
     reinstallDbSnapshot: () => setCurrentDbClient(dbClient, OWNER),
     flipHoldAtCall: n => {
@@ -554,6 +559,26 @@ test('maker-schedule: real scheduler and SQLite serve CRUD, runs and unread chan
     assert.equal(typeof event.ownerStamp.ownerGeneration, 'number');
   }
   assert.ok(events.some(event => event.event?.type === 'read'));
+  h.assertNoResultMismatch();
+});
+
+test('maker-schedule: only the negotiated sidebar contract exposes blocked check details', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const h = await createBatch5aHarness(t);
+  const created = await h.invoke('maker:schedule:create', CREATE_INPUT);
+  const channel = 'maker:schedule:list-sidebar-index-runs';
+  const precheckContext = { script: 'check.cjs', code: 'HTTP 404', failures: 3 };
+  const hook = { status: 'failed', decision: 'block', exitCode: 1, precheckContext };
+  h.sqlite.prepare(
+    'INSERT INTO schedule_runs (id, schedule_id, fired_at, status, cost_attribution, pre_run_hook_result) VALUES (?, ?, ?, ?, ?, ?)',
+  ).run('blocked', created.id, Date.now(), 'failed', 'unavailable', JSON.stringify(hook));
+
+  const current = await h.invoke(channel);
+  assert.equal(current.runs[0].preRunBlocked, true);
+  assert.deepEqual(current.runs[0].precheckContext, precheckContext);
+  const legacy = await h.invokeRaw(channel, []);
+  assert.equal(legacy.status, 200);
+  assert.equal(Object.hasOwn(legacy.body.result.runs[0], 'precheckContext'), false);
+  assert.deepEqual(current, { ...legacy.body.result, runs: [{ ...legacy.body.result.runs[0], precheckContext }] });
   h.assertNoResultMismatch();
 });
 
@@ -936,10 +961,14 @@ test('maker-schedule: list-runs carries the optional Feishu confirmation flag wi
   h.wrapOperations(base => ({
     ...base,
     'maker:schedule:list-runs': async (...args) => (await base['maker:schedule:list-runs'](...args))
-      .map(row => ({ ...row, feishuNeedsConfirmation: true })),
+      .map(row => ({ ...row, feishuNeedsConfirmation: true, groupNeedsConfirmation: true })),
   }));
   const runs = await h.invoke('maker:schedule:list-runs', created.id, 10);
   assert.equal(runs[0].feishuNeedsConfirmation, true);
+  assert.equal(runs[0].groupNeedsConfirmation, true);
+  const legacy = await h.invokeRaw('maker:schedule:list-runs', [created.id, 10]);
+  assert.equal(legacy.status, 200);
+  assert.equal(Object.hasOwn(legacy.body.result[0], 'groupNeedsConfirmation'), false);
   h.assertNoResultMismatch();
 });
 
@@ -954,10 +983,15 @@ test('maker-schedule: production Feishu storage reports CONFIRM as true and sent
   await saveRunDelivery('run-confirm', { text: 'CONFIRM', card: 'CONFIRM' }, () => {});
   await saveRunDelivery('run-sent', { text: 'sent', card: 'sent' }, () => {});
 
+  await saveGroupRunDelivery('run-confirm', { text: 'CONFIRM' }, () => {});
+  await saveGroupRunDelivery('run-sent', { text: 'sent' }, () => {});
   const runs = await production.runtime.localWriteOperations['maker:schedule:list-runs'](created.id, 10);
   const byId = new Map(runs.map(run => [run.id, run]));
   assert.equal(byId.get('run-confirm').feishuNeedsConfirmation, true);
   assert.equal(byId.get('run-sent').feishuNeedsConfirmation, false);
+  assert.equal(byId.get('run-confirm').groupNeedsConfirmation, true);
+  assert.equal(byId.get('run-confirm').status, 'success');
+  assert.equal(byId.get('run-sent').groupNeedsConfirmation, false);
 });
 
 test('maker-schedule: explicit undefined and null clear nullable fields over real HTTP', { timeout: TEST_TIMEOUT_MS }, async t => {
@@ -1147,6 +1181,35 @@ test('maker-schedule: production local create saves the Desktop form default thi
   });
   assert.equal(created.notify.desktop, false);
   assert.equal(production.countSchedules(), 1);
+});
+
+test('maker-schedule: the Host saves plugin event triggers and still refuses other event triggers', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const production = await createProductionSchedulerHarness(t);
+  const create = production.runtime.localWriteOperations['maker:schedule:create'];
+  const update = production.runtime.localWriteOperations['maker:schedule:update'];
+  const base = {
+    name: 'Plugin routine', prompt: 'Test only', executionMode: 'agent', kind: 'cron', cronExpr: '0 9 * * *',
+    timezone: 'UTC', expireAt: null, recurring: true, manual: true, agentKind: 'claude-code', workspaceKind: 'dialogue',
+    useWorktree: false, persistentSession: false, silentWhenIdle: false, preRunPlugin: null,
+    notify: { desktop: false, feishu: false, wecomGroup: false },
+  };
+  const source = { preset: 'plugin', sources: [{ plugin: 'public/tickets', events: ['ticket.created'] }] };
+  const created = await create({ ...base, webhookTrigger: { source, maxRuns: 3 } });
+  assert.deepEqual(created.webhookTrigger.source, source);
+  const capped = await update(created.id, { webhookTrigger: { maxRuns: 5 } });
+  assert.equal(capped.webhookTrigger.maxRuns, 5);
+  assert.deepEqual(capped.webhookTrigger.source, source);
+  await assert.rejects(create({ ...base, name: 'Generic webhook', webhookTrigger: {} }), /event triggers/);
+  await assert.rejects(update(created.id, { webhookTrigger: { source: { preset: 'github-app', repositories: ['acme/app'] } } }),
+    /event triggers/);
+  await assert.rejects(create({ ...base, name: 'PR follow-up', manual: false,
+    prTrigger: { url: 'https://github.com/acme/app/pull/1', change: 'any' } }), /event triggers/);
+  assert.equal(production.countSchedules(), 1);
+  assert.equal(production.runtime.capabilities().supportsSchedulePluginEventTrigger, true);
+  let started = 0;
+  production.runtime.onStarted(() => { started += 1; });
+  await production.restart();
+  assert.equal(started, 1);
 });
 
 test('maker-schedule: update restores opted-in clears and keeps prTrigger three-state', { timeout: TEST_TIMEOUT_MS }, async t => {
@@ -1464,4 +1527,43 @@ test('maker-schedule: delete never clears unread history before its decision is 
   assert.deepEqual(unread(), { readAt: null }, 'a refused delete must not clear the unread badge');
   assert.equal(production.countSchedules(), 1);
   production.setHeld(false);
+});
+
+test('maker-schedule: remote run-now returns runId on durable acceptance while execution continues in background', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const production = await createProductionSchedulerHarness(t);
+  const localOps = production.runtime.localWriteOperations;
+  const remoteOps = production.runtime.operations;
+  const created = await localOps['maker:schedule:create']({
+    ...GUARDED_CREATE_INPUT, workingDir: production.profileDir, manual: true,
+  });
+
+  const scheduler = production.runtime.mcp.getScheduler();
+  const fireEntered = Promise.withResolvers();
+  const releaseFire = Promise.withResolvers();
+  const completed = Promise.withResolvers();
+  scheduler.once('completed', event => completed.resolve(event));
+  scheduler.runner = {
+    async fire() {
+      fireEntered.resolve();
+      await releaseFire.promise;
+      return { sessionId: '', resultText: 'remote-done' };
+    },
+  };
+
+  await assert.rejects(
+    () => remoteOps['maker:schedule:run-now']('missing-schedule'),
+    error => error.code === 'NOT_FOUND',
+  );
+
+  const accepted = await remoteOps['maker:schedule:run-now'](created.id);
+  assert.equal(typeof accepted.runId, 'string');
+  assert.deepEqual(runStatuses(production, created.id), ['running']);
+  assert.equal(await remoteOps['maker:schedule:get-inflight-count'](created.id), 1);
+
+  await fireEntered.promise;
+  releaseFire.resolve();
+  const finished = await completed.promise;
+  assert.equal(finished.runId, accepted.runId);
+  assert.deepEqual(runStatuses(production, created.id), ['success']);
+  assert.equal(await remoteOps['maker:schedule:get-inflight-count'](created.id), 0);
 });

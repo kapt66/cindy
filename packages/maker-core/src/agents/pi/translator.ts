@@ -1,3 +1,4 @@
+import { isPiPlan, PiPlan } from './plan.js';
 import { markPiResponsesCompletion, type PiResponsesCompletion } from './responses-completion.js';
 import { piToolMarkupProjection } from './tool-markup-projection.js';
 import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-shared';
@@ -33,6 +34,7 @@ import type { AsyncQueue } from '../shared/async-queue.js';
 import { attachLiveGeneration } from '../shared/live-generation-snapshot.js';
 import { CalibratedTokenSpeedMeter, estimateWordTokens } from '../shared/calibrated-token-speed.js';
 import { RequestUsageTracker, type UsageSegment } from '../shared/usage-tracker.js';
+import { createModelRequestIdentity, MODEL_REQUEST_USAGE, MODEL_SUBAGENT_USAGE, type ModelRequestIdentity } from '../shared/tool-lifecycle.js';
 import {
   UPSTREAM_OVERLOAD_REASON,
   formatOverloadRetryMessage,
@@ -71,6 +73,11 @@ interface PiUsage {
   service_tier?: string;
 }
 
+export function piSubagentUsage(taskId: string, segmentId: string, includedInTurnTotal: boolean) {
+  const childId = JSON.stringify([taskId, segmentId.replace(/:\d+$/, '')]);
+  return { [MODEL_SUBAGENT_USAGE]: { childId, includedInTurnTotal } };
+}
+
 interface PiUsageReceipt extends UsageSegment {
   recordedAt: number;
   unpriced?: boolean;
@@ -93,10 +100,11 @@ interface PiPendingAssistantError {
   message: string;
   sdkError: string;
   piCacheCompatibility?: import('./cache-compatibility.js').PiCacheCompatibility;
-  errorStatus?: NonSecretErrorSignals['errorStatus'] | 400;
+  errorStatus?: number;
   usageLimit?: true;
   refusalCategory?: string;
   reason?:
+    | NonSecretErrorSignals['reason']
     | typeof UPSTREAM_OVERLOAD_REASON
     | typeof CONTEXT_OVERFLOW_REASON
     | typeof UPSTREAM_STREAM_INTERRUPTED_REASON
@@ -134,7 +142,8 @@ export interface PiTranslateContext {
   turnCacheRead: number;
   turnCacheWrite: number;
   requestUsageTracker: RequestUsageTracker;
-  turnUsageSegments: UsageSegment[];
+  pendingModelRequest?: ModelRequestIdentity | 'ambiguous';
+  turnUsageSegments: (UsageSegment & { [MODEL_REQUEST_USAGE]?: ModelRequestIdentity })[];
   turnUsageSegmentsComplete: boolean;
   turnUsageSegmentSeq: number;
   pendingPriceVariants: Array<'standard' | 'priority'>;
@@ -162,6 +171,12 @@ export interface PiTranslateContext {
   turnWallClockStartedAt: number;
   tokenSpeed: CalibratedTokenSpeedMeter;
   lastRunningStatus: string;
+  turnStartPhraseActive: boolean;
+  lastStatusPushAt: number;
+  streamPhase: 'thinking' | 'generating' | null;
+  deferredStatusText: string | null;
+  deferredStatusTimer: ReturnType<typeof setTimeout> | null;
+  activeToolStatusById: Map<string, string>;
   generationDurationMs: number;
   generationOpenAt: number;
   generationTimingReliable: boolean;
@@ -174,8 +189,11 @@ export interface PiTranslateContext {
   subagentToolCalls: Map<string, AgentTaskUpdateEventData>;
   rewriteToolResultText?: (text: string) => string;
   toolNamesByCallId: Map<string, string>;
+  plan: PiPlan;
+  pendingPlans: Map<string, unknown>;
   pendingWorkerDispatches: Set<string>;
   workerDispatched: boolean;
+  worktreeRequest?: StartSessionOptions['imProjectQuery'];
   activeCompaction: { generation: number; background: boolean; model?: string } | null;
 }
 
@@ -203,6 +221,22 @@ export function setPiTranslateModel(
 }
 
 export const PI_DEFAULT_RUNNING_STATUS = 'Working…';
+
+const PI_STATUS_THINKING = 'Thinking...';
+const PI_STATUS_GENERATING = 'Generating...';
+const PI_STATUS_EDITING_FILES = 'Editing files...';
+const PI_STATUS_SEARCHING_WEB = 'Searching web...';
+const PI_STATUS_GENERATING_IMAGE = 'Generating image...';
+const PI_STATUS_SPAWNING_AGENT = 'Spawning agent...';
+const PI_STATUS_COMPACTING = 'Compacting...';
+
+const PI_STATUS_MIN_DWELL_MS = 300;
+
+const PI_EDIT_FILE_TOOLS = new Set(['write', 'edit', 'multiedit', 'multi_edit', 'apply_patch', 'applypatch']);
+
+const PI_WEB_TOOLS = new Set(['web_fetch', 'web_search', 'webfetch', 'websearch', 'fetch', 'search']);
+
+const PI_IMAGE_TOOLS = new Set(['generate_image', 'image_generation', 'imagegen', 'generateimage']);
 
 export function createPiTranslateContext(
   logger: Logger,
@@ -257,6 +291,12 @@ export function createPiTranslateContext(
       summarizedThinking: isPiSummarizedThinkingModel(options?.model, options?.api),
     }),
     lastRunningStatus: PI_DEFAULT_RUNNING_STATUS,
+    turnStartPhraseActive: false,
+    lastStatusPushAt: 0,
+    streamPhase: null,
+    deferredStatusText: null,
+    deferredStatusTimer: null,
+    activeToolStatusById: new Map(),
     generationDurationMs: 0,
     generationOpenAt: 0,
     generationTimingReliable: true,
@@ -268,6 +308,8 @@ export function createPiTranslateContext(
     delegatedUsageIncompleteTaskIds: new Set(),
     subagentToolCalls: new Map(),
     toolNamesByCallId: new Map(),
+    plan: new PiPlan(),
+    pendingPlans: new Map(),
     pendingWorkerDispatches: new Set(),
     workerDispatched: false,
     pendingAssistantError: null,
@@ -351,16 +393,35 @@ function stopPiGenerationHeartbeat(ctx: PiTranslateContext): void {
   ctx.generationOpenAt = 0;
 }
 
+export function pushPiTerminal(queue: AsyncQueue<AgentEvent>, ctx: PiTranslateContext, event: AgentEvent): void {
+  if (event.type === 'done' && (event.data as { status?: string })?.status === 'cancelled') {
+    const clear = ctx.plan.clear();
+    if (clear) queue.push(clear);
+  }
+  ctx.plan = new PiPlan();
+  queue.push(event);
+}
+
 function settlePiRun(ctx: PiTranslateContext): void {
+  ctx.pendingPlans.clear();
   ctx.turnSettled = true;
+  ctx.worktreeRequest = undefined;
   ctx.isStreaming = false;
+  ctx.pendingModelRequest = undefined;
   ctx.pendingPriceVariants = [];
   ctx.tokenSpeed.stop(ctx.turnMainOutput + ctx.unreportedEstimatedOutput);
   stopPiGenerationHeartbeat(ctx);
+  clearDeferredPhaseStatus(ctx);
+  ctx.activeToolStatusById.clear();
+  ctx.turnStartPhraseActive = false;
+  ctx.streamPhase = null;
+  ctx.lastRunningStatus = PI_DEFAULT_RUNNING_STATUS;
 }
 
 export function disposePiTranslateContext(ctx: PiTranslateContext): void {
   stopPiGenerationHeartbeat(ctx);
+  clearDeferredPhaseStatus(ctx);
+  ctx.activeToolStatusById.clear();
   ctx.isStreaming = false;
   ctx.pendingHostTurnStartToken = null;
   clearPiHostAbortRequests(ctx);
@@ -370,8 +431,10 @@ export function disposePiTranslateContext(ctx: PiTranslateContext): void {
   ctx.activeCompaction = null;
   ctx.subagentToolCalls.clear();
   ctx.toolNamesByCallId.clear();
+  ctx.pendingPlans.clear();
   ctx.pendingWorkerDispatches.clear();
   ctx.workerDispatched = false;
+  ctx.worktreeRequest = undefined;
 }
 
 function samplePiGenerationHeartbeat(ctx: PiTranslateContext, now = Date.now()): void {
@@ -422,6 +485,8 @@ export function pushPiTurnStartStatus(
   text: string,
 ): void {
   const current = usageSnapshotOf(ctx);
+  ctx.turnStartPhraseActive = true;
+  ctx.lastStatusPushAt = Date.now();
   pushStatus(queue, ctx, text, true, {
     snapshot: {
       requestUsage: current.requestUsage,
@@ -438,7 +503,70 @@ export function pushPiTurnStartReset(
   ctx: PiTranslateContext,
 ): void {
   ctx.lastRunningStatus = PI_DEFAULT_RUNNING_STATUS;
+  ctx.turnStartPhraseActive = false;
   pushStatus(queue, ctx, 'Done', false);
+}
+
+function clearDeferredPhaseStatus(ctx: PiTranslateContext): void {
+  if (ctx.deferredStatusTimer) {
+    clearTimeout(ctx.deferredStatusTimer);
+    ctx.deferredStatusTimer = null;
+  }
+  ctx.deferredStatusText = null;
+}
+
+function scheduleDeferredPhaseStatus(
+  queue: AsyncQueue<AgentEvent>,
+  ctx: PiTranslateContext,
+  text: string,
+  delayMs: number,
+): void {
+  clearDeferredPhaseStatus(ctx);
+  ctx.deferredStatusText = text;
+  const timer = setTimeout(() => {
+    ctx.deferredStatusTimer = null;
+    const pending = ctx.deferredStatusText;
+    ctx.deferredStatusText = null;
+    if (!pending || ctx.lastRunningStatus === pending) return;
+    ctx.lastStatusPushAt = Date.now();
+    pushStatus(queue, ctx, pending, true);
+  }, delayMs);
+  const unref = (timer as { unref?: () => void }).unref;
+  if (typeof unref === 'function') unref.call(timer);
+  ctx.deferredStatusTimer = timer;
+}
+
+function pushPiPhaseStatus(
+  queue: AsyncQueue<AgentEvent>,
+  ctx: PiTranslateContext,
+  text: string,
+): void {
+  if (ctx.lastRunningStatus === text && !ctx.turnStartPhraseActive) {
+    clearDeferredPhaseStatus(ctx);
+    return;
+  }
+  if (!ctx.turnStartPhraseActive) {
+    const elapsed = Date.now() - ctx.lastStatusPushAt;
+    if (elapsed < PI_STATUS_MIN_DWELL_MS) {
+      scheduleDeferredPhaseStatus(queue, ctx, text, PI_STATUS_MIN_DWELL_MS - elapsed);
+      return;
+    }
+  }
+  clearDeferredPhaseStatus(ctx);
+  ctx.turnStartPhraseActive = false;
+  ctx.lastStatusPushAt = Date.now();
+  pushStatus(queue, ctx, text, true);
+}
+
+function piToolStatusText(toolName: string): string {
+  const name = toolName.toLowerCase();
+  if (PI_EDIT_FILE_TOOLS.has(name)) return PI_STATUS_EDITING_FILES;
+  if (PI_WEB_TOOLS.has(name)) return PI_STATUS_SEARCHING_WEB;
+  if (PI_IMAGE_TOOLS.has(name)) return PI_STATUS_GENERATING_IMAGE;
+  if (name === PI_SUBAGENT_RUNTIME_TOOL_NAME || name === PI_SUBAGENT_TOOL_NAME) {
+    return PI_STATUS_SPAWNING_AGENT;
+  }
+  return `Running ${toolName}…`;
 }
 
 function pushStatus(
@@ -452,6 +580,7 @@ function pushStatus(
   },
 ): void {
   if (isRunning) ctx.lastRunningStatus = text;
+  else clearDeferredPhaseStatus(ctx);
   queue.push({
     type: 'status',
     data: {
@@ -463,12 +592,20 @@ function pushStatus(
   });
 }
 
+export function beginPiModelRequest(ctx: PiTranslateContext): ModelRequestIdentity {
+  const identity = createModelRequestIdentity();
+  ctx.pendingModelRequest = ctx.pendingModelRequest === undefined ? identity : 'ambiguous';
+  return identity;
+}
+
 function applyUsage(
   ctx: PiTranslateContext,
   usage: PiUsage | undefined,
   model?: string,
   priceVariant?: 'standard' | 'priority',
 ): void {
+  const identity = ctx.pendingModelRequest;
+  if (identity !== 'ambiguous') ctx.pendingModelRequest = undefined;
   if (!usage) return;
   const input = usage.input ?? 0;
   const output = usage.output ?? 0;
@@ -501,6 +638,7 @@ function applyUsage(
     ...(priceVariant ? { priceVariant } : {}),
   });
   ctx.usageReceipts.push({ ...ctx.turnUsageSegments.at(-1)!, recordedAt: Date.now() });
+  if (identity && identity !== 'ambiguous') ctx.turnUsageSegments.at(-1)![MODEL_REQUEST_USAGE] = identity;
 }
 
 export function piTurnUsageOf(ctx: PiTranslateContext) {
@@ -587,7 +725,7 @@ function applyDelegatedUsage(
       ctx.turnCacheWrite += segment.cacheWrite;
       ctx.costUsd += segment.cost;
       ctx.requestUsageTracker.ingest({ model: segment.model, inputTokens: segment.input, outputTokens: segment.output, cacheReadTokens: segment.cacheRead, cacheCreateTokens: segment.cacheWrite });
-      ctx.turnUsageSegments.push({
+      const childSegment = {
         id: `pi-child:${identity}`,
         ...(segment.model ? { model: segment.model } : {}),
         inputTokens: segment.input,
@@ -595,8 +733,9 @@ function applyDelegatedUsage(
         cacheReadTokens: segment.cacheRead,
         cacheCreateTokens: segment.cacheWrite,
         ...(segment.cost > 0 ? { costUsd: segment.cost } : {}),
-      });
-      ctx.usageReceipts.push({ ...ctx.turnUsageSegments.at(-1)!, recordedAt: Date.now() });
+      };
+      ctx.usageReceipts.push({ ...childSegment, recordedAt: Date.now() });
+      ctx.turnUsageSegments.push({ ...childSegment, ...piSubagentUsage(taskId, segment.id, true) });
       if (segment.output > 0) ctx.generationTimingReliable = false;
     }
     return;
@@ -676,12 +815,14 @@ function isPiConcurrencyLimit(message: string): boolean {
     && !matchesDeterministicUsageExhaustionText(message);
 }
 
-function piAssistantErrorOf(rawError: string): PiPendingAssistantError {
+function piAssistantErrorOf(rawError: string, api?: string): PiPendingAssistantError {
   const signals = extractNonSecretErrorSignals(rawError);
   const errorStatus = signals.errorStatus ?? (isPiInvalidRequestEnvelope(rawError) ? 400 : undefined);
   const redactedError = redactSensitiveText(rawError);
   const isSafetyRefusal = isProviderSafetyRefusalError(rawError);
   const refusalCategory = isSafetyRefusal ? extractProviderSafetyRefusalCategory(rawError) : undefined;
+  const fallbackReason = api === 'openai-responses' && isPiConcurrencyLimit(rawError)
+    ? UPSTREAM_OVERLOAD_REASON : (errorStatus === 404 || signals.reason === 'model_unavailable') ? signals.reason : undefined;
   return {
     message: redactedError,
     sdkError: redactedError,
@@ -698,7 +839,7 @@ function piAssistantErrorOf(rawError: string): PiPendingAssistantError {
           ? { reason: UNSUPPORTED_REQUEST_OPTION_REASON }
           : isStreamInterruptedErrorMessage(redactedError) || isPiAbortedRequest(redactedError)
             ? { reason: UPSTREAM_STREAM_INTERRUPTED_REASON }
-            : {}),
+            : fallbackReason ? { reason: fallbackReason } : {}),
   };
 }
 
@@ -805,7 +946,16 @@ function translatePiEventInternal(
   ctx: PiTranslateContext,
 ): void {
   switch (event.type) {
+    case 'extension_ui_request': {
+      if (ctx.isStreaming && !isCurrentTurnHostAbortRequested(ctx) &&
+          event.method === 'setWidget' && event.widgetKey === 'plan-todos') {
+        const snapshot = ctx.plan.widget(event.widgetLines);
+        if (snapshot) queue.push(snapshot);
+      }
+      return;
+    }
     case 'agent_start': {
+      ctx.pendingModelRequest = undefined;
       ctx.replyPhase = null;
       if (ctx.isStreaming && !ctx.turnSettled && !ctx.terminalAssistantErrorEmitted
           && ctx.pendingHostTurnStartToken === null) {
@@ -816,6 +966,8 @@ function translatePiEventInternal(
         return;
       }
       ctx.turnGeneration += 1;
+      ctx.plan = new PiPlan();
+      ctx.pendingPlans.clear();
       ctx.cacheRecoveryHasOutput = false;
       ctx.cacheRecoveryHandled = false;
       ctx.pendingHostTurnStartToken = null;
@@ -861,12 +1013,15 @@ function translatePiEventInternal(
       ctx.toolNamesByCallId.clear();
       ctx.pendingWorkerDispatches.clear();
       ctx.workerDispatched = false;
+      ctx.worktreeRequest = undefined;
       ctx.streamStopTokenByIndex.clear();
-      pushStatus(queue, ctx, PI_DEFAULT_RUNNING_STATUS, true);
+      ctx.streamPhase = null;
+      if (!ctx.turnStartPhraseActive) pushPiPhaseStatus(queue, ctx, PI_STATUS_THINKING);
       return;
     }
 
     case 'turn_start':
+      ctx.pendingModelRequest = undefined;
       ctx.replyPhase = null;
       return;
 
@@ -886,7 +1041,10 @@ function translatePiEventInternal(
       const bridgedPriceVariant = priceVariantFromServiceTier(message?.usage?.service_tier);
       ctx.pendingPriceVariants.push(bridgedPriceVariant ?? ctx.getPriceVariant?.() ?? 'standard');
       startPiGenerationHeartbeat(ctx);
-      pushStatus(queue, ctx, PI_DEFAULT_RUNNING_STATUS, true);
+      ctx.streamPhase = null;
+      const requestStartStatus = ctx.deferredStatusText ?? ctx.lastRunningStatus;
+      clearDeferredPhaseStatus(ctx);
+      pushStatus(queue, ctx, requestStartStatus, true);
       return;
     }
 
@@ -895,6 +1053,13 @@ function translatePiEventInternal(
       if (!delta || typeof delta.type !== 'string') return;
       if (['text_delta', 'thinking_delta', 'toolcall_start', 'toolcall_delta'].includes(delta.type)) ctx.cacheRecoveryHasOutput = true;
       observePiTokenSpeed(delta, queue, ctx);
+      if (delta.type === 'thinking_delta' && ctx.streamPhase !== 'thinking') {
+        ctx.streamPhase = 'thinking';
+        pushPiPhaseStatus(queue, ctx, PI_STATUS_THINKING);
+      } else if (delta.type === 'text_delta' && ctx.streamPhase !== 'generating') {
+        ctx.streamPhase = 'generating';
+        pushPiPhaseStatus(queue, ctx, PI_STATUS_GENERATING);
+      }
       handleAssistantDelta(delta, queue, ctx);
       return;
     }
@@ -948,11 +1113,7 @@ function translatePiEventInternal(
         && isPiTransientAssistantFailure(message);
       if (transientAssistantFailure) {
         const rawError = message.errorMessage?.trim() || fullText.trim() || 'Pi agent request failed';
-        ctx.pendingAssistantError = piAssistantErrorOf(rawError);
-        if (message.api === 'openai-responses' && !ctx.pendingAssistantError.reason
-          && isPiConcurrencyLimit(message.errorMessage ?? '')) {
-          ctx.pendingAssistantError.reason = UPSTREAM_OVERLOAD_REASON;
-        }
+        ctx.pendingAssistantError = piAssistantErrorOf(rawError, message.api);
         if (ctx.pendingAssistantError.reason === UNSUPPORTED_REQUEST_OPTION_REASON) {
           const receipt = ctx.getCacheCompatibility?.();
           if (receipt) ctx.pendingAssistantError.piCacheCompatibility = { ...receipt };
@@ -992,7 +1153,9 @@ function translatePiEventInternal(
         ctx.tokenSpeed.finishUnreportedRequest();
         ctx.lastCalibratedTokens = meterTokens;
       }
-      pushStatus(queue, ctx, PI_DEFAULT_RUNNING_STATUS, true);
+      const settledStatusText = ctx.deferredStatusText ?? ctx.lastRunningStatus;
+      clearDeferredPhaseStatus(ctx);
+      pushStatus(queue, ctx, settledStatusText, true);
       return;
     }
 
@@ -1003,6 +1166,10 @@ function translatePiEventInternal(
       const toolName = String(event.toolName ?? 'tool');
       const toolArgs = (event.args as Record<string, unknown>) ?? {};
       if (toolUseId) ctx.toolNamesByCallId.set(toolUseId, toolName);
+      if (toolName === 'update_plan' && event.cindyPlanCall === true && !event.parentToolCallId && toolUseId) {
+        ctx.pendingPlans.set(toolUseId, toolArgs);
+        return;
+      }
       if (toolUseId && toolName === 'cindy_mcp_call_tool'
           && toolArgs.server === 'cindy_orca' && toolArgs.tool === 'send_to_worker') {
         ctx.pendingWorkerDispatches.add(toolUseId);
@@ -1014,7 +1181,8 @@ function translatePiEventInternal(
           ...parseMessageToolUse({
             role: 'tool_use',
             content: {
-              toolName: toolName === PI_SUBAGENT_TOOL_NAME ? PI_NATIVE_SUBAGENT_DISPLAY_NAME : toolName,
+              toolName: toolName === PI_SUBAGENT_TOOL_NAME ? PI_NATIVE_SUBAGENT_DISPLAY_NAME
+                : toolName === 'update_plan' ? 'pi:update_plan' : toolName,
               input: toolArgs,
             },
             toolUseId,
@@ -1061,7 +1229,10 @@ function translatePiEventInternal(
         ctx.subagentToolCalls.set(toolUseId, update);
         queue.push({ type: 'agent_task_update', data: update, source: 'pi' });
       }
-      pushStatus(queue, ctx, `Running ${toolName}…`, true);
+      const toolStatusText = piToolStatusText(toolName);
+      if (toolUseId) ctx.activeToolStatusById.set(toolUseId, toolStatusText);
+      pushPiPhaseStatus(queue, ctx, toolStatusText);
+      ctx.streamPhase = null;
       return;
     }
 
@@ -1093,6 +1264,17 @@ function translatePiEventInternal(
 
     case 'tool_execution_end': {
       const toolUseId = String(event.toolCallId ?? '');
+      const finishedToolStatus = toolUseId ? ctx.activeToolStatusById.get(toolUseId) : undefined;
+      if (toolUseId) ctx.activeToolStatusById.delete(toolUseId);
+      if (finishedToolStatus && ![...ctx.activeToolStatusById.values()].includes(finishedToolStatus)) {
+        const cancelledDeferred = ctx.deferredStatusText === finishedToolStatus;
+        if (cancelledDeferred) clearDeferredPhaseStatus(ctx);
+        if (cancelledDeferred || ctx.lastRunningStatus === finishedToolStatus) {
+          const nextToolStatus = [...ctx.activeToolStatusById.values()].at(-1);
+          if (nextToolStatus) pushPiPhaseStatus(queue, ctx, nextToolStatus);
+          else ctx.lastRunningStatus = PI_STATUS_THINKING;
+        }
+      }
       const isError = event.isError === true;
       const rawText = toolResultFullText(event.result);
       const toolName = String(
@@ -1101,6 +1283,19 @@ function translatePiEventInternal(
           ?? '',
       );
       if (toolUseId) ctx.toolNamesByCallId.delete(toolUseId);
+      if (toolName === 'update_plan' && ctx.pendingPlans.has(toolUseId)) {
+        const input = ctx.pendingPlans.get(toolUseId);
+        ctx.pendingPlans.delete(toolUseId);
+        const plan = (event.result as { details?: { cindyPlan?: unknown } } | undefined)?.details?.cindyPlan;
+        if (!isError && isPiPlan(plan)) {
+          if (ctx.isStreaming && !isCurrentTurnHostAbortRequested(ctx) && !event.parentToolCallId) {
+            const snapshot = ctx.plan.update(plan);
+            if (snapshot) queue.push(snapshot);
+          }
+          return;
+        }
+        queue.push({ type: 'tool_use', source: 'pi', data: { toolName: 'pi:update_plan', toolUseId, input } });
+      }
       if (ctx.pendingWorkerDispatches.delete(toolUseId) && toolName === 'cindy_mcp_call_tool'
           && !isError && confirmsWorkerDispatch(rawText)) {
         ctx.workerDispatched = true;
@@ -1157,6 +1352,8 @@ function translatePiEventInternal(
 
     case 'agent_settled': {
       if (ctx.turnSettled) return;
+      const request = ctx.worktreeRequest;
+      const worktreeRequested = request?.requested && request.snapshot && !request.snapshot.activated;
       settlePiRun(ctx);
       const calibratedElapsedMs = ctx.tokenSpeed.snapshot()?.elapsedMs;
       const generationTrace = ctx.tokenSpeed.trace();
@@ -1221,6 +1418,7 @@ function translatePiEventInternal(
       const silentStop = (outcome === 'completed'
           || (outcome === 'cancelled' && !isCurrentTurnHostStopSeen(ctx)))
         && !ctx.workerDispatched
+        && !worktreeRequested
         && !hostAbortRequested
         && !safetyRefusalStopped
         && pendingAssistantError === null
@@ -1235,7 +1433,7 @@ function translatePiEventInternal(
           outputTokens: ctx.turnOutput,
         });
       }
-      queue.push({
+      pushPiTerminal(queue, ctx, {
         type: 'done',
         data: {
           type: 'pi/agent_settled',
@@ -1252,6 +1450,7 @@ function translatePiEventInternal(
     }
 
     case 'auto_retry_start': {
+      ctx.pendingModelRequest = undefined;
       ctx.replyPhase = null;
       ctx.tokenSpeed.pause();
       ctx.pendingPriceVariants = [];
@@ -1297,7 +1496,7 @@ function translatePiEventInternal(
         ctx.pendingAssistantError = null;
         clearPiHostAbortRequests(ctx);
         pushStatus(queue, ctx, 'Done', false);
-        queue.push({
+        pushPiTerminal(queue, ctx, {
           type: 'done',
           data: { type: 'pi/auto_retry_end', status: 'cancelled', usage: piTurnUsageOf(ctx) },
           source: 'pi',
@@ -1314,10 +1513,10 @@ function translatePiEventInternal(
       ctx.terminalAssistantErrorEmitted = true;
       applyRejectedContext(ctx, finalError);
       if (finalError.reason === UPSTREAM_OVERLOAD_REASON) delete finalError.reason;
-      if (!finalError.reason && isTlsCertificateError(finalError.message)) {
+      if ((!finalError.reason || finalError.reason === 'upstream-http-error') && isTlsCertificateError(finalError.message)) {
         finalError.reason = TLS_CERTIFICATE_ERROR_REASON;
       }
-      const exhaustedReason = !finalError.reason && isNetworkishErrorMessage(finalError.message)
+      const exhaustedReason = (!finalError.reason || finalError.reason === 'upstream-http-error') && isNetworkishErrorMessage(finalError.message)
         ? PI_GATEWAY_DROP_REASON
         : undefined;
       queue.push({
@@ -1336,7 +1535,7 @@ function translatePiEventInternal(
         source: 'pi',
       });
       pushStatus(queue, ctx, 'Done', false);
-      queue.push({
+      pushPiTerminal(queue, ctx, {
         type: 'done',
         data: {
           type: 'pi/auto_retry_end', status: 'failed', result: '',
@@ -1352,13 +1551,16 @@ function translatePiEventInternal(
         ? 'threshold-compaction' : null;
       const background = !ctx.isStreaming;
       ctx.activeCompaction = { generation: ctx.turnGeneration, background, model: ctx.currentModel };
-      pushStatus(queue, ctx, 'Compacting context…', true, background ? { turnScope: 'background' } : undefined);
+      clearDeferredPhaseStatus(ctx);
+      ctx.lastStatusPushAt = Date.now();
+      pushStatus(queue, ctx, PI_STATUS_COMPACTING, true, background ? { turnScope: 'background' } : undefined);
       return;
     }
 
     case 'compaction_end': {
       const compact = ctx.activeCompaction;
       ctx.activeCompaction = null;
+      if (ctx.lastRunningStatus === PI_STATUS_COMPACTING) ctx.lastRunningStatus = PI_STATUS_THINKING;
       const belongsToCurrentTurn = !compact || compact.generation === ctx.turnGeneration;
       const background = !belongsToCurrentTurn || (compact?.background ?? !ctx.isStreaming);
       const compactScope = background ? { turnScope: 'background' as const } : undefined;
@@ -1463,12 +1665,14 @@ function translatePiEventInternal(
       if (belongsToCurrentTurn && event.reason === 'manual' && !ctx.isStreaming) {
         pushStatus(queue, ctx, 'Done', false, compactScope);
       } else if (hasCurrentSnapshot && appendToTurn) {
-        pushStatus(queue, ctx, 'Working…', true, { contextSnapshotAuthoritative: true });
+        pushStatus(queue, ctx, ctx.lastRunningStatus, true, { contextSnapshotAuthoritative: true });
       }
       return;
     }
 
     case 'queue_update':
+    case 'entry_appended':
+    case 'session_info_changed':
     case 'thinking_level_changed':
     case 'summarization_retry_scheduled':
     case 'summarization_retry_attempt_start':

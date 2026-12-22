@@ -81,7 +81,7 @@ test('packaging mirrors Cindy Meka executable, updater destination and ZIP names
   assert.match(smoke, /const PACKAGED_APP_NAME = 'CindyMeka';/);
   assert.match(
     forge,
-    /target', 'release', 'cindy-updater\.exe'\)/,
+    /targetDir, targetTriple, 'release', 'cindy-updater\.exe'\)/,
     'Cargo source bin remains cindy-updater',
   );
   assert.match(

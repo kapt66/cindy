@@ -17,6 +17,7 @@ import {
   readModelPriceOverridesSnapshot,
 } from './referenceModelPricing';
 import { resolvePluginEngineModelPrice } from './pluginEngineModelPrice.js';
+import { currentProviderYears } from './providerPartyUsageStore.js';
 import { getPeerUsageSync } from './peerUsageSync';
 import {
   createCachedUsageHistoryReader,
@@ -65,6 +66,7 @@ const DISK_CACHE_FILE = 'usage-history.json';
 
 const defaultDeps: UsageHistoryDeps = {
   getUsageCatalog: getActiveCatalog,
+  getProviderYears: currentProviderYears,
   getAllSpendDays,
   getModelUsageSince,
   getTaskUsageSince: async (sinceDayKey) => localTaskUsage(await getSessionUsageSince(sinceDayKey)),

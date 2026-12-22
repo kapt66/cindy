@@ -29,7 +29,6 @@ const win32X64Complete = [
   'node_modules/@img/sharp-win32-x64/lib/sharp-win32-x64-0.35.3.node',
   'node_modules/node-pty/build/Release/conpty/conpty.dll',
   'node_modules/node-pty/build/Release/winpty-agent.exe',
-  'node_modules/loudness/impl/windows/adjust_get_current_system_volume_vista_plus.exe',
   'node_modules/sherpa-onnx-win-x64/onnxruntime.dll',
   'native/sqlite-vec/win32-x64/vec0.dll',
 ];
@@ -55,7 +54,7 @@ describe('native runtime unpack assertions', () => {
   it('reports every category for a package that unpacked nothing', () => {
     const root = makeUnpackedRoot(['.vite/build/index.js']);
     const missing = findMissingUnpackedMatchers(root, 'win32', 'x64').map((matcher) => matcher.id);
-    expect(missing).toEqual(['sharp-libvips', 'node-pty-runtime', 'loudness-win-helper', 'sherpa-onnx-runtime', 'sqlite-vec']);
+    expect(missing).toEqual(['sharp-libvips', 'node-pty-runtime', 'sherpa-onnx-runtime', 'sqlite-vec']);
   });
 
   it('fails loudly with the expected paths and the dot-directory hint', () => {
@@ -85,7 +84,6 @@ describe('native runtime unpack assertions', () => {
       'native/sqlite-vec/darwin-arm64/vec0.dylib',
     ]);
     expect(findMissingUnpackedMatchers(root, 'darwin', 'arm64')).toEqual([]);
-    expect(requiredUnpackedMatchers('darwin', 'arm64').map((matcher) => matcher.id)).not.toContain('loudness-win-helper');
   });
 
   it('accepts both glibc and musl libvips layouts on linux', () => {

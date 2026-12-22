@@ -8,13 +8,16 @@ import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { SearchInput } from '@/components/ui/search-input';
 import { Select, type SelectOption } from '@/components/ui/select';
 import { SettingsCard, SettingsNotice, SettingsSection } from '@/components/ui/settings-rows';
+import { Spinner } from '@/components/ui/spinner';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { useModelRouteDevices } from '@/hooks/useModelRouteDevices';
 import { useModelPickerAgents } from '@/hooks/useAvailableAgents';
 import { normalizePluginEngineDeviceId, usePickerPluginEngines } from '@/hooks/usePickerPluginEngines';
 import { cn } from '@/lib/utils';
+import { extractIpcError } from '@/utils/ipcError';
 import type { BotGroupSummary, ChatGroupAction } from '../../../shared/botGroupChat';
 import { isPluginEngineEffort } from '../../../shared/pluginEngines';
+import { modelCatalogKey } from '../../../shared/controlledModelCatalog';
 import {
   DEFAULT_GROUP_BOT_RUNTIME_STATE,
   DEFAULT_GROUP_BOT_SETTINGS,
@@ -23,6 +26,7 @@ import {
   type GroupBotGuestPermission,
   type GroupBotModelAgentKind,
   type GroupBotModelRouteOverride,
+  type GroupBotProfileFallback,
   type GroupBotProjectMode,
   type GroupBotSettings,
   type GroupBotSettingsEntry,
@@ -31,8 +35,10 @@ import {
   type GroupBotWhoCanAsk,
 } from '../../../shared/groupBotSettings';
 import { BotAvatar } from './BotAvatar';
+import { ChatBotAccessField } from './ChatBotAccessField';
 import { refreshBotGroups } from './botGroupStore';
 import { chatErrorKey } from './chatError';
+import { hostDeclaresBotSettings, invokeBotSettings, readBotSettingsCaps } from './remoteBotSettingsClient';
 
 const K = 'bots.groupChat.server.settings.botControls';
 const PROJECT_FOLLOW = '__follow__';
@@ -54,31 +60,36 @@ function baseNameOf(dir: string | null | undefined): string {
   return parts[parts.length - 1] || dir;
 }
 
-export interface ChatGroupBotProfileFallback {
-  agentKind: GroupBotModelAgentKind;
-  model: string;
-  providerId?: string | null;
-  agentDeviceId?: string | null;
-  effort?: string | null;
+export type ChatGroupBotProfileFallback = GroupBotProfileFallback;
+
+export interface ChatGroupBotRemoteTarget {
+  deviceId: string;
+  botId?: string;
+  deviceName?: string;
 }
 
 export function ChatGroupBotControls({
   group,
   member,
   botProfile,
+  remoteTarget,
   disabled = false,
   onSettingsChanged,
+  onReadError,
 }: {
   group: BotGroupSummary;
   member: BotGroupSummary['members'][number];
   botProfile?: ChatGroupBotProfileFallback;
+  remoteTarget?: ChatGroupBotRemoteTarget;
   disabled?: boolean;
   onSettingsChanged?: (entry: GroupBotSettingsEntry) => void;
+  onReadError?: () => void;
 }) {
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
 
-  const botId = member.botId;
+  const botId = remoteTarget?.botId ?? member.botId;
+  const remoteDeviceId = remoteTarget?.deviceId ?? null;
   const [view, setView] = useState<GroupBotSettingsView | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -88,18 +99,48 @@ export function ChatGroupBotControls({
   const [memberQuery, setMemberQuery] = useState('');
   const [optimisticAccess, setOptimisticAccess] = useState<'none' | 'chat' | 'tools' | null>(null);
 
-  const savedRoute = view?.settings.modelRoute ?? botProfile;
-  const pickerAgentKind = savedRoute?.agentKind ?? 'codex';
+  const effectiveBotProfile = botProfile ?? view?.botProfile;
+  const savedRoute = view?.settings.modelRoute ?? effectiveBotProfile;
+  const pickerAgentKind = savedRoute?.agentKind ?? 'claude-code';
   const isPluginEngine = pickerAgentKind === 'acp';
   const agentDeviceId = savedRoute?.agentDeviceId ?? null;
   const builtinAgentDeviceId = isPluginEngine ? null : agentDeviceId;
-  const routeDevices = useModelRouteDevices({ controlledDeviceId: null, leadAgentDeviceId: builtinAgentDeviceId });
-  const pickerAgents = useModelPickerAgents(pickerAgentKind === 'acp' ? 'codex' : pickerAgentKind, builtinAgentDeviceId);
-  const pickerPluginEngines = usePickerPluginEngines({ activeDeviceId: isPluginEngine ? agentDeviceId : undefined });
+  const routeDevices = useModelRouteDevices({ controlledDeviceId: remoteDeviceId, leadAgentDeviceId: builtinAgentDeviceId });
+  const pickerAgents = useModelPickerAgents(
+    pickerAgentKind === 'acp' ? 'codex' : pickerAgentKind,
+    builtinAgentDeviceId ?? remoteDeviceId ?? undefined,
+  );
+  const pickerPluginEngines = usePickerPluginEngines({
+    hostDeviceId: remoteDeviceId,
+    activeDeviceId: isPluginEngine ? agentDeviceId : undefined,
+  });
   const pluginDeviceId = normalizePluginEngineDeviceId(agentDeviceId, pickerPluginEngines.localDeviceId);
+  const selectorDeviceId = remoteDeviceId
+    ? modelCatalogKey(
+        routeDevices.devices ? routeDevices.leadAgentDeviceId ?? remoteDeviceId : remoteDeviceId,
+        routeDevices.catalogHostDeviceId,
+      )
+    : (builtinAgentDeviceId ?? undefined);
+  const selectorRemoteAgent = routeDevices.devices
+    ? {
+        devices: routeDevices.devices,
+        selectedDeviceId: remoteDeviceId ? routeDevices.leadAgentDeviceId : builtinAgentDeviceId,
+        ...(remoteDeviceId
+          ? {
+              homeDeviceId: remoteDeviceId,
+              ...(remoteTarget?.deviceName ? { homeDeviceName: remoteTarget.deviceName } : {}),
+              catalogHostDeviceId: routeDevices.catalogHostDeviceId,
+            }
+          : {}),
+      }
+    : undefined;
 
   const mounted = useRef(true);
   const saving = useRef(false);
+  const onSettingsChangedRef = useRef(onSettingsChanged);
+  onSettingsChangedRef.current = onSettingsChanged;
+  const onReadErrorRef = useRef(onReadError);
+  onReadErrorRef.current = onReadError;
   useEffect(() => {
     mounted.current = true;
     return () => { mounted.current = false; };
@@ -110,37 +151,48 @@ export function ChatGroupBotControls({
 
   useEffect(() => {
     if (!botId) {
+      setView(null);
       setLoading(false);
       return;
     }
-    const read = window.electronAPI.maker?.groupBotSettingsGet;
-    if (typeof read !== 'function') {
+    const read = remoteDeviceId
+      ? () => invokeBotSettings<GroupBotSettingsView>(remoteDeviceId, 'groupSettings.get', botId, { groupId: group.id })
+      : typeof window.electronAPI.maker?.groupBotSettingsGet === 'function'
+        ? () => window.electronAPI.maker.groupBotSettingsGet({ groupId: group.id, botId })
+        : null;
+    if (!read) {
+      setView(null);
       setLoading(false);
       return;
     }
     const owner = getDataOwnerGeneration();
+    let cancelled = false;
+    setView(null);
     setLoading(true);
     setError('');
-    void read({ groupId: group.id, botId })
+    void read()
       .then((next) => {
-        if (!mounted.current || !isDataOwnerGenerationCurrent(owner)) return;
+        if (cancelled || !mounted.current || !isDataOwnerGenerationCurrent(owner)) return;
         setView(next);
         setPromptDraft(next.settings.systemPrompt);
+        onSettingsChangedRef.current?.({ settings: next.settings, runtime: next.runtime });
       })
       .catch(() => {
-        if (!mounted.current || !isDataOwnerGenerationCurrent(owner)) return;
+        if (cancelled || !mounted.current || !isDataOwnerGenerationCurrent(owner)) return;
         setError(t(chatErrorKey('REQUEST_FAILED')));
+        onReadErrorRef.current?.();
       })
       .finally(() => {
-        if (mounted.current && isDataOwnerGenerationCurrent(owner)) setLoading(false);
+        if (!cancelled && mounted.current && isDataOwnerGenerationCurrent(owner)) setLoading(false);
       });
-  }, [group.id, botId, t]);
+    return () => { cancelled = true; };
+  }, [group.id, botId, remoteDeviceId, t]);
 
   const settings: GroupBotSettings = view?.settings ?? DEFAULT_GROUP_BOT_SETTINGS;
   const runtime = view?.runtime ?? DEFAULT_GROUP_BOT_RUNTIME_STATE;
   const serverAccess = optimisticAccess ?? member.guestAccess ?? 'chat';
   const guestEnabled = serverAccess !== 'none';
-  const locked = disabled || busy || loading || !member.isOwned || !botId || member.accessRevision === undefined;
+  const locked = disabled || busy || loading || !view || !member.isOwned || !botId || member.accessRevision === undefined;
 
   const humanMembers = useMemo(
     () => group.members.filter((m) => m.actorKind === 'human' && !m.isSelf && !!m.actorId),
@@ -153,15 +205,21 @@ export function ChatGroupBotControls({
   }, [humanMembers, memberQuery]);
 
   const saveLocal = useCallback(async (patch: GroupBotSettingsPatch): Promise<GroupBotSettingsView | null> => {
-    if (!botId || typeof window.electronAPI.maker?.groupBotSettingsSet !== 'function') return null;
+    if (!botId) return null;
+    const write = remoteDeviceId
+      ? () => invokeBotSettings<GroupBotSettingsView>(remoteDeviceId, 'groupSettings.set', botId, { groupId: group.id, patch })
+      : typeof window.electronAPI.maker?.groupBotSettingsSet === 'function'
+        ? () => window.electronAPI.maker.groupBotSettingsSet({ groupId: group.id, botId, patch })
+        : null;
+    if (!write) return null;
     const owner = getDataOwnerGeneration();
-    const next = await window.electronAPI.maker.groupBotSettingsSet({ groupId: group.id, botId, patch });
+    const next = await write();
     if (!mounted.current || !isDataOwnerGenerationCurrent(owner)) return null;
     setView(next);
     if (patch.systemPrompt !== undefined) setPromptDraft(next.settings.systemPrompt);
     onSettingsChanged?.({ settings: next.settings, runtime: next.runtime });
     return next;
-  }, [botId, group.id, onSettingsChanged]);
+  }, [botId, group.id, remoteDeviceId, onSettingsChanged]);
 
   const syncServerAccess = useCallback(async (access: 'none' | 'chat' | 'tools'): Promise<boolean> => {
     if (!member.actorId || member.accessRevision === undefined) return false;
@@ -310,13 +368,19 @@ export function ChatGroupBotControls({
   };
 
   const handleResumeGuests = () => {
-    if (!botId || typeof window.electronAPI.maker?.groupBotSettingsResumeGuests !== 'function') return;
+    if (!botId) return;
+    const resume = remoteDeviceId
+      ? () => invokeBotSettings<GroupBotSettingsView>(remoteDeviceId, 'groupSettings.resumeGuests', botId, { groupId: group.id })
+      : typeof window.electronAPI.maker?.groupBotSettingsResumeGuests === 'function'
+        ? () => window.electronAPI.maker.groupBotSettingsResumeGuests({ groupId: group.id, botId })
+        : null;
+    if (!resume) return;
     void withBusy(async () => {
       const owner = getDataOwnerGeneration();
-      const next = await window.electronAPI.maker.groupBotSettingsResumeGuests({ groupId: group.id, botId });
+      const next = await resume();
       if (!mounted.current || !isDataOwnerGenerationCurrent(owner)) return;
       setView(next);
-      onSettingsChanged?.({ settings: next.settings, runtime: next.runtime });
+      onSettingsChangedRef.current?.({ settings: next.settings, runtime: next.runtime });
     });
   };
 
@@ -346,7 +410,7 @@ export function ChatGroupBotControls({
     return list;
   }, [effectiveProjectName, settings.projectDir, settings.projectMode, t, view?.availableProjects]);
 
-  const fallbackRoute: GroupBotModelRouteOverride = botProfile ?? {
+  const fallbackRoute: GroupBotModelRouteOverride = effectiveBotProfile ?? {
     agentKind: 'codex',
     model: '',
     providerId: null,
@@ -393,8 +457,8 @@ export function ChatGroupBotControls({
               <span className="text-12 leading-[1.5] text-[var(--text-secondary)]">{t(`${K}.model.label`)}</span>
               <ModelSelector
                 purpose="im-config"
-                remoteAgent={routeDevices.devices && { devices: routeDevices.devices, selectedDeviceId: builtinAgentDeviceId }}
-                deviceId={builtinAgentDeviceId ?? undefined}
+                deviceId={selectorDeviceId}
+                remoteAgent={selectorRemoteAgent}
                 pluginEngines={{
                   engines: pickerPluginEngines.engines,
                   active: isPluginEngine && activeRoute.providerId && activeRoute.model
@@ -426,11 +490,14 @@ export function ChatGroupBotControls({
                 }}
                 reselectEmitsChange
                 onUnifiedSelect={({ engine, modelId, providerId, effort, agentDevice }) => {
+                  const nextAgentDeviceId = agentDevice?.deviceId && agentDevice.deviceId !== remoteDeviceId
+                    ? agentDevice.deviceId
+                    : null;
                   handleModelRouteChange({
                     agentKind: agentKindOfVendor(engine),
                     model: modelId,
                     providerId: providerId ?? null,
-                    agentDeviceId: agentDevice?.deviceId ?? null,
+                    agentDeviceId: nextAgentDeviceId,
                     effort: effort ?? activeRoute.effort ?? 'high',
                     modelGroup: null,
                   });
@@ -548,7 +615,13 @@ export function ChatGroupBotControls({
 
       <SettingsSection
         title={t(`${K}.guestSectionTitle`, { name: member.name })}
-        caption={t(`${K}.scopeCaption`)}
+        caption={
+          remoteTarget
+            ? remoteTarget.deviceName
+              ? t(`${K}.scopeCaptionRemote`, { device: remoteTarget.deviceName })
+              : t(`${K}.scopeCaptionRemoteUnknown`)
+            : t(`${K}.scopeCaption`)
+        }
       >
         <SettingsCard className="flex flex-col gap-4 px-4 py-3.5">
           <label className="grid cursor-pointer grid-cols-[auto_minmax(0,1fr)] items-start gap-2.5">
@@ -757,6 +830,131 @@ export function ChatGroupBotControls({
           </Collapse>
         </SettingsCard>
       </SettingsSection>
+    </div>
+  );
+}
+
+type RemoteSupportState = 'checking' | 'ready' | 'unsupported' | 'failed';
+
+export function RemoteGroupBotControls({
+  group,
+  member,
+  deviceId,
+  remoteBotId,
+  deviceName,
+  online,
+  controlOff,
+  disabled = false,
+  onSettingsChanged,
+}: {
+  group: BotGroupSummary;
+  member: BotGroupSummary['members'][number];
+  deviceId: string;
+  remoteBotId?: string;
+  deviceName: string;
+  online: boolean;
+  controlOff: boolean;
+  disabled?: boolean;
+  onSettingsChanged?: (entry: GroupBotSettingsEntry) => void;
+}) {
+  const { t } = useTranslation();
+  const effectiveBotId = remoteBotId ?? member.botId;
+  const deviceLabel = deviceName.trim() || t('bots.cloud.unknownDevice');
+  const canInvoke = typeof window.electronAPI.deviceLink?.invoke === 'function';
+  const [support, setSupport] = useState<RemoteSupportState>('checking');
+  const [attempt, setAttempt] = useState(0);
+
+  useEffect(() => {
+    if (!online || controlOff || !canInvoke) return;
+    const owner = getDataOwnerGeneration();
+    let cancelled = false;
+    setSupport('checking');
+    void (async () => {
+      try {
+        if (!(await hostDeclaresBotSettings(deviceId))) {
+          if (!cancelled && isDataOwnerGenerationCurrent(owner)) setSupport('unsupported');
+          return;
+        }
+        const caps = await readBotSettingsCaps(deviceId);
+        if (cancelled || !isDataOwnerGenerationCurrent(owner)) return;
+        const supported = caps.ops.includes('groupSettings.get')
+          && caps.ops.includes('groupSettings.set')
+          && caps.ops.includes('groupSettings.resumeGuests');
+        setSupport(supported ? 'ready' : 'unsupported');
+      } catch (err) {
+        if (cancelled || !isDataOwnerGenerationCurrent(owner)) return;
+        setSupport(extractIpcError(err)?.code === 'UNSUPPORTED_CAPABILITY' ? 'unsupported' : 'failed');
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [deviceId, online, controlOff, canInvoke, attempt]);
+
+  if (!online) {
+    return (
+      <div className="flex flex-col gap-4" data-testid="remote-group-bot-controls-fallback">
+        <SettingsNotice>{t(`${K}.remoteOfflineNotice`, { device: deviceLabel })}</SettingsNotice>
+        <ChatBotAccessField groupId={group.id} member={member} disabled={disabled} />
+      </div>
+    );
+  }
+
+  if (controlOff) {
+    return (
+      <div className="flex flex-col gap-4" data-testid="remote-group-bot-controls-fallback">
+        <SettingsNotice>{t(`${K}.remoteControlOffNotice`, { device: deviceLabel })}</SettingsNotice>
+        <ChatBotAccessField groupId={group.id} member={member} disabled={disabled} />
+      </div>
+    );
+  }
+
+  if (!canInvoke) {
+    return <ChatBotAccessField groupId={group.id} member={member} disabled={disabled} />;
+  }
+
+  if (support === 'checking') {
+    return (
+      <div className="flex items-center justify-center py-8" data-testid="remote-group-bot-controls-loading">
+        <Spinner size={16} className="text-[var(--text-tertiary)]" />
+      </div>
+    );
+  }
+
+  if (support === 'ready') {
+    return (
+      <ChatGroupBotControls
+        key={`${deviceId}:${effectiveBotId}`}
+        group={group}
+        member={member}
+        remoteTarget={{ deviceId, botId: effectiveBotId, deviceName: deviceLabel }}
+        disabled={disabled}
+        onSettingsChanged={onSettingsChanged}
+        onReadError={() => setSupport('failed')}
+      />
+    );
+  }
+
+  if (support === 'unsupported') {
+    return (
+      <div className="flex flex-col gap-4" data-testid="remote-group-bot-controls-fallback">
+        <SettingsNotice>{t(`${K}.remoteUnsupportedNotice`, { device: deviceLabel })}</SettingsNotice>
+        <ChatBotAccessField groupId={group.id} member={member} disabled={disabled} />
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex flex-col gap-4" data-testid="remote-group-bot-controls-fallback">
+      <SettingsNotice
+        tone="error"
+        action={(
+          <Button variant="secondary" size="xs" onClick={() => setAttempt((value) => value + 1)}>
+            {t(`${K}.remoteRetry`)}
+          </Button>
+        )}
+      >
+        {t(`${K}.remoteLoadFailedNotice`, { device: deviceLabel })}
+      </SettingsNotice>
+      <ChatBotAccessField groupId={group.id} member={member} disabled={disabled} />
     </div>
   );
 }

@@ -1,10 +1,11 @@
+import type { TurnModelChange } from '@cindy/maker-shared/model-route';
 import { type OutputLimitDetails } from '@cindy/maker-shared';
 import type { AgentRequestReceipt } from '../../shared/forwardedRequest.js';
 import type { ImMessageSource } from '../../shared/imMessageSource';
 import type { Effort, PermissionMode } from '@/lib/userPreferences.types';
 import type { SessionSource } from '../../shared/sessionSource';
 import type { FormalSessionData } from '../../shared/meka-formal';
-import type { ModelGroupSessionBindingView } from '../../shared/modelGroups';
+import type { ModelGroupSessionListBindingView } from '../../shared/modelGroups';
 import type { TurnUsageDetails } from '../../shared/turnUsageDetails';
 import type { RegionalMoney } from '../../shared/regionalMoney';
 import type { AutoResumeInfo, RecoveryCheckpoint } from '../../shared/agentInputQueue';
@@ -36,29 +37,12 @@ export type NativeForkAnchor = {
   id: string;
 };
 
-export interface MessageSchedulerOrigin {
-  kind: 'scheduler';
-  scheduleId?: string;
-  scheduleName?: string;
-  runId?: string;
-}
-
-export interface MessageSessionOrigin {
-  kind: 'session';
-  senderSessionId?: string;
-  senderMessageClientId?: string;
-  senderSessionTitle?: string;
-  senderBotId?: string;
-  senderBotName?: string;
-  groupThread?: MessageSourceGroupThread;
-  groupRequest?: MessageSourceGroupRequest;
-  orcaSenderLabel?: string;
-  orcaAutoBridgeBatchCount?: number;
-  orcaAutoBridge?: true;
-  orca?: true;
-}
-
-export type MessageAutomationOrigin = MessageSchedulerOrigin | MessageSessionOrigin;
+import type {
+  MessageAutomationOrigin,
+  MessageSchedulerOrigin,
+  MessageSessionOrigin,
+} from '../../shared/messageAutomationOrigin';
+export type { MessageAutomationOrigin, MessageSchedulerOrigin, MessageSessionOrigin };
 
 export type StoredMessageOrigin =
   | MessageSchedulerOrigin
@@ -95,7 +79,7 @@ export interface CcMeta {
   imDelivery?: { state: 'unconfirmed'; channel: 'feishu' };
   inputNotice?: 'oversized-input-skipped';
   pluginModelRoute?: PluginModelRouteNote;
-  modelChange?: { fromModel: string; toModel: string; modelOnly: true };
+  modelChange?: TurnModelChange;
   taskMove?: TaskMoveDividerMeta;
   mcpApp?: boolean;
   botLearning?: import('@cindy/maker-shared/bot-learning').BotLearningReceipt[];
@@ -272,7 +256,8 @@ export interface Session {
   } | null;
   runtimeBaselineRecoveryPending?: boolean;
   runtimePluginsSelected?: boolean;
-  modelGroupBinding?: ModelGroupSessionBindingView | null;
+  modelGroupBinding?: ModelGroupSessionListBindingView['modelGroupBinding'];
+  modelGroupCurrentBinding?: ModelGroupSessionListBindingView['modelGroupCurrentBinding'];
   planModeEnabled?: boolean;
   clearedAt: string | null;
   pinnedAt: string | null;
@@ -283,6 +268,7 @@ export interface Session {
   snoozedAt?: string | null;
   archivedAt?: string | null;
   inboxHandledAt?: string | null;
+  imInboxBound?: boolean;
   userSendAt: string | null;
   lastActivityAt?: string | null;
   status: SessionStatus;
@@ -301,6 +287,7 @@ export interface Session {
   autoContinuePending?: boolean;
   taskMove?: SessionTaskMove | null;
   lastTurnEndedAt?: number | null;
+  lastTurnInboxPolicy?: 'silent' | 'notify' | null;
   worktreePath?: string | null;
   usedProjectContext?: boolean;
   extraDirs: string[];
@@ -333,6 +320,7 @@ export type UsageHistorySession = Pick<
 >;
 
 export interface SessionRuntimeProfileProjection {
+  agentDeviceId?: string | null;
   agentKind: 'claude-code' | 'codex' | 'pi';
   model: string;
   providerId: string | null;

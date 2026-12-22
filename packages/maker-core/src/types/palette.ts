@@ -52,10 +52,12 @@ export interface ListAgentSkillsOptions {
   remoteHostOwnsCwd?: boolean;
   forceReload?: boolean;
   includeManagedPiPackages?: boolean;
+  palettePreview?: boolean;
 }
 
 export interface ListRuntimeSkillsOptions extends ListAgentSkillsOptions {
   runtimeConfigDir?: string;
+  palettePreview?: never;
 }
 
 export interface ListAgentSkillsResult {
@@ -76,6 +78,7 @@ export interface ScanAtResourcesOptions {
   workingDir: string;
   cap?: number;
   query?: string;
+  signal?: AbortSignal;
 }
 
 export interface ScanAtResourcesResult {

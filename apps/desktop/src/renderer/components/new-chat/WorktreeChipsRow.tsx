@@ -66,6 +66,7 @@ import {
   resolveEffectiveSparseProfile,
   writeWorktreeSparseProfilePref,
 } from '@/lib/worktreeSparseProfilePref';
+import type { DetectCwdResp } from '@/lib/worktree.types';
 import type { WorktreeSparseProfileOption } from '../../../shared/worktreeSparseProfile';
 
 export type FolderPickerMode = 'folder' | 'project';
@@ -81,6 +82,14 @@ export interface CheckoutBranchView {
   deviceId: string | null;
   displayedBranch: string | null;
   refresh: () => void;
+}
+
+export interface WorktreeDetectView {
+  cwd: string | null;
+  deviceId: string | null;
+  status: 'idle' | 'loading' | 'ready' | 'failed';
+  resolve: () => Promise<DetectCwdResp | null>;
+  retry: () => void;
 }
 
 export interface DivergedBranchResolveInfo {
@@ -145,6 +154,8 @@ export interface WorktreeChipsRowProps {
   onSelectExistingWorktree?: (wt: SelectedExistingWorktree | null) => void;
   onReturnToMain?: () => void;
   perProjectScope?: boolean;
+  onDemand?: boolean;
+  onIsolationChange?: (onDemand: boolean) => void;
   sourceBranch: string;
   onSourceBranchChange: (v: string) => void;
   preferenceSaving?: boolean;
@@ -152,8 +163,10 @@ export interface WorktreeChipsRowProps {
   branchPreferenceError?: boolean;
   onDefaultSourceBranchChange?: (value: WorktreeDefaultSource) => void;
   onCheckoutBranchViewChange?: (value: CheckoutBranchView | null) => void;
+  onDetectViewChange?: (value: WorktreeDetectView | null) => void;
   onCheckoutBusyChange?: (busy: boolean) => void;
   onBaseRepoChange?: (baseRepo: string | null) => void;
+  onDemandSupportChange?: (supported: boolean) => void;
   onRecoveryKeyDiscardSupportChange?: (supported: boolean | null) => void;
   onConfirmedIneligibleChange?: (confirmed: boolean | null) => void;
   onSuggestedNameChange?: (name: string) => void;
@@ -192,6 +205,8 @@ export function WorktreeChipsRow({
   onSelectExistingWorktree,
   onReturnToMain,
   perProjectScope = false,
+  onDemand = false,
+  onIsolationChange,
   sourceBranch,
   onSourceBranchChange,
   preferenceSaving = false,
@@ -200,7 +215,9 @@ export function WorktreeChipsRow({
   onDefaultSourceBranchChange,
   onCheckoutBusyChange,
   onCheckoutBranchViewChange,
+  onDetectViewChange,
   onBaseRepoChange,
+  onDemandSupportChange,
   onRecoveryKeyDiscardSupportChange,
   onConfirmedIneligibleChange,
   onSuggestedNameChange,
@@ -275,6 +292,7 @@ export function WorktreeChipsRow({
 
   useLayoutEffect(() => {
     onBaseRepoChange?.(baseRepo);
+    onDemandSupportChange?.(Boolean(baseRepo && detect.data?.supportsOnDemand));
     onRecoveryKeyDiscardSupportChange?.(
       detect.data ? detect.data.supportsRecoveryKeyDiscard === true : null,
     );
@@ -284,9 +302,36 @@ export function WorktreeChipsRow({
     detect.data,
     confirmedIneligible,
     onBaseRepoChange,
+    onDemandSupportChange,
     onRecoveryKeyDiscardSupportChange,
     onConfirmedIneligibleChange,
   ]);
+
+  const detectStatus: WorktreeDetectView['status'] =
+    !cwd || worktreeDisabled
+      ? 'idle'
+      : detect.loading
+        ? 'loading'
+        : detect.data
+          ? 'ready'
+          : detect.failed
+            ? 'failed'
+            : 'idle';
+
+  useLayoutEffect(() => {
+    if (!cwd || worktreeDisabled) {
+      onDetectViewChange?.(null);
+      return;
+    }
+    onDetectViewChange?.({
+      cwd,
+      deviceId: deviceLinkDeviceId ?? null,
+      status: detectStatus,
+      resolve: detect.resolve,
+      retry: detect.retry,
+    });
+    return () => onDetectViewChange?.(null);
+  }, [cwd, worktreeDisabled, deviceLinkDeviceId, detectStatus, detect.resolve, detect.retry, onDetectViewChange]);
 
   const cantUseReason = useMemo<string | null>(() => {
     if (detect.loading) return t('newChat.worktree.detecting');
@@ -589,7 +634,8 @@ export function WorktreeChipsRow({
           return;
         }
         setInternalMainOnce(false);
-        onEnabledChange(true);
+        if (onIsolationChange) onIsolationChange(true);
+        else onEnabledChange(true);
       } else {
         if (effectiveOneOff) {
           handleCancelOneOff();
@@ -598,7 +644,7 @@ export function WorktreeChipsRow({
         onEnabledChange(false);
       }
     },
-    [setExistingWorktreeSelection, effectiveOneOff, onPromoteOneOff, onEnabledChange, handleCancelOneOff],
+    [setExistingWorktreeSelection, effectiveOneOff, onPromoteOneOff, onIsolationChange, onEnabledChange, handleCancelOneOff],
   );
 
   const handleSourceBranchPick = useCallback(
@@ -695,13 +741,18 @@ export function WorktreeChipsRow({
           isOneOff={effectiveOneOff}
           existingWorktree={effectiveExistingWorktree}
           linkedWorktrees={checkout.status?.linkedWorktrees}
-          perProjectScope={perProjectScope && !deviceLinkDeviceId}
+          onDemand={onDemand}
+          onIsolationChange={onIsolationChange}
+          recommendOnDemand={detect.data?.recommendOnDemand}
+          perProjectScope={perProjectScope}
           branchSourceSelected={effectiveWorktreeEnabled && !!(effectiveOneOffBranch || sourceBranch)}
           branchInteractive={branchInteractive}
           checkoutBusy={checkout.busy}
           checkboxDisabled={switchDisabled || checkout.busy}
           exitDisabled={disabled || checkout.busy || preferenceSaving}
           cantUseReason={cantUseReason ?? undefined}
+          detectFailed={detect.failed}
+          onRetryDetect={detect.retry}
           sparseProfiles={sparseProfiles.profiles}
           selectedSparseProfile={resolvedSparseProfile}
           onSparseProfileChange={handleSparseProfileChange}
@@ -734,6 +785,9 @@ export function WorktreeChipsRow({
             branches.refetch();
           }}
           onOpenRequested={() => {
+            if (detect.failed) {
+              detect.retry();
+            }
             void checkout.refresh();
             setBranchListWanted(true);
             branches.refetch();
@@ -954,12 +1008,17 @@ export function BranchWorktreeChip({
   existingWorktree = null,
   linkedWorktrees,
   perProjectScope = false,
+  recommendOnDemand,
+  onDemand = false,
+  onIsolationChange,
   branchSourceSelected,
   branchInteractive,
   checkoutBusy = false,
   checkboxDisabled,
   exitDisabled = false,
   cantUseReason,
+  detectFailed = false,
+  onRetryDetect,
   sparseProfiles,
   selectedSparseProfile,
   onSparseProfileChange,
@@ -1005,12 +1064,17 @@ export function BranchWorktreeChip({
   existingWorktree?: SelectedExistingWorktree | null;
   linkedWorktrees?: LinkedWorktreeInfo[];
   perProjectScope?: boolean;
+  onDemand?: boolean;
+  recommendOnDemand?: boolean;
+  onIsolationChange?: (onDemand: boolean) => void;
   branchSourceSelected: boolean;
   branchInteractive: boolean;
   checkoutBusy?: boolean;
   checkboxDisabled?: boolean;
   exitDisabled?: boolean;
   cantUseReason?: string;
+  detectFailed?: boolean;
+  onRetryDetect?: () => void;
   sparseProfiles?: readonly WorktreeSparseProfileOption[];
   selectedSparseProfile?: string | null | undefined;
   onSparseProfileChange?: (profileId: string | null) => void;
@@ -1200,8 +1264,10 @@ export function BranchWorktreeChip({
   const [activeBranchIndex, setActiveBranchIndex] = useState(0);
   const listboxId = useId();
   const listboxRef = useRef<HTMLDivElement>(null);
+  const popoverInteractedRef = useRef(false);
   const focusBranchSearch = useCallback((el: HTMLInputElement | null) => {
-    el?.focus({ preventScroll: true });
+    if (!el || popoverInteractedRef.current) return;
+    el.focus({ preventScroll: true });
   }, []);
   const noticesRef = useRef<HTMLDivElement>(null);
   const autoLocate = useRef(true);
@@ -1361,6 +1427,7 @@ export function BranchWorktreeChip({
 
   const capsuleTooltipText = (() => {
     if (!branchOnly && clutter.showRedDot && clutter.summary) {
+      if (clutter.summary.countsPartial) return t('newChat.workspaceCleanup.entrySuggestTitle');
       return t('newChat.workspaceCleanup.capsuleRedDotTooltip', {
         branches: clutter.summary.localBranchCount,
         worktrees: clutter.summary.idleWorktreeCount,
@@ -1409,7 +1476,6 @@ export function BranchWorktreeChip({
     (sync.visible && (sync.busy || sync.done)) ||
     showWarningBadge ||
     showBehindBadge;
-
   const branchTrigger = (
     <button
       type="button"
@@ -1543,6 +1609,11 @@ export function BranchWorktreeChip({
     </Tip>
   );
 
+  const returnToMainPane = () => {
+    popoverInteractedRef.current = false;
+    setSecondaryPane(null);
+  };
+
   const hasAnyListItems =
     (linkedWorktrees?.length ?? 0) > 0 || allBranches.length > 0;
 
@@ -1552,6 +1623,7 @@ export function BranchWorktreeChip({
       onOpenChange={(open) => {
         setBranchMenuOpen(open);
         if (open) {
+          popoverInteractedRef.current = false;
           setSecondaryPane(null);
           setBusyChoicePath(null);
           autoLocate.current = true;
@@ -1571,6 +1643,12 @@ export function BranchWorktreeChip({
         style={WINDOW_NO_DRAG_STYLE}
         align="end"
         sideOffset={6}
+        onPointerDownCapture={() => {
+          popoverInteractedRef.current = true;
+        }}
+        onKeyDownCapture={() => {
+          popoverInteractedRef.current = true;
+        }}
         onEscapeKeyDown={(e) => {
           if (e.isComposing) {
             e.preventDefault();
@@ -1578,23 +1656,23 @@ export function BranchWorktreeChip({
           }
           if (secondaryPane !== null) {
             e.preventDefault();
-            setSecondaryPane(null);
+            returnToMainPane();
           }
         }}
         className="flex max-h-[min(600px,var(--radix-popover-content-available-height))] w-[min(356px,calc(100vw-32px))] flex-col overflow-hidden rounded-xl border border-[var(--border-default)] bg-popover p-0 shadow-[shadow:var(--shadow-menu)]"
       >
         {secondaryPane === 'guide' ? (
-          <BranchGuidePane onBack={() => setSecondaryPane(null)} />
+          <BranchGuidePane onBack={returnToMainPane} />
         ) : secondaryPane === 'cleanup' && clutter.summary ? (
           <WorkspaceCleanupPane
             baseRepo={baseRepo}
             deviceId={deviceId}
             summary={clutter.summary}
             showRedDot={clutter.showRedDot}
-            onBack={() => setSecondaryPane(null)}
+            onBack={returnToMainPane}
             onSnoozeRedDot={() => {
               clutter.snoozeRedDot();
-              setSecondaryPane(null);
+              returnToMainPane();
               toast.info(t('newChat.workspaceCleanup.snoozedToast'));
             }}
             onStartCleanup={triggerOrganizeWorkspace}
@@ -1607,9 +1685,7 @@ export function BranchWorktreeChip({
           <div style={WINDOW_NO_DRAG_STYLE} className="flex min-h-0 flex-1 flex-col">
             <div className="flex shrink-0 items-center justify-between border-b border-[var(--border-default)] px-3 py-1.5">
               <span className="text-12 font-semibold text-[var(--text-primary)]">
-                {branchOnly
-                  ? t('newChat.branchChip.label')
-                  : t('newChat.workspaceCapsule.popoverTitle')}
+                {branchOnly ? t('newChat.branchChip.label') : t('newChat.workspaceCapsule.popoverTitle')}
               </span>
               <div className="inline-flex items-center gap-0.5">
                 {sync.visible && (
@@ -1662,10 +1738,15 @@ export function BranchWorktreeChip({
                       ? formatShortWorktreePath(baseRepo, existingWorktree.path)
                       : undefined
                   }
+                  onDemand={onDemand}
+                  onIsolationChange={onIsolationChange}
+                  recommendOnDemand={recommendOnDemand}
                   perProjectScope={perProjectScope}
                   disabled={checkboxDisabled}
                   returnToMainDisabled={exitDisabled || checkoutBusy}
                   cantUseReason={cantUseReason}
+                  detectFailed={detectFailed}
+                  onRetryDetect={onRetryDetect}
                   sparseProfiles={sparseProfiles}
                   selectedSparseProfile={selectedSparseProfile}
                   onSparseProfileChange={onSparseProfileChange}
@@ -1734,13 +1815,16 @@ export function BranchWorktreeChip({
               <div className="p-1.5">
                 <button
                   type="button"
-                  onClick={onRetryBranches}
+                  onClick={() => {
+                    popoverInteractedRef.current = false;
+                    onRetryBranches();
+                  }}
                   className={cn(
                     'w-full cursor-pointer rounded-lg px-3 py-2 text-left text-12 text-muted-foreground hover:bg-accent hover:text-accent-foreground',
                     'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
                   )}
                 >
-                  {t('newChat.branchChip.loadFailed')}
+                  {branchesFailed ? t('newChat.branchChip.loadFailed') : t('newChat.branchChip.empty')}
                 </button>
               </div>
             ) : (
@@ -2072,7 +2156,7 @@ export function BranchWorktreeChip({
     <div
       data-testid="create-agent-branch-worktree"
       style={WINDOW_NO_DRAG_STYLE}
-      className="inline-flex items-center"
+      className="inline-flex min-w-0 max-w-full items-center"
     >
       {branchArea}
     </div>

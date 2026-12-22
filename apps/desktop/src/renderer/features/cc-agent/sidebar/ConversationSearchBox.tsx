@@ -1,3 +1,4 @@
+import { isSearchableSession, isTaskListSession } from '@cindy/maker-shared/session-identity';
 import { useRemoteProjectKeyScope } from '@/features/device-link/remoteProjectAliases';
 import type { ProjectKeyComparisonScope } from '../../../../shared/projectKeys';
 import { conversationSearchPluginSource } from '@cindy/maker-shared/conversation-search';
@@ -123,6 +124,7 @@ import { remoteProjectsStore, useRemoteRecentWorkdirs } from '@/features/device-
 import { conversationSearchResultKey } from '@/lib/conversationSearchFanout';
 import {
   projectKeyComparisonKey,
+  projectSearchSessionIds,
   type ProjectNode as ProjectNodeData,
 } from '../lib/projectGrouping';
 import {
@@ -324,7 +326,7 @@ export function useConversationSearch({
     });
     let indexedSessionIds = selectedProjects
       .filter((project) => project.deviceLinkDeviceId == null)
-      .flatMap((project) => project.sessions.map((session) => session.id));
+      .flatMap((project) => projectSearchSessionIds(project));
     const lockedProjectComparisonKey = projectKeyComparisonKey(lockedProjectKey, projectKeyScope);
     const lockedMatchesSelection =
       lockedProjectComparisonKey != null &&
@@ -857,7 +859,11 @@ export function SearchResultsBody({
       const patch = isRemote
         ? activeRemotePatches?.get(`${item.session.deviceLinkDeviceId}:${item.session.id}`)
         : activeLocalPatches?.get(item.session.id);
-      const effectiveStatus = live?.status ?? patch?.status ?? item.session.status;
+      const identity = { ...(live ?? item.session), ...patch };
+      const effectiveStatus = isRemote && !isTaskListSession(identity)
+        ? patch?.status ?? item.session.status
+        : live?.status ?? patch?.status ?? item.session.status;
+      if (!isSearchableSession({ ...identity, status: effectiveStatus }, statusFilter)) return false;
       if (effectiveStatus === 'deleted') return false;
       if (statusFilter !== 'all' && effectiveStatus !== statusFilter) return false;
       return true;
@@ -1648,7 +1654,6 @@ function SearchResultRow({
     [],
   );
 
-  const canOpenMenu = Boolean(taskMenu) && canOpenSearchResultTaskMenu(item.session);
   const liveSession = taskMenu?.resolveSession(item.session) ?? null;
   const remoteConnectionStatus =
     item.session.deviceLinkDeviceId && liveSession === null
@@ -1667,9 +1672,11 @@ function SearchResultRow({
     remoteConnectionStatus,
   });
 
+  const canOpenMenu = Boolean(taskMenu) && canOpenSearchResultTaskMenu(item.session, resolvedSession);
   const isSharedGuest = isSharedTaskPeer(resolvedSession.deviceLinkDeviceId ?? '');
   const remoteDisconnected = isRemoteSessionWriteBlocked(resolvedSession);
   const splitDragEnabled =
+    isTaskListSession(resolvedSession) &&
     !isSharedGuest &&
     menuPos === null &&
     isSplitGroupDragSource({

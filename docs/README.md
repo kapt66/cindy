@@ -7,3 +7,5 @@
 仓库开发规则见 [AGENTS.md](../AGENTS.md)。
 
 Cindy Meka 的产品差异、迁移与发布身份见[迁移总账](migrations/xdmaker-meka-to-cindy.md)，开发、同步与验收入口见 [Meka 交付约定](dev-rules/development-workflow.md#7-meka-私有产品线的交付约定)。
+
+手机和桌面端改动的自动检查、真机 Wi-Fi 复测和参考基线见[跨设备连接回归测试](testing/connection-lab.md)。

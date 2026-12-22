@@ -154,6 +154,13 @@ const IPC_ERROR_CODES = {
   PLUGIN_NOT_INSTALLED: true,
   NOT_FOUND: true,
   INTERNAL: true,
+  DB_SCAN_TIMEOUT: true,
+  REVISION_CONFLICT: true,
+  SSH_CONNECT_TIMEOUT: true,
+  SSH_HANDSHAKE_TIMEOUT: true,
+  SSH_AUTH_TIMEOUT: true,
+  WORKTREE_IN_USE: true,
+  WORKTREE_STATE_CHANGED: true,
   ALREADY_EXISTS: true,
   PRECONDITION_FAILED: true,
   CLOUD_COMPUTER_STATE_CHANGED: true,
@@ -454,8 +461,9 @@ export interface IpcError {
 export function createIpcError(
   code: IpcErrorCode,
   message: string,
+  options?: { cause?: unknown },
 ): Error & { code: IpcErrorCode } {
-  const err = new Error(`[${code}] ${message}`) as Error & { code: IpcErrorCode };
+  const err = new Error(`[${code}] ${message}`, options) as Error & { code: IpcErrorCode };
   err.code = code;
   return err;
 }

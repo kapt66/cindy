@@ -23,6 +23,7 @@ export interface MakerSessionCreateOpts extends CreateSessionOptions {
   remoteHostId?: string;
   agentDeviceId?: string;
   providerId?: string | null;
+  modelGroup?: string;
   modelGroupStart?: string;
   [key: string]: unknown;
 }

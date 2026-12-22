@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { enterLegacyWriter } from '@cindy/maker-core/handover-gate';
 
 import { BRAND_IDENTITY } from '@cindy/maker-shared/brand-identity';
 
@@ -185,5 +186,21 @@ describe('createKeychainMarkerIo', () => {
       kind: 'present',
       value: `${BRAND_IDENTITY.executableNameByRegion.dev}\n`,
     });
+  });
+
+  it('仅建立写者准入账簿的新沙箱仍认领 CindyDev 身份', () => {
+    const writer = enterLegacyWriter(profileDir);
+    try {
+      const io = makeIo();
+      expect(resolveDevKeychainDecision({
+        isPackaged: false,
+        isolated: true,
+        hasDirOverride: true,
+        io,
+      })).toEqual({ kind: 'rename', appName: 'CindyDev' });
+      expect(io.readMarker()).toEqual({ kind: 'present', value: 'CindyDev\n' });
+    } finally {
+      writer.release();
+    }
   });
 });

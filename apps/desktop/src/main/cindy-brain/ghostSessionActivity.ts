@@ -100,6 +100,10 @@ export class GhostSessionActivityTracker {
     }
   }
 
+  activeCount(): number {
+    return this.entries.size;
+  }
+
   hasActivityForRuntime(runtimeId: string): boolean {
     for (const entry of this.entries.values()) {
       if (entry.ghostId === runtimeId) return true;

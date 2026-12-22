@@ -1275,6 +1275,41 @@
       "when": 1796834918661,
       "tag": "0181_review_start_receipts",
       "breakpoints": true
+    },
+    {
+      "idx": 182,
+      "version": "6",
+      "when": 1796861162762,
+      "tag": "0182_video_settlements",
+      "breakpoints": true
+    },
+    {
+      "idx": 183,
+      "version": "6",
+      "when": 1797219205090,
+      "tag": "0183_script_session_source",
+      "breakpoints": true
+    },
+    {
+      "idx": 184,
+      "version": "6",
+      "when": 1797319664811,
+      "tag": "0184_partial_messages_rewind_at_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 185,
+      "version": "6",
+      "when": 1797478710070,
+      "tag": "0185_last_turn_inbox_policy",
+      "breakpoints": true
+    },
+    {
+      "idx": 186,
+      "version": "6",
+      "when": 1797585415330,
+      "tag": "0186_partial_messages_boundary_visible_indexes",
+      "breakpoints": true
     }
   ]
 }

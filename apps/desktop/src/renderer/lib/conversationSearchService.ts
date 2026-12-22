@@ -1,3 +1,4 @@
+import { isSearchableSession } from '@cindy/maker-shared/session-identity';
 import type {
   ConversationSearchRequest,
   ConversationSearchResponse,
@@ -20,6 +21,7 @@ import {
 import type { ConversationSearchResultItem } from '../../shared/conversationSearch';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import {
+  conversationSearchStatusScope,
   enforceExplicitConversationSearchResponse,
   remoteConversationSearchRequest,
   type ConversationSearchResponse as SharedConversationSearchResponse,
@@ -82,6 +84,7 @@ export interface ConversationSearchFanoutDeps {
   searchLocal: (request: ConversationSearchRequest) => Promise<ConversationSearchResponse>;
   invokeRemote: (deviceId: string, channel: string, args: unknown[]) => Promise<unknown>;
   listCachedRemoteSessions: (deviceId: string) => Session[];
+  listKnownRemoteSessions?: (deviceId: string) => readonly Session[];
 }
 
 export async function searchConversationsAcrossOrigins(
@@ -117,14 +120,34 @@ export async function searchConversationsAcrossOrigins(
   if (present.length === 0) {
     throw new ApiError('UNKNOWN', 0, 'conversation search failed');
   }
+  const knownByDevice = new Map<string, Map<string, Session>>();
+  const status = conversationSearchStatusScope(request);
+  const visiblePages = present.map(page => ({
+    ...page,
+    results: page.results.filter(item => {
+      const deviceId = item.session.deviceLinkDeviceId;
+      if (!deviceId) return isSearchableSession(item.session, status);
+      let known = knownByDevice.get(deviceId);
+      if (!known) {
+        known = new Map((deps.listKnownRemoteSessions?.(deviceId) ?? deps.listCachedRemoteSessions(deviceId)).map(row => [row.id, row]));
+        knownByDevice.set(deviceId, known);
+      }
+      const cached = known.get(item.session.id);
+      return isSearchableSession(cached ? {
+        status: item.session.status,
+        orcaRole: cached.orcaRole ?? item.session.orcaRole,
+        orcaRemoteLead: cached.orcaRemoteLead,
+      } : item.session, status);
+    }),
+  }));
   const merged = mergeConversationSearchFanout(
-    present,
+    visiblePages,
     request.limit ?? 24,
     request.sortBy ?? 'relevance',
   );
   return {
     ...merged,
-    remoteResults: remoteResultsFromFanoutPages(present),
+    remoteResults: remoteResultsFromFanoutPages(visiblePages),
   };
 }
 
@@ -279,6 +302,7 @@ export function searchConversations(
     searchLocal: (next) => wrap(window.electronAPI.localDb.conversations.search(next)),
     invokeRemote: (deviceId, channel, args) =>
       window.electronAPI.deviceLink.invoke(deviceId, channel, args),
+    listKnownRemoteSessions: deviceId => remoteProjectsStore.getDeviceSessions(deviceId),
     listCachedRemoteSessions: (deviceId) =>
       remoteProjectsStore
         .getVisibleMergedRemoteSessions()

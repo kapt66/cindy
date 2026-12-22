@@ -288,8 +288,8 @@ export function createImSessionRepo(
         id,
         workingDir,
         !routeOverride && laneProject
-          ? await laneProject.resolve(providerSnapshot)
-          : await resolveImSessionDefaults(config, providerSnapshot, ns.source, routeOverride),
+          ? await laneProject.resolve(providerSnapshot, { newTask: true })
+          : await resolveImSessionDefaults(config, providerSnapshot, ns.source, routeOverride, { newTask: true }),
       );
       if (laneWorkingDir !== undefined) {
         row.workspaceKind = laneWorkingDir === null ? 'dialogue' : 'project';
@@ -658,6 +658,7 @@ export async function clearContext(sessionId: string): Promise<void> {
       updatedAt: Date.now(),
       listPreview: null,
       listPreviewRole: null,
+      listMessageCount: null,
     })
     .where(eq(sessions.id, sessionId));
 }
@@ -743,6 +744,7 @@ export async function resetSessionToDefaults(
       updatedAt: Date.now(),
       listPreview: null,
       listPreviewRole: null,
+      listMessageCount: null,
     })
     .where(eq(sessions.id, sessionId));
   if (defaults.modelGroupStart) {
@@ -809,6 +811,7 @@ export async function switchSessionWorkingDir(
       updatedAt: now,
       listPreview: null,
       listPreviewRole: null,
+      listMessageCount: null,
     })
     .where(
       and(

@@ -79,6 +79,13 @@ export interface HostLoginFlowDeps {
     accountRefreshToken: string | null;
     memberships: readonly (AuthMembership | AccountMembership)[];
   }) => Promise<void>;
+  readonly restoredNotice?: {
+    startLogin(): {
+      accept(outcome: LoginOutcome): void;
+      commit(outcome: Extract<LoginOutcome, { status: 'ok' }>, realm: AuthRegion): void;
+      cancel(): void;
+    };
+  };
   readonly generatePkce?: () => { codeVerifier: string; codeChallenge: string };
   readonly generateState?: () => string;
   readonly generatePollCredentials?: () => { pollSecret: string; clientState: string };
@@ -232,8 +239,27 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
   let pendingSsoVerificationTicket: string | null = null;
   let pendingSignupTicket: string | null = null;
   let pendingPersonalLogin: { outcome: Extract<LoginOutcome, { status: 'ok' }>; realm: AuthRegion } | null = null;
+  let activeRestoredNotice: {
+    epoch: number;
+    attempt: ReturnType<NonNullable<HostLoginFlowDeps['restoredNotice']>['startLogin']>;
+  } | null = null;
 
   let activeBrowserCancel: (() => void) | null = null;
+
+  function clearRestoredNotice(): void {
+    const current = activeRestoredNotice;
+    activeRestoredNotice = null;
+    try { current?.attempt.cancel(); } catch { }
+  }
+
+  function ensureRestoredNotice(expectedEpoch: number) {
+    if (!deps.restoredNotice) return null;
+    if (activeRestoredNotice?.epoch === expectedEpoch) return activeRestoredNotice.attempt;
+    clearRestoredNotice();
+    const attempt = deps.restoredNotice.startLogin();
+    activeRestoredNotice = { epoch: expectedEpoch, attempt };
+    return attempt;
+  }
 
   function clearIdleTimer(): void {
     if (idleTimer !== null) {
@@ -255,6 +281,7 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
 
   function clearSecrets(): void {
     clearIdleTimer();
+    clearRestoredNotice();
     pendingAccountToken = null;
     pendingAccountRefreshToken = null;
     pendingAccountMemberships = [];
@@ -467,6 +494,7 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
 
     commitSealedEpoch = expectedEpoch;
     clearIdleTimer();
+    const restoredNoticeAttempt = ensureRestoredNotice(expectedEpoch);
     try {
       const accountRefreshToken = outcome.accountRefreshToken ?? pendingAccountRefreshToken;
       const memberships = pendingAccountMemberships.length > 0 ? pendingAccountMemberships : [outcome.membership];
@@ -476,12 +504,15 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
         accountRefreshToken,
         memberships,
       });
+      activeRestoredNotice = null;
+      try { restoredNoticeAttempt?.commit(outcome, realm); } catch { }
       commitSealedEpoch = null;
       clearSecrets();
       loginFlowState = reduceAuthFlow(loginFlowState, { type: 'outcome', outcome });
       touchActivity();
       return loginFlowState;
     } catch (error) {
+      clearRestoredNotice();
       await endRefusedSession(client, outcome.accessToken);
       throw error;
     } finally {
@@ -545,6 +576,10 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
         : outcome.status === 'ok'
           ? [outcome.membership]
           : [];
+
+    if (outcome.status === 'ok' || outcome.status === 'select_account') {
+      ensureRestoredNotice(expectedEpoch)?.accept(outcome);
+    }
 
     if (outcome.status === 'ok') {
       return finishFreshLogin(outcome, expectedEpoch, outcomeRealm);

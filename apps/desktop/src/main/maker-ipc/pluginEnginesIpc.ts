@@ -168,6 +168,7 @@ function toView(harness: PluginHarness, key = harness.key, declared = defaultPro
       : model;
   });
   const pureHostRouted = isPureHostRoutedPluginEngine({
+    boundByokModels: harness.boundByokModels,
     hostModelRouting: harness.hostModelRouting,
     hostModelRoutingDeclared: harness.hostModelRoutingDeclared,
     standaloneProvider: harness.standaloneProvider,
@@ -207,6 +208,7 @@ function toView(harness: PluginHarness, key = harness.key, declared = defaultPro
     ...(settings.modelPrices ? { modelPrices: settings.modelPrices } : {}),
     ...(allowedPriceCurrenciesAccess ? { priceCurrencies: [...allowedPriceCurrenciesAccess()] } : {}),
     ...(harness.accounts ? { accounts: { methods: harness.accounts.methods.map((method) => ({ ...method })) } } : {}),
+    ...(harness.boundByokModels !== undefined ? { boundByokModels: harness.boundByokModels } : {}),
     ...(harness.byokModelRelay ? { byokModelRelay: true as const } : {}),
     ...(harness.hostModelRouting ? {
       hostModelRouting: {
@@ -221,7 +223,7 @@ function toView(harness: PluginHarness, key = harness.key, declared = defaultPro
 }
 
 function separateProviderViews(harness: PluginHarness): PluginEngineView[] {
-  if (!harness.accounts?.methods.length || !accountProvidersAccess) return [];
+  if (harness.boundByokModels !== undefined || !harness.accounts?.methods.length || !accountProvidersAccess) return [];
   const baseName = defaultProviderNameOf(harness);
   return accountProvidersAccess.list(harness.key).map(({ suffix, identity }, index) => {
     const {
@@ -318,7 +320,7 @@ const REMOTE_PLUGIN_ENGINE_TOTAL_ICON_MAX_CHARS = 512 * 1024;
 
 export function remotePluginEngineViews(views: readonly PluginEngineView[], includeIcons = true): PluginEngineView[] {
   let remainingIconChars = REMOTE_PLUGIN_ENGINE_TOTAL_ICON_MAX_CHARS;
-  return views.map((listed) => {
+  return views.filter(view => view.boundByokModels === undefined).map((listed) => {
     const view = withoutSettingsDetails(listed);
     if (!view.iconDataUrl) return view;
     const size = view.iconDataUrl.length;

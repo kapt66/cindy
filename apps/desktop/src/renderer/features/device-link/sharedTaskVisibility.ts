@@ -1,5 +1,6 @@
 import {
   isDeterministicRemoteRefusalError,
+  isTransientPeerUnreachableError,
   sharedTaskHostPeer,
   type SharedTaskListItem,
 } from '@cindy/device-link';
@@ -18,6 +19,7 @@ import {
   isCollabSessionHidden,
   isSharedTaskPeerRemoteDisabledCoolingDown,
   recordSharedTaskPeerRemoteDisabled,
+  recordSharedTaskPeerUnreachable,
   rememberSharedTaskSessionSource,
 } from './sharedTaskVisibilityState';
 
@@ -25,15 +27,20 @@ export {
   clearAllSharedTaskRemoteDisabled,
   clearSharedTaskHostRemoteDisabled,
   clearSharedTaskPeerRemoteDisabled,
+  excludeClosedOwnedShares,
   getCachedSharedTaskSessionSource,
   getRememberedSharedTaskPeer,
+  handleSharedTaskHostPresence,
   isCollabSessionHidden,
   isSharedTaskPeerRemoteDisabledCoolingDown,
   markCollabSessionHidden,
   noteSharedTaskPeerPresenceDisabled,
+  recordOwnedShareClosures,
   recordSharedTaskPeerRemoteDisabled,
+  recordSharedTaskPeerUnreachable,
   rememberSharedTaskPeer,
   rememberSharedTaskSessionSource,
+  subscribeOwnedShareClosure,
   subscribeSharedTaskPeerRecovery,
   unmarkCollabSessionHidden,
 } from './sharedTaskVisibilityState';
@@ -121,8 +128,9 @@ export function filterVisibleSharedTasks<Task extends SharedTaskListItem & { loc
         }
         return session;
       } catch (error) {
-        if (isCurrent() && isDeterministicRemoteRefusalError(error)) {
-          recordSharedTaskPeerRemoteDisabled(peer);
+        if (isCurrent()) {
+          if (isDeterministicRemoteRefusalError(error)) recordSharedTaskPeerRemoteDisabled(peer);
+          else if (isTransientPeerUnreachableError(error)) recordSharedTaskPeerUnreachable(peer);
         }
         throw error;
       }

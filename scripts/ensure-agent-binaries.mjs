@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { downloadFromCdn } from './agent-binary-cdn-fallback.mjs';
+import { downloadDirDistFromCdn, downloadFromCdn } from './agent-binary-cdn-fallback.mjs';
 import { missingDirDistFile, verifyDirDistManifest, writeDirDistManifest } from '../tools/shared/dir-dist-manifest.mjs';
 import { describeErrorChain, runtimeInstallStageOf } from '../tools/shared/runtime-install-error.mjs';
 
@@ -280,7 +280,11 @@ export function ensureCodexPackageLauncher(packageDir, platformKey) {
   writeDirDistManifest(packageDir);
 }
 
-export async function ensureBinary(kind, platformKey = currentPlatformKey(), { force = false } = {}) {
+export async function ensureBinary(
+  kind,
+  platformKey = currentPlatformKey(),
+  { force = false, dirDistCdnFallback = false } = {},
+) {
   const cfg = KINDS[kind];
   if (!cfg) throw new Error(`Unknown kind: ${kind} (known: ${Object.keys(KINDS).join(', ')})`);
 
@@ -342,14 +346,28 @@ export async function ensureBinary(kind, platformKey = currentPlatformKey(), { f
       await mod.ensurePlatform({ version, platformKey, force });
     } catch (installErr) {
       const plan = planEnsurePlatformFailure({ kind, platformKey, version, error: installErr });
-      if (plan.action !== ENSURE_FAILURE_ACTIONS.CDN_FALLBACK) {
+      const useDirDistCdn = cfg.dirDist === true && dirDistCdnFallback;
+      const allowDirDistCdn = plan.action === ENSURE_FAILURE_ACTIONS.FAIL_CLOSED_DIR_DIST && useDirDistCdn;
+      if (plan.action !== ENSURE_FAILURE_ACTIONS.CDN_FALLBACK && !allowDirDistCdn) {
         throw plan.error;
       }
       warn(`${kind} ${platformKey}: upstream failed/slow (${plan.detail}); falling back to CDN...`);
       try {
-        const r = await downloadFromCdn({ kind, version, platformKey, binPath });
-        try { fs.writeFileSync(markerPath, version + '\n'); } catch { }
-        log(`${kind} ${platformKey}: CDN fallback ok @ ${version} (gzVerified=${r.gzVerified}, binaryVerified=${r.binaryVerified})`);
+        if (useDirDistCdn) {
+          await downloadDirDistFromCdn({
+            kind,
+            version,
+            platformKey,
+            destDir: binDirPath,
+            unpack: mod.unpackCdnDist,
+            validate: (dir) => isValidDirDist(dir, path.join(dir, binaryRelativePath), requiredFiles),
+          });
+          log(`${kind} ${platformKey}: CDN fallback ok @ ${version} (archive sha256 verified)`);
+        } else {
+          const r = await downloadFromCdn({ kind, version, platformKey, binPath });
+          try { fs.writeFileSync(markerPath, version + '\n'); } catch { }
+          log(`${kind} ${platformKey}: CDN fallback ok @ ${version} (gzVerified=${r.gzVerified}, binaryVerified=${r.binaryVerified})`);
+        }
       } catch (cdnErr) {
         throw new Error(
           `Failed to download ${kind} ${platformKey}@${version} from both upstream and CDN fallback:\n` +

@@ -3,6 +3,8 @@ import { randomUUID } from 'node:crypto';
 
 import { GHOST_CONFIRM_ACK_TIMEOUT_MS, GHOST_CONFIRM_TIMEOUT_MS } from '../../shared/ghost.js';
 
+export type GhostConfirmOutcome = 'confirmed' | 'declined' | 'timed-out' | 'interrupted';
+
 export interface GhostConfirmPush {
   requestId: string;
   ghostId: string;
@@ -10,6 +12,7 @@ export interface GhostConfirmPush {
   iconDataUrl?: string;
   title?: string;
   body: string;
+  download?: import('../../shared/ghost.js').GhostDownloadConfirmDetails;
   confirmText: string | null;
   cancelText: string | null;
   danger: boolean;
@@ -239,7 +242,7 @@ interface PendingConfirmEntry {
   windowId?: number;
   dismiss?: (requestId: string) => void;
   stopWatching?: () => void;
-  resolve: (confirmed: boolean) => void;
+  resolve: (outcome: GhostConfirmOutcome) => void;
   timeoutId: ReturnType<typeof setTimeout>;
   ackTimeoutId?: ReturnType<typeof setTimeout>;
   deliveredAt: number;
@@ -254,10 +257,15 @@ export class GhostConfirmDialogBridge {
 
   constructor(private readonly deps: GhostConfirmDialogBridgeDeps) {}
 
-  request(params: Omit<GhostConfirmPush, 'requestId'>, targetId?: number): Promise<boolean> {
+  async request(params: Omit<GhostConfirmPush, 'requestId'>, targetId?: number, signal?: AbortSignal): Promise<boolean> {
+    return (await this.requestOutcome(params, targetId, signal)) === 'confirmed';
+  }
+
+  requestOutcome(params: Omit<GhostConfirmPush, 'requestId'>, targetId?: number, signal?: AbortSignal): Promise<GhostConfirmOutcome> {
+    if (signal?.aborted) return Promise.resolve('interrupted');
     const requestId = randomUUID();
     const payload: GhostConfirmPush = { requestId, ...params };
-    return new Promise<boolean>((resolve, reject) => {
+    return new Promise<GhostConfirmOutcome>((resolve, reject) => {
       let outcome: boolean | GhostConfirmDelivery | GhostConfirmDeliveryResult;
       try {
         outcome = this.deps.sendToWindow(payload, targetId);
@@ -279,13 +287,15 @@ export class GhostConfirmDialogBridge {
       const delivery = typeof outcome === 'object' && !('delivered' in outcome) ? outcome : undefined;
       const timeoutMs = this.deps.timeoutMs ?? GHOST_CONFIRM_TIMEOUT_MS;
       const timeoutId = setTimeout(() => {
-        this.deps.log?.warn('ghost confirm timed out (treated as declined)', {
+        this.deps.log?.warn('ghost confirm timed out', {
           ghostId: params.ghostId,
           requestId,
           ackCount: this.pending.get(requestId)?.ackedWindows.size ?? 0,
         });
-        this.settle(requestId, false);
+        this.settle(requestId, 'timed-out', undefined, true);
       }, timeoutMs);
+      const abort = () => this.settle(requestId, 'interrupted', undefined, true);
+      signal?.addEventListener('abort', abort, { once: true });
       const entry: PendingConfirmEntry = {
         ghostId: params.ghostId,
         resolve, reject,
@@ -300,20 +310,25 @@ export class GhostConfirmDialogBridge {
       };
       this.pending.set(requestId, entry);
       this.armAckObservation(requestId, entry);
-      const stopWatching = delivery?.onClosed?.(() => this.settle(requestId, false, undefined, false));
-      if (this.pending.get(requestId) === entry) entry.stopWatching = stopWatching;
-      else stopWatching?.();
+      const stopWatching = delivery?.onClosed?.(() => this.settle(requestId, 'interrupted', undefined, false));
+      const cleanup = () => {
+        stopWatching?.();
+        signal?.removeEventListener('abort', abort);
+      };
+      if (this.pending.get(requestId) === entry) entry.stopWatching = cleanup;
+      else cleanup();
       for (const target of entry.targets.values()) {
         const stop = target.onClosed?.(() => {
           entry.stopWatchingTargets.get(target.id)?.();
           entry.stopWatchingTargets.delete(target.id);
           entry.targets.delete(target.id);
           entry.ackedWindows.delete(target.id);
-          if (entry.targets.size === 0) this.settle(requestId, false, undefined, false);
+          if (entry.targets.size === 0) this.settle(requestId, 'interrupted', undefined, false);
         });
         if (stop && entry.targets.has(target.id)) entry.stopWatchingTargets.set(target.id, stop);
         else stop?.();
       }
+      if (signal?.aborted) abort();
     });
   }
 
@@ -348,21 +363,21 @@ export class GhostConfirmDialogBridge {
         requestId,
       });
     }
-    this.settle(requestId, confirmed === true, answeredBy, false);
+    this.settle(requestId, confirmed === true ? 'confirmed' : 'declined', answeredBy, false);
     return true;
   }
 
   cancelAll(ghostId?: string): void {
     for (const [requestId, entry] of Array.from(this.pending.entries())) {
       if (ghostId !== undefined && entry.ghostId !== ghostId) continue;
-      this.settle(requestId, false);
+      this.settle(requestId, 'interrupted', undefined, true);
     }
   }
 
   invalidate(ghostId: string): void {
     for (const [requestId, entry] of this.pending) {
       if (entry.ghostId !== ghostId) continue;
-      this.settle(requestId, false, undefined, true, new PluginLifecycleInvalidated());
+      this.settle(requestId, 'interrupted', undefined, true, new PluginLifecycleInvalidated());
     }
   }
 
@@ -402,7 +417,7 @@ export class GhostConfirmDialogBridge {
     }
   }
 
-  private settle(requestId: string, confirmed: boolean, answeredBy?: number, dismiss = answeredBy === undefined, error?: Error): void {
+  private settle(requestId: string, outcome: GhostConfirmOutcome, answeredBy?: number, dismiss = answeredBy === undefined, error?: Error): void {
     const entry = this.pending.get(requestId);
     if (!entry) return;
     this.pending.delete(requestId);
@@ -424,11 +439,11 @@ export class GhostConfirmDialogBridge {
       ghostId: entry.ghostId,
       requestId,
       answeredBy: answeredBy ?? null,
-      confirmed,
+      outcome,
       dismissed: dismissed.length,
     });
     if (error) entry.reject(error);
-    else entry.resolve(confirmed);
+    else entry.resolve(outcome);
     for (const target of targets) {
       try {
         target.stopAttention?.();
@@ -449,6 +464,7 @@ export class GhostConfirmDialogBridge {
         });
       }
     }
+
   }
 }
 

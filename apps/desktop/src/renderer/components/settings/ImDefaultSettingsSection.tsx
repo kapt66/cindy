@@ -22,11 +22,12 @@ import type { Effort } from '@/lib/userPreferences.types';
 import { cn } from '@/lib/utils';
 import {
   activeImDefaultAgentSettings,
+  channelEnforcesTurnPolicyForMode,
   IM_DEFAULT_EFFORT_OVERRIDES,
   IM_DEFAULT_PLUGIN_ENGINE_SETTINGS,
   IM_DEFAULT_SETTINGS,
-  isUnconditionalTurnPolicyChannel,
   isImDefaultPermissionMode,
+  isWechatUnsupportedPermissionMode,
   type ImDefaultBuiltinAgentKind,
   type ImDefaultAgentKind,
   type ImDefaultEffort,
@@ -294,16 +295,16 @@ export function ImDefaultSettingsSection({
     selectedAgentCapabilitiesReady &&
     selectedTurnPolicy?.supported.supported === true &&
     selectedTurnPolicy.unsupportedPermissionModes.includes(settings.permissionMode);
-  const modeUnsupportedAfterSwitch =
-    settings.permissionMode === 'bypassPermissions' || settings.permissionMode === 'acceptEdits';
-  const turnPolicyWarning =
-    channel !== undefined && isUnconditionalTurnPolicyChannel(channel)
-      ? selectedAgentUnsupported
-        ? 'agent'
-        : selectedPermissionModeUnsupported
-          ? 'mode'
-          : null
-      : null;
+  const modeUnsupportedAfterSwitch = isWechatUnsupportedPermissionMode(settings.permissionMode);
+  const turnPolicyRequired =
+    channel !== undefined && channelEnforcesTurnPolicyForMode(channel, settings.permissionMode);
+  const turnPolicyWarning = turnPolicyRequired
+    ? selectedAgentUnsupported
+      ? 'agent'
+      : selectedPermissionModeUnsupported
+        ? 'mode'
+        : null
+    : null;
 
   const changeModel = (
     model: string,
@@ -364,7 +365,7 @@ export function ImDefaultSettingsSection({
       return;
     }
     if (preview.route.agentKind === 'acp') {
-      if (channel && isUnconditionalTurnPolicyChannel(channel)) {
+      if (turnPolicyRequired) {
         toast.warning(t('modelGroups.picker.chooseUnavailable', { name: group?.name ?? '' }));
         return;
       }
@@ -382,7 +383,7 @@ export function ImDefaultSettingsSection({
     }
     const agentKind: ImDefaultBuiltinAgentKind =
       preview.route.agentKind === 'cc' ? 'claude-code' : preview.route.agentKind;
-    if (channel && isUnconditionalTurnPolicyChannel(channel) && agentKind === 'pi') {
+    if (turnPolicyRequired && agentKind === 'pi') {
       toast.warning(t('modelGroups.picker.chooseUnavailable', { name: group?.name ?? '' }));
       return;
     }

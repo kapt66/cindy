@@ -3,6 +3,7 @@ import { createGhostPageBridge } from '../shared/ghostPageBridge';
 import type { PsbRemoteProjectRequest } from '../shared/mcpr-plugin-capability';
 
 const bridge = createGhostPageBridge({
+  supportsDownloadConfirm: true,
   ping: () => ipcRenderer.invoke('ghost-pipe:ping'),
   send: payload => ipcRenderer.invoke('ghost-pipe:send', payload),
 });
