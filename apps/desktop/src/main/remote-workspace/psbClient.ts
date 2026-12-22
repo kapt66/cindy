@@ -20,11 +20,21 @@ import type {
   PsbSessionStreamStatus,
   PsbWorkspaceAccessStartResult,
   PsbWorkspaceAccessState,
+  PsbWorkspaceIsolationMode,
   PsbWorkspaceNoteUpdateRequest,
   PsbWorkspaceNoteUpdateResult,
+  PsbWorkspaceP4FileActionRequest,
+  PsbWorkspaceP4FileActionResult,
+  PsbWorkspaceP4QueryRequest,
+  PsbWorkspaceP4QueryResult,
+  PsbWorkspaceSyncGitResult,
+  PsbWorkspaceSyncPhase,
+  PsbWorkspaceSyncRequest,
+  PsbWorkspaceSyncResult,
   PsbWorkspaceUnityPlaymodeRequest,
   PsbWorkspaceUnityPlaymodeResult,
   PsbWorkspaceUnityPlaymodeView,
+  PsbWorkspaceVcsFileOutcome,
   PsbWorkspaceStreamSubscription,
   PsbFailureFields,
 } from '../../shared/psb-remote-workspace.js';
@@ -40,6 +50,7 @@ import {
   PSB_NO_RUNNING_SESSION_CODE,
   PSB_TEXT_LIMITS,
   isPsbWorkspaceAccessState,
+  isPsbWorkspaceIsolationMode,
   parsePsbProjectTemplate,
   parsePsbRemoteClient,
   parsePsbRemoteSession,
@@ -149,6 +160,13 @@ const MEKA_VCS_FILE_DIFF_OP_TIMEOUT_MS = 5_000;
 const MEKA_VCS_FILE_DELETE_OBSERVE_MS = 140_000;
 const MEKA_VCS_FILE_DELETE_POLL_MS = 500;
 const MEKA_VCS_FILE_DELETE_OP_TIMEOUT_MS = 5_000;
+const MEKA_WORKSPACE_P4_QUERY_TIMEOUT_MS = 30_000;
+const PSB_WORKSPACE_SYNC_DEFAULT_WAIT_BUDGET_MS = 45_000;
+const PSB_WORKSPACE_SYNC_MAX_WAIT_BUDGET_MS = 540_000;
+const PSB_WORKSPACE_SYNC_FAST_POLL_MS = 250;
+const PSB_WORKSPACE_SYNC_SLOW_POLL_MS = 1_000;
+const PSB_WORKSPACE_SYNC_FAST_WINDOW_MS = 5_000;
+const PSB_WORKSPACE_SYNC_OP_TIMEOUT_MS = 5_000;
 
 type MekaVcsOccupation = { key: string; clientId: string };
 type MekaVcsExecutionCatalogue = { version: number; binding: string; repositories: ReadonlyMap<string, 'p4' | 'git'>;
@@ -509,6 +527,27 @@ export interface PsbApi {
   createWorkspace(input: PsbCreateWorkspaceRequest): Promise<PsbRemoteWorkspace>;
   getWorkspace(workspaceId: string): Promise<PsbRemoteWorkspace>;
   mekaWorkspaceVcs(input: MekaVcsRequest): Promise<MekaVcsResult>;
+  mekaWorkspaceP4Query(
+    workspaceId: string,
+    body: PsbWorkspaceP4QueryRequest,
+    signal?: AbortSignal,
+  ): Promise<PsbWorkspaceP4QueryResult>;
+  mekaWorkspaceSync(
+    workspaceId: string,
+    body: PsbWorkspaceSyncRequest,
+    signal?: AbortSignal,
+    options?: { readonly waitBudgetMs?: number },
+  ): Promise<PsbWorkspaceSyncResult>;
+  mekaWorkspaceP4FileAction(
+    workspaceId: string,
+    body: PsbWorkspaceP4FileActionRequest,
+    signal?: AbortSignal,
+  ): Promise<PsbWorkspaceP4FileActionResult>;
+  mekaWorkspaceAgentFileDiff(
+    workspaceId: string,
+    input: { readonly repositoryId: string; readonly path: string },
+    signal?: AbortSignal,
+  ): Promise<MekaVcsResult>;
   workspaceServerStatus(workspaceId: string): Promise<PsbWorkspaceServerStatusResult>;
   mekaWorkspaceServerLogs(input: MekaWorkspaceServerLogsRequest, signal?: AbortSignal): Promise<MekaWorkspaceServerLogsResult>;
   workspaceServerAction(input: PsbWorkspaceServerActionInput): Promise<PsbWorkspaceServerActionResult>;
@@ -608,6 +647,160 @@ function waitForAccessPoll(ms: number): Promise<void> {
   });
 }
 
+function waitWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
+  if (!signal) return waitForAccessPoll(ms);
+  if (signal.aborted) return Promise.reject(signal.reason);
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal.reason);
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    timer.unref?.();
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+function readOptionalSafeNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
+}
+
+function readOptionalNonEmptyId(value: unknown, maxLength = 128): string | null {
+  return typeof value === 'string' && value.trim().length > 0 && value.length <= maxLength
+    ? value.trim()
+    : null;
+}
+
+function readSyncPhase(value: unknown): PsbWorkspaceSyncPhase | null {
+  return value === 'p4' || value === 'git' || value === 'baseline' ? value : null;
+}
+
+function readSyncGitResults(value: unknown): readonly PsbWorkspaceSyncGitResult[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const parsed: PsbWorkspaceSyncGitResult[] = [];
+  for (const entry of value) {
+    if (!isRecord(entry)) continue;
+    if (typeof entry.repositoryPath !== 'string') continue;
+    if (entry.mode !== 'fetch' && entry.mode !== 'sync') continue;
+    if (typeof entry.fastForwarded !== 'boolean') continue;
+    parsed.push({
+      repositoryPath: entry.repositoryPath,
+      mode: entry.mode,
+      ...(entry.headBefore === null || typeof entry.headBefore === 'string'
+        ? { headBefore: entry.headBefore }
+        : {}),
+      ...(entry.headAfter === null || typeof entry.headAfter === 'string'
+        ? { headAfter: entry.headAfter }
+        : {}),
+      ...(entry.remoteHead === null || typeof entry.remoteHead === 'string'
+        ? { remoteHead: entry.remoteHead }
+        : {}),
+      fastForwarded: entry.fastForwarded,
+      ...(entry.skippedReasonZh === null || typeof entry.skippedReasonZh === 'string'
+        ? { skippedReasonZh: entry.skippedReasonZh }
+        : {}),
+    });
+  }
+  return parsed;
+}
+
+function readSyncGitRevisions(value: unknown): Readonly<Record<string, string>> | undefined {
+  if (!isRecord(value)) return undefined;
+  const result: Record<string, string> = {};
+  let count = 0;
+  for (const [key, raw] of Object.entries(value)) {
+    if (count >= 64) break;
+    if (!key || key.length > 512) continue;
+    if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
+    if (typeof raw !== 'string') continue;
+    result[key] = raw;
+    count += 1;
+  }
+  return result;
+}
+
+interface ParsedSyncOperationView {
+  readonly operationId: string;
+  readonly state: string;
+  readonly progress: {
+    readonly phase: PsbWorkspaceSyncPhase | null;
+    readonly syncedFileCount: number | null;
+    readonly totalFiles: number | null;
+    readonly syncedBytes: number | null;
+    readonly totalBytes: number | null;
+    readonly messageZh: string | null;
+  } | null;
+  readonly result: Record<string, unknown> | null;
+  readonly errorCode: string | null;
+  readonly errorZh: string | null;
+}
+
+function readWorkspaceSyncOperationView(data: unknown): ParsedSyncOperationView | null {
+  if (!isRecord(data)) return null;
+  const row = isRecord(data['operation']) ? data['operation'] : data;
+  const operationId = readOptionalNonEmptyId(row['operationId']);
+  if (!operationId || typeof row['state'] !== 'string') return null;
+  const rawProgress = isRecord(row['progress']) ? row['progress'] : null;
+  const progress = rawProgress
+    ? {
+        phase: readSyncPhase(rawProgress['phase']),
+        syncedFileCount: readOptionalSafeNumber(rawProgress['syncedFiles'] ?? rawProgress['syncedFileCount']),
+        totalFiles: readOptionalSafeNumber(rawProgress['totalFiles']),
+        syncedBytes: readOptionalSafeNumber(rawProgress['syncedBytes']),
+        totalBytes: readOptionalSafeNumber(rawProgress['totalBytes']),
+        messageZh:
+          typeof rawProgress['messageZh'] === 'string' && rawProgress['messageZh'].trim()
+            ? rawProgress['messageZh'].trim()
+            : typeof rawProgress['step'] === 'string' && rawProgress['step'].trim()
+              ? rawProgress['step'].trim()
+              : null,
+      }
+    : null;
+  return {
+    operationId,
+    state: row['state'],
+    progress,
+    result: isRecord(row['result']) ? row['result'] : null,
+    errorCode: typeof row['errorCode'] === 'string' && row['errorCode'].trim()
+      ? row['errorCode'].trim()
+      : null,
+    errorZh: typeof row['errorZh'] === 'string' && row['errorZh'].trim()
+      ? row['errorZh'].trim()
+      : null,
+  };
+}
+
+function readVcsFileOutcomes(value: unknown): PsbWorkspaceVcsFileOutcome[] | null {
+  if (!Array.isArray(value)) return null;
+  const outcomes: PsbWorkspaceVcsFileOutcome[] = [];
+  for (const item of value) {
+    if (!isRecord(item) || typeof item.path !== 'string' || typeof item.ok !== 'boolean') {
+      return null;
+    }
+    const code = item.code === undefined
+      ? undefined
+      : item.code === 'STALE' || item.code === 'FAILED'
+        ? item.code
+        : null;
+    if (code === null) return null;
+    outcomes.push({
+      path: item.path,
+      ok: item.ok,
+      ...(code === undefined ? {} : { code }),
+      ...(item.errorZh === null || typeof item.errorZh === 'string' ? { errorZh: item.errorZh } : {}),
+    });
+  }
+  return outcomes;
+}
+
+function readP4QueryRecords(value: unknown): readonly Record<string, unknown>[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  return value.filter((entry): entry is Record<string, unknown> => isRecord(entry));
+}
+
 export function createPsbApi(deps: PsbApiDeps): PsbApi {
   const timeoutMs = deps.timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS;
   const mekaVcsReads = new Map<string, Promise<MekaVcsResult>>();
@@ -686,6 +879,740 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
       default:
         return false;
     }
+  }
+
+  function isPsbOperationUnsupported(error: unknown): boolean {
+    return isPsbRouteUnsupported(error) ||
+      (error instanceof PsbClientError &&
+        (error.failure.code === 'UNSUPPORTED' || error.detailsCode === 'UNSUPPORTED'));
+  }
+
+  function formatPsbUnsupportedMessage(error: unknown, upgradeGuidance: string): string {
+    if (error instanceof PsbClientError) {
+      const serverMessage = error.failure.message?.trim() ?? '';
+      const isMissingRoute = error.status === 404 || error.status === 405 ||
+        error.failure.code === 'ROUTE_NOT_FOUND' || error.failure.code === 'NOT_IMPLEMENTED';
+      if (!isMissingRoute && serverMessage) return serverMessage;
+    }
+    return upgradeGuidance;
+  }
+
+  function createIdentityCanSend(): (() => boolean) | null {
+    const identity = resolvePsbConnectionIdentity(deps.getAuthState());
+    if (identity.kind !== 'ready') return null;
+    return () => {
+      const current = resolvePsbConnectionIdentity(deps.getAuthState());
+      return current.kind === 'ready' &&
+        current.identity.orgSlug === identity.identity.orgSlug &&
+        current.identity.membershipId === identity.identity.membershipId;
+    };
+  }
+
+  async function mekaWorkspaceP4Query(
+    workspaceId: string,
+    body: PsbWorkspaceP4QueryRequest,
+    signal?: AbortSignal,
+  ): Promise<PsbWorkspaceP4QueryResult> {
+    signal?.throwIfAborted();
+    const id = workspaceId.trim();
+    if (!id) {
+      return { ok: false, code: 'INVALID_PARAMS', message: 'workspaceId 不能为空。' };
+    }
+    const canSend = createIdentityCanSend();
+    if (!canSend) {
+      return { ok: false, code: PSB_ERROR_CODES.authRequired, message: '请先登录并连接 PSB 账号后再执行远程 P4 查询。' };
+    }
+    try {
+      return await call<PsbWorkspaceP4QueryResult>(
+        'meka-workspace-p4-query',
+        PSB_CINDY_ROUTES.workspaceVcsP4Query(id),
+        {
+          method: 'POST',
+          body,
+          signal,
+          timeoutMs: MEKA_WORKSPACE_P4_QUERY_TIMEOUT_MS,
+          canSend,
+          parse: (data) => {
+            if (!isRecord(data) || typeof data['stdout'] !== 'string') return null;
+            if (body.action === 'info' || body.action === 'client') {
+              const targetWorkspaceId = typeof data['workspaceId'] === 'string' ? data['workspaceId'] : null;
+              const depotRoot = typeof data['depotRoot'] === 'string' ? data['depotRoot'] : null;
+              if (!targetWorkspaceId || !depotRoot) return null;
+              const isolationMode: PsbWorkspaceIsolationMode = isPsbWorkspaceIsolationMode(data['isolationMode'])
+                ? data['isolationMode']
+                : 'legacy';
+              return {
+                ok: true,
+                action: body.action,
+                p4Port: typeof data['p4Port'] === 'string' ? data['p4Port'] : null,
+                workspaceId: targetWorkspaceId,
+                workspaceTitle: typeof data['workspaceTitle'] === 'string' ? data['workspaceTitle'] : '',
+                isolationMode,
+                ephemeral: data['ephemeral'] === true,
+                depotRoot,
+                pathInWorkspace: typeof data['pathInWorkspace'] === 'string' ? data['pathInWorkspace'] : '.',
+                effectiveP4Revision: typeof data['effectiveP4Revision'] === 'string'
+                  ? data['effectiveP4Revision']
+                  : null,
+                lastSyncedAt: readOptionalSafeNumber(data['lastSyncedAt']),
+                stdout: data['stdout'],
+              };
+            }
+            const describePayload = body.action === 'describe' && isRecord(data['describe'])
+              ? data['describe']
+              : null;
+            const desc = describePayload ?? data;
+            const changes = readP4QueryRecords(data['changes']);
+            const affectedFiles = readP4QueryRecords(desc['affectedFiles']);
+            return {
+              ok: true,
+              action: body.action,
+              stdout: data['stdout'],
+              ...(typeof data['depotRoot'] === 'string' ? { depotRoot: data['depotRoot'] } : {}),
+              ...(typeof data['pathInWorkspace'] === 'string' ? { pathInWorkspace: data['pathInWorkspace'] } : {}),
+              ...(typeof data['truncated'] === 'boolean' ? { truncated: data['truncated'] } : {}),
+              ...(typeof desc['changelist'] === 'number' && Number.isSafeInteger(desc['changelist'])
+                ? { changelist: desc['changelist'] }
+                : {}),
+              ...(changes ? { changes } : {}),
+              ...(affectedFiles ? { affectedFiles } : {}),
+              ...(typeof desc['description'] === 'string' ? { description: desc['description'] } : {}),
+              ...(typeof desc['user'] === 'string' ? { user: desc['user'] } : {}),
+              ...(typeof desc['client'] === 'string' ? { client: desc['client'] } : {}),
+              ...(typeof desc['status'] === 'string' ? { status: desc['status'] } : {}),
+              ...(desc['time'] === null || typeof desc['time'] === 'number' ? { time: desc['time'] } : {}),
+              ...(typeof desc['diffFiltered'] === 'boolean' ? { diffFiltered: desc['diffFiltered'] } : {}),
+              ...(describePayload ? { describe: describePayload } : {}),
+              data,
+            };
+          },
+        },
+      );
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (isPsbOperationUnsupported(error)) {
+        const status = error instanceof PsbClientError ? error.status : null;
+        return {
+          ok: false,
+          code: 'UNSUPPORTED',
+          unsupported: true,
+          status,
+          message: formatPsbUnsupportedMessage(
+            error,
+            '当前 PSB 服务端不支持隔离工作区 P4 只读查询接口（POST /api/cindy/remote/workspaces/:id/vcs/p4-query），请升级 PSB 服务端后再试。请勿回退执行原生 p4 命令。',
+          ),
+        };
+      }
+      if (error instanceof PsbClientError) {
+        return {
+          ok: false,
+          code: error.detailsCode ?? error.failure.code,
+          status: error.status,
+          message: error.failure.message?.trim() || `远程 P4 只读查询失败（${error.detailsCode ?? error.failure.code}）。`,
+        };
+      }
+      return {
+        ok: false,
+        code: PSB_LOCAL_DIAGNOSTIC_CODES.unknown,
+        message: error instanceof Error && error.message.trim()
+          ? error.message.trim()
+          : '远程 P4 只读查询失败。',
+      };
+    }
+  }
+
+  async function mekaWorkspaceSync(
+    workspaceId: string,
+    body: PsbWorkspaceSyncRequest,
+    signal?: AbortSignal,
+    options?: { readonly waitBudgetMs?: number },
+  ): Promise<PsbWorkspaceSyncResult> {
+    signal?.throwIfAborted();
+    const id = workspaceId.trim();
+    if (!id) {
+      return { ok: false, code: 'INVALID_PARAMS', message: 'workspaceId 不能为空。' };
+    }
+    const canSend = createIdentityCanSend();
+    if (!canSend) {
+      return { ok: false, code: PSB_ERROR_CODES.authRequired, message: '请先登录并连接 PSB 账号后再执行远程工作区同步。' };
+    }
+    const waitBudgetMs =
+      typeof options?.waitBudgetMs === 'number' &&
+      Number.isFinite(options.waitBudgetMs) &&
+      options.waitBudgetMs > 0
+        ? Math.min(options.waitBudgetMs, PSB_WORKSPACE_SYNC_MAX_WAIT_BUDGET_MS)
+        : PSB_WORKSPACE_SYNC_DEFAULT_WAIT_BUDGET_MS;
+    const requestBody = {
+      ...(body.allowWhileDesktopOpen === undefined ? {} : { allowWhileDesktopOpen: body.allowWhileDesktopOpen }),
+      ...(body.scope === undefined ? {} : { scope: body.scope }),
+      ...(body.gitMode === undefined ? {} : { gitMode: body.gitMode }),
+      ...(body.callerAgentSessionId === undefined ? {} : { callerAgentSessionId: body.callerAgentSessionId }),
+    };
+
+    type StartOutcome =
+      | { readonly kind: 'started'; readonly operationId: string }
+      | {
+          readonly kind: 'rejected';
+          readonly code: string;
+          readonly status: number;
+          readonly operationId?: string;
+          readonly message: string;
+        };
+
+    let started: StartOutcome;
+    try {
+      started = await call<StartOutcome>(
+        'meka-workspace-sync-start',
+        PSB_CINDY_ROUTES.workspaceSync(id),
+        {
+          method: 'POST',
+          body: requestBody,
+          signal,
+          canSend,
+          mekaParseExpectedFailure: (status, envelope) => {
+            if (status !== 409) return null;
+            const fields = readFailureFields(envelope);
+            const detailsCode = readFailureDetailsCode(fields.details);
+            if (fields.code !== 'WORKSPACE_SYNCING' && detailsCode !== 'WORKSPACE_SYNCING') {
+              return null;
+            }
+            const details = isRecord(fields.details) ? fields.details : null;
+            const attachedId = readOptionalNonEmptyId(details?.['syncOperationId']) ??
+              readOptionalNonEmptyId(details?.['operationId']);
+            return {
+              kind: 'rejected',
+              code: 'WORKSPACE_SYNCING',
+              status,
+              ...(attachedId ? { operationId: attachedId } : {}),
+              message: fields.message.trim() ||
+                '工作区当前已有其他范围的同步正在执行，请等待完成后重试。',
+            };
+          },
+          parse: (data) => {
+            if (!isRecord(data)) return null;
+            const operationId = readOptionalNonEmptyId(data['operationId']);
+            if (!operationId) return null;
+            return { kind: 'started', operationId };
+          },
+        },
+      );
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (isPsbOperationUnsupported(error)) {
+        const status = error instanceof PsbClientError ? error.status : null;
+        return {
+          ok: false,
+          code: 'UNSUPPORTED',
+          unsupported: true,
+          status,
+          message: formatPsbUnsupportedMessage(
+            error,
+            '当前 PSB 服务端不支持远程工作区同步接口（POST /api/cindy/remote/workspaces/:id/sync），请升级 PSB 服务端后再试。请勿回退执行原生 p4/git 同步命令。',
+          ),
+        };
+      }
+      if (error instanceof PsbClientError) {
+        return {
+          ok: false,
+          code: error.detailsCode ?? error.failure.code,
+          status: error.status,
+          message: error.failure.message?.trim() || `启动远程工作区同步失败（${error.detailsCode ?? error.failure.code}）。`,
+        };
+      }
+      return {
+        ok: false,
+        code: PSB_LOCAL_DIAGNOSTIC_CODES.unknown,
+        message: error instanceof Error && error.message.trim()
+          ? error.message.trim()
+          : '启动远程工作区同步失败。',
+      };
+    }
+
+    if (started.kind === 'rejected') {
+      return {
+        ok: false,
+        code: started.code,
+        status: started.status,
+        ...(started.operationId ? { operationId: started.operationId } : {}),
+        message: started.message,
+      };
+    }
+
+    const { operationId } = started;
+    const startedAt = Date.now();
+    const deadline = startedAt + waitBudgetMs;
+    let seenOperation = false;
+    let lastProgress: ParsedSyncOperationView['progress'] = null;
+
+    while (Date.now() < deadline) {
+      signal?.throwIfAborted();
+      if (!canSend()) {
+        return {
+          ok: false,
+          code: PSB_ERROR_CODES.authRequired,
+          operationId,
+          message: 'PSB 登录身份已变更，已停止等待同步操作完成。',
+        };
+      }
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      let view: ParsedSyncOperationView | null = null;
+      try {
+        view = await call<ParsedSyncOperationView | null>(
+          'meka-workspace-sync-operation',
+          PSB_CINDY_ROUTES.workspaceSyncOperation(id, operationId),
+          {
+            signal,
+            timeoutMs: Math.min(PSB_WORKSPACE_SYNC_OP_TIMEOUT_MS, Math.max(1, remaining)),
+            canSend,
+            parse: readWorkspaceSyncOperationView,
+          },
+        );
+        seenOperation = true;
+      } catch (error) {
+        signal?.throwIfAborted();
+        if (!seenOperation && isPsbOperationUnsupported(error)) {
+          const status = error instanceof PsbClientError ? error.status : null;
+          return {
+            ok: false,
+            code: 'UNSUPPORTED',
+            unsupported: true,
+            operationId,
+            status,
+            message:
+              '当前 PSB 服务端不支持同步进度查询接口（GET /api/cindy/remote/workspaces/:id/sync/operations/:operationId），请升级 PSB 服务端后再试。同步任务已在服务端启动，请勿回退执行原生 p4/git 同步命令。',
+          };
+        }
+        if (seenOperation && error instanceof PsbClientError && error.status === 404) {
+          return {
+            ok: false,
+            code: error.detailsCode ?? error.failure.code,
+            operationId,
+            status: 404,
+            message: error.failure.message?.trim() || `同步操作 ${operationId} 已不存在或已过期。`,
+          };
+        }
+        view = null;
+      }
+      if (view) {
+        if (view.operationId !== operationId) {
+          return {
+            ok: false,
+            code: PSB_LOCAL_DIAGNOSTIC_CODES.protocol,
+            operationId,
+            message: `PSB 返回了不匹配的同步操作 ID（期望 ${operationId}，实际 ${view.operationId}）。`,
+          };
+        }
+        if (view.progress) lastProgress = view.progress;
+        if (view.state === 'succeeded') {
+          const result = view.result;
+          const syncState = result?.['syncState'];
+          const gitResults = readSyncGitResults(result?.['gitResults']);
+          const warningZh =
+            result?.['warningZh'] === null || typeof result?.['warningZh'] === 'string'
+              ? result['warningZh']
+              : undefined;
+          const summaryZh = typeof result?.['summaryZh'] === 'string' ? result['summaryZh'] : '';
+          if (syncState === 'synced' || syncState === 'partial') {
+            const effectiveGitRevisions = readSyncGitRevisions(result?.['effectiveGitRevisions']);
+            const skippedDirtyFiles = Array.isArray(result?.['skippedDirtyFiles'])
+              ? result['skippedDirtyFiles'].filter((item): item is string => typeof item === 'string')
+              : undefined;
+            const syncedFileCount = readOptionalSafeNumber(result?.['syncedFileCount']);
+            const syncedBytes = readOptionalSafeNumber(result?.['syncedBytes']);
+            const effectiveP4Revision =
+              result?.['effectiveP4Revision'] === null || typeof result?.['effectiveP4Revision'] === 'string'
+                ? result['effectiveP4Revision']
+                : undefined;
+            return {
+              ok: true,
+              inProgress: false,
+              operationId,
+              syncState,
+              ...(effectiveP4Revision !== undefined ? { effectiveP4Revision } : {}),
+              ...(effectiveGitRevisions !== undefined ? { effectiveGitRevisions } : {}),
+              ...(syncedFileCount !== null ? { syncedFileCount } : {}),
+              ...(syncedBytes !== null ? { syncedBytes } : {}),
+              ...(skippedDirtyFiles !== undefined ? { skippedDirtyFiles } : {}),
+              ...(warningZh !== undefined ? { warningZh } : {}),
+              summaryZh,
+              ...(gitResults !== undefined ? { gitResults } : {}),
+            };
+          }
+          if (syncState === 'failed' || syncState === 'cancelled') {
+            return {
+              ok: false,
+              code: syncState === 'cancelled' ? 'CANCELLED' : 'SYNC_FAILED',
+              operationId,
+              syncState,
+              message: summaryZh || warningZh || (syncState === 'cancelled' ? '同步已取消。' : '同步失败。'),
+              ...(warningZh !== undefined ? { warningZh } : {}),
+              ...(summaryZh ? { summaryZh } : {}),
+              ...(gitResults !== undefined ? { gitResults } : {}),
+            };
+          }
+          return {
+            ok: false,
+            code: PSB_LOCAL_DIAGNOSTIC_CODES.protocol,
+            operationId,
+            message: '同步操作已结束，但 PSB 返回的结果缺少有效的 syncState 字段。',
+          };
+        }
+        if (view.state === 'failed' || view.state === 'cancelled') {
+          const gitResults = readSyncGitResults(view.result?.['gitResults']);
+          return {
+            ok: false,
+            code: view.errorCode ?? (view.state === 'cancelled' ? 'CANCELLED' : 'SYNC_FAILED'),
+            operationId,
+            syncState: view.state,
+            message: view.errorZh ?? (view.state === 'cancelled' ? '同步已取消。' : '同步失败。'),
+            ...(gitResults !== undefined ? { gitResults } : {}),
+          };
+        }
+      }
+      const sleepBudget = deadline - Date.now();
+      if (sleepBudget <= 0) break;
+      const pollDelay = Date.now() - startedAt < PSB_WORKSPACE_SYNC_FAST_WINDOW_MS
+        ? PSB_WORKSPACE_SYNC_FAST_POLL_MS
+        : PSB_WORKSPACE_SYNC_SLOW_POLL_MS;
+      await waitWithSignal(Math.min(pollDelay, sleepBudget), signal);
+    }
+
+    return {
+      ok: true,
+      inProgress: true,
+      operationId,
+      phase: lastProgress?.phase ?? null,
+      syncedFileCount: lastProgress?.syncedFileCount ?? null,
+      totalFiles: lastProgress?.totalFiles ?? null,
+      syncedBytes: lastProgress?.syncedBytes ?? null,
+      totalBytes: lastProgress?.totalBytes ?? null,
+      messageZh:
+        lastProgress?.messageZh ??
+        `工作区同步仍在进行中（${operationId}），再次调用同一同步命令可继续附着等待完成。`,
+    };
+  }
+
+  async function mekaWorkspaceP4FileAction(
+    workspaceId: string,
+    body: PsbWorkspaceP4FileActionRequest,
+    signal?: AbortSignal,
+  ): Promise<PsbWorkspaceP4FileActionResult> {
+    signal?.throwIfAborted();
+    const id = workspaceId.trim();
+    const repositoryId = body.repositoryId.trim();
+    if (!id || !repositoryId || body.confirm !== true || !Array.isArray(body.paths) || body.paths.length === 0) {
+      return {
+        ok: false,
+        code: 'INVALID_PARAMS',
+        action: body.action,
+        repositoryId: body.repositoryId,
+        message: '缺少有效的 workspaceId、repositoryId、paths 或 confirm: true。',
+      };
+    }
+    const canSend = createIdentityCanSend();
+    if (!canSend) {
+      return {
+        ok: false,
+        code: PSB_ERROR_CODES.authRequired,
+        action: body.action,
+        repositoryId,
+        message: '请先登录并连接 PSB 账号后再执行远程 P4 文件操作。',
+      };
+    }
+    let operationId: string;
+    try {
+      operationId = await call<string>(
+        'meka-workspace-p4-file-action-submit',
+        PSB_CINDY_ROUTES.workspaceVcsFiles(id),
+        {
+          method: 'POST',
+          body: {
+            repositoryId,
+            action: body.action,
+            paths: body.paths,
+            confirm: true,
+          },
+          signal,
+          canSend,
+          parse: (data) => {
+            const receipt = mekaVcsRecord(data);
+            return receipt &&
+              receipt.workspaceId === id &&
+              receipt.repositoryId === repositoryId &&
+              receipt.action === body.action &&
+              typeof receipt.operationId === 'string' &&
+              receipt.operationId.trim() !== '' &&
+              receipt.operationId.length <= 64
+              ? receipt.operationId
+              : null;
+          },
+        },
+      );
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (isPsbOperationUnsupported(error)) {
+        const status = error instanceof PsbClientError ? error.status : null;
+        return {
+          ok: false,
+          code: 'UNSUPPORTED',
+          unsupported: true,
+          status,
+          action: body.action,
+          repositoryId,
+          message: formatPsbUnsupportedMessage(
+            error,
+            '当前 PSB 服务端或节点不支持隔离工作区 P4 文件还原/删除，请升级后再试。请勿回退执行原生 p4 命令。',
+          ),
+        };
+      }
+      if (error instanceof PsbClientError) {
+        return {
+          ok: false,
+          code: error.detailsCode ?? error.failure.code,
+          status: error.status,
+          action: body.action,
+          repositoryId,
+          message: error.failure.message?.trim() ||
+            `提交远程 P4 ${body.action} 操作失败（${error.detailsCode ?? error.failure.code}）。`,
+        };
+      }
+      return {
+        ok: false,
+        code: PSB_LOCAL_DIAGNOSTIC_CODES.unknown,
+        action: body.action,
+        repositoryId,
+        message: error instanceof Error && error.message.trim()
+          ? error.message.trim()
+          : `提交远程 P4 ${body.action} 操作失败。`,
+      };
+    }
+
+    const startedAt = Date.now();
+    const deadline = startedAt + MEKA_VCS_FILE_DELETE_OBSERVE_MS;
+    while (Date.now() < deadline) {
+      signal?.throwIfAborted();
+      if (!canSend()) {
+        return {
+          ok: false,
+          code: PSB_ERROR_CODES.authRequired,
+          operationId,
+          action: body.action,
+          repositoryId,
+          message: 'PSB 登录身份已变更，已停止等待远程 P4 文件操作完成。',
+        };
+      }
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      let view: PsbWorkspaceServerOperation | null = null;
+      try {
+        view = await call<PsbWorkspaceServerOperation | null>(
+          'meka-workspace-p4-file-action-operation',
+          PSB_CINDY_ROUTES.workspaceVcsOperation(id, operationId),
+          {
+            signal,
+            timeoutMs: Math.min(MEKA_VCS_FILE_DELETE_OP_TIMEOUT_MS, Math.max(1, remaining)),
+            canSend,
+            parse: (data) => readWorkspaceOperationPayload(data),
+          },
+        );
+      } catch (error) {
+        signal?.throwIfAborted();
+        if (isPsbOldRouteForbidden(error) || isPsbOperationUnsupported(error)) {
+          const status = error instanceof PsbClientError ? error.status : null;
+          return {
+            ok: false,
+            code: error instanceof PsbClientError ? (error.detailsCode ?? error.failure.code) : 'UNSUPPORTED',
+            status,
+            operationId,
+            action: body.action,
+            repositoryId,
+            message: error instanceof PsbClientError && error.failure.message?.trim()
+              ? error.failure.message.trim()
+              : '查询远程 P4 文件操作状态失败。',
+          };
+        }
+        view = null;
+      }
+      if (view) {
+        if (view.operationId !== operationId) {
+          return {
+            ok: false,
+            code: PSB_LOCAL_DIAGNOSTIC_CODES.protocol,
+            operationId,
+            action: body.action,
+            repositoryId,
+            message: `PSB 返回了不匹配的操作 ID（期望 ${operationId}，实际 ${view.operationId}）。`,
+          };
+        }
+        if (view.state === 'succeeded') {
+          const result = mekaVcsRecord(view.result);
+          if (!result || result.action !== body.action || result.repositoryId !== repositoryId) {
+            return {
+              ok: false,
+              code: PSB_LOCAL_DIAGNOSTIC_CODES.protocol,
+              operationId,
+              action: body.action,
+              repositoryId,
+              message: '远程 P4 文件操作返回的结果与请求不匹配。',
+            };
+          }
+          const outcomes = readVcsFileOutcomes(result.outcomes);
+          if (!outcomes) {
+            return {
+              ok: false,
+              code: PSB_LOCAL_DIAGNOSTIC_CODES.protocol,
+              operationId,
+              action: body.action,
+              repositoryId,
+              message: '远程 P4 文件操作结果缺少有效的 outcomes 列表。',
+            };
+          }
+          const resultZh = typeof result.resultZh === 'string' ? result.resultZh : '';
+          const stale = typeof result.stale === 'boolean' ? result.stale : undefined;
+          const errorZh = result.errorZh === null || typeof result.errorZh === 'string'
+            ? result.errorZh
+            : undefined;
+          const allOk = outcomes.length > 0 && outcomes.every((item) => item.ok) && stale !== true && !errorZh;
+          if (allOk) {
+            return {
+              ok: true,
+              operationId,
+              action: body.action,
+              repositoryId,
+              outcomes,
+              resultZh,
+              ...(stale !== undefined ? { stale } : {}),
+              ...(errorZh !== undefined ? { errorZh } : {}),
+            };
+          }
+          const hasStale = stale === true || outcomes.some((item) => item.code === 'STALE');
+          const firstFailure = outcomes.find((item) => !item.ok)?.errorZh;
+          return {
+            ok: false,
+            code: hasStale ? 'STALE' : 'PARTIAL_FAILURE',
+            operationId,
+            action: body.action,
+            repositoryId,
+            outcomes,
+            resultZh,
+            ...(stale !== undefined ? { stale } : {}),
+            ...(errorZh !== undefined ? { errorZh } : {}),
+            message: errorZh || firstFailure || resultZh || `远程 P4 ${body.action} 操作部分或全部失败。`,
+          };
+        }
+        if (view.state === 'failed' || view.state === 'cancelled') {
+          return {
+            ok: false,
+            code: view.errorCode ?? (view.state === 'cancelled' ? 'CANCELLED' : 'FAILED'),
+            operationId,
+            action: body.action,
+            repositoryId,
+            message: view.errorZh ?? (view.state === 'cancelled' ? '远程 P4 文件操作已取消。' : '远程 P4 文件操作失败。'),
+          };
+        }
+      }
+      const sleepBudget = deadline - Date.now();
+      if (sleepBudget <= 0) break;
+      await waitWithSignal(Math.min(MEKA_VCS_FILE_DELETE_POLL_MS, sleepBudget), signal);
+    }
+    return {
+      ok: false,
+      code: 'TIMEOUT',
+      operationId,
+      action: body.action,
+      repositoryId,
+      message: '等待远程 P4 文件操作完成超时，请稍后重试或检查工作区状态。',
+    };
+  }
+
+  async function mekaWorkspaceAgentFileDiff(
+    workspaceId: string,
+    input: { readonly repositoryId: string; readonly path: string },
+    signal?: AbortSignal,
+  ): Promise<MekaVcsResult> {
+    signal?.throwIfAborted();
+    const id = workspaceId.trim();
+    if (!id) return { kind: 'rejected' };
+    const canSend = createIdentityCanSend();
+    if (!canSend) return { kind: 'rejected' };
+    let operationId: string;
+    try {
+      operationId = await call<string>(
+        'meka-vcs-agent-file-diff-submit',
+        PSB_CINDY_ROUTES.workspaceVcsFiles(id),
+        {
+          method: 'POST',
+          body: { repositoryId: input.repositoryId, action: 'diff', paths: [input.path] },
+          signal,
+          canSend,
+          parse: (data) => {
+            const receipt = mekaVcsRecord(data);
+            return receipt &&
+              receipt.workspaceId === id &&
+              receipt.repositoryId === input.repositoryId &&
+              receipt.action === 'diff' &&
+              typeof receipt.operationId === 'string' &&
+              receipt.operationId.trim() !== '' &&
+              receipt.operationId.length <= 64
+              ? receipt.operationId
+              : null;
+          },
+        },
+      );
+    } catch (error) {
+      signal?.throwIfAborted();
+      return isPsbRouteUnsupported(error) || isPsbOldRouteForbidden(error)
+        ? { kind: 'mekaReadUnsupported' }
+        : { kind: 'readFailed' };
+    }
+    const startedAt = Date.now();
+    const deadline = startedAt + MEKA_VCS_FILE_DIFF_OBSERVE_MS;
+    while (Date.now() < deadline) {
+      signal?.throwIfAborted();
+      if (!canSend()) return { kind: 'unavailable' };
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      let view: PsbWorkspaceServerOperation | null = null;
+      try {
+        view = await call<PsbWorkspaceServerOperation | null>(
+          'meka-vcs-agent-file-diff-operation',
+          PSB_CINDY_ROUTES.workspaceVcsOperation(id, operationId),
+          {
+            signal,
+            timeoutMs: Math.min(MEKA_VCS_FILE_DIFF_OP_TIMEOUT_MS, Math.max(1, remaining)),
+            canSend,
+            parse: (data) => readWorkspaceOperationPayload(data),
+          },
+        );
+      } catch (error) {
+        signal?.throwIfAborted();
+        if (isPsbOldRouteForbidden(error) || isPsbRouteUnsupported(error)) {
+          return { kind: 'readFailed' };
+        }
+        view = null;
+      }
+      if (view) {
+        if (view.operationId !== operationId) return { kind: 'unknown' };
+        if (view.state === 'succeeded') {
+          return parseMekaVcsFileDiffOperationResult(view.result, {
+            workspaceId: id,
+            repositoryId: input.repositoryId,
+            path: input.path,
+          }) ?? { kind: 'readFailed' };
+        }
+        if (view.state === 'failed' || view.state === 'cancelled') {
+          return { kind: 'readFailed' };
+        }
+      }
+      const sleepBudget = deadline - Date.now();
+      if (sleepBudget <= 0) break;
+      const pollDelay = Date.now() - startedAt < MEKA_VCS_FILE_DIFF_FAST_POLL_WINDOW_MS
+        ? MEKA_VCS_FILE_DIFF_POLL_MS
+        : MEKA_VCS_FILE_DIFF_SLOW_POLL_MS;
+      await waitWithSignal(Math.min(pollDelay, sleepBudget), signal);
+    }
+    return { kind: 'unavailable' };
   }
 
   function isPsbOldRouteForbidden(error: unknown): boolean {
@@ -3036,6 +3963,10 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
         return { kind: 'unknown' };
       }
     },
+    mekaWorkspaceP4Query,
+    mekaWorkspaceSync,
+    mekaWorkspaceP4FileAction,
+    mekaWorkspaceAgentFileDiff,
     workspaceServerStatus,
     mekaWorkspaceServerLogs,
     workspaceServerAction,

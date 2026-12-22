@@ -2845,3 +2845,453 @@ describe('resolvePsbUrl 与 readArray：外部路径与列表契约的安全边�
     expect(fetch).toHaveBeenCalledTimes(3);
   });
 });
+
+describe('本地↔远程一致薄客户端（p4-query / sync / p4 file action / agent diff）', () => {
+  it('mekaWorkspaceP4Query 正常解析 info 与 changes，404 给升级提示且 403/409 保留服务端原话', async () => {
+    const fetch = vi.fn<(url: string, options: RequestInit) => Promise<Response>>()
+      .mockResolvedValueOnce(jsonResponse(200, {
+        data: {
+          p4Port: 'p4.example:1666',
+          workspaceId: 'ws-1',
+          workspaceTitle: 'SAGA2',
+          isolationMode: 'isolated',
+          ephemeral: true,
+          depotRoot: '//saga2/main',
+          pathInWorkspace: '.',
+          effectiveP4Revision: '@42',
+          lastSyncedAt: 1_795_000_000_000,
+          stdout: 'Depot root: //saga2/main',
+        },
+      }))
+      .mockResolvedValueOnce(jsonResponse(200, {
+        data: { stdout: 'Change 42', changes: [{ changelist: 42 }], truncated: false },
+      }))
+      .mockResolvedValueOnce(jsonResponse(200, {
+        data: {
+          action: 'describe',
+          workspaceId: 'ws-1',
+          depotRoot: '//saga2/main',
+          pathInWorkspace: 'game',
+          stdout: 'Change 42 by alice@ws',
+          truncated: false,
+          describe: {
+            changelist: 42,
+            user: 'alice',
+            client: 'ws-seed',
+            time: 1_795_000_000,
+            status: 'submitted',
+            description: 'fix login',
+            affectedFiles: [{ depotFile: '//saga2/main/game/a.cs', action: 'edit' }],
+            diffFiltered: true,
+          },
+        },
+      }))
+      .mockResolvedValueOnce(jsonResponse(404, { error: { code: 'NOT_FOUND', message: 'not found' } }))
+      .mockResolvedValueOnce(jsonResponse(403, {
+        error: { code: 'CHANGELIST_OUTSIDE_WORKSPACE_DEPOT', message: 'CL 999 不在当前工作区 depot 内' },
+      }))
+      .mockResolvedValueOnce(jsonResponse(409, {
+        error: { code: 'UNSUPPORTED', message: '当前工作区未配置合法 depot 根' },
+      }));
+    const api = makeApi(fetch, makeTokens().port);
+
+    await expect(api.mekaWorkspaceP4Query('ws-1', { action: 'info' })).resolves.toMatchObject({
+      ok: true,
+      action: 'info',
+      workspaceId: 'ws-1',
+      isolationMode: 'isolated',
+      ephemeral: true,
+      depotRoot: '//saga2/main',
+      effectiveP4Revision: '@42',
+    });
+    await expect(api.mekaWorkspaceP4Query('ws-1', { action: 'changes', limit: 10 })).resolves.toMatchObject({
+      ok: true,
+      action: 'changes',
+      stdout: 'Change 42',
+      changes: [{ changelist: 42 }],
+    });
+    await expect(api.mekaWorkspaceP4Query('ws-1', { action: 'describe', changelist: 42, diff: true })).resolves.toMatchObject({
+      ok: true,
+      action: 'describe',
+      depotRoot: '//saga2/main',
+      pathInWorkspace: 'game',
+      stdout: 'Change 42 by alice@ws',
+      truncated: false,
+      changelist: 42,
+      user: 'alice',
+      client: 'ws-seed',
+      time: 1_795_000_000,
+      status: 'submitted',
+      description: 'fix login',
+      affectedFiles: [{ depotFile: '//saga2/main/game/a.cs', action: 'edit' }],
+      diffFiltered: true,
+      describe: {
+        changelist: 42,
+        user: 'alice',
+        client: 'ws-seed',
+        time: 1_795_000_000,
+        status: 'submitted',
+        description: 'fix login',
+        affectedFiles: [{ depotFile: '//saga2/main/game/a.cs', action: 'edit' }],
+        diffFiltered: true,
+      },
+    });
+    await expect(api.mekaWorkspaceP4Query('ws-1', { action: 'info' })).resolves.toMatchObject({
+      ok: false,
+      code: 'UNSUPPORTED',
+      unsupported: true,
+      message: expect.stringContaining('升级 PSB 服务端'),
+    });
+    await expect(api.mekaWorkspaceP4Query('ws-1', { action: 'describe', changelist: 999 })).resolves.toMatchObject({
+      ok: false,
+      code: 'CHANGELIST_OUTSIDE_WORKSPACE_DEPOT',
+      message: 'CL 999 不在当前工作区 depot 内',
+    });
+    await expect(api.mekaWorkspaceP4Query('ws-1', { action: 'info' })).resolves.toMatchObject({
+      ok: false,
+      code: 'UNSUPPORTED',
+      unsupported: true,
+      message: '当前工作区未配置合法 depot 根',
+    });
+  });
+
+  it('mekaWorkspaceSync 仅在 202 alreadySyncing 时附着等待，遇 409 WORKSPACE_SYNCING 拒绝误附着', async () => {
+    const fetch = vi.fn<(url: string, options: RequestInit) => Promise<Response>>()
+      .mockResolvedValueOnce(jsonResponse(202, {
+        data: { workspaceId: 'ws-1', operationId: 'sync-1', syncState: 'syncing', alreadySyncing: true },
+      }))
+      .mockResolvedValueOnce(jsonResponse(200, {
+        data: {
+          operationId: 'sync-1',
+          workspaceId: 'ws-1',
+          kind: 'ephemeral-workspace.sync',
+          state: 'succeeded',
+          result: {
+            syncState: 'synced',
+            effectiveP4Revision: '@55',
+            effectiveGitRevisions: { sub: 'abc123' },
+            summaryZh: '同步完成',
+            gitResults: [{ repositoryPath: 'sub', mode: 'fetch', remoteHead: 'def456', fastForwarded: false }],
+          },
+        },
+      }))
+      .mockResolvedValueOnce(jsonResponse(409, {
+        error: {
+          code: 'WORKSPACE_SYNCING',
+          message: '正在同步',
+          details: { code: 'WORKSPACE_SYNCING', syncOperationId: 'sync-2' },
+        },
+      }))
+      .mockResolvedValueOnce(jsonResponse(409, {
+        error: {
+          code: 'WORKSPACE_SYNCING',
+          message: '',
+        },
+      }));
+    const api = makeApi(fetch, makeTokens().port);
+
+    await expect(api.mekaWorkspaceSync('ws-1', {
+      scope: 'git',
+      gitMode: 'fetch',
+      callerAgentSessionId: 'sess-1',
+    })).resolves.toMatchObject({
+      ok: true,
+      inProgress: false,
+      operationId: 'sync-1',
+      syncState: 'synced',
+      effectiveP4Revision: '@55',
+      effectiveGitRevisions: { sub: 'abc123' },
+      gitResults: [{ repositoryPath: 'sub', mode: 'fetch', remoteHead: 'def456', fastForwarded: false }],
+    });
+
+    await expect(api.mekaWorkspaceSync('ws-1', { scope: 'p4' })).resolves.toEqual({
+      ok: false,
+      code: 'WORKSPACE_SYNCING',
+      status: 409,
+      operationId: 'sync-2',
+      message: '正在同步',
+    });
+
+    await expect(api.mekaWorkspaceSync('ws-1', { scope: 'p4' })).resolves.toEqual({
+      ok: false,
+      code: 'WORKSPACE_SYNCING',
+      status: 409,
+      message: '工作区当前已有其他范围的同步正在执行，请等待完成后重试。',
+    });
+
+    expect(fetch).toHaveBeenCalledTimes(4);
+    expect(fetch.mock.calls.some(([url]) => url.includes('sync-2'))).toBe(false);
+  });
+
+  it('mekaWorkspaceSync 在 waitBudgetMs 到期时返回结构化 inProgress，且老 PSB 404 返回清晰升级指引', async () => {
+    vi.useFakeTimers();
+    try {
+      const fetch = vi.fn<(url: string, options: RequestInit) => Promise<Response>>()
+        .mockImplementationOnce(async () => jsonResponse(202, {
+          data: { workspaceId: 'ws-1', operationId: 'sync-long', syncState: 'syncing' },
+        }))
+        .mockImplementation(async () => jsonResponse(200, {
+          data: {
+            operationId: 'sync-long',
+            state: 'running',
+            progress: {
+              phase: 'p4',
+              syncedFiles: 12,
+              totalFiles: 50,
+              syncedBytes: 1024,
+              totalBytes: 4096,
+              step: '正在拉取 P4 差异文件',
+            },
+          },
+        }));
+      const api = makeApi(fetch, makeTokens().port);
+      const pending = api.mekaWorkspaceSync('ws-1', { scope: 'all' }, undefined, { waitBudgetMs: 600 });
+      await vi.advanceTimersByTimeAsync(650);
+      await expect(pending).resolves.toEqual({
+        ok: true,
+        inProgress: true,
+        operationId: 'sync-long',
+        phase: 'p4',
+        syncedFileCount: 12,
+        totalFiles: 50,
+        syncedBytes: 1024,
+        totalBytes: 4096,
+        messageZh: '正在拉取 P4 差异文件',
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+
+    const oldPostFetch = vi.fn<(url: string, options: RequestInit) => Promise<Response>>()
+      .mockResolvedValueOnce(jsonResponse(404, { error: { code: 'NOT_FOUND', message: 'not found' } }));
+    const oldPostApi = makeApi(oldPostFetch, makeTokens().port);
+    await expect(oldPostApi.mekaWorkspaceSync('ws-1', { scope: 'p4' })).resolves.toMatchObject({
+      ok: false,
+      code: 'UNSUPPORTED',
+      unsupported: true,
+      message: expect.stringContaining('升级 PSB 服务端'),
+    });
+
+    const oldPollFetch = vi.fn<(url: string, options: RequestInit) => Promise<Response>>()
+      .mockResolvedValueOnce(jsonResponse(202, {
+        data: { workspaceId: 'ws-1', operationId: 'sync-old', syncState: 'syncing' },
+      }))
+      .mockResolvedValueOnce(jsonResponse(404, { error: { code: 'NOT_FOUND', message: 'not found' } }));
+    const oldPollApi = makeApi(oldPollFetch, makeTokens().port);
+    await expect(oldPollApi.mekaWorkspaceSync('ws-1', { scope: 'p4' })).resolves.toMatchObject({
+      ok: false,
+      code: 'UNSUPPORTED',
+      unsupported: true,
+      operationId: 'sync-old',
+      message: expect.stringContaining('升级 PSB 服务端'),
+    });
+  });
+
+  it('mekaWorkspaceSync 在轮询 sleep 期间响应 AbortSignal 立即中止', async () => {
+    const controller = new AbortController();
+    const fetch = vi.fn<(url: string, options: RequestInit) => Promise<Response>>()
+      .mockResolvedValueOnce(jsonResponse(202, {
+        data: { workspaceId: 'ws-1', operationId: 'sync-abort', syncState: 'syncing' },
+      }))
+      .mockResolvedValueOnce(jsonResponse(200, {
+        data: { operationId: 'sync-abort', state: 'running' },
+      }));
+    const api = makeApi(fetch, makeTokens().port);
+    const pending = api.mekaWorkspaceSync('ws-1', { scope: 'all' }, controller.signal, { waitBudgetMs: 30_000 });
+    setTimeout(() => controller.abort(), 20);
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+  });
+
+  it('mekaWorkspaceP4FileAction 精确返回 outcomes[]，区分成功、部分失败 STALE 与 409 UNSUPPORTED', async () => {
+    const fetch = vi.fn<(url: string, options: RequestInit) => Promise<Response>>()
+      .mockResolvedValueOnce(jsonResponse(202, {
+        data: { workspaceId: 'ws-1', repositoryId: 'p4:main', action: 'revert', operationId: 'op-ok' },
+      }))
+      .mockResolvedValueOnce(jsonResponse(200, {
+        data: {
+          operationId: 'op-ok',
+          state: 'succeeded',
+          progressEvents: [],
+          result: {
+            action: 'revert',
+            repositoryId: 'p4:main',
+            resultZh: '已还原 1 个文件',
+            outcomes: [{ path: 'src/a.cs', ok: true }],
+          },
+        },
+      }))
+      .mockResolvedValueOnce(jsonResponse(202, {
+        data: { workspaceId: 'ws-1', repositoryId: 'p4:main', action: 'delete', operationId: 'op-stale' },
+      }))
+      .mockResolvedValueOnce(jsonResponse(200, {
+        data: {
+          operationId: 'op-stale',
+          state: 'succeeded',
+          progressEvents: [],
+          result: {
+            action: 'delete',
+            repositoryId: 'p4:main',
+            stale: true,
+            resultZh: '部分文件已变化',
+            outcomes: [
+              { path: 'src/a.cs', ok: true },
+              { path: 'src/b.cs', ok: false, code: 'STALE', errorZh: '文件已变化' },
+            ],
+          },
+        },
+      }))
+      .mockResolvedValueOnce(jsonResponse(409, {
+        error: { code: 'UNSUPPORTED', message: '请升级远程节点以支持隔离 P4 文件还原' },
+      }));
+    const api = makeApi(fetch, makeTokens().port);
+
+    await expect(api.mekaWorkspaceP4FileAction('ws-1', {
+      repositoryId: 'p4:main',
+      action: 'revert',
+      paths: ['src/a.cs'],
+      confirm: true,
+    })).resolves.toEqual({
+      ok: true,
+      operationId: 'op-ok',
+      action: 'revert',
+      repositoryId: 'p4:main',
+      outcomes: [{ path: 'src/a.cs', ok: true }],
+      resultZh: '已还原 1 个文件',
+    });
+
+    await expect(api.mekaWorkspaceP4FileAction('ws-1', {
+      repositoryId: 'p4:main',
+      action: 'delete',
+      paths: ['src/a.cs', 'src/b.cs'],
+      confirm: true,
+    })).resolves.toMatchObject({
+      ok: false,
+      code: 'STALE',
+      stale: true,
+      outcomes: [
+        { path: 'src/a.cs', ok: true },
+        { path: 'src/b.cs', ok: false, code: 'STALE', errorZh: '文件已变化' },
+      ],
+    });
+
+    await expect(api.mekaWorkspaceP4FileAction('ws-1', {
+      repositoryId: 'p4:main',
+      action: 'revert',
+      paths: ['src/a.cs'],
+      confirm: true,
+    })).resolves.toMatchObject({
+      ok: false,
+      code: 'UNSUPPORTED',
+      unsupported: true,
+      message: '请升级远程节点以支持隔离 P4 文件还原',
+    });
+  });
+
+  it('mekaWorkspaceAgentFileDiff 与 UI diff 并发互不 abort', async () => {
+    let releaseUiPoll!: (res: Response) => void;
+    const uiPollPromise = new Promise<Response>((resolve) => {
+      releaseUiPoll = resolve;
+    });
+    const fetch = vi.fn<(url: string, options: RequestInit) => Promise<Response>>(async (url, init) => {
+      if (url.endsWith('/vcs/files') && init.method === 'POST') {
+        const parsed = JSON.parse(String(init.body)) as { paths: string[] };
+        const filePath = parsed.paths[0];
+        return jsonResponse(202, {
+          data: {
+            workspaceId: 'ws-1',
+            repositoryId: 'p4:main',
+            action: 'diff',
+            operationId: filePath === 'ui.cs' ? 'op-ui' : 'op-agent',
+          },
+        });
+      }
+      if (url.endsWith('/vcs/operations/op-ui')) {
+        return uiPollPromise;
+      }
+      if (url.endsWith('/vcs/operations/op-agent')) {
+        return jsonResponse(200, {
+          data: {
+            operationId: 'op-agent',
+            state: 'succeeded',
+            progressEvents: [],
+            result: {
+              action: 'diff',
+              repositoryId: 'p4:main',
+              diff: { path: 'agent.cs', text: '+agent', truncated: false, binary: false, lines: 1 },
+            },
+          },
+        });
+      }
+      return jsonResponse(404, { error: { code: 'NOT_FOUND', message: 'unexpected' } });
+    });
+    const api = makeApi(fetch, makeTokens().port);
+
+    const uiPromise = api.mekaWorkspaceVcs({
+      workspaceId: 'ws-1',
+      action: 'readFileDiff',
+      repositoryId: 'p4:main',
+      path: 'ui.cs',
+    });
+    const agentResult = await api.mekaWorkspaceAgentFileDiff('ws-1', {
+      repositoryId: 'p4:main',
+      path: 'agent.cs',
+    });
+    expect(agentResult).toEqual({
+      kind: 'fileDiff',
+      workspaceId: 'ws-1',
+      repositoryId: 'p4:main',
+      path: 'agent.cs',
+      diff: { path: 'agent.cs', text: '+agent', truncated: false, binary: false, lines: 1 },
+    });
+
+    const uiSubmitCall = fetch.mock.calls.find(([url, init]) =>
+      url.endsWith('/vcs/operations/op-ui') || (url.endsWith('/vcs/files') && String(init.body).includes('ui.cs')));
+    expect(uiSubmitCall?.[1].signal?.aborted).toBe(false);
+
+    releaseUiPoll(jsonResponse(200, {
+      data: {
+        operationId: 'op-ui',
+        state: 'succeeded',
+        progressEvents: [],
+        result: {
+          action: 'diff',
+          repositoryId: 'p4:main',
+          diff: { path: 'ui.cs', text: '+ui', truncated: false, binary: false, lines: 1 },
+        },
+      },
+    }));
+    await expect(uiPromise).resolves.toEqual({
+      kind: 'fileDiff',
+      workspaceId: 'ws-1',
+      repositoryId: 'p4:main',
+      path: 'ui.cs',
+      diff: { path: 'ui.cs', text: '+ui', truncated: false, binary: false, lines: 1 },
+    });
+  });
+
+  it('mekaWorkspaceAgentFileDiff 在 404 时返回 mekaReadUnsupported，且响应 AbortSignal 中止', async () => {
+    const notFoundFetch = vi.fn<(url: string, options: RequestInit) => Promise<Response>>()
+      .mockResolvedValueOnce(jsonResponse(404, { error: { code: 'NOT_FOUND', message: 'not found' } }));
+    const notFoundApi = makeApi(notFoundFetch, makeTokens().port);
+    await expect(notFoundApi.mekaWorkspaceAgentFileDiff('ws-1', {
+      repositoryId: 'p4:main',
+      path: 'agent.cs',
+    })).resolves.toEqual({ kind: 'mekaReadUnsupported' });
+
+    const controller = new AbortController();
+    const abortFetch = vi.fn<(url: string, options: RequestInit) => Promise<Response>>()
+      .mockResolvedValueOnce(jsonResponse(202, {
+        data: { workspaceId: 'ws-1', repositoryId: 'p4:main', action: 'diff', operationId: 'op-a' },
+      }))
+      .mockResolvedValueOnce(jsonResponse(200, {
+        data: { operationId: 'op-a', state: 'running', progressEvents: [] },
+      }));
+    const abortApi = makeApi(abortFetch, makeTokens().port);
+    const pending = abortApi.mekaWorkspaceAgentFileDiff('ws-1', {
+      repositoryId: 'p4:main',
+      path: 'agent.cs',
+    }, controller.signal);
+    setTimeout(() => controller.abort(), 20);
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+  });
+});

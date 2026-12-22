@@ -131,7 +131,7 @@ export function MekaReviewConfirmDialog({ info, requestId, sessionId, bridge, on
     }
   };
   const scope = info.vcsKind === 'p4_review'
-    ? { label: 'Swarm Review', paths: info.scope.files, details: [info.scope.workspacePath, info.scope.changelist && 'CL ' + info.scope.changelist,
+    ? { label: 'Swarm Review', paths: info.scope.files, details: [info.scope.workspaceName || info.scope.workspacePath || info.scope.workspaceId, info.scope.changelist && 'CL ' + info.scope.changelist,
       info.scope.updateReviewId && 'Swarm #' + info.scope.updateReviewId, ...(info.scope.allowReopenFromChangelists ?? []).map(id => 'CL ' + id)] }
     : { label: 'GitLab MR', paths: info.scope.paths, details: [info.scope.instanceName || info.scope.instanceId, info.scope.submodulePath, info.scope.targetBranch] };
   const filtered = people.filter(person => !selected.includes(person) && reviewerKeys(person).some(key => key.includes(normalize(personQuery))));
@@ -203,7 +203,9 @@ export function MekaReviewConfirmDialog({ info, requestId, sessionId, bridge, on
           </section>
           {info.vcsKind === 'p4_review' && <label className="flex items-center gap-2 text-13">
             <Checkbox checked={revert} disabled={submitting} onChange={() => setRevert(!revert)} />
-            {t('mekaReviewSubmit.p4RevertOption', '提审后还原本地 P4 文件（保留搁置）')}
+            {info.scope.workspaceId
+              ? t('mekaReviewSubmit.p4RevertRemoteOption', 'P4 提审后还原远程设备上的文件（仅保留搁置文件）')
+              : t('mekaReviewSubmit.p4RevertOption', '提审后还原本地 P4 文件（保留搁置）')}
           </label>}
         </div>
         <footer className={PICKER_FOOTER}>

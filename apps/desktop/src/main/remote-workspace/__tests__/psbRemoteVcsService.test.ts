@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import type { AuthState } from '../../authManager';
+import { beginAppSessionBoundary } from '../../appSessionState';
 import { createPsbRemoteService } from '../index';
 import { PsbClientError } from '../psbClient';
 
@@ -299,5 +300,198 @@ describe('runWorkspaceVcsAction：只传 kind，路径由服务端 notice 决定
     });
     expect(result.data).toEqual({ changes: 3, branch: 'main' });
     expect(harness.service.readWorkspaceVcsNotice('ws-1')).not.toBeNull();
+  });
+});
+
+describe('PSB 会话工作区上下文缓存与冷启动单飞解析', () => {
+  function sessionRow(id: string, workspaceId: string) {
+    return {
+      id,
+      workspaceId,
+      clientId: 'client-pack',
+      title: null,
+      agentKind: 'claude-code',
+      status: 'running',
+      statusMessage: null,
+      createdAt: '2026-12-22T00:00:00Z',
+      updatedAt: '2026-12-22T00:00:00Z',
+      createdBy: { personId: '7', personName: '我', source: 'cindy' },
+      webUrl: null,
+    };
+  }
+
+  it('冷启动并发 resolvePsbWorkspaceContext 单飞去重并回填内存缓存，会话失效后清理', async () => {
+    let releaseSession!: (res: Response) => void;
+    const pendingSession = new Promise<Response>((resolve) => {
+      releaseSession = resolve;
+    });
+    const fetchCalls: { url: string; method: string }[] = [];
+    const service = createPsbRemoteService({
+      getAuthState: () => AUTH_STATE,
+      getConnectionTokenProvider: () => ({
+        getToken: async () => 'token-1',
+        invalidate: () => undefined,
+      }),
+      fetch: async (url, init) => {
+        fetchCalls.push({ url, method: init.method ?? 'GET' });
+        if (url.includes('/sessions/psb-cold')) return pendingSession;
+        if (url.endsWith('/api/cindy/remote/workspaces')) {
+          return jsonResponse(200, {
+            data: {
+              workspaces: [
+                workspaceRow({ id: 'ws-1', isolationMode: 'isolated', ephemeral: true }),
+              ],
+            },
+          });
+        }
+        return jsonResponse(404, { error: { code: 'NOT_FOUND', message: 'unexpected' } });
+      },
+      createHttpAgent: async () => undefined,
+      logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
+      emitWorkspaceChanged: vi.fn(),
+      emitWorkspaceVcsNotice: vi.fn(),
+    });
+
+    expect(service.readPsbWorkspaceContext('psb-cold')).toBeNull();
+    const first = service.resolvePsbWorkspaceContext('psb-cold');
+    const second = service.resolvePsbWorkspaceContext('psb-cold');
+    await vi.waitFor(() => {
+      expect(fetchCalls).toHaveLength(1);
+    });
+
+    releaseSession(jsonResponse(200, { data: { session: sessionRow('psb-cold', 'ws-1') } }));
+    const [ctxA, ctxB] = await Promise.all([first, second]);
+    expect(ctxA).toEqual({ workspaceId: 'ws-1', isolationMode: 'isolated', ephemeral: true });
+    expect(ctxB).toEqual(ctxA);
+    expect(fetchCalls).toHaveLength(2);
+    expect(service.readPsbWorkspaceContext('psb-cold')).toEqual(ctxA);
+    await expect(service.resolvePsbWorkspaceContext('psb-cold')).resolves.toEqual(ctxA);
+    expect(fetchCalls).toHaveLength(2);
+
+    const endBoundary = beginAppSessionBoundary();
+    endBoundary();
+    expect(service.readPsbWorkspaceContext('psb-cold')).toBeNull();
+    service.dispose();
+  });
+
+  it('listWorkspaces 刷新已缓存会话的隔离属性，且失效前在途解析不会回填污染', async () => {
+    let releaseStale!: (res: Response) => void;
+    const staleSession = new Promise<Response>((resolve) => {
+      releaseStale = resolve;
+    });
+    let listCall = 0;
+    const service = createPsbRemoteService({
+      getAuthState: () => AUTH_STATE,
+      getConnectionTokenProvider: () => ({
+        getToken: async () => 'token-1',
+        invalidate: () => undefined,
+      }),
+      fetch: async (url) => {
+        if (url.includes('/sessions/psb-1')) {
+          return jsonResponse(200, { data: { session: sessionRow('psb-1', 'ws-1') } });
+        }
+        if (url.includes('/sessions/psb-stale')) return staleSession;
+        if (url.endsWith('/api/cindy/remote/workspaces')) {
+          listCall += 1;
+          return jsonResponse(200, {
+            data: {
+              workspaces: [
+                workspaceRow({
+                  id: 'ws-1',
+                  isolationMode: listCall === 1 ? 'legacy' : 'isolated',
+                  ephemeral: listCall !== 1,
+                }),
+              ],
+            },
+          });
+        }
+        return jsonResponse(404, { error: { code: 'NOT_FOUND', message: 'unexpected' } });
+      },
+      createHttpAgent: async () => undefined,
+      logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
+      emitWorkspaceChanged: vi.fn(),
+      emitWorkspaceVcsNotice: vi.fn(),
+    });
+
+    await service.sessionStatus('psb-1');
+    expect(service.readPsbWorkspaceContext('psb-1')).toEqual({
+      workspaceId: 'ws-1',
+      isolationMode: 'legacy',
+      ephemeral: false,
+    });
+
+    await service.listWorkspaces();
+    expect(service.readPsbWorkspaceContext('psb-1')).toEqual({
+      workspaceId: 'ws-1',
+      isolationMode: 'isolated',
+      ephemeral: true,
+    });
+
+    const stalePromise = service.resolvePsbWorkspaceContext('psb-stale');
+    const endBoundary = beginAppSessionBoundary();
+    endBoundary();
+    releaseStale(jsonResponse(200, { data: { session: sessionRow('psb-stale', 'ws-1') } }));
+    await expect(stalePromise).resolves.toBeNull();
+    expect(service.readPsbWorkspaceContext('psb-stale')).toBeNull();
+    service.dispose();
+  });
+
+  it('createSession 回填上下文并透传新增薄客户端方法', async () => {
+    const fetchCalls: { url: string; method: string }[] = [];
+    const service = createPsbRemoteService({
+      getAuthState: () => AUTH_STATE,
+      getConnectionTokenProvider: () => ({
+        getToken: async () => 'token-1',
+        invalidate: () => undefined,
+      }),
+      fetch: async (url, init) => {
+        fetchCalls.push({ url, method: init.method ?? 'GET' });
+        if (url.endsWith('/api/cindy/remote/workspaces')) {
+          return jsonResponse(200, {
+            data: {
+              workspaces: [workspaceRow({ id: 'ws-1', isolationMode: 'isolated', ephemeral: true })],
+            },
+          });
+        }
+        if (url.endsWith('/api/cindy/remote/workspaces/ws-1/sessions')) {
+          return jsonResponse(201, { data: { session: sessionRow('psb-new', 'ws-1') } });
+        }
+        if (url.endsWith('/api/cindy/remote/workspaces/ws-1/vcs/p4-query')) {
+          return jsonResponse(200, {
+            data: {
+              p4Port: 'p4.example:1666',
+              workspaceId: 'ws-1',
+              workspaceTitle: 'saga2',
+              isolationMode: 'isolated',
+              ephemeral: true,
+              depotRoot: '//saga2/main',
+              pathInWorkspace: '.',
+              effectiveP4Revision: '@100',
+              lastSyncedAt: 1000,
+              stdout: 'ok',
+            },
+          });
+        }
+        return jsonResponse(404, { error: { code: 'NOT_FOUND', message: 'unexpected' } });
+      },
+      createHttpAgent: async () => undefined,
+      logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
+      emitWorkspaceChanged: vi.fn(),
+      emitWorkspaceVcsNotice: vi.fn(),
+    });
+
+    await service.createSession({
+      workspaceId: 'ws-1',
+      agentKind: 'claude-code',
+      clientRequestId: 'req-1',
+    });
+    expect(service.readPsbWorkspaceContext('psb-new')).toEqual({
+      workspaceId: 'ws-1',
+      isolationMode: 'isolated',
+      ephemeral: true,
+    });
+    const queryResult = await service.mekaWorkspaceP4Query('ws-1', { action: 'info' });
+    expect(queryResult).toMatchObject({ ok: true, action: 'info', depotRoot: '//saga2/main' });
+    service.dispose();
   });
 });

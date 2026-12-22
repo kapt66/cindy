@@ -72,6 +72,7 @@ export type MekaReviewLocalCheckAssignee = { email: string; name?: string };
 
 export interface MekaP4ReviewScope {
   workspaceId?: string;
+  readonly workspaceName?: string;
   workspacePath?: string;
   changelist?: string;
   updateReviewId?: string;

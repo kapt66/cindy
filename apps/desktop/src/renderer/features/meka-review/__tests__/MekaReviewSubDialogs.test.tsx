@@ -151,6 +151,34 @@ describe('Meka review pickers', () => {
     }
   });
 
+  it('renders workspaceName over workspacePath/workspaceId and uses remote revert label for remote P4 scopes', async () => {
+    await openPicker({
+      scope: {
+        workspaceId: 'ws-remote-1',
+        workspaceName: 'SAGA2 远程主仓',
+        workspacePath: '/srv/ws/saga2',
+        files: ['a.ts'],
+      },
+      selectedJiraKey: 'SAGA-30',
+      selectedReviewers: ['Bob'],
+    });
+    expect(screen.getByText('SAGA2 远程主仓')).toBeTruthy();
+    expect(screen.queryByText('/srv/ws/saga2')).toBeNull();
+    expect(screen.getByRole('checkbox', { name: /还原远程设备上的文件/ })).toBeTruthy();
+  });
+
+  it('falls back to workspacePath then workspaceId when workspaceName is absent', async () => {
+    await openPicker({
+      scope: { workspaceId: 'ws-remote-2', workspacePath: '/srv/ws/fallback' },
+    });
+    expect(screen.getByText('/srv/ws/fallback')).toBeTruthy();
+    cleanup();
+    await openPicker({
+      scope: { workspaceId: 'ws-remote-3' },
+    });
+    expect(screen.getByText('ws-remote-3')).toBeTruthy();
+  });
+
   it('cancels the confirmation without sending any selection', async () => {
     const { respond } = await openPicker({ selectedJiraKey: 'SAGA-30', selectedReviewers: ['Bob'] });
     fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });

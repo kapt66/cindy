@@ -122,6 +122,13 @@ export const PSB_CINDY_ROUTES = {
     `${PSB_CINDY_API_PREFIX}/workspaces/${encodeURIComponent(workspaceId)}/vcs/actions`,
   workspaceVcsFiles: (workspaceId: string): string =>
     `${PSB_CINDY_API_PREFIX}/workspaces/${encodeURIComponent(workspaceId)}/vcs/files`,
+  workspaceVcsP4Query: (workspaceId: string): string =>
+    `${PSB_CINDY_API_PREFIX}/workspaces/${encodeURIComponent(workspaceId)}/vcs/p4-query`,
+  workspaceSync: (workspaceId: string): string =>
+    `${PSB_CINDY_API_PREFIX}/workspaces/${encodeURIComponent(workspaceId)}/sync`,
+  workspaceSyncOperation: (workspaceId: string, operationId: string): string =>
+    `${PSB_CINDY_API_PREFIX}/workspaces/${encodeURIComponent(workspaceId)}/sync/operations/` +
+    encodeURIComponent(operationId),
   accessStart: (workspaceId: string): string =>
     `${PSB_CINDY_API_PREFIX}/workspaces/${encodeURIComponent(workspaceId)}/access/start`,
   clients: `${PSB_CINDY_API_PREFIX}/clients`,
@@ -186,6 +193,197 @@ export function isPsbWorkspaceNoteWithinLimit(note: string): boolean {
   return Array.from(note).length <= PSB_WORKSPACE_NOTE_MAX_CODE_POINTS;
 }
 
+export const PSB_WORKSPACE_ISOLATION_MODES = ['isolated', 'legacy'] as const;
+
+export type PsbWorkspaceIsolationMode = (typeof PSB_WORKSPACE_ISOLATION_MODES)[number];
+
+export function isPsbWorkspaceIsolationMode(value: unknown): value is PsbWorkspaceIsolationMode {
+  return (
+    typeof value === 'string' &&
+    (PSB_WORKSPACE_ISOLATION_MODES as readonly string[]).includes(value)
+  );
+}
+
+export const PSB_WORKSPACE_SYNC_STATES = [
+  'pending',
+  'syncing',
+  'synced',
+  'partial',
+  'cancelled',
+  'failed',
+] as const;
+
+export type PsbWorkspaceSyncState = (typeof PSB_WORKSPACE_SYNC_STATES)[number];
+
+export function isPsbWorkspaceSyncState(value: unknown): value is PsbWorkspaceSyncState {
+  return (
+    typeof value === 'string' &&
+    (PSB_WORKSPACE_SYNC_STATES as readonly string[]).includes(value)
+  );
+}
+
+export type PsbWorkspaceSyncPhase = 'p4' | 'git' | 'baseline';
+
+export interface PsbWorkspaceSyncGitResult {
+  readonly repositoryPath: string;
+  readonly mode: 'fetch' | 'sync';
+  readonly headBefore?: string | null;
+  readonly headAfter?: string | null;
+  readonly remoteHead?: string | null;
+  readonly fastForwarded: boolean;
+  readonly skippedReasonZh?: string | null;
+}
+
+export type PsbWorkspaceP4QueryRequest =
+  | {
+      readonly action: 'info' | 'client';
+      readonly checkoutPath?: string;
+      readonly projectId?: number;
+    }
+  | {
+      readonly action: 'changes';
+      readonly checkoutPath?: string;
+      readonly projectId?: number;
+      readonly paths?: readonly string[];
+      readonly limit?: number;
+      readonly status?: 'submitted' | 'pending';
+    }
+  | {
+      readonly action: 'describe';
+      readonly checkoutPath?: string;
+      readonly projectId?: number;
+      readonly changelist: number;
+      readonly diff?: boolean;
+    };
+
+export type PsbWorkspaceP4QueryResult =
+  | {
+      readonly ok: true;
+      readonly action: 'info' | 'client';
+      readonly p4Port: string | null;
+      readonly workspaceId: string;
+      readonly workspaceTitle: string;
+      readonly isolationMode: PsbWorkspaceIsolationMode;
+      readonly ephemeral: boolean;
+      readonly depotRoot: string;
+      readonly pathInWorkspace: string;
+      readonly effectiveP4Revision: string | null;
+      readonly lastSyncedAt: number | null;
+      readonly stdout: string;
+    }
+  | {
+      readonly ok: true;
+      readonly action: 'changes' | 'describe';
+      readonly stdout: string;
+      readonly depotRoot?: string;
+      readonly pathInWorkspace?: string;
+      readonly truncated?: boolean;
+      readonly changelist?: number;
+      readonly changes?: readonly Record<string, unknown>[];
+      readonly affectedFiles?: readonly Record<string, unknown>[];
+      readonly description?: string;
+      readonly user?: string;
+      readonly client?: string;
+      readonly status?: string;
+      readonly time?: number | null;
+      readonly diffFiltered?: boolean;
+      readonly describe?: Readonly<Record<string, unknown>>;
+      readonly data?: Readonly<Record<string, unknown>>;
+    }
+  | {
+      readonly ok: false;
+      readonly code: string;
+      readonly message: string;
+      readonly unsupported?: true;
+      readonly status?: number | null;
+    };
+
+export interface PsbWorkspaceSyncRequest {
+  readonly allowWhileDesktopOpen?: boolean;
+  readonly scope?: 'all' | 'p4' | 'git';
+  readonly gitMode?: 'sync' | 'fetch';
+  readonly callerAgentSessionId?: string;
+}
+
+export type PsbWorkspaceSyncResult =
+  | {
+      readonly ok: true;
+      readonly inProgress: true;
+      readonly operationId: string;
+      readonly phase: PsbWorkspaceSyncPhase | null;
+      readonly syncedFileCount: number | null;
+      readonly totalFiles: number | null;
+      readonly syncedBytes: number | null;
+      readonly totalBytes: number | null;
+      readonly messageZh: string;
+    }
+  | {
+      readonly ok: true;
+      readonly inProgress: false;
+      readonly operationId: string;
+      readonly syncState: 'synced' | 'partial';
+      readonly effectiveP4Revision?: string | null;
+      readonly effectiveGitRevisions?: Readonly<Record<string, string>>;
+      readonly syncedFileCount?: number;
+      readonly syncedBytes?: number;
+      readonly skippedDirtyFiles?: readonly string[];
+      readonly warningZh?: string | null;
+      readonly summaryZh: string;
+      readonly gitResults?: readonly PsbWorkspaceSyncGitResult[];
+    }
+  | {
+      readonly ok: false;
+      readonly code: string;
+      readonly message: string;
+      readonly unsupported?: true;
+      readonly operationId?: string;
+      readonly syncState?: 'failed' | 'cancelled';
+      readonly status?: number | null;
+      readonly warningZh?: string | null;
+      readonly summaryZh?: string;
+      readonly gitResults?: readonly PsbWorkspaceSyncGitResult[];
+    };
+
+export interface PsbWorkspaceVcsFileOutcome {
+  readonly path: string;
+  readonly ok: boolean;
+  readonly code?: 'STALE' | 'FAILED';
+  readonly errorZh?: string | null;
+}
+
+export interface PsbWorkspaceP4FileActionRequest {
+  readonly repositoryId: string;
+  readonly action: 'revert' | 'delete';
+  readonly paths: readonly string[];
+  readonly confirm: true;
+}
+
+export type PsbWorkspaceP4FileActionResult =
+  | {
+      readonly ok: true;
+      readonly operationId: string;
+      readonly action: 'revert' | 'delete';
+      readonly repositoryId: string;
+      readonly outcomes: readonly PsbWorkspaceVcsFileOutcome[];
+      readonly resultZh: string;
+      readonly stale?: boolean;
+      readonly errorZh?: string | null;
+    }
+  | {
+      readonly ok: false;
+      readonly code: string;
+      readonly message: string;
+      readonly unsupported?: true;
+      readonly operationId?: string;
+      readonly action: 'revert' | 'delete';
+      readonly repositoryId: string;
+      readonly outcomes?: readonly PsbWorkspaceVcsFileOutcome[];
+      readonly resultZh?: string;
+      readonly stale?: boolean;
+      readonly errorZh?: string | null;
+      readonly status?: number | null;
+    };
+
 export interface PsbRemoteWorkspace {
   readonly id: string;
   readonly title: string;
@@ -199,6 +397,14 @@ export interface PsbRemoteWorkspace {
   readonly templateTitle: string | null;
   readonly directoryName: string | null;
   readonly clientPath: string | null;
+  readonly isolationMode?: PsbWorkspaceIsolationMode;
+  readonly ephemeral?: boolean;
+  readonly syncState?: PsbWorkspaceSyncState | null;
+  readonly syncOperationId?: string | null;
+  readonly effectiveP4Revision?: string | null;
+  readonly effectiveGitRevisions?: Readonly<Record<string, string>> | null;
+  readonly syncWarningZh?: string | null;
+  readonly lastSyncedAt?: number | null;
   readonly occupancy: PsbWorkspaceOccupancy;
   readonly usable: boolean;
   readonly unusableReason: PsbWorkspaceUnusableReason | null;
@@ -787,6 +993,84 @@ function readOccupancy(value: unknown): PsbWorkspaceOccupancy {
   };
 }
 
+function readOptionalGitRevisions(value: unknown): Readonly<Record<string, string>> | null | undefined {
+  if (value === null) return null;
+  if (!isRecord(value)) return undefined;
+  const result: Record<string, string> = {};
+  let count = 0;
+  for (const [key, raw] of Object.entries(value)) {
+    if (count >= 64) break;
+    if (key.length === 0 || key.length > 512) continue;
+    if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
+    const rev = readBoundedString(raw, PSB_TEXT_LIMITS.code);
+    if (rev === null) continue;
+    result[key] = rev;
+    count += 1;
+  }
+  return result;
+}
+
+function readOptionalSyncFields(value: Record<string, unknown>): Partial<Pick<
+  PsbRemoteWorkspace,
+  | 'isolationMode'
+  | 'ephemeral'
+  | 'syncState'
+  | 'syncOperationId'
+  | 'effectiveP4Revision'
+  | 'effectiveGitRevisions'
+  | 'syncWarningZh'
+  | 'lastSyncedAt'
+>> {
+  const fields: {
+    isolationMode?: PsbWorkspaceIsolationMode;
+    ephemeral?: boolean;
+    syncState?: PsbWorkspaceSyncState | null;
+    syncOperationId?: string | null;
+    effectiveP4Revision?: string | null;
+    effectiveGitRevisions?: Readonly<Record<string, string>> | null;
+    syncWarningZh?: string | null;
+    lastSyncedAt?: number | null;
+  } = {};
+  if (isPsbWorkspaceIsolationMode(value['isolationMode'])) {
+    fields.isolationMode = value['isolationMode'];
+  }
+  if (typeof value['ephemeral'] === 'boolean') {
+    fields.ephemeral = value['ephemeral'];
+  }
+  if (value['syncState'] === null) {
+    fields.syncState = null;
+  } else if (isPsbWorkspaceSyncState(value['syncState'])) {
+    fields.syncState = value['syncState'];
+  }
+  if (value['syncOperationId'] === null) {
+    fields.syncOperationId = null;
+  } else {
+    const syncOperationId = readIdentityString(value['syncOperationId']);
+    if (syncOperationId !== null) fields.syncOperationId = syncOperationId;
+  }
+  if (value['effectiveP4Revision'] === null) {
+    fields.effectiveP4Revision = null;
+  } else if (typeof value['effectiveP4Revision'] === 'string') {
+    fields.effectiveP4Revision = readBoundedString(value['effectiveP4Revision'], PSB_TEXT_LIMITS.code);
+  }
+  const effectiveGitRevisions = readOptionalGitRevisions(value['effectiveGitRevisions']);
+  if (effectiveGitRevisions !== undefined) {
+    fields.effectiveGitRevisions = effectiveGitRevisions;
+  }
+  if (value['syncWarningZh'] === null) {
+    fields.syncWarningZh = null;
+  } else if (typeof value['syncWarningZh'] === 'string') {
+    fields.syncWarningZh = readBoundedString(value['syncWarningZh'], PSB_TEXT_LIMITS.message);
+  }
+  if (value['lastSyncedAt'] === null) {
+    fields.lastSyncedAt = null;
+  } else {
+    const lastSyncedAt = readNumber(value['lastSyncedAt']);
+    if (lastSyncedAt !== null && lastSyncedAt >= 0) fields.lastSyncedAt = lastSyncedAt;
+  }
+  return fields;
+}
+
 export function parsePsbRemoteWorkspace(value: unknown): PsbRemoteWorkspace | null {
   if (!isRecord(value)) return null;
   const id = readIdentityString(value['id']);
@@ -809,6 +1093,7 @@ export function parsePsbRemoteWorkspace(value: unknown): PsbRemoteWorkspace | nu
     templateTitle: readBoundedString(value['templateTitle'], PSB_TEXT_LIMITS.name),
     directoryName: readIdentityString(value['directoryName']),
     clientPath: readBoundedString(value['clientPath'], PSB_TEXT_LIMITS.url),
+    ...readOptionalSyncFields(value),
     occupancy: readOccupancy(value['occupancy']),
     usable: readBoolean(value['usable']),
     unusableReason,

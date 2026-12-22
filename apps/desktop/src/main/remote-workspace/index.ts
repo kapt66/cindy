@@ -14,8 +14,15 @@ import type {
   PsbRemoteSession,
   PsbRemoteStatus,
   PsbRemoteWorkspace,
+  PsbWorkspaceIsolationMode,
   PsbWorkspaceNoteUpdateRequest,
   PsbWorkspaceNoteUpdateResult,
+  PsbWorkspaceP4FileActionRequest,
+  PsbWorkspaceP4FileActionResult,
+  PsbWorkspaceP4QueryRequest,
+  PsbWorkspaceP4QueryResult,
+  PsbWorkspaceSyncRequest,
+  PsbWorkspaceSyncResult,
   PsbWorkspaceUnityPlaymodeRequest,
   PsbWorkspaceUnityPlaymodeResult,
   PsbSessionStatusResult,
@@ -103,6 +110,20 @@ export interface PsbRemoteServiceDeps {
   }): void;
 }
 
+export interface PsbWorkspaceContext {
+  readonly workspaceId: string;
+  readonly isolationMode?: PsbWorkspaceIsolationMode;
+  readonly ephemeral?: boolean;
+}
+
+function toPsbWorkspaceContext(workspace: PsbRemoteWorkspace): PsbWorkspaceContext {
+  return {
+    workspaceId: workspace.id,
+    ...(workspace.isolationMode === undefined ? {} : { isolationMode: workspace.isolationMode }),
+    ...(workspace.ephemeral === undefined ? {} : { ephemeral: workspace.ephemeral }),
+  };
+}
+
 export interface PsbRemoteService {
   sessionTarget: PsbApi['getSessionTarget'];
   readonly remoteProjects: PsbRemoteProjectClient;
@@ -122,6 +143,29 @@ export interface PsbRemoteService {
   readMekaWorkspaceRelease: MekaWorkspaceReleaseBridge['readMekaWorkspaceRelease'];
   releaseMekaWorkspaceWithTeardown: MekaWorkspaceReleaseBridge['releaseMekaWorkspaceWithTeardown'];
   mekaWorkspaceVcs(input: MekaVcsRequest): Promise<MekaVcsResult>;
+  mekaWorkspaceP4Query(
+    workspaceId: string,
+    body: PsbWorkspaceP4QueryRequest,
+    signal?: AbortSignal,
+  ): Promise<PsbWorkspaceP4QueryResult>;
+  mekaWorkspaceSync(
+    workspaceId: string,
+    body: PsbWorkspaceSyncRequest,
+    signal?: AbortSignal,
+    options?: { readonly waitBudgetMs?: number },
+  ): Promise<PsbWorkspaceSyncResult>;
+  mekaWorkspaceP4FileAction(
+    workspaceId: string,
+    body: PsbWorkspaceP4FileActionRequest,
+    signal?: AbortSignal,
+  ): Promise<PsbWorkspaceP4FileActionResult>;
+  mekaWorkspaceAgentFileDiff(
+    workspaceId: string,
+    input: { readonly repositoryId: string; readonly path: string },
+    signal?: AbortSignal,
+  ): Promise<MekaVcsResult>;
+  readPsbWorkspaceContext(psbSessionId: string): PsbWorkspaceContext | null;
+  resolvePsbWorkspaceContext(psbSessionId: string): Promise<PsbWorkspaceContext | null>;
   workspaceServerStatus(workspaceId: string): Promise<PsbWorkspaceServerStatusResult>;
   mekaWorkspaceServerLogs(input: MekaWorkspaceServerLogsRequest, signal?: AbortSignal): Promise<MekaWorkspaceServerLogsResult>;
   workspaceServerAction(input: PsbWorkspaceServerActionInput): Promise<PsbWorkspaceServerActionResult>;
@@ -196,7 +240,43 @@ export function createPsbRemoteService(deps: PsbRemoteServiceDeps): PsbRemoteSer
     createHttpAgent: deps.createHttpAgent,
     getTaskLogs: mekaTaskClient.getTaskLogs,
   });
-  const mekaStopTaskInvalidation = onAppSessionInvalidated(() => mekaTaskStream.dispose());
+  const workspaceContextsBySession = new Map<string, PsbWorkspaceContext>();
+  const workspaceContextInFlight = new Map<string, Promise<PsbWorkspaceContext | null>>();
+  let contextGeneration = 0;
+
+  function recordWorkspaceContext(
+    psbSessionId: string,
+    workspace: PsbRemoteWorkspace,
+    expectedGeneration: number,
+  ): void {
+    if (expectedGeneration !== contextGeneration) return;
+    const id = psbSessionId.trim();
+    if (!id) return;
+    workspaceContextsBySession.set(id, toPsbWorkspaceContext(workspace));
+  }
+
+  function updateContextsFromWorkspaces(
+    rows: readonly PsbRemoteWorkspace[],
+    expectedGeneration: number,
+  ): void {
+    if (expectedGeneration !== contextGeneration || rows.length === 0) return;
+    const byId = new Map(rows.map((row) => [row.id, row]));
+    for (const [sessionId, existing] of workspaceContextsBySession) {
+      const fresh = byId.get(existing.workspaceId);
+      if (fresh) workspaceContextsBySession.set(sessionId, toPsbWorkspaceContext(fresh));
+    }
+  }
+
+  function clearWorkspaceContexts(): void {
+    contextGeneration += 1;
+    workspaceContextsBySession.clear();
+    workspaceContextInFlight.clear();
+  }
+
+  const mekaStopTaskInvalidation = onAppSessionInvalidated(() => {
+    clearWorkspaceContexts();
+    mekaTaskStream.dispose();
+  });
 
   const api: PsbApi = createPsbApi({
     fetch: deps.fetch,
@@ -339,7 +419,12 @@ export function createPsbRemoteService(deps: PsbRemoteServiceDeps): PsbRemoteSer
 
   return {
     remoteProjects,
-    sessionTarget: (sessionId) => api.getSessionTarget(sessionId),
+    async sessionTarget(sessionId) {
+      const gen = contextGeneration;
+      const result = await api.getSessionTarget(sessionId);
+      if (result.workspace) recordWorkspaceContext(result.session.id, result.workspace, gen);
+      return result;
+    },
     status() {
       const endpoint = resolvePsbEndpoint();
       const resolution = resolvePsbConnectionIdentity(deps.getAuthState());
@@ -354,7 +439,12 @@ export function createPsbRemoteService(deps: PsbRemoteServiceDeps): PsbRemoteSer
       return { ready: true, reasonKey: null, host: endpoint.host, testHost: endpoint.testHost };
     },
 
-    listWorkspaces: (input) => api.listWorkspaces(input),
+    async listWorkspaces(input) {
+      const gen = contextGeneration;
+      const rows = await api.listWorkspaces(input);
+      updateContextsFromWorkspaces(rows, gen);
+      return rows;
+    },
     listClients: () => api.listClients(),
     listProjectTemplates: () => api.listProjectTemplates(),
 
@@ -425,6 +515,45 @@ export function createPsbRemoteService(deps: PsbRemoteServiceDeps): PsbRemoteSer
       return result;
     },
     mekaWorkspaceVcs: (input) => api.mekaWorkspaceVcs(input),
+    mekaWorkspaceP4Query: (workspaceId, body, signal) => api.mekaWorkspaceP4Query(workspaceId, body, signal),
+    mekaWorkspaceSync: (workspaceId, body, signal, options) =>
+      api.mekaWorkspaceSync(workspaceId, body, signal, options),
+    mekaWorkspaceP4FileAction: (workspaceId, body, signal) =>
+      api.mekaWorkspaceP4FileAction(workspaceId, body, signal),
+    mekaWorkspaceAgentFileDiff: (workspaceId, input, signal) =>
+      api.mekaWorkspaceAgentFileDiff(workspaceId, input, signal),
+    readPsbWorkspaceContext(psbSessionId) {
+      const id = psbSessionId.trim();
+      if (!id) return null;
+      return workspaceContextsBySession.get(id) ?? null;
+    },
+    resolvePsbWorkspaceContext(psbSessionId) {
+      const id = psbSessionId.trim();
+      if (!id) return Promise.resolve(null);
+      const cached = workspaceContextsBySession.get(id);
+      if (cached) return Promise.resolve(cached);
+      const existing = workspaceContextInFlight.get(id);
+      if (existing) return existing;
+      const gen = contextGeneration;
+      const pending = api.getSession(id, (rows) => {
+        updateContextsFromWorkspaces(rows, gen);
+      }).then((result) => {
+        if (gen !== contextGeneration) return null;
+        if (result.session.id !== id) {
+          recordWorkspaceContext(result.session.id, result.workspace, gen);
+          return null;
+        }
+        const context = toPsbWorkspaceContext(result.workspace);
+        workspaceContextsBySession.set(id, context);
+        return context;
+      }).finally(() => {
+        if (workspaceContextInFlight.get(id) === pending) {
+          workspaceContextInFlight.delete(id);
+        }
+      });
+      workspaceContextInFlight.set(id, pending);
+      return pending;
+    },
     workspaceServerStatus: (workspaceId) => api.workspaceServerStatus(workspaceId),
     mekaWorkspaceServerLogs: (input, signal) => api.mekaWorkspaceServerLogs(input, signal),
     workspaceServerAction: (input) => api.workspaceServerAction(input),
@@ -510,8 +639,10 @@ export function createPsbRemoteService(deps: PsbRemoteServiceDeps): PsbRemoteSer
     },
 
     async createSession(input) {
+      const gen = contextGeneration;
       await ensureWorkspaceLocked(input.workspaceId, { allowAutoOccupy: false });
       const result = await api.createSession(input);
+      recordWorkspaceContext(result.session.id, result.workspace, gen);
       emitWorkspaceSnapshot(deps, result.workspace);
       recordPsbWorkspaceSeen(result.workspace);
       recordPsbSessionWorkspace(result.session.id, result.workspace.id);
@@ -523,7 +654,15 @@ export function createPsbRemoteService(deps: PsbRemoteServiceDeps): PsbRemoteSer
     ensureWorkspaceAccess: (workspaceId) => api.ensureWorkspaceAccess(workspaceId),
     readMekaWorkspaceViewerCount: (workspaceId) => api.readMekaWorkspaceViewerCount(workspaceId),
 
-    sessionStatus: (sessionId, onMekaWorkspaceList) => api.getSession(sessionId, onMekaWorkspaceList),
+    async sessionStatus(sessionId, onMekaWorkspaceList) {
+      const gen = contextGeneration;
+      const result = await api.getSession(sessionId, (rows) => {
+        updateContextsFromWorkspaces(rows, gen);
+        onMekaWorkspaceList?.(rows);
+      });
+      recordWorkspaceContext(result.session.id, result.workspace, gen);
+      return result;
+    },
     listSessions: (workspaceId) => api.listSessions(workspaceId),
     stopSession: (sessionId) => api.stopSession(sessionId),
 
@@ -545,6 +684,7 @@ export function createPsbRemoteService(deps: PsbRemoteServiceDeps): PsbRemoteSer
     },
     dispose: () => {
       mekaTasksDisposed = true;
+      clearWorkspaceContexts();
       mekaStopTaskInvalidation();
       mekaTaskStream.dispose();
       streamListeners.clear();

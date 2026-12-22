@@ -6,6 +6,7 @@ import {
   readPsbAdminStreamStatus,
 } from '../psb-workspace-admin';
 import {
+  PSB_CINDY_ROUTES,
   PSB_FAILURE_DESCRIPTORS,
   PSB_IPC_FAILURE_MESSAGE_KEYS,
   PSB_STREAM_CURSOR_MAX_NAME_LENGTH,
@@ -465,5 +466,94 @@ describe('启动访问：访问状态 / 202-200 外壳 / details.code 业务码�
       'remoteWorkspace.error.tooManyTunnels',
     );
     expect(psbFailureDescriptorForIpcCode('PSB_TOO_MANY_TUNNELS')?.nextStep).toBe('stop-session');
+  });
+});
+
+describe('隔离工作区与同步元数据字段解析', () => {
+  it('老 PSB 缺省新字段时优雅解析为 undefined，不破坏既有形状', () => {
+    const parsed = parsePsbRemoteWorkspace(READY_WORKSPACE);
+    expect(parsed).not.toBeNull();
+    expect(parsed?.isolationMode).toBeUndefined();
+    expect(parsed?.ephemeral).toBeUndefined();
+    expect(parsed?.syncState).toBeUndefined();
+    expect(parsed?.syncOperationId).toBeUndefined();
+    expect(parsed?.effectiveP4Revision).toBeUndefined();
+    expect(parsed?.effectiveGitRevisions).toBeUndefined();
+    expect(parsed?.syncWarningZh).toBeUndefined();
+    expect(parsed?.lastSyncedAt).toBeUndefined();
+  });
+
+  it('合法新字段原样解析，显式 null 保留，非法值/原型污染键被安全剔除', () => {
+    const withAll = parsePsbRemoteWorkspace({
+      ...READY_WORKSPACE,
+      isolationMode: 'isolated',
+      ephemeral: true,
+      syncState: 'partial',
+      syncOperationId: 'sync-op-1',
+      effectiveP4Revision: '@12345',
+      effectiveGitRevisions: {
+        '.': 'abc123',
+        sub: 'def456',
+        bad: 42,
+        ['__proto__']: 'evil',
+        constructor: 'evil',
+      },
+      syncWarningZh: '部分文件未覆盖',
+      lastSyncedAt: 1_795_000_000_123,
+    });
+    expect(withAll).toMatchObject({
+      isolationMode: 'isolated',
+      ephemeral: true,
+      syncState: 'partial',
+      syncOperationId: 'sync-op-1',
+      effectiveP4Revision: '@12345',
+      effectiveGitRevisions: { '.': 'abc123', sub: 'def456' },
+      syncWarningZh: '部分文件未覆盖',
+      lastSyncedAt: 1_795_000_000_123,
+    });
+    expect(Object.hasOwn(withAll?.effectiveGitRevisions ?? {}, 'bad')).toBe(false);
+    expect(Object.hasOwn(withAll?.effectiveGitRevisions ?? {}, 'constructor')).toBe(false);
+
+    const withNulls = parsePsbRemoteWorkspace({
+      ...READY_WORKSPACE,
+      isolationMode: 'future-mode',
+      ephemeral: 'yes',
+      syncState: null,
+      syncOperationId: null,
+      effectiveP4Revision: null,
+      effectiveGitRevisions: null,
+      syncWarningZh: null,
+      lastSyncedAt: null,
+    });
+    expect(withNulls?.isolationMode).toBeUndefined();
+    expect(withNulls?.ephemeral).toBeUndefined();
+    expect(withNulls?.syncState).toBeNull();
+    expect(withNulls?.syncOperationId).toBeNull();
+    expect(withNulls?.effectiveP4Revision).toBeNull();
+    expect(withNulls?.effectiveGitRevisions).toBeNull();
+    expect(withNulls?.syncWarningZh).toBeNull();
+    expect(withNulls?.lastSyncedAt).toBeNull();
+
+    const withBadValues = parsePsbRemoteWorkspace({
+      ...READY_WORKSPACE,
+      syncState: 'unknown-sync',
+      syncOperationId: '',
+      lastSyncedAt: -10,
+    });
+    expect(withBadValues?.syncState).toBeUndefined();
+    expect(withBadValues?.syncOperationId).toBeUndefined();
+    expect(withBadValues?.lastSyncedAt).toBeUndefined();
+  });
+
+  it('生成编码安全的 p4-query 与 sync 路由', () => {
+    expect(PSB_CINDY_ROUTES.workspaceVcsP4Query('ws/1')).toBe(
+      '/api/cindy/remote/workspaces/ws%2F1/vcs/p4-query',
+    );
+    expect(PSB_CINDY_ROUTES.workspaceSync('ws/1')).toBe(
+      '/api/cindy/remote/workspaces/ws%2F1/sync',
+    );
+    expect(PSB_CINDY_ROUTES.workspaceSyncOperation('ws/1', 'op/2')).toBe(
+      '/api/cindy/remote/workspaces/ws%2F1/sync/operations/op%2F2',
+    );
   });
 });
