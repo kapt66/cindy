@@ -153,7 +153,7 @@ const lookup = z.strictObject({ mode: z.enum(['jira', 'reviewers', 'status', 'di
 
 export type MekaP4ExecInput = z.output<typeof p4Exec>;
 type MekaP4ReviewToolInput = z.output<typeof p4Review>;
-export type MekaP4ReviewInput = Omit<MekaP4ReviewToolInput, 'keepLocalEdits' | keyof typeof confirmationFields> & { revertAfterShelve: boolean };
+export type MekaP4ReviewInput = Omit<MekaP4ReviewToolInput, 'keepLocalEdits' | keyof typeof confirmationFields> & { revertAfterShelve: boolean; workspaceId?: string };
 type GitExecParams = z.output<typeof gitExec>;
 export type MekaGitExecInput = {
   [Action in GitExecAction]: Pick<GitExecParams, keyof typeof gitTarget | typeof gitExecFields[Action][number]> &

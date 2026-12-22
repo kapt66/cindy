@@ -1839,7 +1839,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
                       : existing.cause?.httpStatus === 503 && existing.cause?.upstreamCode === 'P4_REVIEW_CREATE_OUTCOME_UNKNOWN'
                         ? toStructuredSubmitError(undefined, {
                           code: 'P4_REVIEW_CREATE_OUTCOME_UNKNOWN', layer: 'psb', stage: 'publish',
-                          recoverable: true, summary: existing.summary, cause: existing.cause, recoveryStrategy: 'readonly_reconcile',
+                          summary: existing.summary, cause: existing.cause, recoveryStrategy: 'readonly_reconcile',
                         })
                         : existing;
                 publishErrors.set(identity, details);

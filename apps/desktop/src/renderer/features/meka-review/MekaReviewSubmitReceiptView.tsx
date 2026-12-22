@@ -106,7 +106,7 @@ function RunReceipt({ run, fallback, batchTitle, batchPsbFailed, batchErrorDetai
 }) {
   const { t } = useTranslation();
   const targetType = run.targetType ?? fallback?.targetType;
-  const isP4 = targetType ? targetType === 'local_p4' : (run.repoKind ?? fallback?.repoKind) === 'p4';
+  const isP4 = targetType ? targetType === 'local_p4' || targetType === 'psb_remote_p4' : (run.repoKind ?? fallback?.repoKind) === 'p4';
   const fileCount = run.fileCount ?? fallback?.fileCount;
   const repoName = run.displayName || fallback?.displayName || run.repoKey;
   const repoAddress = run.remoteRepoAddress || run.repoKey;
@@ -156,6 +156,14 @@ function RunReceipt({ run, fallback, batchTitle, batchPsbFailed, batchErrorDetai
       </div>}
       {run.localRevert ? <LocalRevert result={run.localRevert} />
         : p4Hint && <p className="text-12 text-[var(--text-secondary)]">{p4Hint}</p>}
+      {!!run.staleBaseFiles?.length && <div className="space-y-1 text-12 text-[var(--warning-fg)]">
+        <p>{t('mekaReviewSubmit.staleBaseNotice', '以下文件原版本落后于最新修订，合入时将由 Perforce 合并或提示解决冲突：')}</p>
+        <ul className="space-y-0.5 break-all font-mono text-12 text-[var(--text-secondary)]">
+          {run.staleBaseFiles.map(file => (
+            <li key={file.path}>{file.path} (#{file.haveRev} → #{file.headRev})</li>
+          ))}
+        </ul>
+      </div>}
     </> : (branches || run.mergeRequestIid || run.commitSha) && <div className={METADATA}>
       {branches && <span className="min-w-0 break-all font-mono">{branches}</span>}
       {run.mergeRequestIid && <span className="font-mono">!{run.mergeRequestIid}</span>}

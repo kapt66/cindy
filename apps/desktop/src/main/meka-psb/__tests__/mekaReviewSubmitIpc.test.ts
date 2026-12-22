@@ -671,10 +671,18 @@ it('publishes a local review and wakes PSB without an installed workspace plugin
   mocks.scan.mockResolvedValue({ originSessionId: sessionId, results: [{ directory: canonicalDir, hasChanges: true,
     files: [{ path: 'game.ts', action: 'edit', isBinary: false }] }] });
   mocks.publishP4.mockResolvedValue({ status: 'created', externalP4Review, bindRun, revertAfterShelve });
-  const fetch = vi.fn(async (url: URL, _init?: RequestInit) => Response.json({ data: url.pathname.endsWith('/people') ? { items: [
-    { id: 'person', name: '周文康', email: 'zhouwenkang@xd.com', disciplines: ['program'] },
-  ] } : url.pathname.endsWith('/candidates/resolve') ? { projectKey: 'SAGA', jiraKey: 'SAGA-101', batchId: 'batch-1', candidates: [candidate] }
-    : { projectKey: 'SAGA', items: [] } }));
+  const fetch = vi.fn(async (url: URL, init?: RequestInit) => {
+    if (url.pathname.endsWith('/runs/batch')) {
+      const payload = JSON.parse(String(init?.body)) as { batchId: string; items: Array<{ repoKey: string; targetKey: string }> };
+      return Response.json({ data: { batchId: payload.batchId, runs: payload.items.map((item, idx) => ({
+        attached: false, run: { id: 'run-' + (idx + 1), repoKey: item.repoKey, targetKey: item.targetKey, pipelineStage: 'collecting' },
+      })) } });
+    }
+    return Response.json({ data: url.pathname.endsWith('/people') ? { items: [
+      { id: 'person', name: '周文康', email: 'zhouwenkang@xd.com', disciplines: ['program'] },
+    ] } : url.pathname.endsWith('/candidates/resolve') ? { projectKey: 'SAGA', jiraKey: 'SAGA-101', batchId: 'batch-1', candidates: [candidate] }
+      : { projectKey: 'SAGA', items: [] } });
+  });
   vi.stubGlobal('fetch', fetch);
   await expect(invoke('availability', { sessionId })).resolves.toMatchObject({ available: true });
   const detail = 'Line one\nLine two';
@@ -695,8 +703,9 @@ it('publishes a local review and wakes PSB without an installed workspace plugin
   expect(mocks.readReviewUsers).not.toHaveBeenCalled();
   expect(bindRun).not.toHaveBeenCalled();
   expect(revertAfterShelve).toHaveBeenCalledOnce();
-  expect(JSON.parse(String(fetch.mock.calls.find(([url]) => url.pathname.endsWith('/ingest-hint'))?.[1]?.body)))
-    .toEqual({ targetType: 'local_p4', projectKey: 'SAGA', reviewId: '35' });
+  expect(fetch.mock.calls.some(([url]) => url.pathname.endsWith('/ingest-hint'))).toBe(false);
+  expect(JSON.parse(String(fetch.mock.calls.find(([url]) => url.pathname.endsWith('/runs/batch'))?.[1]?.body)))
+    .toMatchObject({ projectKey: 'SAGA', jiraKey: 'SAGA-101', items: [expect.objectContaining({ targetType: 'local_p4', externalP4Review })] });
 });
 
 it.for(['publish', 'unopened', 'non-program', 'unknown-reviewer', 'subdirectory'] as const)('allows directory reviewers of any discipline and validates selected files in Agent P4 review (%s)', async (scenario, { onTestFinished }) => {
@@ -728,10 +737,18 @@ it.for(['publish', 'unopened', 'non-program', 'unknown-reviewer', 'subdirectory'
   const revertAfterShelve = vi.fn(() => cleanupAck.promise);
   mocks.publishP4.mockResolvedValue({ status: 'created', externalP4Review: { changelist: 42, reviewId: '35' },
     ...(scenario === 'publish' && { revertAfterShelve }) });
-  const fetch = vi.fn(async (url: URL) => scenario === 'publish' && url.pathname.endsWith('/ingest-hint') ? ingestAck.promise
-    : Response.json({ data: url.pathname.endsWith('/people') ? { items: [reviewer, designer] }
-    : url.pathname.endsWith('/jira/issues') ? { projectKey: 'SAGA', items: [{ key: 'SAGA-101', summary: 'Game update', status: 'Open' }] }
-      : { projectKey: 'SAGA', jiraKey: 'SAGA-101', batchId: 'batch-1', candidates: [candidate] } }));
+  const fetch = vi.fn(async (url: URL, init?: RequestInit) => {
+    if (url.pathname.endsWith('/runs/batch')) {
+      if (scenario === 'publish') return ingestAck.promise;
+      const payload = JSON.parse(String(init?.body)) as { batchId: string; items: Array<{ repoKey: string; targetKey: string }> };
+      return Response.json({ data: { batchId: payload.batchId, runs: payload.items.map((item, idx) => ({
+        attached: false, run: { id: 'run-' + (idx + 1), repoKey: item.repoKey, targetKey: item.targetKey, pipelineStage: 'collecting' },
+      })) } });
+    }
+    return Response.json({ data: url.pathname.endsWith('/people') ? { items: [reviewer, designer] }
+      : url.pathname.endsWith('/jira/issues') ? { projectKey: 'SAGA', items: [{ key: 'SAGA-101', summary: 'Game update', status: 'Open' }] }
+        : { projectKey: 'SAGA', jiraKey: 'SAGA-101', batchId: 'batch-1', candidates: [candidate] } });
+  });
   vi.stubGlobal('fetch', fetch);
   const ports = await mocks.setNativePorts.mock.lastCall![0]!.open({ sessionId, workingDir: directory }, new AbortController().signal);
   await expect(ports.reviewers()).resolves.toMatchObject({ items: [reviewer, designer] });
@@ -752,10 +769,14 @@ it.for(['publish', 'unopened', 'non-program', 'unknown-reviewer', 'subdirectory'
     expect(mocks.publishP4).not.toHaveBeenCalled();
   } else {
     if (scenario === 'publish') {
-      await vi.waitFor(() => expect(revertAfterShelve).toHaveBeenCalledOnce());
+      await vi.waitFor(() => expect(fetch.mock.calls.some(([url]) => url.pathname.endsWith('/runs/batch'))).toBe(true));
+      expect(revertAfterShelve).not.toHaveBeenCalled();
       expect(mocks.notifySubmitted).not.toHaveBeenCalled();
-      ingestAck.resolve(Response.json({ data: { runId: 'run-1' } }));
-      await vi.waitFor(() => expect(mocks.notifySubmitted).toHaveBeenCalledOnce());
+      ingestAck.resolve(Response.json({ data: { batchId: 'batch-1', runs: [{ attached: false, run: {
+        id: 'run-1', repoKey: candidate.repoKey, targetKey: candidate.targetKey, pipelineStage: 'collecting',
+      } }] } }));
+      await vi.waitFor(() => expect(revertAfterShelve).toHaveBeenCalledOnce());
+      expect(mocks.notifySubmitted).toHaveBeenCalledOnce();
       expect(mocks.notifySubmitted.mock.lastCall?.[0]()).toBe(true);
       cleanupAck.resolve({ status: 'reverted', revertedCount: 1 });
     }
@@ -1756,4 +1777,79 @@ it('clears the PSB Git candidate cache after a transient failure so the next cal
   await expect(ports.listGitInstances()).resolves.toEqual([
     { instanceId: 'psb:ws-retry', name: 'Retry Repo', repoKey: 'gitlab:team/retry', source: 'psb' },
   ]);
+});
+
+it('binds psb_remote_p4 scope, skips local unopened check, forwards capability header and publishes via remote-p4/publish + runs/batch', async () => {
+  const sessionId = 'remote-p4-agent-session';
+  const remoteHostId = 'psb:ws-p4';
+  const originScope = { kind: 'remote_workspace', workspaceId: 'ws-p4', psbSessionId: 'ws-p4' };
+  const candidate = {
+    sessionId, sourceKind: 'main_session', sourceSessionIds: [sessionId],
+    targetType: 'psb_remote_p4', repoKey: 'p4:SAGA', targetKey: 'psb:ws-p4::p4:game',
+    workspaceId: 'ws-p4', repositoryId: 'p4:game', displayName: 'RemoteP4Game',
+    vcsState: 'ready', hasChanges: true, depotRoot: '//depot/game',
+    changedFiles: [{ path: 'src/hero.ts', action: 'edit', haveRev: 2, headRev: 4 }],
+  };
+  const reviewer = { id: 'person', name: 'Wenkang', email: 'zhouwenkang@xd.com', disciplines: ['program'] };
+  mocks.auth.mockReturnValue({ isAuthenticated: true, dataOwnerId: 'owner', user: { id: 'member', membershipKind: 'org', orgSlug: 'test-org' } });
+  mocks.readOrigin.mockResolvedValue({ status: 'active', remoteHostId, workingDir: '/psb/ws', originScope });
+  mocks.workspaces.mockResolvedValue({
+    originSessionId: sessionId, originScope, localCandidates: [],
+    linkedRemoteWorkspaces: [{ sessionId, sourceSessionIds: [sessionId], sourceKind: 'main_session', workspaceId: 'ws-p4', psbSessionId: 'ws-p4' }],
+  });
+  mocks.readUnopenedAdds.mockClear();
+  const resolveHeaders: Array<Record<string, string> | undefined> = [];
+  const fetch = vi.fn(async (input: URL | string, init?: RequestInit) => {
+    const url = new URL(input);
+    if (url.pathname === '/api/submissions/jira/issues') {
+      return Response.json({ data: { projectKey: 'SAGA', source: 'live', items: [{ key: 'SAGA-202', summary: 'Remote P4', status: 'Open' }] } });
+    }
+    if (url.pathname === '/api/people') return Response.json({ data: { items: [reviewer] } });
+    if (url.pathname === '/api/auto-review/candidates/resolve') {
+      const headers = new Headers(init?.headers);
+      resolveHeaders.push({ 'X-Meka-Submit-Capabilities': headers.get('X-Meka-Submit-Capabilities') ?? '' });
+      return Response.json({ data: { projectKey: 'SAGA', jiraKey: 'SAGA-202', batchId: 'b-rp4', candidates: [candidate] } });
+    }
+    if (url.pathname === '/api/auto-review/remote-p4/publish') {
+      return Response.json({ data: {
+        status: 'created',
+        externalP4Review: {
+          changelist: 888001, reviewId: '55', reviewUrl: 'https://swarm.example.test/reviews/55',
+          shelfRevision: 'rev-1', depotRoot: '//depot/game', fileDigests: { 'src/hero.ts': 'a'.repeat(64) },
+        },
+        sourceChangelist: 888002,
+        submissionOrigin: { kind: 'psb_remote_p4', workspaceId: 'ws-p4', repositoryId: 'p4:game', clientId: 'psb_pub_1', changelist: 888001 },
+        localRevert: { status: 'reverted', revertedCount: 1, skippedFiles: [] },
+        remoteP4ReceiptToken: 'tok-rp4',
+        staleBaseFiles: [{ path: 'src/hero.ts', haveRev: 2, headRev: 4 }],
+      } });
+    }
+    if (url.pathname === '/api/auto-review/runs/batch') {
+      const payload = JSON.parse(String(init?.body)) as { batchId: string; items: Array<{ repoKey: string; targetKey: string }> };
+      return Response.json({ data: { batchId: payload.batchId, runs: payload.items.map((item, idx) => ({
+        attached: false, run: { id: 'rp4-run-' + idx, repoKey: item.repoKey, targetKey: item.targetKey, pipelineStage: 'collecting' },
+      })) } });
+    }
+    return Response.json({ data: {} });
+  });
+  vi.stubGlobal('fetch', fetch);
+  const ports = await mocks.setNativePorts.mock.lastCall![0]!.open({ sessionId, remoteHostId, workingDir: '/psb/ws' }, new AbortController().signal);
+  const prepared = await ports.prepareReviewTarget({ vcsKind: 'p4_review', scope: { files: ['src/hero.ts'] } });
+  expect(prepared).toMatchObject({ vcsKind: 'p4_review', scope: { workspaceId: 'psb:ws-p4::p4:game', files: ['src/hero.ts'] } });
+  expect(resolveHeaders[0]).toEqual({ 'X-Meka-Submit-Capabilities': 'psb_remote_p4' });
+  const beginPublication = vi.fn();
+  const receipt = await ports.p4Review(
+    { jiraKey: 'SAGA-202', summary: 'Remote P4', description: 'Fix hero', reviewers: [reviewer.email],
+      workspaceId: 'psb:ws-p4::p4:game', files: ['src/hero.ts'], revertAfterShelve: true },
+    { jiraKey: 'SAGA-202', jiraTitle: 'Remote P4', reviewers: [reviewer] },
+    beginPublication,
+  );
+  expect(beginPublication).toHaveBeenCalledOnce();
+  expect(mocks.readUnopenedAdds).not.toHaveBeenCalled();
+  expect(mocks.publishP4).not.toHaveBeenCalled();
+  expect(receipt).toMatchObject({
+    runId: 'rp4-run-0', publishStatus: 'created', psbStatus: 'queued', reviewId: '55', sourceChangelist: 888002,
+    localRevert: { status: 'reverted', revertedCount: 1 },
+    staleBaseFiles: [{ path: 'src/hero.ts', haveRev: 2, headRev: 4 }],
+  });
 });

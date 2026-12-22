@@ -278,6 +278,23 @@ export function MekaReviewRepoFilesDialog({
             {file.lockedBy && <Badge tone="outline" size="xs" className="text-[var(--warning-fg)]" title={t('mekaReviewSubmit.fileLockedBy', '锁持有人：{{name}}', { name: file.lockedBy })}>
               {t('mekaReviewSubmit.fileLocked', '已被他人锁定')}
             </Badge>}
+            {!file.lockedBy && file.otherLock && <Badge tone="outline" size="xs" className="text-[var(--warning-fg)]"
+              title={t('mekaReviewSubmit.fileOtherLockDetail', '锁持有人：{{holder}}{{hint}}', {
+                holder: [file.otherLock.lockOwner, file.otherLock.lockClient].filter(Boolean).join('@') || t('mekaReviewSubmit.fileOtherLockUnknown', '其他用户'),
+                hint: file.otherLock.isOwnWorkspaceLock ? t('mekaReviewSubmit.fileOwnWorkspaceLockHint', '（当前工作区自身锁定，请先在 P4V 释放）') : '',
+              })}>
+              {file.otherLock.isOwnWorkspaceLock
+                ? t('mekaReviewSubmit.fileLockedSelf', '工作区已锁定')
+                : t('mekaReviewSubmit.fileLocked', '已被他人锁定')}
+            </Badge>}
+            {isP4 && typeof file.haveRev === 'number' && typeof file.headRev === 'number' && file.haveRev < file.headRev && (
+              <Badge tone="outline" size="xs" className="text-[var(--warning-fg)]"
+                title={t('mekaReviewSubmit.fileStaleBaseTitle', '当前版本 #{{haveRev}}，最新修订 #{{headRev}}，合入时将由 Perforce 合并或提示解决冲突', {
+                  haveRev: file.haveRev, headRev: file.headRev,
+                })}>
+                {t('mekaReviewSubmit.fileStaleBase', '原版本落后于最新修订')}
+              </Badge>
+            )}
             {file.binary && <Badge size="xs">{t('mekaReviewSubmit.binaryFile', '二进制')}</Badge>}
           </label>
           {!file.binary && (

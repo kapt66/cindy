@@ -1958,7 +1958,7 @@ describe('Meka review submission', () => {
         sourceKind: remoteP4Candidate.sourceKind, sessionId: originSessionId, selectedPaths: ['src/hero.ts'],
       }],
     });
-    expect(result.ok).toBe(false);
+    expect(result).toMatchObject({ ok: false });
     expect(result.runs[0].publishErrorDetails?.code).toBe(expectedCode);
     if (expectedCode === 'P4_FILE_LOCKED') {
       expect(result.runs[0].publishErrorDetails?.cause?.conflictingPaths).toEqual(['src/locked.bin']);

@@ -1,7 +1,7 @@
 import { isP4SubmittedReview, maxSelectedFilesForTarget, type MekaReviewCandidateRepo, type MekaReviewChangedFile } from '../../../shared/meka-review-submit';
 
 export function isFileBlocked(file: MekaReviewChangedFile, shelvedClIds?: ReadonlySet<string>): boolean {
-  return Boolean(file.conflict || file.lockedBy || (shelvedClIds && isShelvedChangelistBlocked(file, shelvedClIds)));
+  return Boolean(file.conflict || file.lockedBy || file.otherLock || (shelvedClIds && isShelvedChangelistBlocked(file, shelvedClIds)));
 }
 
 export function selectablePaths(files: readonly MekaReviewChangedFile[], shelvedClIds?: ReadonlySet<string>): string[] {

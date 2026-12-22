@@ -129,7 +129,7 @@ function selectedReview(repo: MekaReviewCandidateRepo, choices: ReadonlyMap<stri
 }
 
 function reviewNumber(review: MekaReviewOpenTarget): string | undefined {
-  if (review.targetType === 'local_p4') {
+  if (review.targetType === 'local_p4' || review.targetType === 'psb_remote_p4') {
     if (review.reviewId) return 'Swarm #' + review.reviewId;
     if (review.changelist) return 'CL #' + review.changelist;
   }
@@ -652,7 +652,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
     jira ? selectedReview(repo, reviewChoices) : undefined, [jira, reviewChoices]);
   const shelfFor = useCallback((repo: MekaReviewCandidateRepo) => {
     const review = reviewFor(repo);
-    return !repo.openReviewsUnavailable && review?.targetType === 'local_p4' && review.changelist
+    return !repo.openReviewsUnavailable && (review?.targetType === 'local_p4' || review?.targetType === 'psb_remote_p4') && review.changelist
       ? String(review.changelist) : undefined;
   }, [reviewFor]);
   useEffect(() => {
@@ -675,6 +675,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
     const paths = failed || waitingForScan ? [] : resolveFileSelection(repo, selection.get(key) ?? EMPTY_SELECTION, shelfCl);
     const confirmedEmpty = !repo.changedFiles.length && !failed && (repo.vcsState === undefined || repo.vcsState === 'ready');
     const conflicts = repo.changedFiles.filter((file) => file.conflict).length;
+    const lockedCount = repo.changedFiles.filter((file) => file.otherLock).length;
     const shelvedClIds = shelvedChangelists(repo, shelfCl);
     const changelists = repo.repoKind === 'p4'
       ? new Set(repo.changedFiles.flatMap((file) => file.submittedReview ? [] : numberedChangelist(file) ?? [])).size : 0;
@@ -682,9 +683,9 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
     const pendingCount = repo.changedFiles.length - submittedCount;
     const submittedOnly = !failed && !pending && pendingCount === 0 && submittedCount > 0 && paths.length === 0;
     const reviewTarget = reviewFor(repo);
-    return { repo, key, index, paths, error, technicalError, failed, confirmedEmpty, pending, waitingForScan, conflicts, changelists, shelvedClIds,
+    return { repo, key, index, paths, error, technicalError, failed, confirmedEmpty, pending, waitingForScan, conflicts, lockedCount, changelists, shelvedClIds,
       submittedCount, pendingCount, submittedOnly, reviewTarget, shelfCl,
-      localP4: repo.targetType === 'local_p4' };
+      localP4: repo.targetType === 'local_p4', remoteP4: repo.targetType === 'psb_remote_p4' };
   });
   const scannableRows = rows.filter(({ failed, pending }) => !failed && !pending);
   const scannableRepos = scannableRows.map(({ repo }) => repo);
@@ -807,6 +808,13 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
 
   const included = rows.filter(({ paths }) => paths.length > 0);
   const includesLocalP4 = included.some(({ localP4 }) => localP4);
+  const includesRemoteP4 = included.some(({ remoteP4 }) => remoteP4);
+  const includesP4 = includesLocalP4 || includesRemoteP4;
+  const effectiveRevertLabel = includesRemoteP4 && !includesLocalP4
+    ? t('mekaReviewSubmit.p4RevertRemoteWorkspaceOption', '提审后将还原远程工作区 P4 文件（仅保留搁置文件）')
+    : includesRemoteP4 && includesLocalP4
+      ? t('mekaReviewSubmit.p4RevertMixedOption', 'P4 提审后还原本地及远程工作区文件（仅保留搁置文件）')
+      : p4RevertLabel;
   const selectedRepoCount = included.length;
   const selectedFileCount = included.reduce((total, { paths }) => total + paths.length, 0);
   const unverifiedReviewRows = included.filter(({ repo, key }) => repo.openReviewsUnavailable && reviewChoices.get(key) !== null);
@@ -819,7 +827,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
           : undefined;
   const canSubmit = Boolean(permissionsReady && bridge && sessionId && jira && reviewers.length > 0 && selectedRepoCount > 0 &&
     selectedFileCount > 0 && !missingSummary && !missingDescription && !hasAnyLoading && !rows.some(({ waitingForScan }) => waitingForScan) &&
-    unverifiedReviewRows.length === 0 && (!includesLocalP4 || revertOverride !== undefined || revertDefault !== undefined));
+    unverifiedReviewRows.length === 0 && (!includesP4 || revertOverride !== undefined || revertDefault !== undefined));
   const submit = (ownerApprovalRequested = false) => {
     if (!canSubmit || !bridge || !sessionId || !jira || tasks.hasAnyLoading()) return;
     if (submitNeedsApproval && !ownerApprovalRequested) {
@@ -847,7 +855,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
         jiraTitle: jira.summary,
         ...(deviceId && { deviceId }),
         ...(extraRemoteProjectIds.length > 0 && { extraRemoteProjectIds }),
-        ...(includesLocalP4 && { revertP4AfterShelve }),
+        ...(includesP4 && { revertP4AfterShelve }),
         ...(ownerApprovalRequested && { ownerApprovalRequested }),
         reviewers: reviewerEmails,
         items: included.map(({ repo, key, paths, reviewTarget, shelfCl }): MekaReviewSubmitBatchItem => {
@@ -991,7 +999,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
   );
 
   const renderRepoRow = (row: typeof rows[number]) => {
-    const { key, index, repo, paths, error, failed, confirmedEmpty, pending, conflicts, changelists, localP4, pendingCount, submittedCount,
+    const { key, index, repo, paths, error, failed, confirmedEmpty, pending, conflicts, lockedCount, changelists, localP4, pendingCount, submittedCount,
       reviewTarget, shelvedClIds } = row;
     const missingFiles = highlightFileSelection && !failed && pendingCount > 0;
     const summary = repoDrafts.get(key)?.summary ?? '';
@@ -1032,6 +1040,9 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
             {conflicts > 0 && <Badge tone="outline" className={cn('tabular-nums', repo.repoKind === 'p4' ? 'text-[var(--warning-fg)]' : 'text-[var(--text-danger)]')}>
               {repo.repoKind === 'p4' ? t('mekaReviewSubmit.resolveCount', '待解决冲突 · {{count}}', { count: conflicts })
                 : t('mekaReviewSubmit.conflictCount', '冲突 · {{count}}', { count: conflicts })}
+            </Badge>}
+            {lockedCount > 0 && <Badge tone="outline" className="tabular-nums text-[var(--warning-fg)]">
+              {t('mekaReviewSubmit.lockedCount', '锁定 · {{count}}', { count: lockedCount })}
             </Badge>}
           </div>
           {repo.branch && <p title={repo.branch} className="truncate font-mono text-11 text-[var(--text-secondary)]">{repo.branch}</p>}
@@ -1283,15 +1294,15 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
               </div>}
             </section>
           </div>
-          {includesLocalP4 && (
+          {includesP4 && (
               <label className="flex shrink-0 cursor-pointer items-start gap-2 px-4 py-2 text-13 text-[var(--text-primary)] sm:px-5">
-                <Checkbox className="mt-0.5" aria-label={p4RevertLabel} aria-describedby={revertHintId}
+                <Checkbox className="mt-0.5" aria-label={effectiveRevertLabel} aria-describedby={revertHintId}
                   checked={revertP4AfterShelve} disabled={submitting} onChange={(event) => {
                   const enabled = event.currentTarget.checked;
                   setRevertOverride(enabled);
                 }} />
                 <span className="min-w-0">
-                  <span className="block font-medium">{p4RevertLabel}</span>
+                  <span className="block font-medium">{effectiveRevertLabel}</span>
                   <span id={revertHintId} className="block text-12 text-[var(--text-secondary)]">
                     {t('mekaReviewSubmit.p4RevertAfterConfirmation', '仅在 Swarm 确认搁置成功后还原。')}
                   </span>
@@ -1304,7 +1315,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
           {isTaskFailure(task[submitSlot]) && task[submitSlot].status === 'error' &&
             <div className="px-4 pb-2 sm:px-5"><ReviewTechnicalDetails text={formatMekaReviewTechnicalError(task[submitSlot].error)} /></div>}
           <footer className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--border-default)] px-4 py-3 sm:px-5">
-            <div role="status" className="min-w-0 min-h-4 flex-[1_1_8rem] text-12 leading-4 tabular-nums text-[var(--text-secondary)]">
+            <div role="status" className="min-w-0 min-h-4 flex-[1_1_8rem] text-12 leading-[1.333] tabular-nums text-[var(--text-secondary)]">
               {submitting ? <>
                 <span>{approvalWaiting ? footerStatus : t('mekaReviewSubmit.submitPublishing', '正在发布评审')}</span>
                 <AnalysisElapsedTime startedAt={task[submitSlot].status === 'loading' ? task[submitSlot].startedAt : undefined} />
@@ -1404,11 +1415,15 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
             onOpenChange={(open) => { if (!open) setApprovalAction(undefined); }}
             title={t('mekaReviewSubmit.approvalSendTitle', '向房主发送确认请求？')}
             description={t('mekaReviewSubmit.approvalSendDescription', '此操作需要房主确认。发送请求后，你可以随时取消。')}
-            content={approvalAction.type === 'submit' && includesLocalP4 && (
+            content={approvalAction.type === 'submit' && includesP4 && (
               <p className="text-13 text-[var(--text-secondary)]">
-                {revertP4AfterShelve
-                  ? t('mekaReviewSubmit.p4RevertApprovalOn', '将在房主设备上还原已搁置的 P4 文件。')
-                  : t('mekaReviewSubmit.p4RevertApprovalOff', '将保留房主设备上的 P4 本地修改。')}
+                {includesRemoteP4 && !includesLocalP4
+                  ? revertP4AfterShelve
+                    ? t('mekaReviewSubmit.p4RevertRemoteApprovalOn', '提审后将还原远程工作区 P4 文件。')
+                    : t('mekaReviewSubmit.p4RevertRemoteApprovalOff', '将保留远程工作区中的 P4 修改。')
+                  : revertP4AfterShelve
+                    ? t('mekaReviewSubmit.p4RevertApprovalOn', '将在房主设备上还原已搁置的 P4 文件。')
+                    : t('mekaReviewSubmit.p4RevertApprovalOff', '将保留房主设备上的 P4 本地修改。')}
               </p>
             )}
             cancelText={t('mekaReviewSubmit.cancel', '取消')}

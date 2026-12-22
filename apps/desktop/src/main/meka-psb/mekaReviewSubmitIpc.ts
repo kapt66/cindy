@@ -142,7 +142,7 @@ const optionalSessionId = nullishString(id);
 const filePath = z.string().min(1).max(4096).refine(value => !/^[A-Za-z]:|[\\\p{Cc}]/u.test(value) &&
   value.split('/').every(part => part && part !== '.' && part !== '..'));
 const repository = {
-  targetType: z.enum(['local_p4', 'psb_remote_git', 'mcpr_remote_git']), repoKey: key, targetKey: z.string().min(1).max(4096).regex(/^[^\p{Cc}]+$/u),
+  targetType: z.enum(['local_p4', 'psb_remote_p4', 'psb_remote_git', 'mcpr_remote_git']), repoKey: key, targetKey: z.string().min(1).max(4096).regex(/^[^\p{Cc}]+$/u),
   workspaceId: optionalSessionId, repositoryId: nullishString(key), remoteProjectId: nullishString(id),
 };
 const sourceKind = z.enum(['main_session', 'orca_worker', 'account_remote_workspace', 'account_remote_project']);
@@ -478,13 +478,15 @@ export function createReviewService(sharedCurrent?: () => boolean, assertCanSubm
       if (!candidate.workspaceId) throwReviewError('MEKA_REVIEW_UNAVAILABLE');
       const workspaceId = candidate.workspaceId;
       let repositoryId = candidate.repositoryId;
-      if (!repositoryId && candidate.rootCheckout) {
+      const expectedKind = candidate.targetType === 'psb_remote_p4' ? 'p4' : 'git';
+      if (!repositoryId && (candidate.rootCheckout || candidate.targetType === 'psb_remote_p4')) {
         const catalogue = await service.mekaWorkspaceVcs({ action: 'readCatalogue', workspaceId });
         ctx.beforeDispatch();
         if (catalogue.kind === 'catalogue') repositoryId = readPsbReviewResponse('psb_workspace_repositories', originSessionId, reader => {
           const { repositories } = reader.require(repositoryCatalogue, catalogue);
-          return reader.items(repositories, 'repositories', (row, field) => reader.value(workspaceRepository, row, field))
-            .find(row => row.kind === 'git' && row.rootCheckout)?.id;
+          const rows = reader.items(repositories, 'repositories', (row, field) => reader.value(workspaceRepository, row, field))
+            .filter(row => row.kind === expectedKind);
+          return (expectedKind === 'p4' ? rows.find(row => row.rootCheckout) ?? (rows.length === 1 ? rows[0] : undefined) : rows.find(row => row.rootCheckout))?.id;
         });
       }
       if (!repositoryId) throwReviewError('MEKA_REVIEW_UNAVAILABLE');
@@ -792,10 +794,38 @@ function createNativeVcsRuntime() {
         beforeDispatch();
         return response.runs[0];
       };
+      let psbP4Cache: Promise<MekaReviewCandidateRepo[]> | undefined;
+      const psbP4Candidates = () => {
+        if (automation || !psb) return Promise.resolve<MekaReviewCandidateRepo[]>([]);
+        return psbP4Cache ??= (async () => {
+          const group = await workspaces('remote');
+          beforeDispatch();
+          if (group?.originScope.kind !== 'remote_workspace') return [];
+          const { candidates } = await review.listCandidates({ sessionId, scope: 'remote', refreshRemoteVcs: false });
+          beforeDispatch();
+          return candidates.filter(candidate => candidate.targetType === 'psb_remote_p4');
+        })().catch(error => {
+          psbP4Cache = undefined;
+          throw error;
+        });
+      };
+      const matchPsbP4Candidate = (entries: readonly MekaReviewCandidateRepo[], workspaceId?: string) => {
+        if (workspaceId) {
+          return entries.find(row => row.targetKey === workspaceId || row.workspaceId === workspaceId || row.repositoryId === workspaceId);
+        }
+        return entries.length === 1 ? entries[0] : undefined;
+      };
       const psbReviewUrl = (jiraKey: string) => new URL('/cindy-meka/auto-review?' + new URLSearchParams({ q: jiraKey }), resolvePsbEndpoint().origin).href;
       return {
         async prepareReviewTarget(target) {
           if (target.vcsKind === 'p4_review') {
+            if (psb && origin?.originScope.kind === 'remote_workspace') {
+              const entries = await psbP4Candidates();
+              const entry = matchPsbP4Candidate(entries, target.scope.workspaceId);
+              if (!entry) throwReviewError('MEKA_REVIEW_SELECTION_CHANGED', '当前 PSB 远程工作区未检测到可提审的 P4 仓库。');
+              beforeDispatch();
+              return { ...target, scope: { ...target.scope, workspaceId: entry.targetKey, files: target.scope.files } };
+            }
             const { root, subDir } = await localWorkspace(target.scope.workspacePath);
             const files = await resolveWorkspaceFiles(root, subDir, target.scope.files);
             beforeDispatch();
@@ -870,6 +900,13 @@ function createNativeVcsRuntime() {
             revalidate: async () => { await localWorkspace(directory); } }).execScoped({ ...input, ...(files && { files }), directory });
         },
         async p4Review(input, identity, beginPublication) {
+          if (psb && origin?.originScope.kind === 'remote_workspace') {
+            const { candidates } = await review.listCandidates({ sessionId, jiraKey: identity.jiraKey, scope: 'remote', refreshRemoteVcs: false }, signal);
+            const candidate = matchPsbP4Candidate(candidates.filter(row => row.targetType === 'psb_remote_p4'), input.workspaceId);
+            beforeDispatch();
+            return publish(candidate, input.files, input, identity, { changelist: input.changelist ? Number(input.changelist) : undefined,
+              updateReviewId: input.updateReviewId, beginPublication });
+          }
           const { root: directory, subDir } = await localWorkspace(input.workspacePath);
           const files = await resolveWorkspaceFiles(directory, subDir, input.files);
           const cli = await host.cli();

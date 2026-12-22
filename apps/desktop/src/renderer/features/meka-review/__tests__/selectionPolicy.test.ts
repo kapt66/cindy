@@ -121,4 +121,18 @@ describe('Meka review file selection', () => {
     expect(resolveFileSelection(reviewed, captureFileSelection(reviewed, paths, '12345'), '12345')).toEqual([...paths]);
     expect(resolveFileSelection(reviewed, captureFileSelection(reviewed, paths, '12345'), '456')).toEqual([]);
   });
+
+  it('blocks files with otherLock and enforces the 200-file cap for psb_remote_p4', () => {
+    const many = Array.from({ length: 210 }, (_, index) => ({ path: 'f' + index + '.ts', action: 'edit' as const }));
+    const locked: MekaReviewCandidateRepo = {
+      ...repo, targetType: 'psb_remote_p4',
+      changedFiles: [
+        { path: 'ok.ts', action: 'edit', haveRev: 1, headRev: 3 },
+        { path: 'locked.bin', action: 'edit', binary: true, otherLock: { lockOwner: 'alex', exclusive: true } },
+        ...many,
+      ],
+    };
+    expect(resolveFileSelection(locked, captureFileSelection(locked, new Set(['ok.ts', 'locked.bin', ...many.map(f => f.path)])))).toHaveLength(200);
+    expect(resolveFileSelection(locked, captureFileSelection(locked, new Set(['ok.ts', 'locked.bin'])))).toEqual(['ok.ts']);
+  });
 });

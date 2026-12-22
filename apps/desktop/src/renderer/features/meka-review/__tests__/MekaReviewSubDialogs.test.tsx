@@ -681,4 +681,25 @@ describe('Meka review pickers', () => {
     fireEvent.click(screen.getByRole('button', { name: '重试' }));
     expect(retry).toHaveBeenCalledOnce();
   });
+
+  it('renders otherLock blocking badge and non-blocking stale revision warning for psb_remote_p4', () => {
+    const { props } = setup();
+    const remoteP4: MekaReviewCandidateRepo = {
+      ...repo,
+      targetType: 'psb_remote_p4',
+      repoKind: 'p4',
+      changedFiles: [
+        { path: 'outdated.ts', action: 'edit', haveRev: 2, headRev: 5 },
+        { path: 'self-lock.bin', action: 'edit', binary: true, otherLock: { lockOwner: 'me', lockClient: 'psb_eph_1', isOwnWorkspaceLock: true } },
+        { path: 'other-lock.bin', action: 'edit', binary: true, otherLock: { lockOwner: 'alex', lockClient: 'alex_ws', exclusive: true } },
+      ],
+    };
+    render(<MekaReviewRepoFilesDialog {...props} sessionId="session-1" repo={remoteP4} selectedPaths={['outdated.ts']} onConfirm={vi.fn()} />);
+    expect(screen.getByText('原版本落后于最新修订')).toBeTruthy();
+    expect(screen.getByText('工作区已锁定')).toBeTruthy();
+    expect(screen.getByText('已被他人锁定')).toBeTruthy();
+    expect(screen.getByRole('checkbox', { name: 'outdated.ts' })).toHaveProperty('disabled', false);
+    expect(screen.getByRole('checkbox', { name: 'self-lock.bin' })).toHaveProperty('disabled', true);
+    expect(screen.getByRole('checkbox', { name: 'other-lock.bin' })).toHaveProperty('disabled', true);
+  });
 });
