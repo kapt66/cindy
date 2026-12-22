@@ -342,7 +342,7 @@ export function createReviewService(sharedCurrent?: () => boolean, assertCanSubm
     return 'key' in scope && appSession.dataOwnerId === scope.auth.dataOwnerId
       ? JSON.stringify([scope.key, appSession.generation]) : null;
   };
-  const request: MekaReviewSubmitServiceDeps['request'] = async (route, ctx, body) => {
+  const request: MekaReviewSubmitServiceDeps['request'] = async (route, ctx, body, extraHeaders) => {
     ctx.beforeDispatch();
     const scope = readMekaPsbModelScope(psb);
     if (!('key' in scope)) throwReviewError('MEKA_REVIEW_AUTH_REQUIRED');
@@ -351,7 +351,8 @@ export function createReviewService(sharedCurrent?: () => boolean, assertCanSubm
     const traceId = createMekaTraceId();
     const response = await observeMekaPsbRequest('psb-review-request', traceId,
       () => requestMekaPsbWithRefresh(psb, scope, url, ctx.signal, () => ctx.beforeDispatch(),
-        body === undefined ? undefined : JSON.stringify(body), traceId), { sessionId: reviewRequestSession.getStore(), signal: ctx.signal });
+        body === undefined ? undefined : JSON.stringify(body), traceId, undefined, extraHeaders),
+      { sessionId: reviewRequestSession.getStore(), signal: ctx.signal });
     if (!response) throwReviewError('MEKA_REVIEW_AUTH_REQUIRED', '无法获取提审身份凭证，请重新登录或检查 Meka 工作区授权。');
     try {
       ctx.beforeDispatch();

@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { createIpcError, isIpcError } from '../../shared/ipc-errors.js';
 import type { MekaReviewDiagnosticsReport, MekaReviewDiagnosticsRequest } from '../../shared/meka-review-diagnostics.js';
 import {
-  createMekaReviewOwnerApprovalError, formatMekaReviewTitle, isP4SubmittedReview, MEKA_REVIEW_OPEN_STAGES, MEKA_REVIEW_VCS_STATES,
+  createMekaReviewOwnerApprovalError, formatMekaReviewTitle, isMekaReviewP4TargetType, isP4SubmittedReview, MEKA_REVIEW_OPEN_STAGES, MEKA_REVIEW_VCS_STATES,
   MEKA_REVIEW_TERMINAL_STAGES, maxSelectedFilesForTarget, resolveMekaReviewRepoKind,
   type MekaReviewAddRepoRequest, type MekaReviewAddRepoResponse, type MekaReviewOwnerApprovalRequest,
   type MekaReviewCandidateRepo, type MekaReviewCandidatesResponse, type MekaReviewChangedFile, type MekaReviewFileDiffRequest, type MekaReviewFileDiffResponse,
@@ -168,7 +168,7 @@ async function candidateStage<T>(stage: CandidateStage, sessionId: string, paren
 
 export interface MekaReviewSubmitServiceDeps {
   scopeKey(): string | null;
-  request(route: string, context: RequestContext, body?: unknown): Promise<unknown>;
+  request(route: string, context: RequestContext, body?: unknown, extraHeaders?: Readonly<Record<string, string>>): Promise<unknown>;
   readOrigin(sessionId: string, context: RequestContext): Promise<{ projectKey?: string | null; originScope: MekaReviewOriginScope }>;
   checkAvailability?(sessionId: string, context: RequestContext): Promise<boolean>;
   collectCandidateWorkspaces(sessionId: string, context: RequestContext, scope: 'all' | 'local' | 'remote',
@@ -282,7 +282,7 @@ const personMetadata = z.object({ swarmUsername: z.string().max(128).nullish(), 
 
 const vcsStateSchema = z.enum(MEKA_REVIEW_VCS_STATES).nullish();
 const candidateSchema = z.object({
-  targetType: z.enum(['local_p4', 'psb_remote_git']), repoKey: responseId, targetKey: responseId, displayName: responseId,
+  targetType: z.enum(['local_p4', 'psb_remote_p4', 'psb_remote_git']), repoKey: responseId, targetKey: responseId, displayName: responseId,
   sourceKind: z.enum(['main_session', 'orca_worker', 'account_remote_workspace', 'account_remote_project']), sessionId: responseId,
 }).loose();
 const candidateMetadata = z.object({
@@ -301,6 +301,7 @@ const unshelveRunSchema = z.object({ run: z.object({
   repoKey: responseId.max(512), projectKey: responseId.max(80), clNumber: z.int().positive(),
   revision: z.int().positive(), pipelineStage: z.enum(MEKA_REVIEW_OPEN_STAGES), activeLease: z.unknown().nullish(),
   authorizedPaths: z.array(changedFilePath).min(1).max(4096),
+  submissionOrigin: z.object({ kind: z.string() }).loose().nullish(),
 }) });
 type P4UnshelveRun = z.infer<typeof unshelveRunSchema>['run'];
 const changedFileSchema = z.object({ path: changedFilePath }).loose();
@@ -308,6 +309,19 @@ const changedFileAction = z.enum(['add', 'edit', 'delete']);
 const changedFileMetadata = z.object({
   binary: optionalBoolean, unopened: optionalBoolean, shelved: optionalBoolean, conflict: optionalBoolean,
   lockedBy: z.string().nullish(), movedFile: changedFilePath.nullish(),
+  haveRev: z.number().int().nonnegative().nullish(),
+  headRev: z.number().int().nonnegative().nullish(),
+  otherLock: z.object({
+    lockOwner: z.string().nullish(),
+    lockClient: z.string().nullish(),
+    exclusive: optionalBoolean,
+    isOwnWorkspaceLock: optionalBoolean,
+  }).nullish().transform(value => value ? {
+    ...(value.lockOwner ? { lockOwner: value.lockOwner } : {}),
+    ...(value.lockClient ? { lockClient: value.lockClient } : {}),
+    ...(value.exclusive !== undefined ? { exclusive: value.exclusive } : {}),
+    ...(value.isOwnWorkspaceLock !== undefined ? { isOwnWorkspaceLock: value.isOwnWorkspaceLock } : {}),
+  } : undefined),
   changelist: z.union([z.literal('default'), z.string().regex(/^[1-9]\d*$/u), z.number().int().positive().transform(String)]).nullish(),
   submittedReview: z.unknown().nullish().transform((raw, ctx) => {
     if (raw == null) return;
@@ -359,14 +373,16 @@ function attachOpenReviews(candidates: readonly Candidate[], reviews: readonly M
         (review.revision === previous.revision && review.updatedAt > previous.updatedAt)) unique.set(review.runId, review);
   }
   const grouped = new Map<string, MekaReviewOpenTarget[]>();
+  const reviewGroupKey = (row: Pick<MekaReviewCandidateRepo, 'targetType' | 'repoKey'>) =>
+    JSON.stringify([isMekaReviewP4TargetType(row.targetType) ? 'p4' : row.targetType, row.repoKey]);
   for (const target of [...unique.values()].sort((left, right) => right.updatedAt - left.updatedAt)) {
-    const key = JSON.stringify([target.targetType, target.repoKey]);
+    const key = reviewGroupKey(target);
     const group = grouped.get(key);
     if (!group) grouped.set(key, [target]);
     else if (group.length < 5) group.push(target);
   }
   for (const candidate of candidates) {
-    const targets = grouped.get(JSON.stringify([candidate.targetType, candidate.repoKey]));
+    const targets = grouped.get(reviewGroupKey(candidate));
     if (targets) candidate.openReviews = targets;
     else delete candidate.openReviews;
   }
@@ -398,7 +414,7 @@ function readCandidates(raw: unknown, sessionId: string) {
           const action = reader.value(changedFileAction, file.action, key + '.action');
           const { submittedReview, ...metadata } = reader.optionalFields(changedFileMetadata, file, key) ?? {};
           return { ...metadata, path: file.path, action: action ?? 'edit', ...(!action ? { conflict: true } : {}),
-            ...(submittedReview && isP4SubmittedReview(submittedReview) === (targetType === 'local_p4') ? { submittedReview } : {}) };
+            ...(submittedReview && isP4SubmittedReview(submittedReview) === isMekaReviewP4TargetType(targetType) ? { submittedReview } : {}) };
         }),
       };
     });
@@ -469,6 +485,63 @@ const isPsbGitPublishRouteMissing = (details: StructuredSubmitError) =>
   details.cause?.httpStatus === 404
   && (/Route\s+POST:\/api\/auto-review\/psb-git\/publish\s+not\s+found/iu.test(details.summary)
     || (details.code === 'PSB_HTTP_404' && !details.cause.upstreamCode));
+const psbRemoteP4PublishReceiptSchema = z.object({
+  status: z.enum(['created', 'updated']),
+  externalP4Review: z.object({
+    changelist: z.number().int().positive(),
+    reviewId: z.string().regex(/^[1-9]\d{0,15}$/u),
+    reviewUrl: z.string().min(1).max(2048),
+    shelfRevision: z.string().min(1).max(512).optional(),
+    depotRoot: z.string().min(1).max(4096),
+    fileDigests: z.record(z.string().min(1).max(4096), z.string().regex(/^[a-f0-9]{64}$/u)),
+  }),
+  sourceChangelist: z.number().int().positive().optional(),
+  submissionOrigin: z.object({
+    kind: z.literal('psb_remote_p4'),
+    workspaceId: responseId.max(512),
+    repositoryId: responseId.max(512),
+    clientId: responseId.max(512),
+    changelist: z.number().int().positive(),
+  }),
+  localRevert: z.object({
+    status: z.enum(['reverted', 'partial', 'failed', 'kept', 'reopened']),
+    revertedCount: z.number().int().nonnegative(),
+    skippedFiles: z.array(z.string()),
+    error: z.string().optional(),
+  }),
+  remoteP4ReceiptToken: responseId.max(512),
+  staleBaseFiles: z.array(z.object({
+    path: z.string().min(1).max(4096),
+    haveRev: z.number().int().nonnegative(),
+    headRev: z.number().int().nonnegative(),
+  })),
+});
+type PsbRemoteP4Publication = z.infer<typeof psbRemoteP4PublishReceiptSchema>;
+const batchReceiptSchema = z.object({
+  batchId: responseId,
+  runs: z.array(z.object({
+    run: z.object({
+      id: responseId,
+      repoKey: z.string(),
+      targetKey: z.string(),
+      pipelineStage: z.string(),
+    }).loose(),
+    attached: z.boolean(),
+    updated: optionalBoolean,
+  }).loose()),
+});
+const isPsbRemoteP4PublishRouteMissing = (details: StructuredSubmitError) =>
+  details.cause?.httpStatus === 404
+  && (/Route\s+POST:\/api\/auto-review\/remote-p4\/publish\s+not\s+found/iu.test(details.summary)
+    || (details.code === 'PSB_HTTP_404' && !details.cause.upstreamCode));
+const isBatchRouteMissing = (details: StructuredSubmitError) =>
+  details.cause?.httpStatus === 404
+  && (/Route\s+POST:\/api\/auto-review\/runs\/batch\s+not\s+found/iu.test(details.summary)
+    || (details.code === 'PSB_HTTP_404' && !details.cause.upstreamCode));
+const isLegacyExternalGitBatchRejection = (details: StructuredSubmitError) =>
+  details.cause?.httpStatus === 400
+  && /externalReview|Unrecognized key/iu.test(details.summary)
+  && /psb_remote_git|externalReview/iu.test(details.summary);
 function projectIdOfCandidate(row: RepoIdentity) {
   const id = row.targetType === 'psb_remote_git' ? /^psb-proj:(.+)$/u.exec(row.targetKey)?.[1] : undefined;
   return isPsbProjectId(id) ? id : undefined;
@@ -599,7 +672,16 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
     const { canonicalDir: _directory, depotRoot: _depot, p4Client: _client, ...visible } = candidate;
     if (visible.targetType !== 'local_p4') return { ...visible,
       scanError: visible.scanError ? redactSharedSubmitText(visible.scanError) : visible.scanError,
-      scanErrorDetails: sharedSubmitError(visible.scanErrorDetails) };
+      scanErrorDetails: sharedSubmitError(visible.scanErrorDetails),
+      scanWarnings: visible.scanWarnings?.map(warning => redactSharedSubmitText(warning)),
+      changedFiles: visible.changedFiles.map(file => file.otherLock ? {
+        ...file,
+        otherLock: {
+          ...file.otherLock,
+          ...(file.otherLock.lockOwner ? { lockOwner: redactMekaReviewDiagnosticText(file.otherLock.lockOwner) } : {}),
+          ...(file.otherLock.lockClient ? { lockClient: redactMekaReviewDiagnosticText(file.otherLock.lockClient) } : {}),
+        },
+      } : file) };
     return { ...visible, targetKey: visibleTarget(candidate),
       scanError: visible.scanError ? redactMekaReviewDiagnosticText(visible.scanError) : visible.scanError,
       scanErrorDetails: sharedSubmitError(visible.scanErrorDetails),
@@ -610,6 +692,8 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
 
   function inOriginScope(candidate: MekaReviewCandidateRepo, scope: MekaReviewOriginScope, sessionId: string): boolean {
     if (candidate.targetType === 'local_p4') return scope.kind === 'local_session';
+    if (candidate.targetType === 'psb_remote_p4') return scope.kind === 'remote_workspace' &&
+      candidate.sourceKind !== 'account_remote_project' && !candidate.remoteProjectId && candidate.workspaceId === scope.workspaceId;
     if (candidate.targetType === 'mcpr_remote_git') return scope.kind === 'local_session' ||
       (scope.kind === 'remote_mcpr_project' && scope.remoteProjectId === candidate.remoteProjectId);
     if (scope.kind === 'remote_workspace') return candidate.sourceKind !== 'account_remote_project' &&
@@ -915,7 +999,8 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
       (mcpr || selectedProjectIds.length !== selectedPsb.length || selectedProjectIds.some(id => !allowedPsb.has(id)));
     const invalidMcpr = selectedMcpr.length > 0 && (!mcpr || selectedMcprIds.length !== selectedMcpr.length ||
       selectedMcprIds.some(id => originScope.kind === 'remote_mcpr_project' ? id !== boundProject : !allowedMcpr.has(id)));
-    if (submitting && (invalidPsb || invalidMcpr)) {
+    const invalidPsbP4 = selected.some(row => row.targetType === 'psb_remote_p4') && originScope.kind !== 'remote_workspace';
+    if (submitting && (invalidPsb || invalidMcpr || invalidPsbP4)) {
       throw createIpcError('MEKA_REVIEW_SELECTION_CHANGED', '提审仓库已超出当前任务范围，请重新发现仓库。');
     }
     const projectIds = originScope.kind === 'remote_project' ? [originScope.remoteProjectId] :
@@ -984,7 +1069,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
               ({ sourceKind, sessionId, psbSessionId, workspaceId })),
             includeAccountRemoteWorkspaces: false, includeAccountRemoteProjects: combined,
             refreshRemoteVcs: Boolean(params.refreshRemoteVcs), filterWorkspaceId, filterRemoteProjectId,
-          }), sessionId);
+          }, { 'X-Meka-Submit-Capabilities': 'psb_remote_p4' }), sessionId);
           if (result.projectKey !== projectKey || (jiraKey && result.jiraKey !== jiraKey)) throw new Error('PSB 返回的仓库列表异常，请刷新后重试。');
           const candidates = result.candidates.filter(row => {
             if (row.sourceKind === 'account_remote_project') {
@@ -1157,7 +1242,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
   }
 
   function readAnalysisDiff(originSessionId: string, candidate: Candidate, filePath: string, ctx: RequestContext) {
-    if (!candidate.workspaceId || candidate.remoteProjectId || candidate.targetType !== 'psb_remote_git') {
+    if (!candidate.workspaceId || candidate.remoteProjectId || (candidate.targetType !== 'psb_remote_git' && candidate.targetType !== 'psb_remote_p4')) {
       return readDiff(originSessionId, candidate, filePath, ctx);
     }
     const key = candidate.workspaceId;
@@ -1225,7 +1310,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
           ctx.beforeDispatch();
           const run = unshelveRunSchema.safeParse(raw).data?.run;
           const owner = deps.localReviewOwner?.();
-          if (!run || !owner?.email || run.id !== runId || run.ownerEmail.toLowerCase() !== owner.email.trim().toLowerCase() ||
+          if (!run || run.submissionOrigin?.kind === 'psb_remote_p4' || !owner?.email || run.id !== runId || run.ownerEmail.toLowerCase() !== owner.email.trim().toLowerCase() ||
               (run.sourceDeviceId && run.sourceDeviceId !== owner.deviceId) || (run.originSessionId ?? run.sessionId) !== sessionId ||
               (expectedRevision !== undefined && run.revision !== expectedRevision) ||
               run.clNumber !== clNumber || (repoKey && repoKey !== run.repoKey) ||
@@ -1370,7 +1455,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
       } else {
         const remoteProjectId = previous.remoteProjectId ?? undefined;
         const workspaceId = remoteProjectId ? undefined : previous.workspaceId ?? undefined;
-        if (previous.targetType !== 'psb_remote_git' || (!remoteProjectId && !workspaceId))
+        if ((previous.targetType !== 'psb_remote_git' && previous.targetType !== 'psb_remote_p4') || (!remoteProjectId && !workspaceId))
           throw createIpcError('MEKA_REVIEW_SELECTION_CHANGED', '远程仓库已变化，请重新发现仓库。');
         if (await useMcpr(origin.originScope, ctx))
           throw createIpcError('MEKA_REVIEW_SELECTION_CHANGED', '远程项目后端已变化，请重新发现仓库。');
@@ -1545,7 +1630,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
             }
             submitted.add(identity);
             const updateTarget = item.submissionMode === 'update' ? targets.find(target => target.runId === item.updateRunId &&
-              target.repoKey === candidate.repoKey && target.targetType === candidate.targetType) : undefined;
+              target.repoKey === candidate.repoKey && isMekaReviewP4TargetType(target.targetType) === isMekaReviewP4TargetType(candidate.targetType)) : undefined;
             if (item.submissionMode === 'update' && (!updateTarget || updatedRuns.has(updateTarget.runId) ||
                 (item.expectedRevision !== undefined && item.expectedRevision !== updateTarget.revision))) {
               throw createIpcError('MEKA_REVIEW_SELECTION_CHANGED', '原提审已关闭、发生变更或无法核验。请刷新后重试，或切换为新建评审。');
@@ -1564,7 +1649,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
               throw new SubmitError(toStructuredSubmitError(undefined, { code: 'SWARM_CHANGE_REQUIRED', layer: 'swarm', stage: 'preflight',
                 summary: 'Specify the pending changelist that belongs to Swarm review #' + native.updateReviewId }));
             }
-            if (candidate.targetType === 'local_p4' && selected.some(file => file.shelved &&
+            if (isMekaReviewP4TargetType(candidate.targetType) && selected.some(file => file.shelved &&
                 (Number(file.changelist) !== (updateTarget?.changelist ?? nativeCl) || (!updateTarget && !native?.updateReviewId)))) {
               throw createIpcError('MEKA_REVIEW_SELECTION_CHANGED', '所选文件属于已搁置的变更单。请选择原评审并更新。');
             }
@@ -1573,7 +1658,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
               !item.allowReopenFromChangelists?.includes(Number(file.changelist));
             if (exclusive && ((cached && selectedPaths.some(file => !cached.changedFiles.some(row => row.path === file))) ||
                 candidate.scanError || candidate.vcsState !== 'ready' || candidate.workspaceBusy ||
-                selected.some(file => file.conflict || file.lockedBy || outsideApprovedChangelists(file)))) {
+                selected.some(file => file.conflict || file.lockedBy || file.otherLock || outsideApprovedChangelists(file)))) {
               throw createIpcError('MEKA_REVIEW_SELECTION_CHANGED', '所选仓库或文件尚未就绪，请检查冲突、锁定或待处理的变更单。');
             }
             const itemSummary = item.submitSummary?.trim() || params.submitSummary?.trim() || undefined;
@@ -1598,14 +1683,16 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
         const proposed = exclusive ? await runApprovalPhase('submit-batch', ctx, 23_000, prepare) : await prepare(ctx);
         if (exclusive) {
           const names = proposed.selections.map(({ candidate, selectedPaths, updateTarget }) => {
-            const action = !updateTarget ? '新建评审' : updateTarget.targetType === 'local_p4'
+            const action = !updateTarget ? '新建评审' : isMekaReviewP4TargetType(updateTarget.targetType)
               ? '更新 Swarm #' + updateTarget.reviewId : '更新 MR !' + updateTarget.mergeRequestIid;
             return approvalText(candidate.displayName, 96) + '（' + selectedPaths.length + ' 个文件）' + action;
           });
           const fileCount = proposed.selections.reduce((total, row) => total + row.selectedPaths.length, 0);
           const restoresLocalFiles = revertP4AfterShelve && proposed.selections.some(({ candidate }) => candidate.targetType === 'local_p4');
+          const restoresRemoteFiles = revertP4AfterShelve && proposed.selections.some(({ candidate }) => candidate.targetType === 'psb_remote_p4');
           const summary = [jiraKey + ' ' + approvalText(proposed.jiraTitle ?? '', 180),
             ...(restoresLocalFiles ? ['提审后将还原房主本地 P4 文件'] : []),
+            ...(restoresRemoteFiles ? ['提审后将还原远程工作区 P4 文件'] : []),
             names.length + ' 个仓库，共 ' + fileCount + ' 个文件', names.join('、'),
             '评审人：' + emails.length + ' 位'].join('｜');
           await requestOwnerApproval('submit-batch', params.originSessionId, summary, ctx);
@@ -1615,7 +1702,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
           if (verified.fingerprint !== proposed.fingerprint) {
             throw createIpcError('MEKA_REVIEW_SELECTION_CHANGED', '审批期间 Jira 或仓库状态已变化，请重新发起提审。');
           }
-          const { projectKey, batchId, selections, jiraTitle } = verified;
+          const { projectKey, batchId, deviceId, selections, jiraTitle } = verified;
           const authorEmail = deps.localReviewOwner?.().email ?? undefined;
           const titleFor = (submitSummary: string | undefined, description: string | undefined) =>
             formatMekaReviewTitle({ jiraKey, jiraTitle, submitSummary, description });
@@ -1623,6 +1710,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
             formatMekaReviewText({ jiraKey, jiraTitle, submitSummary, description, reviewers: emails });
           const submitTitle = titleFor(params.submitSummary, params.items[0]?.description);
           const localReviews = new Map<string, LocalP4Publication>();
+          const psbP4Reviews = new Map<string, PsbRemoteP4Publication>();
           const failedChangelists = new Map<string, number>();
           const remoteReviews = new Map<string, RemoteReviewReceipt>();
           const publishErrors = new Map<string, StructuredSubmitError>();
@@ -1645,6 +1733,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
             log.warn('review submit failed to publish local P4 review', { errorCode, message: redactMekaReviewDiagnosticText(message) });
           };
           const localSelections = selections.filter(({ candidate }) => candidate.targetType === 'local_p4');
+          const psbP4Selections = selections.filter(({ candidate }) => candidate.targetType === 'psb_remote_p4');
           const psbSelections = selections.filter(({ candidate }) => candidate.targetType === 'psb_remote_git');
           const mcprProjects = new Map<string, typeof selections>();
           for (const row of selections) {
@@ -1686,6 +1775,75 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
               } catch (error) {
                 publishCtx.beforeDispatch();
                 recordLocalPublicationFailure(identity, localP4PublicationFailure(error));
+              }
+            }),
+            ...psbP4Selections.map(row => async (publishCtx: RequestContext) => {
+              const { candidate, selectedPaths, itemSummary, item, identity, updateTarget } = row;
+              const p4Title = (titleFor(itemSummary, item.description) ?? '').trim().slice(0, 255).trim();
+              const p4Description = textFor(itemSummary, item.description).p4(authorEmail ?? '');
+              const workspaceKey = candidate.targetKey.startsWith('psb:') ? candidate.targetKey : candidate.workspaceId ?? candidate.targetKey;
+              try {
+                publishCtx.beforeDispatch();
+                native?.beginPublication?.();
+                const raw = await deps.request('/api/auto-review/remote-p4/publish', publishCtx, {
+                  projectKey,
+                  workspaceId: workspaceKey,
+                  repoKey: candidate.repoKey,
+                  ...(candidate.repositoryId ? { repositoryId: candidate.repositoryId } : {}),
+                  selectedPaths,
+                  ...(p4Title ? { submitTitle: p4Title } : {}),
+                  submitDescription: p4Description,
+                  jiraKey,
+                  ...(jiraTitle ? { jiraTitle: jiraTitle.slice(0, 255) } : {}),
+                  ...(itemSummary ? { submitSummary: itemSummary.slice(0, 255) } : {}),
+                  reviewers: emails.slice(0, 50),
+                  submissionId: batchId + '_' + createHash('sha256').update(identity).digest('hex').slice(0, 24),
+                  ...(updateTarget ? {
+                    updateRunId: updateTarget.runId,
+                    ...(updateTarget.reviewId ? { updateReviewId: Number(updateTarget.reviewId) } : {}),
+                  } : native?.updateReviewId && Number.isSafeInteger(Number(native.updateReviewId)) ? {
+                    updateReviewId: Number(native.updateReviewId),
+                  } : {}),
+                  ...(item.allowReopenFromChangelists?.length ? { allowReopenFromChangelists: item.allowReopenFromChangelists } : {}),
+                  ...(revertP4AfterShelve !== undefined ? { revertAfterShelve: revertP4AfterShelve } : {}),
+                });
+                const parsed = psbRemoteP4PublishReceiptSchema.safeParse(raw);
+                if (!parsed.success || !receiptUrl(parsed.data.externalP4Review.reviewUrl) ||
+                    (updateTarget && (parsed.data.externalP4Review.changelist !== updateTarget.changelist ||
+                      parsed.data.externalP4Review.reviewId !== updateTarget.reviewId ||
+                      parsed.data.externalP4Review.reviewUrl !== updateTarget.reviewUrl))) {
+                  throw new Error('Invalid PSB remote P4 publication receipt');
+                }
+                psbP4Reviews.set(identity, parsed.data);
+              } catch (error) {
+                const existing = toStructuredSubmitError(error, {
+                  code: 'PSB_REMOTE_P4_PUBLISH_FAILED', layer: 'psb', stage: 'publish',
+                  summary: 'PSB 未返回可核对的远程 P4 Swarm 评审回执。', recoveryStrategy: 'readonly_reconcile',
+                });
+                const details = isPsbRemoteP4PublishRouteMissing(existing)
+                  ? toStructuredSubmitError(undefined, {
+                    code: 'PSB_REMOTE_P4_PUBLISH_UNSUPPORTED', layer: 'psb', stage: 'publish',
+                    summary: '当前 PSB 服务端版本尚未支持远程工作区 P4 提审，请升级 PSB 服务端。',
+                    cause: existing.cause, recoveryStrategy: 'user_action',
+                  })
+                  : existing.cause?.httpStatus === 409 && existing.code === 'UNSUPPORTED'
+                    ? toStructuredSubmitError(undefined, {
+                      code: 'PSB_REMOTE_P4_UNSUPPORTED', layer: 'psb', stage: 'publish',
+                      summary: existing.summary, cause: existing.cause, recoveryStrategy: 'user_action',
+                    })
+                    : existing.cause?.httpStatus === 409 && existing.code === 'P4_FILE_LOCKED'
+                      ? toStructuredSubmitError(undefined, {
+                        code: 'P4_FILE_LOCKED', layer: 'psb', stage: 'publish',
+                        summary: existing.summary, cause: existing.cause, recoveryStrategy: 'user_action',
+                      })
+                      : existing.cause?.httpStatus === 503 && existing.cause?.upstreamCode === 'P4_REVIEW_CREATE_OUTCOME_UNKNOWN'
+                        ? toStructuredSubmitError(undefined, {
+                          code: 'P4_REVIEW_CREATE_OUTCOME_UNKNOWN', layer: 'psb', stage: 'publish',
+                          recoverable: true, summary: existing.summary, cause: existing.cause, recoveryStrategy: 'readonly_reconcile',
+                        })
+                        : existing;
+                publishErrors.set(identity, details);
+                recordFailure('publish-psb', details.summary);
               }
             }),
             ...(psbSelections.length ? [async (publishCtx: RequestContext) => {
@@ -1793,36 +1951,154 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
               });
           }
           ctx.beforeDispatch();
-          const ingestHints = selections.flatMap(({ candidate, identity }) => {
-            const shelf = localReviews.get(identity)?.externalP4Review;
-            if (shelf) return [sendIngestHint({ targetType: 'local_p4', projectKey, reviewId: shelf.reviewId }, ctx.scope)];
-            const remote = remoteReviews.get(identity);
-            return remote ? [sendIngestHint({
-              targetType: candidate.targetType === 'psb_remote_git' ? 'psb_remote_git' : 'mcpr_remote_git',
-              projectKey, repoKey: remote.repoKey,
-              mrIid: remote.mergeRequestIid, mrUrl: remote.mergeRequestUrl,
-            }, ctx.scope)] : [];
-          });
-          if (ingestHints.length) {
-            const notificationContext = context();
-            void Promise.all(ingestHints).then(() => {
-              try {
-                notificationContext.beforeDispatch();
-                deps.notifySubmitted(notificationContext);
-              } catch {}
+          const publishedSelections = selections.filter(({ identity }) =>
+            localReviews.has(identity) || psbP4Reviews.has(identity) || remoteReviews.has(identity));
+          const hasRemoteP4 = publishedSelections.some(({ candidate }) => candidate.targetType === 'psb_remote_p4');
+          const hasPsbGit = publishedSelections.some(({ candidate }) => candidate.targetType === 'psb_remote_git');
+          const batchCreatedByIdentity = new Map<string, { runId: string; attached: boolean; updated: boolean; pipelineStage: string }>();
+          let stage2Succeeded = false;
+          let usedLegacyFallback = false;
+          let batchErrorDetails: StructuredSubmitError | undefined;
+          if (publishedSelections.length) {
+            const batchItems = publishedSelections.map(({ candidate, identity, selectedPaths, itemSummary, item, updateTarget }) => {
+              const local = localReviews.get(identity);
+              const remoteP4 = psbP4Reviews.get(identity);
+              const remote = remoteReviews.get(identity);
+              const isP4 = isMekaReviewP4TargetType(candidate.targetType);
+              return {
+                idempotencyKey: batchId + ':' + createHash('sha256').update(identity).digest('hex').slice(0, 24),
+                sourceKind: candidate.sourceKind,
+                sessionId: candidate.sessionId,
+                targetType: candidate.targetType,
+                repoKey: remote?.repoKey ?? candidate.repoKey,
+                targetKey: candidate.targetKey,
+                selectedPaths,
+                ...(candidate.workspaceId ? { workspaceId: candidate.workspaceId } : {}),
+                ...(candidate.repositoryId ? { repositoryId: candidate.repositoryId } : {}),
+                ...(updateTarget ? {
+                  updateRunId: updateTarget.runId,
+                  expectedRevision: item.expectedRevision ?? updateTarget.revision,
+                } : {}),
+                ...(item.localCheckAssignee !== undefined ? { localCheckAssignee: item.localCheckAssignee } : {}),
+                ...(isP4 && item.allowReopenFromChangelists?.length ? { allowReopenFromChangelists: item.allowReopenFromChangelists } : {}),
+                ...(item.description ? { description: item.description } : {}),
+                ...(candidate.displayName ? { displayName: candidate.displayName } : {}),
+                ...(candidate.rootCheckout !== undefined ? { rootCheckout: candidate.rootCheckout } : {}),
+                ...(itemSummary ? { submitSummary: itemSummary } : {}),
+                ...(params.autoMerge !== undefined ? { autoMerge: Boolean(params.autoMerge) } : {}),
+                ...(local ? { externalP4Review: local.externalP4Review } : {}),
+                ...(remoteP4 ? {
+                  externalP4Review: remoteP4.externalP4Review,
+                  remoteP4ReceiptToken: remoteP4.remoteP4ReceiptToken,
+                } : {}),
+                ...(remote ? {
+                  externalReview: {
+                    mergeRequestIid: remote.mergeRequestIid,
+                    mergeRequestUrl: remote.mergeRequestUrl,
+                    sourceBranch: remote.sourceBranch,
+                    targetBranch: remote.targetBranch,
+                    commitSha: remote.commitSha,
+                  },
+                } : {}),
+              };
             });
+            try {
+              const rawBatch = await runApprovalPhase('submit-batch', ctx, remainingBudget(500, 15_000), batchCtx =>
+                deps.request('/api/auto-review/runs/batch', batchCtx, {
+                  projectKey,
+                  jiraKey,
+                  originSessionId: params.originSessionId,
+                  batchId,
+                  ...(deviceId ? { sourceDeviceId: deviceId } : {}),
+                  ...(jiraTitle ? { jiraTitle } : {}),
+                  ...(params.submitSummary?.trim() ? { submitSummary: params.submitSummary.trim() } : {}),
+                  ...(submitTitle ? { submitTitle } : {}),
+                  ...(params.autoMerge !== undefined ? { autoMerge: Boolean(params.autoMerge) } : {}),
+                  reviewers: emails,
+                  items: batchItems,
+                }));
+              const parsedBatch = batchReceiptSchema.safeParse(rawBatch);
+              if (!parsedBatch.success || parsedBatch.data.batchId !== batchId) {
+                throw new SubmitError(toStructuredSubmitError(undefined, {
+                  code: 'PSB_RESPONSE_SCHEMA', layer: 'psb', stage: 'register_psb',
+                  summary: 'PSB 批量建单返回了无效回执，请刷新看板核对。', recoveryStrategy: 'readonly_reconcile',
+                }));
+              }
+              publishedSelections.forEach((selection, index) => {
+                const expectedRepoKey = remoteReviews.get(selection.identity)?.repoKey ?? selection.candidate.repoKey;
+                const match = parsedBatch.data.runs.find(entry =>
+                  entry.run.targetKey === selection.candidate.targetKey && entry.run.repoKey === expectedRepoKey)
+                  ?? parsedBatch.data.runs[index];
+                if (match) {
+                  batchCreatedByIdentity.set(selection.identity, {
+                    runId: match.run.id,
+                    attached: match.attached,
+                    updated: match.updated ?? Boolean(selection.updateTarget),
+                    pipelineStage: match.run.pipelineStage,
+                  });
+                }
+              });
+              stage2Succeeded = batchCreatedByIdentity.size === publishedSelections.length;
+              if (!stage2Succeeded) {
+                batchErrorDetails = toStructuredSubmitError(undefined, {
+                  code: 'PSB_RESPONSE_SCHEMA', layer: 'psb', stage: 'register_psb',
+                  summary: 'PSB 未返回全部已发布仓库的提审单回执，请刷新看板核对。', recoveryStrategy: 'readonly_reconcile',
+                });
+              } else {
+                const notificationContext = context();
+                try {
+                  notificationContext.beforeDispatch();
+                  deps.notifySubmitted(notificationContext);
+                } catch {}
+              }
+            } catch (error) {
+              const details = toStructuredSubmitError(error, {
+                code: 'PSB_BATCH_CREATE_FAILED', layer: 'psb', stage: 'register_psb',
+                summary: '上游评审已创建，但 PSB 提审单尚未确认同步，请刷新看板核对。',
+                recoveryStrategy: 'readonly_reconcile',
+              });
+              if (!hasRemoteP4 && (isBatchRouteMissing(details) || (hasPsbGit && isLegacyExternalGitBatchRejection(details)))) {
+                usedLegacyFallback = true;
+                const ingestHints = publishedSelections.flatMap(({ candidate, identity }) => {
+                  const shelf = localReviews.get(identity)?.externalP4Review;
+                  if (shelf) return [sendIngestHint({ targetType: 'local_p4', projectKey, reviewId: shelf.reviewId }, ctx.scope)];
+                  const remote = remoteReviews.get(identity);
+                  return remote ? [sendIngestHint({
+                    targetType: candidate.targetType === 'psb_remote_git' ? 'psb_remote_git' : 'mcpr_remote_git',
+                    projectKey, repoKey: remote.repoKey,
+                    mrIid: remote.mergeRequestIid, mrUrl: remote.mergeRequestUrl,
+                  }, ctx.scope)] : [];
+                });
+                if (ingestHints.length) {
+                  const notificationContext = context();
+                  void Promise.all(ingestHints).then(() => {
+                    try {
+                      notificationContext.beforeDispatch();
+                      deps.notifySubmitted(notificationContext);
+                    } catch {}
+                  });
+                }
+              } else {
+                batchErrorDetails = details;
+                recordFailure('publish-psb', details.summary);
+              }
+            }
           }
           const runs = await mapWithConcurrency(selections, 4, async ({ candidate, identity, selectedPaths, itemSummary, item, updateTarget }) => {
             const remote = remoteReviews.get(identity);
             const local = localReviews.get(identity);
-            const shelf = local?.externalP4Review;
+            const remoteP4 = psbP4Reviews.get(identity);
+            const shelf = local?.externalP4Review ?? remoteP4?.externalP4Review;
+            const created = batchCreatedByIdentity.get(identity);
             const repoKey = remote?.repoKey ?? candidate.repoKey;
             const publishStatus = remote || shelf ? 'created' : 'failed';
             const publishErrorDetails = visibleError(publishStatus === 'failed' ? publishErrors.get(identity) ??
               toStructuredSubmitError(undefined, { code: 'REVIEW_PUBLICATION_UNCONFIRMED', layer: 'scope_policy', stage: 'publish',
                 summary: '发布结束前未收到上游评审回执，请核对 Swarm 或 GitLab 后再尝试。', recoveryStrategy: 'readonly_reconcile' }) : undefined);
-            let localRevert: MekaReviewLocalRevertReceipt | undefined;
-            if (shelf && revertP4AfterShelve) {
+            const psbSyncFailed = publishStatus === 'created' && !usedLegacyFallback && !created && Boolean(batchErrorDetails);
+            const psbErrorDetails = psbSyncFailed ? visibleError(batchErrorDetails) : undefined;
+            let localRevert: MekaReviewLocalRevertReceipt | undefined = remoteP4?.localRevert;
+            if (local?.externalP4Review && revertP4AfterShelve && (stage2Succeeded || usedLegacyFallback)) {
               const revert = local?.revertAfterShelve;
               localRevert = revert ? await runApprovalPhase('submit-batch', ctx, remainingBudget(500, 35_000), async revertCtx => {
                 await deps.assertCanSubmit?.();
@@ -1853,22 +2129,31 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
             }
             const cl = shelf?.changelist ?? failedChangelists.get(identity);
             return {
-              runId: '', targetKey: visibleTarget(candidate), repoKey, attached: false,
-              pipelineStage: publishStatus === 'created' ? 'published' : 'publish_failed', publishStatus,
+              runId: created?.runId ?? '', targetKey: visibleTarget(candidate), repoKey, attached: created?.attached ?? false,
+              pipelineStage: created?.pipelineStage ?? (publishStatus === 'created' ? 'published' : 'publish_failed'), publishStatus,
               ...(publishErrorDetails ? { publishError: publishErrorDetails.summary, publishErrorDetails } : {}),
+              ...(created ? { psbStatus: 'queued' as const } : psbSyncFailed && psbErrorDetails ? {
+                psbStatus: 'failed' as const, psbError: psbErrorDetails.summary, psbErrorDetails,
+              } : {}),
               targetType: candidate.targetType, repoKind: resolveMekaReviewRepoKind(candidate.targetType, candidate.rootCheckout),
-              displayName: visibleText(candidate.displayName), fileCount: selectedPaths.length, updated: Boolean(updateTarget),
+              displayName: visibleText(candidate.displayName), fileCount: selectedPaths.length, updated: created?.updated ?? Boolean(updateTarget),
               files: selectedPaths.slice(0, 5).flatMap(file => visibleText(file) ?? []),
               submitSummary: visibleText(itemSummary), submitTitle: visibleText(titleFor(itemSummary, item.description)) ?? jiraKey,
               ...(cl !== undefined ? { changelistId: String(cl) } : {}),
+              ...(remoteP4?.sourceChangelist !== undefined ? { sourceChangelist: remoteP4.sourceChangelist } : {}),
               ...(shelf ? { reviewId: shelf.reviewId, reviewUrl: receiptUrl(shelf.reviewUrl)?.href, shelfRevision: shelf.shelfRevision } : {}),
               ...(remote ? { mergeRequestIid: String(remote.mergeRequestIid), mergeRequestUrl: receiptUrl(remote.mergeRequestUrl)?.href,
                 branch: visibleText(remote.sourceBranch), targetBranch: visibleText(remote.targetBranch), commitSha: remote.commitSha,
                 diagnostics: options?.shared ? undefined : remote.diagnostics } : {}),
               ...(localRevert ? { localRevert } : {}),
+              ...(remoteP4?.staleBaseFiles.length ? { staleBaseFiles: remoteP4.staleBaseFiles } : {}),
             } satisfies MekaReviewSubmitBatchRunReceipt;
           });
+          const failedBatchError = !usedLegacyFallback && !stage2Succeeded ? visibleError(batchErrorDetails) : undefined;
           return { batchId, jiraKey, jiraTitle: visibleText(jiraTitle), reviewers: emails, autoMerge: Boolean(params.autoMerge),
+            ...(stage2Succeeded ? { psbStatus: 'queued' as const } : failedBatchError ? {
+              psbStatus: 'failed' as const, psbError: failedBatchError.summary, psbErrorDetails: failedBatchError,
+            } : {}),
             submitTitle: visibleText(submitTitle) ?? jiraKey, runs };
         };
         return execute(ctx);

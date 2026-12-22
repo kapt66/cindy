@@ -79,6 +79,13 @@ function fixture(shared = false, originScope: OriginScope = localScope, linkedRe
         ...(filterRemoteProjectId === 'proj-2' || includeAccountRemoteProjects ? [personal] : []),
       ] };
     }
+    if (route === '/api/auto-review/runs/batch') {
+      const payload = body as { batchId: string; items: Array<{ repoKey: string; targetKey: string; updateRunId?: string }> };
+      return { batchId: payload.batchId, runs: payload.items.map((entry, index) => ({
+        attached: false, updated: Boolean(entry.updateRunId),
+        run: { id: 'run-' + (index + 1), repoKey: entry.repoKey, targetKey: entry.targetKey, pipelineStage: 'collecting' },
+      })) };
+    }
     return { batchId: 'batch-1', runs: [{ attached: false, run: {
       id: 'run-1', repoKey: localCandidate.repoKey, targetKey: localCandidate.targetKey, pipelineStage: 'collecting',
     } }] };
@@ -209,7 +216,7 @@ it.each([false, true])('revalidates exclusive submissions and binds the approved
   const { candidates: [candidate] } = await service.listCandidates({ sessionId: originSessionId, jiraKey });
   const submit = { originSessionId, jiraKey, jiraTitle: 'Forged issue', reviewers, autoMerge: true,
     items: [{ ...candidate, displayName: 'Forged repository', selectedPaths: ['game.ts'] }] };
-  const writes = () => deps.request.mock.calls.filter(([route]) => route === '/api/auto-review/ingest-hint');
+  const writes = () => deps.request.mock.calls.filter(([route]) => route === '/api/auto-review/runs/batch');
   await expect(service.submitBatch(submit)).rejects.toMatchObject({ code: 'MEKA_REVIEW_APPROVAL_REQUIRED' });
   const approved = { ...submit, ownerApprovalRequested: true, revertP4AfterShelve };
   await expect(service.submitBatch({ ...approved, items: [{ ...submit.items[0], selectedPaths: ['other.ts'] }] }))
@@ -365,24 +372,39 @@ it.each(['missing', 'stale', 'other repository', 'incomplete'] as const)('blocks
   expect(deps.request.mock.calls.some(([route]) => route === '/api/auto-review/ingest-hint')).toBe(false);
 });
 
-it.each(['success', 'rejected', 'pending'])('returns the upstream receipt when the ingest hint is %s', async outcome => {
+it.each(['batch', 'legacy-404-success', 'legacy-404-rejected'] as const)('submits local P4 via runs/batch or falls back to ingest-hint on route-missing 404 (%s)', async mode => {
   const { service, deps } = fixture();
   const request = deps.request.getMockImplementation()!;
   const hint = vi.fn(async () => {
-    if (outcome === 'rejected') throw new Error('PSB hint rejected');
-    if (outcome === 'pending') return new Promise<void>(() => {});
+    if (mode === 'legacy-404-rejected') throw new Error('PSB hint rejected');
   });
-  deps.request.mockImplementation((route, ctx, body) =>
-    route === '/api/auto-review/ingest-hint' ? hint() : request(route, ctx, body));
+  deps.request.mockImplementation(async (route, ctx, body) => {
+    if (route === '/api/auto-review/runs/batch' && mode !== 'batch') {
+      throw Object.assign(createIpcError('MEKA_REVIEW_UNAVAILABLE', 'Route POST:/api/auto-review/runs/batch not found'), {
+        details: { code: 'PSB_HTTP_404', layer: 'psb', stage: 'register_psb', recoverable: false,
+          recoveryStrategy: 'user_action', summary: 'Route POST:/api/auto-review/runs/batch not found',
+          cause: { httpStatus: 404 }, suggestedActions: [] },
+      });
+    }
+    return route === '/api/auto-review/ingest-hint' ? hint() : request(route, ctx, body);
+  });
   const result = await service.submitBatch({ originSessionId, jiraKey, reviewers, revertP4AfterShelve: true, items: [item] });
   expect(result.runs).toMatchObject([{ publishStatus: 'created', reviewId: '35', reviewUrl: localPublication.reviewUrl,
     shelfRevision: localPublication.shelfRevision, localRevert: { status: 'reverted' } }]);
-  expect(hint).toHaveBeenCalledOnce();
-  expect(deps.request).toHaveBeenCalledWith('/api/auto-review/ingest-hint', expect.anything(), {
-    projectKey: 'SAGA', targetType: 'local_p4', reviewId: '35',
-  });
+  if (mode === 'batch') {
+    expect(result.runs[0]).toMatchObject({ runId: 'run-1', psbStatus: 'queued', pipelineStage: 'collecting' });
+    expect(hint).not.toHaveBeenCalled();
+    expect(deps.request).toHaveBeenCalledWith('/api/auto-review/runs/batch', expect.anything(), expect.objectContaining({
+      projectKey: 'SAGA', jiraKey, originSessionId, batchId: 'batch-1',
+      items: [expect.objectContaining({ targetType: 'local_p4', externalP4Review: localPublication })],
+    }));
+  } else {
+    expect(hint).toHaveBeenCalledOnce();
+    expect(deps.request).toHaveBeenCalledWith('/api/auto-review/ingest-hint', expect.anything(), {
+      projectKey: 'SAGA', targetType: 'local_p4', reviewId: '35',
+    });
+  }
   expect(deps.bindRun).not.toHaveBeenCalled();
-  expect(deps.request.mock.calls.map(([route]) => route)).not.toContain('/api/auto-review/runs/batch');
   service.dispose();
 });
 
@@ -408,9 +430,16 @@ it.each([false, true])('appends a Git update and publishes a P4 review in the sa
   }] });
   expect(provider.publishReview).toHaveBeenCalledWith([expect.objectContaining({ branch: sourceBranch,
     expectedMergeRequestUrl: mergeRequestUrl, expectedAppendSha: gitOpenTarget.commitSha })]);
-  expect(deps.request).toHaveBeenCalledWith('/api/auto-review/ingest-hint', expect.anything(), {
-    projectKey: 'SAGA', targetType: 'mcpr_remote_git', repoKey, mrIid: mergeRequestIid, mrUrl: mergeRequestUrl,
-  });
+  expect(deps.request).toHaveBeenCalledWith('/api/auto-review/runs/batch', expect.anything(), expect.objectContaining({
+    items: [
+      expect.objectContaining({ targetType: 'local_p4', localCheckAssignee: null, externalP4Review: localPublication }),
+      expect.objectContaining({
+        targetType: 'mcpr_remote_git', repoKey, updateRunId: gitOpenTarget.runId, expectedRevision: 4,
+        localCheckAssignee: designAssignee,
+        externalReview: { mergeRequestIid, mergeRequestUrl, sourceBranch, targetBranch, commitSha: 'b'.repeat(40) },
+      }),
+    ],
+  }));
   expect(results.runs).toMatchObject([{ publishStatus: 'created' }, { publishStatus: 'created', updated: true, mergeRequestUrl }]);
 });
 
@@ -569,12 +598,18 @@ describe('MCPR review', () => {
     expect(candidates[0]).not.toHaveProperty('mcprPolicy');
     expect(provider.publishReview.mock.invocationCallOrder[0]).toBeLessThan(deps.request.mock.invocationCallOrder.at(-1)!);
     expect(deps.bindRun).not.toHaveBeenCalled();
-    const hints = deps.request.mock.calls.filter(([route]) => route === '/api/auto-review/ingest-hint').map(([, , body]) => body);
-    expect(hints).toEqual([
-      ...(mixed ? [{ targetType: 'local_p4', projectKey: 'SAGA', reviewId: '35' }] : []),
-      { targetType: 'mcpr_remote_git', projectKey: 'SAGA', repoKey: receipt.repoKey, mrIid: 17, mrUrl: receipt.mergeRequestUrl },
-      { targetType: 'mcpr_remote_git', projectKey: 'SAGA', repoKey: moduleReceipt.repoKey, mrIid: 18, mrUrl: moduleReceipt.mergeRequestUrl },
+    const batchCall = deps.request.mock.calls.find(([route]) => route === '/api/auto-review/runs/batch')?.[2] as { items: Array<Record<string, unknown>> };
+    expect(deps.request.mock.calls.some(([route]) => route === '/api/auto-review/ingest-hint')).toBe(false);
+    expect(batchCall.items.map(entry => entry.targetType)).toEqual([
+      ...(mixed ? ['local_p4'] : []),
+      'mcpr_remote_git',
+      'mcpr_remote_git',
     ]);
+    for (const entry of batchCall.items.filter(row => row.targetType === 'mcpr_remote_git')) {
+      expect(Object.keys(entry.externalReview as Record<string, unknown>).sort()).toEqual([
+        'commitSha', 'mergeRequestIid', 'mergeRequestUrl', 'sourceBranch', 'targetBranch',
+      ]);
+    }
   });
 
   it('wakes PSB only for the successful P4 publication', async () => {
@@ -586,7 +621,9 @@ describe('MCPR review', () => {
       { reviewId: '35', publishStatus: 'created' },
       { runId: '', publishStatus: 'failed', publishError: '请先结束该远程项目上的活跃 Worker 后再提审' },
     ] });
-    expect(deps.request).toHaveBeenLastCalledWith('/api/auto-review/ingest-hint', expect.anything(), expect.objectContaining({ targetType: 'local_p4', reviewId: '35' }));
+    expect(deps.request).toHaveBeenLastCalledWith('/api/auto-review/runs/batch', expect.anything(), expect.objectContaining({
+      items: [expect.objectContaining({ targetType: 'local_p4', externalP4Review: localPublication })],
+    }));
     expect(deps.notifySubmitted).toHaveBeenCalledOnce();
     expect(listMekaReviewEvents({ sessionId: originSessionId }).find(event => event.action === 'submit-batch')).toMatchObject({
       ok: false, errorCode: 'MEKA_REVIEW_UNAVAILABLE', message: '请先结束该远程项目上的活跃 Worker 后再提审',
@@ -611,7 +648,9 @@ describe('MCPR review', () => {
       items: [item, { ...candidate, selectedPaths: ['game.ts'] }] })).resolves.toMatchObject({ runs: [
       { reviewId: '35' }, { runId: '', publishStatus: 'failed', publishError: 'Authorization: [redacted] at C:/private/path', publishErrorDetails: { code: reason } },
     ] });
-    expect(deps.request).toHaveBeenLastCalledWith('/api/auto-review/ingest-hint', expect.anything(), expect.objectContaining({ targetType: 'local_p4', reviewId: '35' }));
+    expect(deps.request).toHaveBeenLastCalledWith('/api/auto-review/runs/batch', expect.anything(), expect.objectContaining({
+      items: [expect.objectContaining({ targetType: 'local_p4', externalP4Review: localPublication })],
+    }));
   });
 });
 
@@ -754,7 +793,7 @@ describe('Meka review submission', () => {
     expect(deps.request).toHaveBeenCalledWith('/api/auto-review/candidates/resolve', expect.anything(), expect.objectContaining({
       jiraKey: undefined, projectKey: 'SAGA', refreshRemoteVcs: true,
       localCandidates: [expect.objectContaining({ canonicalDir: local.canonicalDir, p4Client: undefined })],
-    }));
+    }), { 'X-Meka-Submit-Capabilities': 'psb_remote_p4' });
     expect(deps.scanCandidateChanges).toHaveBeenCalledExactlyOnceWith(originSessionId, [local.canonicalDir], expect.anything(),
       { mode: 'fast', forceRefresh: true });
     const localRequest = { ...candidates[0], canonicalDir: '/spoofed', filePath: 'game.ts' };
@@ -781,7 +820,7 @@ describe('Meka review submission', () => {
     expect(deps.scanCandidateChanges).not.toHaveBeenCalled();
     expect(deps.request).toHaveBeenCalledExactlyOnceWith('/api/auto-review/candidates/resolve', expect.anything(), expect.objectContaining({
       localCandidates: [], filterRemoteProjectId: 'proj-2', includeAccountRemoteWorkspaces: false, includeAccountRemoteProjects: false,
-    }));
+    }), { 'X-Meka-Submit-Capabilities': 'psb_remote_p4' });
     await expect(service.readFileDiff({ ...localResult.candidates[0], filePath: 'game.ts' })).resolves.toEqual({ diff: '+changed' });
     await expect(service.readFileDiff({ ...remoteResult.candidates[0], filePath: 'game.ts' })).resolves.toEqual({ diff: '+changed' });
   });
@@ -805,7 +844,7 @@ describe('Meka review submission', () => {
     ]);
     expect(deps.request).toHaveBeenCalledExactlyOnceWith('/api/auto-review/candidates/resolve', expect.anything(), expect.objectContaining({
       filterRemoteProjectId: 'proj-2', localCandidates: [], includeAccountRemoteProjects: false, includeAccountRemoteWorkspaces: false,
-    }));
+    }), { 'X-Meka-Submit-Capabilities': 'psb_remote_p4' });
     expect(deps.scanCandidateChanges).not.toHaveBeenCalled();
     await expect(service.analyzeScope({ sessionId: originSessionId, jira: { key: jiraKey, summary: 'Game startup', status: 'Open' },
       extraRemoteProjectIds: ['proj-2'], candidates })).resolves.toMatchObject({ ok: true });
@@ -869,13 +908,13 @@ describe('Meka review submission', () => {
     await expect(service.scanRepo({ ...candidates[0], workspaceId: 'spoofed' })).resolves.toMatchObject({ candidate: { workspaceId: 'work-1' } });
     expect(deps.request).toHaveBeenLastCalledWith('/api/auto-review/candidates/resolve', expect.anything(), expect.objectContaining({
       filterWorkspaceId: 'work-1', refreshRemoteVcs: true,
-    }));
+    }), { 'X-Meka-Submit-Capabilities': 'psb_remote_p4' });
     const project = fixture(false, projectScope);
     const projectRows = await project.service.listCandidates({ sessionId: originSessionId, scope: 'remote' });
     await expect(project.service.scanRepo(projectRows.candidates[0])).resolves.toMatchObject({ candidate: { remoteProjectId: 'proj-2' } });
     expect(project.deps.request).toHaveBeenLastCalledWith('/api/auto-review/candidates/resolve', expect.anything(), expect.objectContaining({
       filterRemoteProjectId: 'proj-2', refreshRemoteVcs: true,
-    }));
+    }), { 'X-Meka-Submit-Capabilities': 'psb_remote_p4' });
     expect(deps.scanCandidateChanges).not.toHaveBeenCalled();
   });
 
@@ -924,7 +963,7 @@ describe('Meka review submission', () => {
     expect(deps.request).toHaveBeenCalledExactlyOnceWith('/api/auto-review/candidates/resolve', expect.anything(), expect.objectContaining({
       includeAccountRemoteWorkspaces: false, includeAccountRemoteProjects: false, filterWorkspaceId: 'work-1', localCandidates: [],
       linkedRemoteWorkspaces: [{ sourceKind: 'main_session', sessionId: originSessionId, psbSessionId: 'psb-session', workspaceId: 'work-1' }],
-    }));
+    }), { 'X-Meka-Submit-Capabilities': 'psb_remote_p4' });
     expect(deps.scanCandidateChanges).not.toHaveBeenCalled();
   });
 
@@ -1285,7 +1324,7 @@ describe('Meka review submission', () => {
       const pending = service.listCandidates({ sessionId: originSessionId });
       await vi.advanceTimersByTimeAsync(1);
       expect(deps.scanCandidateChanges).toHaveBeenCalledTimes(2);
-      expect(deps.request).toHaveBeenCalledExactlyOnceWith('/api/auto-review/candidates/resolve', expect.anything(), expect.anything());
+      expect(deps.request).toHaveBeenCalledExactlyOnceWith('/api/auto-review/candidates/resolve', expect.anything(), expect.anything(), { 'X-Meka-Submit-Capabilities': 'psb_remote_p4' });
       await vi.advanceTimersByTimeAsync(14_999);
       await expect(pending).resolves.toMatchObject({ warnings: ['[psb_resolve] 部分远程仓库返回的数据无法读取。'], candidates: [
         { targetType: 'local_p4', vcsState: 'ready', changedFiles: [{ path: 'game.ts' }] },
@@ -1341,8 +1380,8 @@ describe('Meka review submission', () => {
     expect(receipt.runs[0].remoteRepoAddress).toBeUndefined();
     expect(receipt.runs[0].reviewUrl).toBe(localPublication.reviewUrl);
     expect(JSON.stringify(receipt)).not.toContain(local.canonicalDir);
-    expect(deps.request).toHaveBeenCalledWith('/api/auto-review/ingest-hint', expect.anything(),
-      expect.objectContaining({ targetType: 'local_p4', reviewId: '35' }));
+    expect(deps.request).toHaveBeenCalledWith('/api/auto-review/runs/batch', expect.anything(),
+      expect.objectContaining({ items: [expect.objectContaining({ targetType: 'local_p4', externalP4Review: localPublication })] }));
   });
 
   it('preserves the Swarm subject and body without repeating them in the metadata', async () => {
@@ -1401,7 +1440,7 @@ describe('Meka review submission', () => {
     expect(deps.request).toHaveBeenCalledWith('/api/auto-review/candidates/resolve', expect.anything(), expect.objectContaining({
       includeAccountRemoteProjects: false, refreshRemoteVcs: false,
       localCandidates: [expect.objectContaining({ p4Client: 'game-client', p4DepotRoot: '//depot/game' })],
-    }));
+    }), { 'X-Meka-Submit-Capabilities': 'psb_remote_p4' });
   });
 
   it('keeps the full encoded Swarm footer within its own UTF-8 byte limit', async () => {
@@ -1613,9 +1652,15 @@ describe('Meka review submission', () => {
     expect(publishedBodies.every(body => body.workspaceId === 'psb-proj:proj-2')).toBe(true);
     expect(new Set(publishedBodies.map(body => body.submissionId)).size).toBe(3);
     expect(events).toEqual(['begin', 'request:git:sub/deep', 'begin', 'request:git:sub', 'begin', 'request:git:.']);
-    const hints = publishCalls.filter(call => call.route === '/api/auto-review/ingest-hint').map(call => call.body);
-    expect(hints).toHaveLength(3);
-    expect(hints.every(hint => hint.targetType === 'psb_remote_git')).toBe(true);
+    const batchCall = deps.request.mock.calls.find(([route]) => route === '/api/auto-review/runs/batch')?.[2] as { items: Array<Record<string, unknown>> };
+    expect(publishCalls.filter(call => call.route === '/api/auto-review/ingest-hint')).toHaveLength(0);
+    expect(batchCall.items).toHaveLength(3);
+    expect(batchCall.items.every(entry => entry.targetType === 'psb_remote_git')).toBe(true);
+    for (const entry of batchCall.items) {
+      expect(Object.keys(entry.externalReview as Record<string, unknown>).sort()).toEqual([
+        'commitSha', 'mergeRequestIid', 'mergeRequestUrl', 'sourceBranch', 'targetBranch',
+      ]);
+    }
   });
 
   it('forwards targetBranch, truncates submitTitle, distinguishes 404 types, and accepts 255-char branch names', async () => {
@@ -1710,5 +1755,287 @@ describe('Meka review submission', () => {
         cause: { httpStatus: 404, upstreamCode: 'NOT_FOUND' },
       },
     });
+  });
+
+  const remoteP4Candidate: MekaReviewCandidateRepo = {
+    targetType: 'psb_remote_p4', repoKind: 'p4', repoKey: 'p4:SAGA', targetKey: 'psb:work-1::p4:game',
+    displayName: 'RemoteP4', workspaceId: 'work-1', repositoryId: 'p4:game', sourceKind: 'main_session',
+    sessionId: originSessionId, sourceSessionIds: [originSessionId], vcsState: 'ready', hasChanges: true,
+    depotRoot: '//depot/game',
+    changedFiles: [
+      { path: 'src/hero.ts', action: 'edit', haveRev: 3, headRev: 5 },
+      { path: 'src/locked.bin', action: 'edit', binary: true, otherLock: { lockOwner: 'alex', lockClient: 'alex_ws', exclusive: true } },
+    ],
+  };
+
+  const remoteP4Receipt = (overrides: Record<string, unknown> = {}) => ({
+    status: 'created',
+    externalP4Review: {
+      changelist: 777001,
+      reviewId: '42',
+      reviewUrl: 'https://swarm.example.test/reviews/42',
+      shelfRevision: 'rev-1',
+      depotRoot: '//depot/game',
+      fileDigests: { 'src/hero.ts': 'd'.repeat(64) },
+    },
+    sourceChangelist: 777009,
+    submissionOrigin: {
+      kind: 'psb_remote_p4',
+      workspaceId: 'work-1',
+      repositoryId: 'p4:game',
+      clientId: 'psb_pub_1',
+      changelist: 777001,
+    },
+    localRevert: { status: 'reverted', revertedCount: 1, skippedFiles: [] },
+    remoteP4ReceiptToken: 'receipt-token-1',
+    staleBaseFiles: [{ path: 'src/hero.ts', haveRev: 3, headRev: 5 }],
+    ...overrides,
+  });
+
+  it('discovers psb_remote_p4 with capability header, parses rev/lock metadata, matches local_p4 openReviews and blocks remote unshelve', async () => {
+    const { deps } = fixture(false, workspaceScope);
+    const unshelveLocalP4Review = vi.fn();
+    const service = createMekaReviewSubmitService({ ...deps, unshelveLocalP4Review, localReviewOwner: () => ({ email: 'author@example.invalid', deviceId: 'device-1' }) });
+    const baseRequest = deps.request.getMockImplementation()!;
+    deps.request.mockImplementation(async (route, ctx, body) => {
+      if (route === '/api/auto-review/candidates/resolve') {
+        return {
+          projectKey: 'SAGA', jiraKey, batchId: 'b-p4',
+          candidates: [remoteP4Candidate],
+          openReviews: [{ ...p4OpenTarget, targetType: 'local_p4', repoKey: 'p4:SAGA', reviewId: '42', changelist: 777001, reviewUrl: 'https://swarm.example.test/reviews/42' }],
+        };
+      }
+      if (route.startsWith('/api/auto-review/runs/')) {
+        return { run: {
+          id: 'run-remote-p4', sessionId: originSessionId, ownerEmail: 'author@example.invalid',
+          targetType: 'local_p4', targetKey: 'psb:work-1::p4:game', repoKey: 'p4:SAGA', projectKey: 'SAGA',
+          clNumber: 777001, revision: 1, pipelineStage: 'waiting_human_approval', authorizedPaths: ['src/hero.ts'],
+          submissionOrigin: { kind: 'psb_remote_p4' },
+        } };
+      }
+      return baseRequest(route, ctx, body);
+    });
+    const resolved = await service.listCandidates({ sessionId: originSessionId, jiraKey, scope: 'remote' });
+    expect(deps.request).toHaveBeenCalledWith('/api/auto-review/candidates/resolve', expect.anything(), expect.anything(),
+      { 'X-Meka-Submit-Capabilities': 'psb_remote_p4' });
+    expect(resolved.candidates[0]).toMatchObject({
+      targetType: 'psb_remote_p4', repoKind: 'p4',
+      changedFiles: [
+        { path: 'src/hero.ts', haveRev: 3, headRev: 5 },
+        { path: 'src/locked.bin', otherLock: { lockOwner: 'alex', lockClient: 'alex_ws', exclusive: true } },
+      ],
+      openReviews: [expect.objectContaining({ targetType: 'local_p4', reviewId: '42' })],
+    });
+    const unshelveResult = await service.unshelveReview({
+      sessionId: originSessionId, runId: 'run-remote-p4', clNumber: 777001,
+    });
+    expect(unshelveResult).toEqual({ ok: false, errorCode: 'MEKA_REVIEW_P4_CL_NOT_OWNED' });
+    expect(unshelveLocalP4Review).not.toHaveBeenCalled();
+  });
+
+  it('publishes cross-repo psb_remote_p4 + psb_remote_git via one runs/batch request and strips repoKey from externalReview', async () => {
+    const { service, deps } = fixture(false, workspaceScope);
+    const baseRequest = deps.request.getMockImplementation()!;
+    let capturedP4Publish: Record<string, unknown> | undefined;
+    let capturedBatch: { batchId: string; items: Array<Record<string, unknown>> } | undefined;
+    deps.request.mockImplementation(async (route, ctx, body) => {
+      if (route === '/api/auto-review/candidates/resolve') {
+        return { projectKey: 'SAGA', jiraKey, batchId: 'b-joint', candidates: [remoteP4Candidate, remote] };
+      }
+      if (route === '/api/auto-review/remote-p4/publish') {
+        capturedP4Publish = body as Record<string, unknown>;
+        return remoteP4Receipt();
+      }
+      if (route === '/api/auto-review/psb-git/publish') {
+        return {
+          repoKey: remote.repoKey, mergeRequestIid: 12,
+          mergeRequestUrl: 'https://gitlab.test/team/game/-/merge_requests/12',
+          sourceBranch: 'feat/joint', targetBranch: 'main', commitSha: 'f'.repeat(40),
+        };
+      }
+      if (route === '/api/auto-review/runs/batch') {
+        capturedBatch = body as { batchId: string; items: Array<Record<string, unknown>> };
+        return {
+          batchId: capturedBatch.batchId,
+          runs: capturedBatch.items.map((entry, idx) => ({
+            attached: false, updated: false,
+            run: { id: 'joint-' + idx, repoKey: entry.repoKey, targetKey: entry.targetKey, pipelineStage: 'collecting' },
+          })),
+        };
+      }
+      return baseRequest(route, ctx, body);
+    });
+    const result = await service.submitBatch({
+      originSessionId, jiraKey, reviewers, revertP4AfterShelve: true,
+      items: [
+        { targetType: 'psb_remote_p4', targetKey: remoteP4Candidate.targetKey, repoKey: remoteP4Candidate.repoKey,
+          workspaceId: remoteP4Candidate.workspaceId, repositoryId: remoteP4Candidate.repositoryId,
+          sourceKind: remoteP4Candidate.sourceKind, sessionId: originSessionId, selectedPaths: ['src/hero.ts'] },
+        { targetType: 'psb_remote_git', targetKey: remote.targetKey, repoKey: remote.repoKey,
+          workspaceId: remote.workspaceId, repositoryId: remote.repositoryId,
+          sourceKind: 'main_session', sessionId: originSessionId, selectedPaths: ['game.ts'] },
+      ],
+    });
+    expect(result.psbStatus).toBe('queued');
+    expect(capturedP4Publish).toMatchObject({
+      projectKey: 'SAGA', workspaceId: 'psb:work-1::p4:game', repoKey: 'p4:SAGA', repositoryId: 'p4:game',
+      selectedPaths: ['src/hero.ts'], revertAfterShelve: true, jiraKey,
+    });
+    expect(capturedP4Publish).not.toHaveProperty('updateMode');
+    expect(String(capturedP4Publish?.submissionId)).toMatch(/^[a-z\d_-]{1,128}$/iu);
+    expect(capturedBatch?.items).toHaveLength(2);
+    expect(capturedBatch?.items[0]).toMatchObject({
+      targetType: 'psb_remote_p4', remoteP4ReceiptToken: 'receipt-token-1',
+      externalP4Review: remoteP4Receipt().externalP4Review,
+    });
+    expect(capturedBatch?.items[0].externalP4Review).not.toHaveProperty('sourceChangelist');
+    expect(Object.keys(capturedBatch?.items[1].externalReview as Record<string, unknown>).sort()).toEqual([
+      'commitSha', 'mergeRequestIid', 'mergeRequestUrl', 'sourceBranch', 'targetBranch',
+    ]);
+    expect(deps.request.mock.calls.some(([route]) => route === '/api/auto-review/ingest-hint')).toBe(false);
+    expect(result.runs[0]).toMatchObject({
+      runId: 'joint-0', publishStatus: 'created', psbStatus: 'queued',
+      sourceChangelist: 777009, localRevert: { status: 'reverted', revertedCount: 1 },
+      staleBaseFiles: [{ path: 'src/hero.ts', haveRev: 3, headRev: 5 }],
+    });
+  });
+
+  it('sends updateRunId/updateReviewId without updateMode on Round 2+ psb_remote_p4 updates', async () => {
+    const { service, deps } = fixture(false, workspaceScope);
+    const baseRequest = deps.request.getMockImplementation()!;
+    let capturedP4Publish: Record<string, unknown> | undefined;
+    deps.request.mockImplementation(async (route, ctx, body) => {
+      if (route === '/api/auto-review/candidates/resolve') {
+        return { projectKey: 'SAGA', jiraKey, batchId: 'b-upd', candidates: [remoteP4Candidate] };
+      }
+      if (route === openReviewsRequest) {
+        return { openReviews: [{ ...p4OpenTarget, targetType: 'local_p4', repoKey: 'p4:SAGA', runId: 'run-p4-1', revision: 4,
+          changelist: 777001, reviewId: '42', reviewUrl: 'https://swarm.example.test/reviews/42' }] };
+      }
+      if (route === '/api/auto-review/remote-p4/publish') {
+        capturedP4Publish = body as Record<string, unknown>;
+        return remoteP4Receipt({ status: 'updated' });
+      }
+      return baseRequest(route, ctx, body);
+    });
+    const res = await service.submitBatch({
+      originSessionId, jiraKey, reviewers,
+      items: [{
+        targetType: 'psb_remote_p4', targetKey: remoteP4Candidate.targetKey, repoKey: remoteP4Candidate.repoKey,
+        workspaceId: remoteP4Candidate.workspaceId, repositoryId: remoteP4Candidate.repositoryId,
+        sourceKind: remoteP4Candidate.sourceKind, sessionId: originSessionId, selectedPaths: ['src/hero.ts'],
+        submissionMode: 'update', updateRunId: 'run-p4-1', expectedRevision: 4,
+      }],
+    });
+    expect(capturedP4Publish).toMatchObject({ updateRunId: 'run-p4-1', updateReviewId: 42 });
+    expect(capturedP4Publish).not.toHaveProperty('updateMode');
+    expect(res.runs[0]).toMatchObject({ publishStatus: 'created', updated: true, psbStatus: 'queued' });
+  });
+
+  it.each([
+    ['route-404', 404, 'PSB_HTTP_404', undefined, 'Route POST:/api/auto-review/remote-p4/publish not found', 'PSB_REMOTE_P4_PUBLISH_UNSUPPORTED'],
+    ['unsupported-409', 409, 'UNSUPPORTED', undefined, '请升级节点客户端', 'PSB_REMOTE_P4_UNSUPPORTED'],
+    ['locked-409', 409, 'P4_FILE_LOCKED', undefined, '文件被锁定', 'P4_FILE_LOCKED'],
+    ['unknown-503', 503, 'EXECUTOR_UNAVAILABLE', 'P4_REVIEW_CREATE_OUTCOME_UNKNOWN', 'Swarm 结果未知', 'P4_REVIEW_CREATE_OUTCOME_UNKNOWN'],
+  ] as const)('surfaces structured error for remote-p4/publish (%s)', async (_name, httpStatus, code, upstreamCode, summary, expectedCode) => {
+    const { service, deps } = fixture(false, workspaceScope);
+    const baseRequest = deps.request.getMockImplementation()!;
+    deps.request.mockImplementation(async (route, ctx, body) => {
+      if (route === '/api/auto-review/candidates/resolve') return { projectKey: 'SAGA', jiraKey, batchId: 'b-err', candidates: [remoteP4Candidate] };
+      if (route === '/api/auto-review/remote-p4/publish') {
+        throw Object.assign(createIpcError('MEKA_REVIEW_UNAVAILABLE', summary), {
+          details: { code, layer: 'psb', stage: 'publish', recoverable: httpStatus === 503, recoveryStrategy: 'readonly_reconcile',
+            summary, cause: { httpStatus, ...(upstreamCode ? { upstreamCode } : {}), ...(code === 'P4_FILE_LOCKED' ? { conflictingPaths: ['src/locked.bin'], lockedBy: 'alex@alex_ws' } : {}) }, suggestedActions: [] },
+        });
+      }
+      return baseRequest(route, ctx, body);
+    });
+    const result = await service.submitBatch({
+      originSessionId, jiraKey, reviewers,
+      items: [{
+        targetType: 'psb_remote_p4', targetKey: remoteP4Candidate.targetKey, repoKey: remoteP4Candidate.repoKey,
+        workspaceId: remoteP4Candidate.workspaceId, repositoryId: remoteP4Candidate.repositoryId,
+        sourceKind: remoteP4Candidate.sourceKind, sessionId: originSessionId, selectedPaths: ['src/hero.ts'],
+      }],
+    });
+    expect(result.ok).toBe(false);
+    expect(result.runs[0].publishErrorDetails?.code).toBe(expectedCode);
+    if (expectedCode === 'P4_FILE_LOCKED') {
+      expect(result.runs[0].publishErrorDetails?.cause?.conflictingPaths).toEqual(['src/locked.bin']);
+    }
+    if (expectedCode === 'P4_REVIEW_CREATE_OUTCOME_UNKNOWN') {
+      expect(result.runs[0].publishErrorDetails?.recoverable).toBe(true);
+    }
+  });
+
+  it('preserves remote Swarm receipt without ingest-hint fallback when Stage 2 runs/batch fails for psb_remote_p4', async () => {
+    const { service, deps } = fixture(false, workspaceScope);
+    const baseRequest = deps.request.getMockImplementation()!;
+    deps.request.mockImplementation(async (route, ctx, body) => {
+      if (route === '/api/auto-review/candidates/resolve') return { projectKey: 'SAGA', jiraKey, batchId: 'b-s2', candidates: [remoteP4Candidate] };
+      if (route === '/api/auto-review/remote-p4/publish') return remoteP4Receipt();
+      if (route === '/api/auto-review/runs/batch') {
+        throw Object.assign(createIpcError('MEKA_REVIEW_UNAVAILABLE', 'Route POST:/api/auto-review/runs/batch not found'), {
+          details: { code: 'PSB_HTTP_404', layer: 'psb', stage: 'register_psb', recoverable: false,
+            recoveryStrategy: 'user_action', summary: 'Route POST:/api/auto-review/runs/batch not found',
+            cause: { httpStatus: 404 }, suggestedActions: [] },
+        });
+      }
+      return baseRequest(route, ctx, body);
+    });
+    const result = await service.submitBatch({
+      originSessionId, jiraKey, reviewers,
+      items: [{
+        targetType: 'psb_remote_p4', targetKey: remoteP4Candidate.targetKey, repoKey: remoteP4Candidate.repoKey,
+        workspaceId: remoteP4Candidate.workspaceId, repositoryId: remoteP4Candidate.repositoryId,
+        sourceKind: remoteP4Candidate.sourceKind, sessionId: originSessionId, selectedPaths: ['src/hero.ts'],
+      }],
+    });
+    expect(deps.request.mock.calls.some(([route]) => route === '/api/auto-review/ingest-hint')).toBe(false);
+    expect(result.psbStatus).toBe('failed');
+    expect(result.runs[0]).toMatchObject({
+      publishStatus: 'created', reviewId: '42', psbStatus: 'failed',
+      localRevert: { status: 'reverted' }, staleBaseFiles: [{ path: 'src/hero.ts', haveRev: 3, headRev: 5 }],
+    });
+  });
+
+  it('blocks exclusive approval on otherLock and fingerprints remote P4 diff with remote revert summary', async () => {
+    const { deps } = fixture(true, workspaceScope);
+    const { options, request } = sharedApproval('exclusive');
+    const service = createMekaReviewSubmitService(deps, options);
+    const baseRequest = deps.request.getMockImplementation()!;
+    deps.request.mockImplementation(async (route, ctx, body) => {
+      if (route.startsWith('/api/submissions/jira/issues')) {
+        return { projectKey: 'SAGA', source: 'cache', items: [{ key: jiraKey, summary: 'Remote P4 issue', status: 'Open' }] };
+      }
+      if (route === '/api/auto-review/candidates/resolve') {
+        return { projectKey: 'SAGA', jiraKey, batchId: 'b-exc', candidates: [remoteP4Candidate] };
+      }
+      if (route === '/api/auto-review/remote-p4/publish') return remoteP4Receipt();
+      return baseRequest(route, ctx, body);
+    });
+    await service.listCandidates({ sessionId: originSessionId, jiraKey, scope: 'remote' });
+    await expect(service.submitBatch({
+      originSessionId, jiraKey, reviewers, ownerApprovalRequested: true, revertP4AfterShelve: true,
+      items: [{
+        targetType: 'psb_remote_p4', targetKey: remoteP4Candidate.targetKey, repoKey: remoteP4Candidate.repoKey,
+        workspaceId: remoteP4Candidate.workspaceId, repositoryId: remoteP4Candidate.repositoryId,
+        sourceKind: remoteP4Candidate.sourceKind, sessionId: originSessionId, selectedPaths: ['src/locked.bin'],
+      }],
+    })).rejects.toMatchObject({ code: 'MEKA_REVIEW_SELECTION_CHANGED' });
+    expect(request).not.toHaveBeenCalled();
+
+    const okResult = await service.submitBatch({
+      originSessionId, jiraKey, reviewers, ownerApprovalRequested: true, revertP4AfterShelve: true,
+      items: [{
+        targetType: 'psb_remote_p4', targetKey: remoteP4Candidate.targetKey, repoKey: remoteP4Candidate.repoKey,
+        workspaceId: remoteP4Candidate.workspaceId, repositoryId: remoteP4Candidate.repositoryId,
+        sourceKind: remoteP4Candidate.sourceKind, sessionId: originSessionId, selectedPaths: ['src/hero.ts'],
+      }],
+    });
+    expect(okResult.runs[0].publishStatus).toBe('created');
+    expect(deps.readCandidateDiff).toHaveBeenCalledWith(originSessionId, expect.objectContaining({ targetType: 'psb_remote_p4' }), 'src/hero.ts', expect.anything());
+    expect(request.mock.lastCall?.[0].summary).toContain('提审后将还原远程工作区 P4 文件');
+    expect(request.mock.lastCall?.[0].summary).not.toContain('提审后将还原房主本地 P4 文件');
   });
 });
