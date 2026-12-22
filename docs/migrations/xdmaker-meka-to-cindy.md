@@ -9596,3 +9596,10 @@ Meka 模型供应文档。
 - 发布和 PSB 回执附带凭证脱敏后的结构化根因，保留 P4 trigger、Git hook、路径和上游错误码。
 - 使用既有 `meka_submit_runs` 记录提交草稿、执行状态、自动修复次数和待补登请求。发布结果未知时
   保留现场，已发布的评审按原幂等请求补登。客户端与真实 PSB、Swarm 及 MCPRouter 实例的联调尚待验证。
+
+### 11.67 2026-12-22 第十二轮上游同步（`origin/main` @ `c2753dc8cbcd`）
+
+- 详录见[第十二轮上游同步报告](2026-12-22-origin-main-to-meka-main.md)。
+- **基线与冲突**：合并前 `HEAD`（与 `meka/main` 对齐）`6f988977cef9` ← 上游 `origin/main` `c2753dc8cbcd`（相对 merge-base `d84f8278c166` 新增 2,889 个提交，HEAD 独有 564 个提交）；285 冲突路径（265 `UU`、6 `AA`、14 `DU`、0 `UD`）按 6 路零重叠分片并行解决，提交链路 `1656c02164ec` → `d2836a04de11` → `c867c5f1d64d` → `4e285b39e823`（均含 DCO）。
+- **核心边界与升级**：Drizzle 顺移 +4（`0000`–`0181` 冻结，上游 `0178`–`0182` → `0182`–`0186`，保留 3 张 Meka 表 snapshot 链与 0091 外键保护，`db:validate` 7/7）；WL-26 清除 14 个 `DU` 与 12 处新增断链上报调用方；抽离 `mekaShareBindingTypes.ts` 守住 Host 零 Electron 边界，冻结 Host 通道 v2 `mekaCutover`（2,018 通道 / 229 债务，`229 ⊂ 832`）；上游插件市场同步基线更新至 `0.1.198`（`23943ceee2a7` / `c2753dc8cbcd` / `2026-12-22`，`PLUGIN_SPACE_HEADER_ENABLED = false`），`plugin-protocol` 推进至 `v3.13.0-meka.1`；另收口 Zod `4.6.7`、`loudness` 移除适配、9 处 Meka 弹窗契约、13 语种 25,430 key 与法语复数 `sessions Agent`、`pnpm-invocation.mjs` 同级 `pnpm.cmd` 存在性回退、`built-in-skills` v425 与 `windows-directory-pin`。
+- **审计与验证**：`audit:merge` `blockers=0`，逐条三方裁决修复 4 处遗漏（`inlineDbWorkerCode.ts`、`GhostFormDialog.tsx`、`PluginModelPickerViews.tsx`、`ScheduleFormDialog.tsx`），7/7 高危 Meka 不变量无损，Wave 3 独立复审 **PASS**；14/14 静态门禁（含 `pluginDistributionContract.test.ts` 30/30 与 `check:test-hygiene` PASS / 485 files）、44/44 workspace typecheck、`test:guard`、DB tier 197/198、`test:runner` 1,277 pass / 34 skip / 1 fail（3 处失败均为已知 Windows 非管理员 symlink `EPERM`）；阶段 C 桌面端实机验收、完整 `--tier unit`、签名打包产物与远端 `client-ci` 待后续执行。
