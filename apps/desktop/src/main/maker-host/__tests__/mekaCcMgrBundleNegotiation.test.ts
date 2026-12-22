@@ -128,16 +128,21 @@ const buildCodex = (remoteHostId = remote, signal?: AbortSignal) => buildTunnelR
 
 describe('cc-mgr bundle negotiation', () => {
   it('changes the requested bundle only for a known mismatch and never repeats an attempted version', () => {
-    const [current, legacy] = getCandidateCcMgrBundleVersions();
+    const [current, ...fallbacks] = getCandidateCcMgrBundleVersions();
     const tried = new Set([current!]);
     const rpcError = (server: string, code: RpcErrorCode = 'INVALID_BUNDLE_VERSION') =>
       new RpcClientError({ code, message: `client bundle ${current} does not match server bundle ${server}` });
-    expect(pickNextCompatibleCcMgrBundleVersion(rpcError(legacy!), null, tried))
-      .toEqual({ nextVersion: legacy, retryOnSameStream: true });
+    for (const candidate of fallbacks) {
+      expect(pickNextCompatibleCcMgrBundleVersion(rpcError(candidate), null, tried))
+        .toEqual({ nextVersion: candidate, retryOnSameStream: true });
+    }
     expect(pickNextCompatibleCcMgrBundleVersion(rpcError('0.0.11'), null, tried)).toBeNull();
-    expect(pickNextCompatibleCcMgrBundleVersion(rpcError(legacy!, 'INVALID_PROTOCOL_VERSION'), null, tried)).toBeNull();
-    tried.add(legacy!);
-    expect(pickNextCompatibleCcMgrBundleVersion(new Error(mismatch), null, tried)).toBeNull();
+    expect(pickNextCompatibleCcMgrBundleVersion(rpcError(fallbacks[0]!, 'INVALID_PROTOCOL_VERSION'), null, tried)).toBeNull();
+    for (const candidate of fallbacks) {
+      tried.add(candidate);
+    }
+    expect(pickNextCompatibleCcMgrBundleVersion(rpcError(fallbacks[0]!), null, tried)).toBeNull();
+    expect(pickNextCompatibleCcMgrBundleVersion(new Error(mismatch), { code: 1011, signal: mismatch }, tried)).toBeNull();
   });
 
   it('reopens the refused Codex control tunnel and shares its version with the data tunnel until close', async () => {
