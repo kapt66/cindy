@@ -85,7 +85,13 @@ import { mekaReviewActionResponseSchema } from '../cindy-brain/mekaReviewActionC
 import { listMekaReviewScopeTranscripts, withMekaReviewScopeTranscriptAccess } from './mekaReviewScopeTranscriptStore.js';
 import { cleanReviewScopeDetail, createMekaReviewScopeModelRouter, type MekaReviewScopeModelChoice } from './mekaReviewScopeAgent.js';
 import { findMekaAutoReviewWorkspaceBinding } from './mekaAutoReviewWorkspaceBinding.js';
-import { executeRemoteP4, executeWorkspaceGit } from './mekaRemoteVcsExec.js';
+import {
+  executeIsolatedRemoteP4,
+  executeRemoteP4,
+  executeWorkspaceGit,
+  formatRemoteGitSyncResult,
+  isAllowedGitPullArgs,
+} from './mekaRemoteVcsExec.js';
 import { execFailure, executeMekaCommand, requireWritableReviewWorkspace, type WorkspaceExec } from './mekaExecRuntimePort.js';
 import { executeMekaUnity, type UnityInstallation } from './mekaUnityRuntimePort.js';
 
@@ -795,36 +801,75 @@ function createNativeVcsRuntime() {
         return response.runs[0];
       };
       let psbP4Cache: Promise<MekaReviewCandidateRepo[]> | undefined;
-      const psbP4Candidates = () => {
+      const psbP4Candidates = (refreshRemoteVcs = false) => {
         if (automation || !psb) return Promise.resolve<MekaReviewCandidateRepo[]>([]);
-        return psbP4Cache ??= (async () => {
+        const load = async () => {
           const group = await workspaces('remote');
           beforeDispatch();
           if (group?.originScope.kind !== 'remote_workspace') return [];
-          const { candidates } = await review.listCandidates({ sessionId, scope: 'remote', refreshRemoteVcs: false });
+          const { candidates } = await review.listCandidates({ sessionId, scope: 'remote', refreshRemoteVcs }, executionSignal);
           beforeDispatch();
           return candidates.filter(candidate => candidate.targetType === 'psb_remote_p4');
-        })().catch(error => {
+        };
+        if (refreshRemoteVcs) return load();
+        return psbP4Cache ??= load().catch(error => {
           psbP4Cache = undefined;
           throw error;
         });
       };
-      const matchPsbP4Candidate = (entries: readonly MekaReviewCandidateRepo[], workspaceId?: string) => {
-        if (workspaceId) {
-          return entries.find(row => row.targetKey === workspaceId || row.workspaceId === workspaceId || row.repositoryId === workspaceId);
+      const p4RelPathOf = (row: Readonly<MekaReviewCandidateRepo>) =>
+        row.repositoryId?.startsWith('p4:') && row.repositoryId !== 'p4:.'
+          ? row.repositoryId.slice(3) : undefined;
+      const matchPsbP4Candidate = (entries: readonly MekaReviewCandidateRepo[], selector?: string) => {
+        const key = selector?.trim();
+        if (key) {
+          const normalized = key.replaceAll('\\', '/').replace(/^\.\//u, '').replace(/\/+$/u, '');
+          return entries.find(row => {
+            const relPath = p4RelPathOf(row);
+            return row.targetKey === key || row.workspaceId === key || row.repositoryId === key ||
+              row.displayName === key ||
+              (relPath !== undefined && (relPath === normalized || row.repositoryId === 'p4:' + normalized));
+          });
         }
         return entries.length === 1 ? entries[0] : undefined;
+      };
+      const resolveRemoteWorkspaceCtx = async () => {
+        if (automation || !psb || origin?.originScope?.kind !== 'remote_workspace') return null;
+        const { workspaceId, psbSessionId } = origin.originScope;
+        const service = getPsbRemoteService();
+        const wsCtx = await service.resolvePsbWorkspaceContext(psbSessionId);
+        beforeDispatch();
+        const isIsolated = wsCtx?.isolationMode === 'isolated' || wsCtx?.ephemeral === true;
+        return { service, workspaceId, psbSessionId, isIsolated };
+      };
+      const assertIsolatedP4NoNumberedCl = (isIsolated: boolean, changelist?: string) => {
+        if (isIsolated && changelist && changelist.toLowerCase() !== 'default') {
+          throwReviewError(
+            'MEKA_REVIEW_INVALID_INPUT',
+            '远程隔离工作区不维护本地编号 pending changelist；请移除 changelist，改为传 files 或 updateReviewId。',
+          );
+        }
       };
       const psbReviewUrl = (jiraKey: string) => new URL('/cindy-meka/auto-review?' + new URLSearchParams({ q: jiraKey }), resolvePsbEndpoint().origin).href;
       return {
         async prepareReviewTarget(target) {
           if (target.vcsKind === 'p4_review') {
-            if (psb && origin?.originScope.kind === 'remote_workspace') {
-              const entries = await psbP4Candidates();
-              const entry = matchPsbP4Candidate(entries, target.scope.workspaceId);
+            if (psb && origin?.originScope?.kind === 'remote_workspace') {
+              const ws = await resolveRemoteWorkspaceCtx();
+              assertIsolatedP4NoNumberedCl(Boolean(ws?.isIsolated), target.scope.changelist);
+              const entries = await psbP4Candidates(true);
+              const entry = matchPsbP4Candidate(entries, target.scope.workspaceId ?? target.scope.workspacePath);
               if (!entry) throwReviewError('MEKA_REVIEW_SELECTION_CHANGED', '当前 PSB 远程工作区未检测到可提审的 P4 仓库。');
               beforeDispatch();
-              return { ...target, scope: { ...target.scope, workspaceId: entry.targetKey, files: target.scope.files } };
+              return {
+                ...target,
+                scope: {
+                  ...target.scope,
+                  workspaceId: entry.targetKey,
+                  workspaceName: redactSubmitCredentials(entry.displayName || entry.repoKey),
+                  files: target.scope.files,
+                },
+              };
             }
             const { root, subDir } = await localWorkspace(target.scope.workspacePath);
             const files = await resolveWorkspaceFiles(root, subDir, target.scope.files);
@@ -889,6 +934,29 @@ function createNativeVcsRuntime() {
           return confirmations.consume(claim, hasDesktopMekaReviewWindow());
         },
         async p4Exec(input) {
+          if (!automation && psb && origin?.originScope?.kind === 'remote_workspace') {
+            const ws = await resolveRemoteWorkspaceCtx();
+            if (ws && (ws.isIsolated || new Set(['status', 'opened', 'diff', 'info', 'client', 'changes', 'describe']).has(input.subcommand))) {
+              return executeIsolatedRemoteP4(input, {
+                workspaceId: ws.workspaceId,
+                psbSessionId: ws.psbSessionId,
+                workspaceRoot: boundPath(),
+                isIsolated: ws.isIsolated,
+                signal: executionSignal,
+                assertCurrent: beforeDispatch,
+                readCatalogue: () => ws.service.mekaWorkspaceVcs({ action: 'readCatalogue', workspaceId: ws.workspaceId }),
+                readRepository: (repositoryId) => ws.service.mekaWorkspaceVcs({ action: 'readRepository', workspaceId: ws.workspaceId, repositoryId }),
+                rescanRepository: (repositoryId) => ws.service.mekaWorkspaceVcs({ action: 'rescan', workspaceId: ws.workspaceId, repositoryId }),
+                readAgentFileDiff: (repositoryId, filePath) => ws.service.mekaWorkspaceAgentFileDiff(ws.workspaceId, { repositoryId, path: filePath }, executionSignal),
+                p4Query: (body) => ws.service.mekaWorkspaceP4Query(ws.workspaceId, body, executionSignal),
+                syncWorkspace: (body) => ws.service.mekaWorkspaceSync(ws.workspaceId, body, executionSignal),
+                p4FileAction: (body) => ws.service.mekaWorkspaceP4FileAction(ws.workspaceId, body, executionSignal),
+                ...(remote && !ws.isIsolated
+                  ? { fallbackExec: () => executeRemoteP4(input, { run: remote, workspacePath: boundPath(), signal: executionSignal, headless: false }) }
+                  : {}),
+              });
+            }
+          }
           if (psb && remote) {
             return executeRemoteP4(input, { run: remote, workspacePath: boundPath(), signal: executionSignal, headless: Boolean(automation) });
           }
@@ -900,9 +968,11 @@ function createNativeVcsRuntime() {
             revalidate: async () => { await localWorkspace(directory); } }).execScoped({ ...input, ...(files && { files }), directory });
         },
         async p4Review(input, identity, beginPublication) {
-          if (psb && origin?.originScope.kind === 'remote_workspace') {
-            const { candidates } = await review.listCandidates({ sessionId, jiraKey: identity.jiraKey, scope: 'remote', refreshRemoteVcs: true }, signal);
-            const candidate = matchPsbP4Candidate(candidates.filter(row => row.targetType === 'psb_remote_p4'), input.workspaceId);
+          if (psb && origin?.originScope?.kind === 'remote_workspace') {
+            const ws = await resolveRemoteWorkspaceCtx();
+            assertIsolatedP4NoNumberedCl(Boolean(ws?.isIsolated), input.changelist);
+            const { candidates } = await review.listCandidates({ sessionId, jiraKey: identity.jiraKey, scope: 'remote', refreshRemoteVcs: true }, executionSignal);
+            const candidate = matchPsbP4Candidate(candidates.filter(row => row.targetType === 'psb_remote_p4'), input.workspaceId ?? input.workspacePath);
             beforeDispatch();
             return publish(candidate, input.files, input, identity, { changelist: input.changelist ? Number(input.changelist) : undefined,
               updateReviewId: input.updateReviewId, beginPublication });
@@ -956,6 +1026,22 @@ function createNativeVcsRuntime() {
         },
         async resolveGitExecInstance(explicit, submodulePath) {
           if (psb) {
+            if (explicit === undefined && submodulePath === undefined) {
+              const entries = await psbGitCandidates();
+              if (entries.some(row => row.rootCheckout)) return { instanceId: directGitId! };
+              if (entries.length === 1) {
+                const sub = entries[0].submodulePath;
+                return { instanceId: directGitId!, ...(sub !== undefined ? { submodulePath: sub } : {}) };
+              }
+              if (entries.length > 1) {
+                const choices = entries.map(row => row.submodulePath || row.displayName).join(', ');
+                throwReviewError(
+                  'MEKA_REVIEW_INVALID_INPUT',
+                  `检测到多个嵌套 Git 子仓库（${choices}）。请先调用 meka_review_lookup(mode: "instances") 查看候选，再传入 instanceId 或 submodulePath。`,
+                );
+              }
+              return { instanceId: directGitId! };
+            }
             if (explicit === undefined || explicit === directGitId) {
               return { instanceId: directGitId!, ...(submodulePath !== undefined ? { submodulePath } : {}) };
             }
@@ -981,8 +1067,41 @@ function createNativeVcsRuntime() {
           if (psb) return toPsbInstances(await psbGitCandidates());
           return namedGitInstances(await gitBindings());
         },
+        async listP4Workspaces() {
+          if (automation || !psb || origin?.originScope?.kind !== 'remote_workspace') return [];
+          let entries = await psbP4Candidates(false);
+          if (entries.length === 0) {
+            entries = await psbP4Candidates(true);
+            if (entries.length > 0) psbP4Cache = Promise.resolve(entries);
+          }
+          return entries.map(entry => ({
+            workspaceId: entry.targetKey,
+            name: redactSubmitCredentials(entry.displayName || entry.repoKey),
+            repoKey: entry.repoKey,
+            ...(entry.repositoryId ? { repositoryId: entry.repositoryId } : {}),
+            source: 'psb' as const,
+          }));
+        },
         async gitExec(input, confirmedDestructive) {
           if (directGitId !== undefined && input.instanceId === directGitId) {
+            const isGitFetch = input.action === 'fetch' || (input.action === 'write' && input.subcommand === 'fetch');
+            const isGitPull = input.action === 'pull' || (input.action === 'write' && input.subcommand === 'pull');
+            if ((isGitFetch || isGitPull) && !automation && psb && origin?.originScope?.kind === 'remote_workspace') {
+              if (input.action === 'write' && input.subcommand === 'pull' && !isAllowedGitPullArgs(input.args)) {
+                execFailure('MEKA_VCS_INVALID_INPUT', 'Git pull only accepts empty args or ["--ff-only"].');
+              }
+              const ws = await resolveRemoteWorkspaceCtx();
+              if (ws?.isIsolated) {
+                const syncResult = await ws.service.mekaWorkspaceSync(
+                  ws.workspaceId,
+                  isGitFetch
+                    ? { scope: 'git', gitMode: 'fetch', callerAgentSessionId: ws.psbSessionId }
+                    : { scope: 'git', gitMode: 'sync', allowWhileDesktopOpen: true, callerAgentSessionId: ws.psbSessionId },
+                  executionSignal,
+                );
+                return formatRemoteGitSyncResult(syncResult);
+              }
+            }
             return executeWorkspaceGit(input, { workspacePath: boundPath(), signal: executionSignal,
               assertCurrent: beforeDispatch, remote, headless: Boolean(automation) });
           }
@@ -990,10 +1109,17 @@ function createNativeVcsRuntime() {
           const target = { instanceId: input.instanceId, submodulePath: input.submodulePath };
           switch (input.action) {
             case 'read': return router.execRead({ ...target, subcommand: input.subcommand, args: input.args, timeoutMs: input.timeoutMs });
-            case 'write': return router.execWrite({ ...target, subcommand: input.subcommand, args: input.args, timeoutMs: input.timeoutMs, confirmedDestructive });
+            case 'write':
+              if (input.subcommand === 'pull') {
+                execFailure('GIT_PULL_UNSUPPORTED_ON_MCPR', '当前 MCPRouter 实例不支持直接 pull；请先执行 meka_git_exec(action: "fetch")，再执行 meka_git_exec(action: "write", subcommand: "merge", args: ["--ff-only", "@{upstream}"])。');
+              }
+              return router.execWrite({ ...target, subcommand: input.subcommand, args: input.args, timeoutMs: input.timeoutMs, confirmedDestructive });
             case 'preview': return router.preview(target);
             case 'status': return router.status(target);
             case 'fetch': return router.fetch(target);
+            case 'pull':
+              execFailure('GIT_PULL_UNSUPPORTED_ON_MCPR', '当前 MCPRouter 实例不支持直接 pull；请先执行 meka_git_exec(action: "fetch")，再执行 meka_git_exec(action: "write", subcommand: "merge", args: ["--ff-only", "@{upstream}"])。');
+              break;
             case 'diff': return router.diff({ ...target, baseRef: input.baseRef, headRef: input.headRef, paths: input.paths, mode: input.mode });
             case 'compare': return router.compare({ ...target, targetBranch: input.targetBranch });
           }

@@ -11856,6 +11856,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     }
     const mekaRuntime = await applyMekaRuntimeConfig(o, {
       readPersistedSession: ensurePersistedMekaSessionBinding,
+      readPsbWorkspaceContext: (psbSessionId) =>
+        getPsbRemoteService().readPsbWorkspaceContext(psbSessionId) ?? undefined,
     });
     if (mekaRuntime.didApply) {
       log.info('Meka runtime config applied before session start', {
@@ -12469,6 +12471,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             });
             await applyMekaRuntimeConfig(opts as MakerSessionCreateOpts, {
               readPersistedSession: ensurePersistedMekaSessionBinding,
+              readPsbWorkspaceContext: (psbSessionId) =>
+                getPsbRemoteService().readPsbWorkspaceContext(psbSessionId) ?? undefined,
             });
           }
           const session = await localMaker.createSession(opts);

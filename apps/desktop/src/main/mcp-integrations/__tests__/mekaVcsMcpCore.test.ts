@@ -588,4 +588,44 @@ describe('Meka native VCS server', () => {
       error: { code: 'MEKA_VCS_INVALID_INPUT' },
     });
   }, { ...context, remoteHostId: 'psb:ws-1' }));
+
+  it('supports sync wildcards, pull args locking, push review guidance, and conditional p4Workspaces', () => withClient(async ({ client, ports }) => {
+    for (const input of [
+      { subcommand: 'sync' },
+      { subcommand: 'sync', files: ['...'] },
+      { subcommand: 'sync', files: ['.'] },
+      { subcommand: 'sync', files: ['./...'] },
+    ]) {
+      await expect(call(client, 'meka_p4_exec', input)).resolves.toEqual({ ok: true, exitCode: 0 });
+    }
+    await expect(call(client, 'meka_p4_exec', { subcommand: 'sync', files: [] })).resolves.toMatchObject({
+      error: { code: 'MEKA_VCS_INVALID_INPUT' },
+    });
+
+    ports.gitExec.mockClear();
+    await call(client, 'meka_git_exec', { instanceId: 'id', action: 'pull' });
+    await call(client, 'meka_git_exec', { instanceId: 'id', action: 'write', subcommand: 'pull' });
+    await call(client, 'meka_git_exec', { instanceId: 'id', action: 'write', subcommand: 'pull', args: ['--ff-only'] });
+    expect(ports.gitExec).toHaveBeenCalledTimes(3);
+    await expect(call(client, 'meka_git_exec', { instanceId: 'id', action: 'write', subcommand: 'pull', args: ['--rebase'] }))
+      .resolves.toMatchObject({ error: { code: 'MEKA_VCS_INVALID_INPUT' } });
+    expect(ports.gitExec).toHaveBeenCalledTimes(3);
+
+    const pushError = await call(client, 'meka_git_exec', { instanceId: 'id', action: 'write', subcommand: 'push' }) as {
+      error: { code: string; summary: string };
+    };
+    expect(pushError.error.code).toBe('GIT_COMMAND_FORBIDDEN');
+    expect(pushError.error.summary).toContain('meka_pick_review_info');
+    expect(pushError.error.summary).toContain('meka_git_request_mr');
+
+    const instances = [{ instanceId: 'one', name: 'Game' }];
+    const p4Workspaces = [{ workspaceId: 'psb:ws-1::p4:game', name: 'Game P4', repoKey: 'p4:SAGA', repositoryId: 'p4:game', source: 'psb' as const }];
+    ports.listGitInstances.mockResolvedValue(instances);
+    const listP4Workspaces = vi.fn<NonNullable<MekaVcsSessionPorts['listP4Workspaces']>>()
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce(p4Workspaces);
+    Object.assign(ports, { listP4Workspaces });
+    await expect(call(client, 'meka_review_lookup', { mode: 'instances' })).resolves.toEqual({ instances });
+    await expect(call(client, 'meka_review_lookup', { mode: 'instances' })).resolves.toEqual({ instances, p4Workspaces });
+  }));
 });

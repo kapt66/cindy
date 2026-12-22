@@ -54,7 +54,7 @@ const p4Exec = z.strictObject({
     ctx.addIssue({ code: 'custom', path: ['files'], message: 'Specify at least one file or omit files' });
   }
   input.files?.forEach((file, index) => {
-    if (input.subcommand === 'status' && ['...', '.', './...'].includes(file)) return;
+    if (['status', 'sync'].includes(input.subcommand) && ['...', '.', './...'].includes(file)) return;
     if (!relativePath.safeParse(file).success) ctx.addIssue({ code: 'custom', path: ['files', index], message: 'Invalid workspace-relative file' });
   });
 });
@@ -83,6 +83,7 @@ const gitExecFields = {
   compare: ['targetBranch'],
   diff: ['baseRef', 'headRef', 'mode', 'paths'],
   fetch: [],
+  pull: [],
   preview: [],
   status: [],
 } as const;
@@ -162,6 +163,7 @@ export type MekaGitExecInput = {
 type MekaGitReviewToolInput = z.output<typeof gitReview>;
 export type MekaGitReviewInput = Omit<MekaGitReviewToolInput, keyof typeof confirmationFields>;
 export type MekaGitInstance = { instanceId: string; name: string; repoKey?: string; submodulePath?: string; source?: 'mcpr' | 'psb' };
+export type MekaP4Workspace = { workspaceId: string; name: string; repoKey?: string; repositoryId?: string; source?: 'psb' };
 type WithGitInstance<T> = T & { instanceId: string };
 export type MekaReviewLookupInput = z.output<typeof lookup>;
 type Reviewer = { id: string; name: string; email: string; assignee?: string | null; swarmUsername?: string; gitlabUsername?: string };
@@ -181,6 +183,7 @@ export interface MekaVcsSessionPorts {
   resolveGitInstance(): Promise<{ instanceId: string } | { instances: MekaGitInstance[]; source?: 'mcpr' | 'psb' }>;
   resolveGitExecInstance?(explicit?: string, submodulePath?: string): Promise<{ instanceId: string; submodulePath?: string } | undefined>;
   listGitInstances(): Promise<MekaGitInstance[]>;
+  listP4Workspaces?(): Promise<MekaP4Workspace[]>;
   gitExec(input: WithGitInstance<MekaGitExecInput>, confirmedDestructive?: true): Promise<unknown>;
   gitReview(input: WithGitInstance<MekaGitReviewInput>, identity: MekaReviewIdentity, beginPublication: () => void): Promise<MekaReviewSubmitBatchRunReceipt>;
   jira(input: { query?: string; projectKey?: string }): Promise<{ items: { key: string; summary: string; url?: string | null }[] }>;
@@ -374,9 +377,9 @@ async function gitReviewTarget(input: MekaGitReviewInput | z.output<typeof pickR
 }
 
 const vcsTools = {
-  meka_p4_exec: { schema: p4Exec, description: 'Run a Perforce operation in a task workspace. Omit files for diff or opened to inspect pending edits immediately. Paths can be relative to workspacePath or the workspace root. Status lists opened files for an omitted or workspace-wide scope. When checking pending changes with status, pass a narrow directory/... such as Assets/Scripts/... to avoid scanning a whole engine root. Pass file paths or directory/... to scan for unopened changes. To request review, use meka_p4_request_review.',
+  meka_p4_exec: { schema: p4Exec, description: 'Run a Perforce operation in a task workspace (including PSB remote isolated workspaces via the control plane). Omit files for diff or opened to inspect pending edits immediately. Paths can be relative to workspacePath or the workspace root. Status lists opened files for an omitted or workspace-wide scope. When checking pending changes with status, pass a narrow directory/... such as Assets/Scripts/... to avoid scanning a whole engine root. Pass file paths or directory/... to scan for unopened changes. Supports info, client, status, opened, diff, changes, describe, sync (omit files or use ... in remote isolated workspaces), add, edit, reconcile, reopen, revert, delete, shelve, and unshelve. To request review, use meka_pick_review_info then meka_p4_request_review.',
     run: (input: MekaP4ExecInput, ports: MekaVcsSessionPorts) => ports.p4Exec(input) },
-  meka_p4_request_review: { schema: p4Review, description: 'Publish a P4 Swarm review after meka_pick_review_info confirms this exact scope, Jira and reviewers. Pass its one-time confirmationToken. The confirmed revert choice applies. Use files for a new review, changelist or updateReviewId only for an existing target. ' + reviewTextFormat + ' ' + reviewReceiptGuidance,
+  meka_p4_request_review: { schema: p4Review, description: 'Publish a P4 Swarm review after meka_pick_review_info confirms this exact scope, Jira and reviewers. Pass its one-time confirmationToken. The confirmed revert choice applies. Use files for a new review; omit changelist for remote isolated PSB workspaces and pass changelist or updateReviewId only for an existing target. ' + reviewTextFormat + ' ' + reviewReceiptGuidance,
     async run({ keepLocalEdits, confirmationToken, chatConfirmed, ...input }: MekaP4ReviewToolInput, ports: MekaVcsSessionPorts) {
       const token = requireConfirmationToken(confirmationToken);
       const target = await ports.prepareReviewTarget(p4ReviewTarget(input));
@@ -390,7 +393,7 @@ const vcsTools = {
         shelfRevision: result.shelfRevision, reverted: result.localRevert?.status === 'reverted',
         localRevert: result.localRevert, ...receiptFields(result, identity, input.summary, ports) };
     } },
-  meka_git_exec: { schema: gitExec, description: 'Inspect or work on a Git repository bound to this task (MCPRouter or PSB remote workspace/project). For read or write, provide subcommand and optionally args and timeoutMs. Compare accepts targetBranch. Diff accepts baseRef, headRef, mode, and paths. Fetch, preview, and status take only the repository target.',
+  meka_git_exec: { schema: gitExec, description: 'Inspect or work on a Git repository bound to this task (MCPRouter or PSB remote workspace/project). For read or write, provide subcommand and optionally args and timeoutMs. Compare accepts targetBranch. Diff accepts baseRef, headRef, mode, and paths. Fetch, pull (fast-forward only; write pull allows only empty args or ["--ff-only"]), preview, and status take only the repository target. Push is disabled; use meka_pick_review_info and meka_git_request_mr to publish a review.',
     async run(input: MekaGitExecInput, ports: MekaVcsSessionPorts) {
       const resolve = async () => await ports.resolveGitExecInstance?.(input.instanceId, input.submodulePath)
         ?? { instanceId: await resolveGitInstance(ports, input.instanceId), submodulePath: input.submodulePath };
@@ -404,7 +407,13 @@ const vcsTools = {
         } as WithGitInstance<MekaGitExecInput>);
       }
       if (['push', 'config', 'clone', 'remote', 'submodule'].includes(input.subcommand)) {
+        if (input.subcommand === 'push') {
+          throw failure('GIT_COMMAND_FORBIDDEN', 'Git push is disabled in this tool. Use meka_pick_review_info followed by meka_git_request_mr to publish a review.');
+        }
         throw failure('GIT_COMMAND_FORBIDDEN', 'Git ' + input.subcommand + ' is outside this tool’s allowed operations.');
+      }
+      if (input.action === 'write' && input.subcommand === 'pull' && input.args?.length && !(input.args.length === 1 && input.args[0] === '--ff-only')) {
+        throw failure('MEKA_VCS_INVALID_INPUT', 'Git pull only accepts empty args or ["--ff-only"].');
       }
       const destructive = input.action === 'write' && (
         ['reset', 'restore', 'rm', 'clean', 'checkout', 'switch', 'rebase'].includes(input.subcommand) ||
@@ -438,9 +447,13 @@ const vcsTools = {
         repository: result.displayName ?? result.repoKey, submodulePath, commitSha: result.commitSha,
         diagnostics: result.diagnostics, ...receiptFields(result, identity, input.summary, ports) };
     } },
-  meka_review_lookup: { schema: lookup, description: 'Read Jira issues, search the reviewer directory, list bound MCPRouter or PSB Git repositories, check PSB synchronization, or diagnose this task’s review setup. Status lists active review summaries by default. Use runId or externalId with a repository or Jira filter for details.',
+  meka_review_lookup: { schema: lookup, description: 'Read Jira issues, search the reviewer directory, list bound MCPRouter or PSB Git repositories and PSB P4 workspaces, check PSB synchronization, or diagnose this task’s review setup. Status lists active review summaries by default. Use runId or externalId with a repository or Jira filter for details.',
     async run(input: MekaReviewLookupInput, ports: MekaVcsSessionPorts) {
-      if (input.mode === 'instances') return { instances: await ports.listGitInstances() };
+      if (input.mode === 'instances') {
+        const instances = await ports.listGitInstances();
+        const p4Workspaces = ports.listP4Workspaces ? await ports.listP4Workspaces() : [];
+        return p4Workspaces.length > 0 ? { instances, p4Workspaces } : { instances };
+      }
       if (input.mode === 'jira') {
         const jira = await searchJira(ports, input.jiraKey ?? input.query, input.projectKey);
         return input.limit === undefined ? jira : { ...jira, items: jira.items.slice(0, input.limit) };
@@ -453,7 +466,7 @@ const vcsTools = {
       return { items: [...exact, ...partial].slice(0, input.limit ?? 100) };
     } },
   meka_pick_review_info: { schema: pickReviewInfo,
-    description: 'Confirm every submission, even when Jira and reviewers are known. Pass vcsKind, the exact publication scope, summary and known Jira and reviewers. For split submissions, call separately for each submission and include its number and scope in summary. Wait up to five minutes. Pass the returned confirmationToken and confirmed values to the publication tool. Use a fallback token only after explicit chat confirmation when no Desktop window is available. A cancelled Desktop confirmation cannot authorize publication.',
+    description: 'Confirm every submission, even when Jira and reviewers are known. Pass vcsKind, the exact publication scope, summary and known Jira and reviewers. Use meka_review_lookup(mode: "instances") to discover bound Git instances or PSB P4 workspaces. For split submissions, call separately for each submission and include its number and scope in summary. Wait up to five minutes. Pass the returned confirmationToken and confirmed values to the publication tool. Use a fallback token only after explicit chat confirmation when no Desktop window is available. A cancelled Desktop confirmation cannot authorize publication.',
     async run(input: z.output<typeof pickReviewInfo>, ports: MekaVcsSessionPorts) {
       const { needJira, needReviewers, summary, projectKey, selectedJiraKey, selectedReviewers, keepLocalEdits } = input;
       const target = await ports.prepareReviewTarget(input.vcsKind === 'p4_review' ? p4ReviewTarget(input) : await gitReviewTarget(input, ports));

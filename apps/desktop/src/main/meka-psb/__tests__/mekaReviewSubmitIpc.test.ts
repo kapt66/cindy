@@ -1797,6 +1797,9 @@ it('binds psb_remote_p4 scope, skips local unopened check, forwards capability h
     originSessionId: sessionId, originScope, localCandidates: [],
     linkedRemoteWorkspaces: [{ sessionId, sourceSessionIds: [sessionId], sourceKind: 'main_session', workspaceId: 'ws-p4', psbSessionId: 'ws-p4' }],
   });
+  mocks.remoteService.mockReturnValue({
+    resolvePsbWorkspaceContext: vi.fn().mockResolvedValue({ isolationMode: 'isolated', ephemeral: false }),
+  });
   mocks.readUnopenedAdds.mockClear();
   const resolveHeaders: Array<Record<string, string> | undefined> = [];
   const resolveRefreshFlags: Array<boolean | undefined> = [];
@@ -1849,7 +1852,7 @@ it('binds psb_remote_p4 scope, skips local unopened check, forwards capability h
   vi.stubGlobal('fetch', fetch);
   const ports = await mocks.setNativePorts.mock.lastCall![0]!.open({ sessionId, remoteHostId, workingDir: '/psb/ws' }, new AbortController().signal);
   const prepared = await ports.prepareReviewTarget({ vcsKind: 'p4_review', scope: { files: ['src/hero.ts'] } });
-  expect(prepared).toMatchObject({ vcsKind: 'p4_review', scope: { workspaceId: 'psb:ws-p4::p4:game', files: ['src/hero.ts'] } });
+  expect(prepared).toMatchObject({ vcsKind: 'p4_review', scope: { workspaceId: 'psb:ws-p4::p4:game', workspaceName: 'RemoteP4Game', files: ['src/hero.ts'] } });
   expect(resolveHeaders[0]).toEqual({ 'X-Meka-Submit-Capabilities': 'psb_remote_p4' });
   const beginPublication = vi.fn();
   const receipt = await ports.p4Review(
@@ -1858,7 +1861,7 @@ it('binds psb_remote_p4 scope, skips local unopened check, forwards capability h
     { jiraKey: 'SAGA-202', jiraTitle: 'Remote P4', reviewers: [reviewer] },
     beginPublication,
   );
-  expect(resolveRefreshFlags).toEqual([false, true, true]);
+  expect(resolveRefreshFlags).toEqual([true, true, true]);
   expect(beginPublication).toHaveBeenCalledOnce();
   expect(mocks.readUnopenedAdds).not.toHaveBeenCalled();
   expect(mocks.publishP4).not.toHaveBeenCalled();
@@ -1881,4 +1884,291 @@ it('binds psb_remote_p4 scope, skips local unopened check, forwards capability h
   expect(publishBodies.at(-1)).toMatchObject({ updateRunId: 'run-open-55', updateReviewId: 55 });
   expect((batchBodies.at(-1)?.items as Array<Record<string, unknown>>)?.[0]).toMatchObject({ updateRunId: 'run-open-55', expectedRevision: 7 });
   expect(updateReceipt).toMatchObject({ runId: 'rp4-run-0', publishStatus: 'created', updated: true, psbStatus: 'queued' });
+});
+
+it('closes Stream W-C remote P4 gaps, routes isolated p4Exec with legacy fallback only, and caches listP4Workspaces', async () => {
+  const sessionId = 'wc-remote-p4-session';
+  const remoteHostId = 'psb:ws-wc';
+  const originScope = { kind: 'remote_workspace', workspaceId: 'ws-wc', psbSessionId: 'psb-wc' };
+  const candidateA = {
+    sessionId, sourceKind: 'main_session', sourceSessionIds: [sessionId],
+    targetType: 'psb_remote_p4', repoKey: 'p4:SAGA', targetKey: 'psb:ws-wc::p4:game',
+    workspaceId: 'ws-wc', repositoryId: 'p4:game', displayName: 'Game P4',
+    vcsState: 'ready', hasChanges: true, depotRoot: '//depot/game',
+    changedFiles: [{ path: 'src/hero.ts', action: 'edit' }],
+  };
+  const candidateB = {
+    sessionId, sourceKind: 'main_session', sourceSessionIds: [sessionId],
+    targetType: 'psb_remote_p4', repoKey: 'p4:TOOLS', targetKey: 'psb:ws-wc::p4:tools',
+    workspaceId: 'ws-wc', repositoryId: 'p4:tools', displayName: 'Tools P4',
+    vcsState: 'ready', hasChanges: true, depotRoot: '//depot/tools',
+    changedFiles: [{ path: 'tool.py', action: 'edit' }],
+  };
+  const reviewer = { id: 'person', name: 'Wenkang', email: 'zhouwenkang@xd.com', disciplines: ['program'] };
+  const resolveRefreshFlags: Array<boolean | undefined> = [];
+  let isolationMode: 'isolated' | 'standard' = 'isolated';
+  const mekaWorkspaceVcs = vi.fn().mockImplementation(async (req: { action: string }) => {
+    if (req.action === 'readCatalogue') {
+      return isolationMode === 'isolated'
+        ? { kind: 'catalogue', repositories: [{ id: 'p4:game', kind: 'p4', relPath: 'game', label: 'Game P4', rootCheckout: false }] }
+        : { kind: 'mekaReadUnsupported' };
+    }
+    return { kind: 'repository', snapshot: { scannedAt: 1, changes: [] } };
+  });
+  const mekaWorkspaceP4Query = vi.fn().mockResolvedValue({ ok: true, action: 'info', stdout: 'Client name: psb_ws' });
+  const mekaWorkspaceSync = vi.fn().mockResolvedValue({ ok: true, inProgress: false, operationId: 'op-1', syncState: 'synced', summaryZh: '同步完成' });
+  mocks.auth.mockReturnValue({ isAuthenticated: true, dataOwnerId: 'owner', user: { id: 'member', membershipKind: 'org', orgSlug: 'test-org' } });
+  mocks.readOrigin.mockResolvedValue({ status: 'active', remoteHostId, workingDir: '/psb/ws', originScope });
+  mocks.workspaces.mockResolvedValue({
+    originSessionId: sessionId, originScope, localCandidates: [],
+    linkedRemoteWorkspaces: [{ sessionId, sourceSessionIds: [sessionId], sourceKind: 'main_session', workspaceId: 'ws-wc', psbSessionId: 'psb-wc' }],
+  });
+  mocks.remoteService.mockReturnValue({
+    resolvePsbWorkspaceContext: vi.fn().mockImplementation(async () => ({ isolationMode, ephemeral: false })),
+    mekaWorkspaceVcs,
+    mekaWorkspaceAgentFileDiff: vi.fn(),
+    mekaWorkspaceP4Query,
+    mekaWorkspaceSync,
+    mekaWorkspaceP4FileAction: vi.fn(),
+  });
+  mocks.tunnelExec.mockClear();
+  mocks.tunnelExec.mockImplementation(async (_host, request: { cmd: string }) => ({
+    exitCode: 0,
+    signal: null,
+    stdout: request.cmd === 'pwd' ? '/psb/ws\n' : 'legacy-info',
+    stderr: '',
+  }));
+  vi.stubGlobal('fetch', vi.fn(async (input: URL | string, init?: RequestInit) => {
+    const url = new URL(input);
+    if (url.pathname === '/api/submissions/jira/issues') {
+      return Response.json({ data: { projectKey: 'SAGA', source: 'live', items: [{ key: 'SAGA-303', summary: 'WC', status: 'Open' }] } });
+    }
+    if (url.pathname === '/api/people') return Response.json({ data: { items: [reviewer] } });
+    if (url.pathname === '/api/auto-review/candidates/resolve') {
+      const body = init?.body ? JSON.parse(String(init.body)) as { refreshRemoteVcs?: boolean } : {};
+      resolveRefreshFlags.push(body.refreshRemoteVcs);
+      return Response.json({ data: { projectKey: 'SAGA', jiraKey: 'SAGA-303', batchId: 'b-wc', candidates: [candidateA, candidateB] } });
+    }
+    return Response.json({ data: {} });
+  }));
+  const ports = await mocks.setNativePorts.mock.lastCall![0]!.open({ sessionId, remoteHostId, workingDir: '/psb/ws' }, new AbortController().signal);
+
+  await expect(ports.prepareReviewTarget({ vcsKind: 'p4_review', scope: { changelist: '12345' } }))
+    .rejects.toMatchObject({ code: 'MEKA_REVIEW_INVALID_INPUT' });
+  await expect(ports.p4Review(
+    { jiraKey: 'SAGA-303', summary: 'WC', description: 'Fix', reviewers: [reviewer.email], changelist: '12345', revertAfterShelve: true },
+    { jiraKey: 'SAGA-303', jiraTitle: 'WC', reviewers: [reviewer] },
+    vi.fn(),
+  )).rejects.toMatchObject({ code: 'MEKA_REVIEW_INVALID_INPUT' });
+
+  await expect(ports.prepareReviewTarget({ vcsKind: 'p4_review', scope: { workspacePath: 'game', files: ['src/hero.ts'], changelist: 'default' } }))
+    .resolves.toMatchObject({ vcsKind: 'p4_review', scope: { workspaceId: 'psb:ws-wc::p4:game', workspaceName: 'Game P4' } });
+  await expect(ports.prepareReviewTarget({ vcsKind: 'p4_review', scope: { workspacePath: 'Tools P4', files: ['tool.py'] } }))
+    .resolves.toMatchObject({ vcsKind: 'p4_review', scope: { workspaceId: 'psb:ws-wc::p4:tools', workspaceName: 'Tools P4' } });
+
+  resolveRefreshFlags.length = 0;
+  const listed1 = await ports.listP4Workspaces?.();
+  const listed2 = await ports.listP4Workspaces?.();
+  expect(listed1).toEqual([
+    { workspaceId: 'psb:ws-wc::p4:game', name: 'Game P4', repoKey: 'p4:SAGA', repositoryId: 'p4:game', source: 'psb' },
+    { workspaceId: 'psb:ws-wc::p4:tools', name: 'Tools P4', repoKey: 'p4:TOOLS', repositoryId: 'p4:tools', source: 'psb' },
+  ]);
+  expect(listed2).toEqual(listed1);
+  expect(resolveRefreshFlags).toEqual([false]);
+
+  await expect(ports.p4Exec({ subcommand: 'info', workspacePath: 'game' })).resolves.toMatchObject({ ok: true, stdout: 'Client name: psb_ws' });
+  expect(mekaWorkspaceP4Query).toHaveBeenCalledWith('ws-wc', { action: 'info', checkoutPath: 'game' }, expect.any(AbortSignal));
+  expect(mocks.tunnelExec).not.toHaveBeenCalled();
+
+  isolationMode = 'standard';
+  await expect(ports.p4Exec({ subcommand: 'info', workspacePath: 'game' })).resolves.toMatchObject({ ok: true, stdout: 'legacy-info' });
+  expect(mocks.tunnelExec).toHaveBeenCalledWith(remoteHostId, expect.objectContaining({ cmd: 'p4', args: ['info'] }), expect.anything());
+});
+
+it('auto-resolves mixed PSB Git repos and handles isolated sync plus MCPRouter pull guidance', async () => {
+  const sessionId = 'wc-git-session';
+  const remoteHostId = 'psb:ws-git';
+  const originScope = { kind: 'remote_workspace', workspaceId: 'ws-git', psbSessionId: 'psb-git' };
+  const rootGit = {
+    sessionId, targetType: 'psb_remote_git', targetKey: 'psb:ws-git', repoKey: 'gitlab:team/root',
+    sourceKind: 'account_remote_workspace', workspaceId: 'ws-git', repositoryId: 'git:.',
+    rootCheckout: true, displayName: 'Root Git', vcsState: 'ready', changedFiles: [],
+  };
+  const subGitA = {
+    sessionId, targetType: 'psb_remote_git', targetKey: 'psb:ws-git::git:sub/a', repoKey: 'gitlab:team/sub-a',
+    sourceKind: 'account_remote_workspace', workspaceId: 'ws-git', repositoryId: 'git:sub/a',
+    rootCheckout: false, displayName: 'Sub A', vcsState: 'ready', changedFiles: [],
+  };
+  const subGitB = {
+    sessionId, targetType: 'psb_remote_git', targetKey: 'psb:ws-git::git:sub/b', repoKey: 'gitlab:team/sub-b',
+    sourceKind: 'account_remote_workspace', workspaceId: 'ws-git', repositoryId: 'git:sub/b',
+    rootCheckout: false, displayName: 'Sub B', vcsState: 'ready', changedFiles: [],
+  };
+  let candidates = [rootGit, subGitA];
+  const mekaWorkspaceSync = vi.fn().mockResolvedValue({ ok: true, inProgress: false, operationId: 'op-g1', syncState: 'synced', summaryZh: 'Git 同步完成' });
+  mocks.auth.mockReturnValue({ isAuthenticated: true, dataOwnerId: 'owner', user: { id: 'member', membershipKind: 'org', orgSlug: 'test-org' } });
+  mocks.readOrigin.mockResolvedValue({ status: 'active', remoteHostId, workingDir: '/psb/ws', originScope });
+  mocks.workspaces.mockResolvedValue({
+    originSessionId: sessionId, originScope, localCandidates: [],
+    linkedRemoteWorkspaces: [{ sessionId, sourceSessionIds: [sessionId], sourceKind: 'main_session', workspaceId: 'ws-git', psbSessionId: 'psb-git' }],
+  });
+  mocks.remoteService.mockReturnValue({
+    resolvePsbWorkspaceContext: vi.fn().mockResolvedValue({ isolationMode: 'isolated', ephemeral: false }),
+    mekaWorkspaceSync,
+  });
+  vi.stubGlobal('fetch', vi.fn(async (input: URL | string) => {
+    const url = new URL(input);
+    if (url.pathname === '/api/submissions/jira/issues') {
+      return Response.json({ data: { projectKey: 'GAME', source: 'live', items: [] } });
+    }
+    return Response.json({ data: { projectKey: 'GAME', batchId: 'b-git', candidates } });
+  }));
+
+  const openPorts = () => mocks.setNativePorts.mock.lastCall![0]!.open({ sessionId, remoteHostId, workingDir: '/psb/ws' }, new AbortController().signal);
+  const rootPorts = await openPorts();
+  await expect(rootPorts.resolveGitExecInstance?.()).resolves.toEqual({ instanceId: remoteHostId });
+  await expect(rootPorts.gitExec({ instanceId: remoteHostId, action: 'fetch' })).resolves.toMatchObject({ executed: true, ok: true });
+  await expect(rootPorts.gitExec({ instanceId: remoteHostId, action: 'write', subcommand: 'fetch' })).resolves.toMatchObject({ executed: true, ok: true });
+  await expect(rootPorts.gitExec({ instanceId: remoteHostId, action: 'pull' })).resolves.toMatchObject({ executed: true, ok: true });
+  await expect(rootPorts.gitExec({ instanceId: remoteHostId, action: 'write', subcommand: 'pull', args: ['--ff-only'] })).resolves.toMatchObject({ executed: true, ok: true });
+  expect(mekaWorkspaceSync).toHaveBeenNthCalledWith(1, 'ws-git', { scope: 'git', gitMode: 'fetch', callerAgentSessionId: 'psb-git' }, expect.any(AbortSignal));
+  expect(mekaWorkspaceSync).toHaveBeenNthCalledWith(2, 'ws-git', { scope: 'git', gitMode: 'fetch', callerAgentSessionId: 'psb-git' }, expect.any(AbortSignal));
+  expect(mekaWorkspaceSync).toHaveBeenNthCalledWith(3, 'ws-git', { scope: 'git', gitMode: 'sync', allowWhileDesktopOpen: true, callerAgentSessionId: 'psb-git' }, expect.any(AbortSignal));
+  expect(mekaWorkspaceSync).toHaveBeenNthCalledWith(4, 'ws-git', { scope: 'git', gitMode: 'sync', allowWhileDesktopOpen: true, callerAgentSessionId: 'psb-git' }, expect.any(AbortSignal));
+
+  candidates = [subGitA];
+  const singleSubPorts = await openPorts();
+  await expect(singleSubPorts.resolveGitExecInstance?.()).resolves.toEqual({ instanceId: remoteHostId, submodulePath: 'sub/a' });
+
+  candidates = [subGitA, subGitB];
+  const multiSubPorts = await openPorts();
+  await expect(multiSubPorts.resolveGitExecInstance?.()).rejects.toMatchObject({
+    code: 'MEKA_REVIEW_INVALID_INPUT',
+    message: expect.stringContaining('sub/a, sub/b'),
+  });
+
+  const mcprScope = { kind: 'remote_mcpr_project', remoteProjectId: 'inst-1' };
+  mocks.readOrigin.mockResolvedValue({ status: 'active', remoteHostId: 'mcpr:inst-1', workingDir: '/work', originScope: mcprScope });
+  mocks.workspaces.mockResolvedValue({ originSessionId: 'mcpr-pull', originScope: mcprScope, localCandidates: [], linkedRemoteWorkspaces: [] });
+  const mcprPorts = await mocks.setNativePorts.mock.lastCall![0]!.open({ sessionId: 'mcpr-pull', remoteHostId: 'mcpr:inst-1', workingDir: '/work' }, new AbortController().signal);
+  await expect(mcprPorts.gitExec({ instanceId: 'inst-1', action: 'pull' })).rejects.toMatchObject({
+    code: 'GIT_PULL_UNSUPPORTED_ON_MCPR',
+    message: expect.stringContaining('@{upstream}'),
+  });
+  await expect(mcprPorts.gitExec({ instanceId: 'inst-1', action: 'write', subcommand: 'pull' })).rejects.toMatchObject({
+    code: 'GIT_PULL_UNSUPPORTED_ON_MCPR',
+    message: expect.stringContaining('@{upstream}'),
+  });
+});
+
+it('keeps legacy remote P4 read-only ops on control plane and routes write/management ops to executeRemoteP4', async () => {
+  const sessionId = 'legacy-p4-split';
+  const remoteHostId = 'psb:ws-legacy';
+  const originScope = { kind: 'remote_workspace', workspaceId: 'ws-legacy', psbSessionId: 'psb-legacy' };
+  const mekaWorkspaceVcs = vi.fn(async (req: { action: string }) => {
+    if (req.action === 'readCatalogue') {
+      return { kind: 'catalogue', repositories: [{ id: 'p4:game', kind: 'p4', relPath: 'game', label: 'Game P4', rootCheckout: false }] };
+    }
+    return { kind: 'repository', snapshot: { scannedAt: 1, changes: [] } };
+  });
+  const mekaWorkspaceP4Query = vi.fn(async (
+    _workspaceId: string,
+    body: { action: string },
+  ) => ({ ok: true, action: body.action, stdout: `cp-${body.action}` }));
+  const mekaWorkspaceSync = vi.fn();
+  const mekaWorkspaceP4FileAction = vi.fn();
+  mocks.auth.mockReturnValue({ isAuthenticated: true, dataOwnerId: 'owner', user: { id: 'member', membershipKind: 'org', orgSlug: 'test-org' } });
+  mocks.readOrigin.mockResolvedValue({ status: 'active', remoteHostId, workingDir: '/psb/ws', originScope });
+  mocks.workspaces.mockResolvedValue({
+    originSessionId: sessionId, originScope, localCandidates: [],
+    linkedRemoteWorkspaces: [{ sessionId, sourceSessionIds: [sessionId], sourceKind: 'main_session', workspaceId: 'ws-legacy', psbSessionId: 'psb-legacy' }],
+  });
+  mocks.remoteService.mockReturnValue({
+    resolvePsbWorkspaceContext: vi.fn().mockResolvedValue({ isolationMode: 'legacy', ephemeral: false }),
+    mekaWorkspaceVcs,
+    mekaWorkspaceAgentFileDiff: vi.fn(),
+    mekaWorkspaceP4Query,
+    mekaWorkspaceSync,
+    mekaWorkspaceP4FileAction,
+  });
+  mocks.tunnelExec.mockClear();
+  mocks.tunnelExec.mockImplementation(async (_host, request: { cmd: string; args?: readonly string[] }) => ({
+    exitCode: 0,
+    signal: null,
+    stdout: request.cmd === 'pwd' ? '/psb/ws\n' : `tunnel-${request.args?.[0] ?? request.cmd}`,
+    stderr: '',
+  }));
+
+  const ports = await mocks.setNativePorts.mock.lastCall![0]!.open({ sessionId, remoteHostId, workingDir: '/psb/ws' }, new AbortController().signal);
+  await expect(ports.p4Exec({ subcommand: 'status', workspacePath: 'game' })).resolves.toMatchObject({ ok: true });
+  await expect(ports.p4Exec({ subcommand: 'opened', workspacePath: 'game' })).resolves.toMatchObject({ ok: true });
+  await expect(ports.p4Exec({ subcommand: 'diff', workspacePath: 'game' })).resolves.toMatchObject({ ok: true });
+  await expect(ports.p4Exec({ subcommand: 'info' })).resolves.toMatchObject({ ok: true, stdout: 'cp-info' });
+  await expect(ports.p4Exec({ subcommand: 'client' })).resolves.toMatchObject({ ok: true, stdout: 'cp-client' });
+  await expect(ports.p4Exec({ subcommand: 'changes', workspacePath: 'game' })).resolves.toMatchObject({ ok: true, stdout: 'cp-changes' });
+  await expect(ports.p4Exec({ subcommand: 'describe', changelist: '123' })).resolves.toMatchObject({ ok: true, stdout: 'cp-describe' });
+  expect(mocks.tunnelExec).not.toHaveBeenCalled();
+
+  const writeOps: Array<Parameters<typeof ports.p4Exec>[0]> = [
+    { subcommand: 'add', files: ['a.ts'] },
+    { subcommand: 'edit', files: ['a.ts'] },
+    { subcommand: 'reconcile', files: ['a.ts'] },
+    { subcommand: 'reopen', changelist: '123', files: ['a.ts'] },
+    { subcommand: 'sync', files: ['a.ts'] },
+    { subcommand: 'revert', files: ['a.ts'] },
+    { subcommand: 'delete', files: ['a.ts'] },
+    { subcommand: 'shelve', changelist: '123', files: ['a.ts'] },
+    { subcommand: 'unshelve', changelist: '123', files: ['a.ts'] },
+  ];
+  for (const op of writeOps) {
+    await expect(ports.p4Exec(op)).resolves.toMatchObject({ ok: true, stdout: `tunnel-${op.subcommand}` });
+  }
+  expect(mekaWorkspaceSync).not.toHaveBeenCalled();
+  expect(mekaWorkspaceP4FileAction).not.toHaveBeenCalled();
+  const p4Cmds = mocks.tunnelExec.mock.calls
+    .map(call => call[1] as { cmd: string; args?: readonly string[] })
+    .filter(req => req.cmd === 'p4')
+    .map(req => req.args?.[0]);
+  expect(p4Cmds).toEqual(['add', 'edit', 'reconcile', 'reopen', 'sync', 'revert', 'delete', 'shelve', 'unshelve']);
+});
+
+it('refreshes listP4Workspaces once when the cached candidate list is empty', async () => {
+  const sessionId = 'empty-p4-cache-refresh';
+  const remoteHostId = 'psb:ws-refresh';
+  const originScope = { kind: 'remote_workspace', workspaceId: 'ws-refresh', psbSessionId: 'psb-refresh' };
+  const candidate = {
+    sessionId, sourceKind: 'main_session', sourceSessionIds: [sessionId],
+    targetType: 'psb_remote_p4', repoKey: 'p4:SAGA', targetKey: 'psb:ws-refresh::p4:game',
+    workspaceId: 'ws-refresh', repositoryId: 'p4:game', displayName: 'Game P4',
+    vcsState: 'ready', hasChanges: false, depotRoot: '//depot/game', changedFiles: [],
+  };
+  const resolveRefreshFlags: Array<boolean | undefined> = [];
+  mocks.auth.mockReturnValue({ isAuthenticated: true, dataOwnerId: 'owner', user: { id: 'member', membershipKind: 'org', orgSlug: 'test-org' } });
+  mocks.readOrigin.mockResolvedValue({ status: 'active', remoteHostId, workingDir: '/psb/ws', originScope });
+  mocks.workspaces.mockResolvedValue({
+    originSessionId: sessionId, originScope, localCandidates: [],
+    linkedRemoteWorkspaces: [{ sessionId, sourceSessionIds: [sessionId], sourceKind: 'main_session', workspaceId: 'ws-refresh', psbSessionId: 'psb-refresh' }],
+  });
+  vi.stubGlobal('fetch', vi.fn(async (input: URL | string, init?: RequestInit) => {
+    const url = new URL(input);
+    if (url.pathname === '/api/submissions/jira/issues') {
+      return Response.json({ data: { projectKey: 'SAGA', source: 'live', items: [] } });
+    }
+    if (url.pathname === '/api/auto-review/candidates/resolve') {
+      const body = init?.body ? JSON.parse(String(init.body)) as { refreshRemoteVcs?: boolean } : {};
+      resolveRefreshFlags.push(body.refreshRemoteVcs);
+      return Response.json({
+        data: { projectKey: 'SAGA', batchId: 'b-ref', candidates: body.refreshRemoteVcs ? [candidate] : [] },
+      });
+    }
+    return Response.json({ data: {} });
+  }));
+
+  const ports = await mocks.setNativePorts.mock.lastCall![0]!.open({ sessionId, remoteHostId, workingDir: '/psb/ws' }, new AbortController().signal);
+  const first = await ports.listP4Workspaces?.();
+  const second = await ports.listP4Workspaces?.();
+  const expected = [{ workspaceId: 'psb:ws-refresh::p4:game', name: 'Game P4', repoKey: 'p4:SAGA', repositoryId: 'p4:game', source: 'psb' }];
+  expect(first).toEqual(expected);
+  expect(second).toEqual(expected);
+  expect(resolveRefreshFlags).toEqual([false, true]);
 });
