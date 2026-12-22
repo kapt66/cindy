@@ -145,6 +145,8 @@
 | **Agent session** | id | Sesi Agent | 默认 |
 | Agent session | id | sesi agent | 印尼语 sentence case：该词在句中（非句首）出现时为小写。 |
 | Agent session | id | sesi Agent | 句中位置：sentence case 只大写首词，Agent 作为专名保持大写。 |
+| **Agent session** | fr | session Agent | 默认 |
+| Agent session | fr | sessions Agent | Agent 运行时会话的复数。 |
 | **Archive** | es | Archivar | 默认 |
 | Archive | es | archivar | 动词小写。 |
 | Archive | es | archivada | 已归档（阴性）。 |

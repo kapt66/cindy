@@ -142,7 +142,7 @@ export function MekaAutoReviewSettingsForm({
     <div ref={cardContainerRef}>
       <SettingsCard>
         <SettingsRow
-          {...(isDialog ? { 'data-auto-review-focus': 'enable' } : enabledSetting.anchorProps)}
+          {...(isDialog ? { 'data-auto-review-focus': 'enable' } : { ...enabledSetting.anchorProps })}
           title={enabledSetting.title}
           trailing={isDialog
             ? <Switch data-settings-search-action="Toggle automatic review in quick setup dialog" aria-label={enabledSetting.title} checked={settings.enabled} disabled={disabled}
@@ -150,7 +150,7 @@ export function MekaAutoReviewSettingsForm({
             : <Switch {...enabledSetting.controlProps} aria-label={enabledSetting.title} checked={settings.enabled} disabled={disabled}
                 onCheckedChange={enabled => void save({ enabled })} />}
         />
-        <SettingsField {...(isDialog ? { 'data-auto-review-focus': 'model' } : modelSetting.anchorProps)} title={modelSetting.title} hint={modelSetting.description}>
+        <SettingsField {...(isDialog ? { 'data-auto-review-focus': 'model' } : { ...modelSetting.anchorProps })} title={modelSetting.title} hint={modelSetting.description}>
           <PluginTaskPrefs ghostId={MEKA_AUTO_REVIEW_MODEL_PREFS_ID} showTaskRows={false} disabled={disabled}
             embeddedModel={{
               title: modelSetting.title,
@@ -158,7 +158,7 @@ export function MekaAutoReviewSettingsForm({
             }} />
         </SettingsField>
         <SettingsRow
-          {...(isDialog ? { 'data-auto-review-focus': 'concurrency' } : concurrencySetting.anchorProps)}
+          {...(isDialog ? { 'data-auto-review-focus': 'concurrency' } : { ...concurrencySetting.anchorProps })}
           title={concurrencySetting.title}
           trailing={isDialog
             ? <Select data-settings-search-action="Select automatic review concurrency in quick setup dialog" label={concurrencySetting.title} value={String(settings.maxConcurrency)} options={concurrencyOptions}

@@ -75,8 +75,7 @@ export function OwnedSharedTasksProvider({ children }: { children: ReactNode }) 
     const visibilityChanged = () => poller.visibilityChanged();
     const refreshOwnedChanged = () => {
       bypassNextPoll = true;
-      clearAllSharedTaskRemoteDisabled();
-      poller.refresh();
+      if (!clearAllSharedTaskRemoteDisabled()) poller.refresh();
     };
     window.addEventListener('cindy:shared-task-owned-changed', refreshOwnedChanged);
     document.addEventListener('visibilitychange', visibilityChanged);
@@ -93,8 +92,7 @@ export function OwnedSharedTasksProvider({ children }: { children: ReactNode }) 
     });
     const offStatus = window.electronAPI.deviceLink.onStatusChanged?.((state) => {
       if (current() && (state.status === 'online' || ('sharedTaskRelayOnline' in state && state.sharedTaskRelayOnline === true))) {
-        clearAllSharedTaskRemoteDisabled();
-        poller.refresh();
+        if (!clearAllSharedTaskRemoteDisabled()) poller.refresh();
       }
     });
     const offPeerReopened = window.electronAPI.deviceLink.onPeerLinkReopened?.(({ deviceId }) => {
@@ -102,8 +100,7 @@ export function OwnedSharedTasksProvider({ children }: { children: ReactNode }) 
     });
     const offControlTarget = window.electronAPI.deviceLink.onControlTargetChanged?.(() => {
       if (!current()) return;
-      clearAllSharedTaskRemoteDisabled();
-      poller.refresh();
+      if (!clearAllSharedTaskRemoteDisabled()) poller.refresh();
     });
     let prevRevoked = revokedDevicesStore.getSnapshot();
     const offRevoked = revokedDevicesStore.subscribe(() => {

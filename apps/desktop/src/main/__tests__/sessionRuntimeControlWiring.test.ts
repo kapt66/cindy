@@ -634,7 +634,11 @@ describe('session runtime control wiring', () => {
       ['MAKER_INVOKE.INPUT_ENQUEUE,', 'MAKER_INVOKE.INPUT_COMPACT,'],
       ['MAKER_INVOKE.INPUT_STEER,', 'MAKER_INVOKE.INPUT_STOP,'],
     ] as const) {
-      const body = handlerBody(registerSource, channel, nextChannel);
+      const rawBody = handlerBody(registerSource, channel, nextChannel);
+      const body = channel === 'MAKER_INVOKE.INPUT_ENQUEUE,'
+        ? (expect(rawBody).toMatch(/^MAKER_INVOKE\.INPUT_ENQUEUE, \(event, sid, item, opts\) =>\s*enqueueInputRequest\(event, sid, item, opts\)\);/),
+          handlerBody(registerSource, 'const enqueueInputRequest = async (', 'ipcMain.handle(MAKER_INVOKE.INPUT_ENQUEUE,'))
+        : rawBody;
       expect(body).toContain('if (!deviceLinkInvoke) assertTrustedAppRendererEvent(event);');
       expect(body).toContain('stampTrustedDesktopQueuedOrigin(');
     }
@@ -665,10 +669,16 @@ describe('session runtime control wiring', () => {
     );
     expect(updateContent).toContain('if (!remote) assertTrustedAppRendererEvent(event);');
     expect(updateContent).toContain('stampQueuedEditProvenance(sid, updated, remote, editor, previous)');
-    const enqueue = handlerBody(
+    const enqueueHandler = handlerBody(
       registerSource,
       'MAKER_INVOKE.INPUT_ENQUEUE,',
       'MAKER_INVOKE.INPUT_COMPACT,',
+    );
+    expect(enqueueHandler).toMatch(/^MAKER_INVOKE\.INPUT_ENQUEUE, \(event, sid, item, opts\) =>\s*enqueueInputRequest\(event, sid, item, opts\)\);/);
+    const enqueue = handlerBody(
+      registerSource,
+      'const enqueueInputRequest = async (',
+      'ipcMain.handle(MAKER_INVOKE.INPUT_ENQUEUE,',
     );
     expect(enqueue).toContain('stampTrustedDesktopQueuedOrigin(');
   });

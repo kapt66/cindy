@@ -4935,7 +4935,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       });
       const projectEffort = keepDraftChoice ? activeRestoredWorkdir?.builtin?.effort : selectableWorkdirChoice?.effort;
       const sshVendor = normalizeDbAgentKind(sshPreference.agentKind);
-      const selection = await loadSshSessionModelSelection(target.hostId, {
+      const selection = await loadSshSessionModelSelection(sshHostId, {
         providers: localProviders,
         loading: localProvidersLoading,
         loadFailed: localProvidersLoadFailed,

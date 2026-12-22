@@ -71,6 +71,10 @@ function harness(agentKind = 'pi', remoteDeviceId?: string, runtimeOnly = false)
     folderPickerOpen: false, sessionHandoffPreparing: false, isOrcaLeadSession: () => false,
     isRunningRef: { current: true }, botChatIdentity: null,
     readSendFollowCancelGeneration: () => 0, requestFollowLatest: vi.fn(), sendMessage: send, steerMessage: send,
+    discussionEnabled: false,
+    collabSendState: { current: { dualCollab: false, groupChannel: false, localSingleMode: undefined, aiCollabReadOnly: false } },
+    isDiscussionCurrent: () => true, discussionScope: {}, discussionBridge: undefined,
+    confirmAgentDiscussion: () => true,
   };
   const bind = (name: string) => {
     const code = callbacks.get(name);
@@ -326,7 +330,7 @@ it.each([undefined, 'controlled-device'])('resumes directory selection with the 
     refreshServerSession: vi.fn(), log: { warn: vi.fn() },
     pendingSendRef: { current: {
       message: '/demo hello', model: 'pending-model', effort: 'medium', permissionMode: 'ask',
-      files: [], mentions: [], pastedTextRanges: [{ start: 6, end: 11 }], resolveSubmission: completed,
+      files: [], mentions: [], discussion: {}, pastedTextRanges: [{ start: 6, end: 11 }], resolveSubmission: completed,
     } },
   });
   h.bind('handleWorkingDirChange')('/selected-project');

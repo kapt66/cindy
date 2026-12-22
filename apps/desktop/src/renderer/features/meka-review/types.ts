@@ -15,7 +15,7 @@ export interface MekaReviewPickerProps {
 
 export const REVIEWERS_MAX = 20;
 export const PICKER_PANEL =
-  'modal-panel fixed inset-0 z-modal-nested m-auto flex h-fit max-h-[min(620px,calc(100vh-32px))] w-[min(600px,calc(100vw-32px))] flex-col overflow-hidden focus:outline-none';
+  'fixed inset-0 z-modal-nested m-auto flex h-fit max-h-[min(620px,calc(100vh-32px))] w-[min(600px,calc(100vw-32px))] flex-col overflow-hidden focus:outline-none';
 export const PICKER_TITLE = 'text-18 font-medium text-[var(--text-primary)]';
 export const PICKER_FOOTER =
   'flex shrink-0 items-center justify-end gap-2 border-t border-[var(--border-default)] px-5 py-3';

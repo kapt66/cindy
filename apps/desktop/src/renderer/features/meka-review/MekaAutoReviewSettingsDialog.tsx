@@ -45,7 +45,7 @@ export function MekaAutoReviewSettingsDialog({
               opener.focus();
             }
           }}
-          onPointerDownOutside={keepOpenForPopper}
+          onPointerDownOutside={event => event.preventDefault()}
           onInteractOutside={keepOpenForPopper}
           onFocusOutside={keepOpenForPopper}
         >

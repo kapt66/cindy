@@ -78,8 +78,9 @@ export function MekaReviewJiraPickerDialog({
       <Dialog.Portal>
         <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal-nested" />
         <Dialog.Content
-          className={PICKER_PANEL}
+          className={`modal-panel ${PICKER_PANEL}`}
           style={WINDOW_NO_DRAG_STYLE}
+          onPointerDownOutside={(event) => event.preventDefault()}
           onOpenAutoFocus={(event) => { event.preventDefault(); input.current?.focus(); }}
           onCloseAutoFocus={onCloseAutoFocus}
         >

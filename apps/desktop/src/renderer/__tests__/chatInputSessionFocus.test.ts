@@ -440,12 +440,20 @@ describe('ChatInput session switch focus contract', () => {
   });
 
   it('sorts installed items purely by latest timestamp without MRU or unread flags', () => {
-    expect(pluginPageSource).not.toContain('window.electronAPI.ghosts.onRecentUsageChanged');
+    const usageEffectStart = pluginPageSource.indexOf('if (!isMekaSurface) {\n      setRecentGhostIds');
+    const usageEffect = pluginPageSource.slice(usageEffectStart, usageEffectStart + 320);
+    expect(usageEffectStart).toBeGreaterThan(-1);
+    expect(usageEffect).toContain('return;');
+    expect(usageEffect).toContain('window.electronAPI.ghosts.onRecentUsageChanged');
+    expect(pluginPageSource.match(/window\.electronAPI\.ghosts\.onRecentUsageChanged/g)).toHaveLength(1);
     expect(pluginPageSource).toMatch(
       /sortInstalledForDisplay\(searchedInstalledItems, \{ locale: marketLocale \}\)/,
     );
-    expect(pluginPageSource).not.toContain('recentIds: recentGhostIds');
-    expect(pluginPageSource).not.toContain('unreadAtById');
+    const displaySortStart = pluginPageSource.indexOf('const displayInstalledItems = useMemo(');
+    const displaySort = pluginPageSource.slice(displaySortStart, displaySortStart + 180);
+    expect(displaySortStart).toBeGreaterThan(-1);
+    expect(displaySort).not.toContain('recentIds: recentGhostIds');
+    expect(displaySort).not.toContain('unreadAtById');
     expect(pluginPageSource).not.toContain('sortInstalledForDisplay(ghosts');
     expect(pluginPageSource).not.toContain('sortInstalledForDisplay(installedItems');
   });

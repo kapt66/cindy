@@ -95,7 +95,7 @@ export function MekaAutoReviewQuickSetupDialog({ request, respond, onClose }: {
         onOpenAutoFocus={event => { event.preventDefault(); cancelButton.current?.focus(); }}
         onCloseAutoFocus={event => { if (opener?.isConnected) { event.preventDefault(); opener.focus(); } }}
         onEscapeKeyDown={event => { if (pending.current) event.preventDefault(); }}
-        onPointerDownOutside={keepOpen} onInteractOutside={keepOpen} onFocusOutside={keepOpen}>
+        onPointerDownOutside={event => event.preventDefault()} onInteractOutside={keepOpen} onFocusOutside={keepOpen}>
         <header className="flex shrink-0 items-center gap-3 border-b border-[var(--border-default)] px-5 py-4">
           <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-[var(--surface-chip)] text-[var(--text-primary)]"><Settings2 size={18} aria-hidden /></span>
           <Dialog.Title className={PICKER_TITLE}>{t('mekaAutoReview.quickSetupTitle')}</Dialog.Title>

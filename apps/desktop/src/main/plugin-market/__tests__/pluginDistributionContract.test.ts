@@ -560,7 +560,9 @@ describe('渠道构造点的身份收口（源码级断言）', () => {
 
   it('两条市场渠道从 clientIdentity 取版本，Desktop 使用自己的 API 工厂', () => {
     expect(registerSource).toContain("new MekaPluginMarketApi(pluginClientVersionReader('meka'),");
-    expect(serviceSource).toContain('private readonly api = createDesktopPluginMarketApi()');
+    const desktopServiceSource = readRepoFile('apps/desktop/src/main/plugin-market/service.desktop.ts');
+    expect(serviceSource).toContain('this.api = api ?? desktopMarketFactory().createApi();');
+    expect(desktopServiceSource).toContain('createApi: () => createDesktopPluginMarketApi(),');
     expect(desktopApiSource).toContain("pluginClientVersionReader('cindy'),");
     expect(apiSource).toMatch(/constructor\(identityVersionReader: \(\) => string,\s*private readonly ports: MekaPluginMarketPorts\)/);
     expect(apiSource).toMatch(/},\s*identityVersionReader,/);

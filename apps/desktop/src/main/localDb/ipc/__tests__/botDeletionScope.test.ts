@@ -89,7 +89,7 @@ function seed(db: Database.Database, owner: string) {
     INSERT INTO bot_delegations VALUES ('inbound','bot');
     INSERT INTO media_refs VALUES ('avatar','bot-avatar','bot');
   `);
-  db.exec(readFileSync(path.resolve('drizzle/0114_shared_task_events.sql'), 'utf8'));
+  db.exec(readFileSync(path.resolve('drizzle/0117_shared_task_events.sql'), 'utf8'));
   db.prepare("INSERT INTO bot_profiles(id, display_name, status, canonical_session_id) VALUES ('bot', ?, 'archived', 'task')").run(owner);
   db.exec(`INSERT INTO bot_session_links VALUES ('bot','task','canonical');
     INSERT INTO shared_task_events(shared_task_id,session_id,revision,kind,terminal,recorded_at)

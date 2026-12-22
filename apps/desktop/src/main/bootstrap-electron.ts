@@ -8801,8 +8801,8 @@ const registerIpcHandlers = () => {
       });
       let enqueueDiscussion: Parameters<NonNullable<Parameters<typeof registerMakerCoreIpc>[1]['bindDiscussionEnqueue']>>[0] | undefined;
       registerMakerCoreIpc(ipcMaker, {
-        bindDiscussionEnqueue: enqueue => { enqueueDiscussion = enqueue; },
         builtinApiKeyDeps,
+        bindDiscussionEnqueue: enqueue => { enqueueDiscussion = enqueue; },
         supportsRemoteSessionHandoff: true,
         onAnySessionTurnKeepaliveChange: (isRunning) => {
           setMainWindowBackgroundThrottlingForActiveTurn(isRunning);

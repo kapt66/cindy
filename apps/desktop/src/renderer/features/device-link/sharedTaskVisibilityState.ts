@@ -215,9 +215,10 @@ export function handleSharedTaskHostPresence({ deviceId, online, remoteControlEn
   if (gate.clearHostDevice(deviceId, { includeUnreachable: recovered })) notifyRecovery(deviceId);
 }
 
-export function clearAllSharedTaskRemoteDisabled(): void {
+export function clearAllSharedTaskRemoteDisabled(): boolean {
   const gate = ensureCooldownOwnerScope();
   const hadEntries = gate.size > 0;
   gate.clear();
   if (hadEntries) notifyRecovery(null);
+  return hadEntries;
 }

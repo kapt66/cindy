@@ -14,7 +14,7 @@ import { stageBetaDatabase } from '../betaStage';
 import { createBetterSqliteDatabase } from '../betterSqliteFactory';
 import { createDbClientForHandle } from '../client/createDbClientForHandle';
 import { clearCurrentDbClient, setCurrentDbClient } from '../client/current';
-import { checkMigrationCompatibility, listMigrations, readSchemaVersion, runMigrationReplay } from '../migrationRunner';
+import { checkMigrationCompatibility, listMigrations, migrationBatchRequiresForeignKeysOff, readSchemaVersion, runMigrationReplay } from '../migrationRunner';
 import { configureMigrationRuntime } from '../migrationRuntime';
 import * as tables from '../schema';
 import { configureSqliteVecExtPath } from '../sqliteVecLoader';
@@ -41,7 +41,19 @@ beforeAll(() => {
   try {
     loadSqliteVec(db);
     db.pragma('journal_mode = WAL');
-    db.transaction(() => runMigrationReplay(db, { drizzleDir, pending: migrations.slice(0, 176) }))();
+    const seedPending = migrations.slice(0, 176);
+    const suspendForeignKeys = migrationBatchRequiresForeignKeysOff(seedPending);
+    if (suspendForeignKeys) db.pragma('foreign_keys = OFF');
+    try {
+      db.transaction(() => {
+        runMigrationReplay(db, { drizzleDir, pending: seedPending });
+        if (suspendForeignKeys && db.prepare('PRAGMA foreign_key_check').get()) {
+          throw new Error('foreign key check failed during betaStage seed');
+        }
+      })();
+    } finally {
+      if (suspendForeignKeys) db.pragma('foreign_keys = ON');
+    }
     db.exec(`
       INSERT INTO sessions(id, created_at, updated_at) VALUES('s', 1, 2), ('worker', 1, 2);
       UPDATE sessions SET active_turn_started_at = 10, active_turn_pid = 123 WHERE id = 'worker';

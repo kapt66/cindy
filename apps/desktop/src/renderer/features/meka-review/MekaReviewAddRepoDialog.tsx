@@ -106,8 +106,9 @@ export function MekaReviewAddRepoDialog({ open, onOpenChange, onSelect, ...picke
         <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal-nested" />
         <Dialog.Content
           aria-describedby={undefined}
-          className={PICKER_PANEL}
+          className={`modal-panel ${PICKER_PANEL}`}
           style={WINDOW_NO_DRAG_STYLE}
+          onPointerDownOutside={(event) => event.preventDefault()}
           onOpenAutoFocus={() => {
             trigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
           }}

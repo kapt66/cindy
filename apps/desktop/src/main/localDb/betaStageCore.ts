@@ -1,6 +1,8 @@
 import type Database from 'better-sqlite3';
 import {
   checkMigrationCompatibility,
+  listPendingMigrations,
+  migrationBatchRequiresForeignKeysOff,
   readMigrationStartVersion,
   runMigrationReplay,
 } from './migrationRunner';
@@ -40,26 +42,42 @@ export function migrateBetaStage(db: Database.Database, drizzleDir: string, sche
   if (db.pragma('journal_mode = DELETE', { simple: true }) !== 'delete') {
     throw new Error('BETA_RECOVERY_PENDING_JOURNAL');
   }
-  db.pragma('foreign_keys = ON');
-  db.transaction(() => {
-    const currentVersion = readMigrationStartVersion(db);
-    if (currentVersion > schema || (currentVersion >= 0) !== restoring) {
-      throw new Error('BETA_RECOVERY_INVALID_SCHEMA');
-    }
-    runMigrationReplay(db, {
-      drizzleDir,
-      currentVersion,
-      onMigrationHistoryWriteFailed: ({ error }) => { throw error; },
-    });
-    if (currentVersion < 110) initializeTaskTagPresets(db);
-    const report = checkMigrationCompatibility(db, drizzleDir);
-    if (!report.compatible || report.databaseVersion !== schema) {
-      throw new Error('BETA_RECOVERY_UNVERIFIED_MIGRATIONS');
-    }
-    if (restoring) pauseRestoredWork(db);
-    if (db.pragma('integrity_check(1)', { simple: true }) !== 'ok' ||
-        db.prepare('PRAGMA foreign_key_check').get()) {
-      throw new Error('BETA_RECOVERY_INVALID_DATABASE');
-    }
-  }).immediate();
+  const preVersion = readMigrationStartVersion(db);
+  if (preVersion > schema || (preVersion >= 0) !== restoring) {
+    throw new Error('BETA_RECOVERY_INVALID_SCHEMA');
+  }
+  const prePending = listPendingMigrations(drizzleDir, preVersion);
+  const suspendForeignKeys = migrationBatchRequiresForeignKeysOff(prePending);
+  db.pragma(suspendForeignKeys ? 'foreign_keys = OFF' : 'foreign_keys = ON');
+  try {
+    db.transaction(() => {
+      const currentVersion = readMigrationStartVersion(db);
+      if (currentVersion !== preVersion) {
+        throw new Error('BETA_RECOVERY_INVALID_SCHEMA');
+      }
+      const pending = listPendingMigrations(drizzleDir, currentVersion);
+      if (pending.length !== prePending.length || pending.some((m, i) =>
+        m.fileName !== prePending[i].fileName || m.tsScriptPath !== prePending[i].tsScriptPath)) {
+        throw new Error('BETA_RECOVERY_UNVERIFIED_MIGRATIONS');
+      }
+      runMigrationReplay(db, {
+        drizzleDir,
+        currentVersion,
+        pending,
+        onMigrationHistoryWriteFailed: ({ error }) => { throw error; },
+      });
+      if (currentVersion < 110) initializeTaskTagPresets(db);
+      const report = checkMigrationCompatibility(db, drizzleDir);
+      if (!report.compatible || report.databaseVersion !== schema) {
+        throw new Error('BETA_RECOVERY_UNVERIFIED_MIGRATIONS');
+      }
+      if (restoring) pauseRestoredWork(db);
+      if (db.pragma('integrity_check(1)', { simple: true }) !== 'ok' ||
+          db.prepare('PRAGMA foreign_key_check').get()) {
+        throw new Error('BETA_RECOVERY_INVALID_DATABASE');
+      }
+    }).immediate();
+  } finally {
+    db.pragma('foreign_keys = ON');
+  }
 }

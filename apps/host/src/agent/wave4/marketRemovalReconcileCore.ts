@@ -395,7 +395,7 @@ export function createHostMarketRemovalEffects(ports: {
       const progress = legacy
         ? undefined
         : (progressOrOptions as PluginDownloadProgressCallbacks | undefined);
-      const options = legacy ? progressOrOptions : optionsArg;
+      const options = (legacy ? progressOrOptions : optionsArg) as PluginDownloadOptions | undefined;
       const forwardProgress: PluginDownloadProgressCallbacks | undefined =
         options?.onProgress
           ? {

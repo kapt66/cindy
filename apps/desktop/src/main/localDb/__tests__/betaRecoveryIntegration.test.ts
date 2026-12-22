@@ -7,6 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { transformSync } from 'esbuild';
 import { expect, it, onTestFinished, vi } from 'vitest';
+import { BRAND_IDENTITY } from '@cindy/maker-shared/brand-identity';
 import { backupDb, getCleanBackupPath, tryRestoreWithFallback } from '../backup';
 import { exportBetaHistory } from '../betaHistory';
 import { planBetaRecovery } from '../betaPlan';
@@ -81,7 +82,7 @@ function readContents(file: string) {
 async function setup(withBackup: boolean) {
   const root = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'cindy-beta-integration-'));
   onTestFinished(() => fs.rmSync(root, { recursive: true, force: true }));
-  const file = path.join(root, 'cindy-local-v1.db');
+  const file = path.join(root, `${BRAND_IDENTITY.dbFilePrefix}-local-v1.db`);
   const stable = stableResources(root);
   const lib = process.platform === 'win32' ? 'vec0.dll' : process.platform === 'linux' ? 'vec0.so' : 'vec0.dylib';
   configureSqliteVecExtPath(path.resolve(drizzleDir, '..', 'native/sqlite-vec', process.platform + '-' + process.arch, lib));

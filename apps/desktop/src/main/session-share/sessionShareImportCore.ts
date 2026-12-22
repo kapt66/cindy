@@ -45,7 +45,7 @@ import {
   type ShareMekaBindingResolution,
   type ShareMekaPreview,
   type ShareMekaUnavailableReason,
-} from './mekaShareBinding.js';
+} from './mekaShareBindingTypes.js';
 import type { XdtshareMekaManifest } from './xdtshareFormat.pure.js';
 
 import type { LedgerDb, removeSessionRefs, removeSessionRefsIfDeleted } from '../cindy-media/ledger.js';

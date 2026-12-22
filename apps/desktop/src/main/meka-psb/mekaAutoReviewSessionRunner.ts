@@ -507,9 +507,14 @@ export async function runMekaAutoReviewSession<S extends RunnerSession>(
       softWrapUpTimer = setTimeout(maybeSendSoftWrapUp, softWrapUpElapsedMs);
       softWrapUpTimer.unref();
     }
-    void opened.send(input.turnPrompt, { signal })
-      .then(result => assertSendDispatched(result, `Meka auto-review ${input.phase}`))
-      .catch(error => fail(crashed(error)));
+    void (async () => {
+      try {
+        const result = await opened.send(input.turnPrompt, { signal });
+        assertSendDispatched(result, `Meka auto-review ${input.phase}`);
+      } catch (error) {
+        fail(crashed(error));
+      }
+    })();
     return outcome.promise;
   };
 

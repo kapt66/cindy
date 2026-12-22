@@ -287,7 +287,7 @@ import { keepInboxCountedTasks, projectHostTaskActivity } from '../../../device-
 import type { AgentIslandSessionSnapshot } from '../../../../shared/agentIsland';
 import { setWorkspaceBindingResolver } from '../../workspaceBindingResolver';
 
-const importSchema = readFileSync(new URL('../../../../../drizzle/0139_clammy_moira_mactaggert.sql', import.meta.url), 'utf8');
+const importSchema = readFileSync(new URL('../../../../../drizzle/0142_clammy_moira_mactaggert.sql', import.meta.url), 'utf8');
 
 function createDb(): void {
   const sqlite = new Database(':memory:');

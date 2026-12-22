@@ -70,8 +70,9 @@ export function MekaPersonPickerDialog({
         <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal-nested" />
         <Dialog.Content
           aria-describedby={undefined}
-          className={PICKER_PANEL}
+          className={`modal-panel ${PICKER_PANEL}`}
           style={WINDOW_NO_DRAG_STYLE}
+          onPointerDownOutside={(event) => event.preventDefault()}
           onCloseAutoFocus={onCloseAutoFocus}
         >
           <header className="shrink-0 space-y-2 px-5 pt-5 pb-3">

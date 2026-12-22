@@ -153,7 +153,7 @@ function createTempProfile(prefix: string) {
 function createTokenReportingDb(filePath: string) {
   const db = new Database(filePath);
   const migrationSql = fs.readFileSync(
-    new URL('../../../drizzle/0155_account_usage_first_day.sql', import.meta.url),
+    new URL('../../../drizzle/0158_account_usage_first_day.sql', import.meta.url),
     'utf8',
   );
   db.exec(migrationSql);

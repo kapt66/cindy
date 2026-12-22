@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { BRAND_IDENTITY } from '@cindy/maker-shared/brand-identity';
 import { ownerScopedPath } from '../../dataOwnerPath';
 import { assertBetaMaintenanceIdle, withBetaMaintenance } from '../betaMaintenance';
 import { dbSlimmingRequestPath, writeDbSlimmingRequest } from '../maintenanceStore';
@@ -13,7 +14,7 @@ const ownerId = 'local-v1';
 
 beforeEach(() => {
   root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-beta-maintenance-')));
-  file = path.join(root, 'cindy-local-v1.db');
+  file = path.join(root, `${BRAND_IDENTITY.dbFilePrefix}-local-v1.db`);
   fs.writeFileSync(file, 'original');
 });
 
@@ -31,7 +32,7 @@ it.each(['scheduled', 'swap-prepared', 'replacement-installed'] as const)(
     const marker = dbSlimmingRequestPath(root);
     fs.renameSync(marker, marker + '.bak');
     const before = fs.readFileSync(marker + '.bak');
-    await assertBetaMaintenanceIdle(path.join(root, 'cindy-another.db'));
+    await assertBetaMaintenanceIdle(path.join(root, `${BRAND_IDENTITY.dbFilePrefix}-another.db`));
     await expect(assertBetaMaintenanceIdle(file)).rejects.toThrow('BETA_RECOVERY_MAINTENANCE_BUSY');
     const run = vi.fn();
     await expect(withBetaMaintenance(file, run)).rejects.toThrow('BETA_RECOVERY_MAINTENANCE_BUSY');

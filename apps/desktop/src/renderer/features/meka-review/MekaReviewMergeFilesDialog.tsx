@@ -91,7 +91,7 @@ export function MekaReviewMergeFilesDialog({ run, requestId, fetchFileDiff, cach
   return <Dialog.Root open onOpenChange={open => { if (!open) onClose(); }}>
     <Dialog.Portal>
       <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal-nested" />
-      <Dialog.Content className={REVIEW_FILES_PANEL} style={WINDOW_NO_DRAG_STYLE} onCloseAutoFocus={onCloseAutoFocus}>
+      <Dialog.Content className={`modal-panel ${REVIEW_FILES_PANEL}`} style={WINDOW_NO_DRAG_STYLE} onPointerDownOutside={event => event.preventDefault()} onCloseAutoFocus={onCloseAutoFocus}>
         <header className="shrink-0 space-y-2 px-5 pt-5 pb-3">
           <div className="flex items-center justify-between gap-2">
             <Dialog.Title className={PICKER_TITLE}>{t('mekaReviewSubmit.mergeFilesTitle')}</Dialog.Title>

@@ -85,7 +85,7 @@ async function setup(t: TestContext) {
       state.after();
       return {
         ok: true, teamId: worker.teamId, workingDir: project, workerId: worker.id,
-        workerSessionId: worker.sessionId, softLimitExceeded: false,
+        workerSessionId: worker.sessionId, softLimitExceeded: false, permissionMode: 'auto',
         resolved: { agent: 'codex', model: 'local', effort: null, fastMode: false, providerId: null, role: 'author', label: 'author' },
       };
     },

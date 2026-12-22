@@ -11,7 +11,7 @@ const read = (relativePath: string): string =>
 describe('remote Orca Worker creation context', () => {
   it('uses SSH-filtered candidates for remote-project models and provider selection', () => {
     const draft = read('features/cc-agent/NewMakerDraftRoute.tsx');
-    const start = draft.indexOf('const sshHostId = asSshRemoteHostId(target.hostId);');
+    const start = draft.indexOf('const selection = await loadSshSessionModelSelection(');
     const end = draft.indexOf('const newSession = await createSession(', start);
     expect(start).toBeGreaterThan(-1);
     const selection = draft.slice(start, end);
@@ -24,7 +24,9 @@ describe('remote Orca Worker creation context', () => {
     expect(preference).toContain('selectableWorkdirChoice');
     expect(selection).toContain('...sshPreference,');
     expect(selection).toContain('if (!selection.ok)');
-    expect(selection).toContain('target.hostId');
+    const sshHostStart = draft.indexOf('const sshHostId = asSshRemoteHostId(target.hostId);');
+    expect(sshHostStart).toBeGreaterThan(-1);
+    expect(sshHostStart).toBeLessThan(preferenceStart);
     expect(selection).toContain('loadSshSessionModelSelection(sshHostId');
     expect(read('components/settings/RemoteHostDetail.tsx')).toContain('loadSshSessionModelSelection(hostId)');
   });

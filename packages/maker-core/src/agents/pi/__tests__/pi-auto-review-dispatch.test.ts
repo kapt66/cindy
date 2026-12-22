@@ -2151,12 +2151,14 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
         question: 'Which reviewers?',
         header: 'Which reviewers?',
         options: [{ label: 'Ada' }, { label: 'Grace' }, { label: 'Linus' }],
+        answerConstraints: { required: false },
         multiSelect: true,
       });
       expect(questions[1]).toEqual({
         question: 'Pick one',
         header: 'Pick one',
         options: [{ label: 'Ada' }, { label: 'Grace' }],
+        answerConstraints: { required: false },
       });
       expect(Object.hasOwn(questions[1]!, 'multiSelect')).toBe(false);
       expect(questions[2]).toMatchObject({
@@ -2216,6 +2218,7 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
         question: header + '\n' + body,
         header: header + '\n' + body,
         options: [{ label: 'A' }, { label: 'B' }],
+        answerConstraints: { required: false },
         multiSelect: true,
       });
       expect(questions[0]!.question.length).toBe(593);
@@ -2223,6 +2226,7 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
         question: 'P'.repeat(512),
         header: 'P'.repeat(512),
         options: [{ label: 'A' }, { label: 'B' }],
+        answerConstraints: { required: false },
       });
       expect(questions[1]!.question.length).toBe(512);
     } finally {

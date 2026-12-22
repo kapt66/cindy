@@ -7,6 +7,7 @@ import { useMekaP4Settings } from '@/hooks/useMekaP4Settings';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import { extractIpcError } from '@/utils/ipcError';
+import { mekaAssistantSettings } from './MekaAssistantSettingsSection.settings-search';
 
 const cardClass = 'flex min-w-0 flex-col gap-3 rounded-[12px] border border-[var(--settings-theme-card-border)] bg-[var(--settings-theme-card-bg)]';
 const descriptionClass = 'mt-1 text-13 text-[var(--settings-section-desc)]';
@@ -71,7 +72,7 @@ export function MekaWorkspacePathsSection({ appearance = 'settings' }: { appeara
   }
 
   return <>
-    <section id={inSettings ? 'settings-search-target-meka-assistant-p4' : undefined} aria-labelledby={p4Title} className={sectionClass}>
+    <section id={inSettings ? mekaAssistantSettings.p4.targetId : undefined} aria-labelledby={p4Title} className={sectionClass}>
       <div>
         <h3 id={p4Title} className={titleClass}>{t('settings.meka.p4.title')}</h3>
         <p className={descriptionClass}>{t('settings.meka.p4.description')}</p>
@@ -101,7 +102,7 @@ export function MekaWorkspacePathsSection({ appearance = 'settings' }: { appeara
         </ul> : settings && <p className="text-13 text-[var(--text-secondary)]">{t('settings.meka.p4.noMatches')}</p>}
       </div>
     </section>
-    <section id={inSettings ? 'settings-search-target-meka-assistant-local-server' : undefined} aria-labelledby={serverTitle} className={sectionClass}>
+    <section id={inSettings ? mekaAssistantSettings.localServer.targetId : undefined} aria-labelledby={serverTitle} className={sectionClass}>
       <div>
         <div className="flex flex-wrap items-center gap-2">
           <h3 id={serverTitle} className={titleClass}>{t('settings.meka.localServer.title')}</h3>

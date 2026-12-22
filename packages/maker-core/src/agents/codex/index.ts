@@ -7779,38 +7779,31 @@ assertRouteCurrent();
               startup.threadDispatched = true;
             },
           };
-          const resumeThreadId = params.threadId;
-          registerCodexMcpContext(resumeThreadId, 'root');
+          let response: ThreadResumeResponse;
           try {
-            let response: ThreadResumeResponse;
-            try {
-              response = await host.request<ThreadResumeResponse>(Method.ThreadResume, params, requestOptions);
-            } catch (error) {
-              if (startup.retriedResume || !hostUsesCodexProxy || opts.remoteHostId || indexedRolloutMissing) throw error;
-              const missingProvider = missingResumeProvider(error, threadModelProvider);
-              if (missingProvider) {
-                if (!await matchesImportedHistory(preparedResumePath, params.threadId, missingProvider)) throw error;
-              } else if (!isSavedModelProviderMismatch(error, threadModelProvider)) throw error;
-              startup.threadDispatched = false;
-              assertCurrentHost('provider history fork');
-              response = await host.request<ThreadResumeResponse>(Method.ThreadFork, params, requestOptions);
-              if (response.thread.id === opts.resumeSessionId || response.modelProvider !== threadModelProvider) {
-                throw new Error('Codex did not preserve the selected provider on the history fork');
-              }
-              if (missingProvider && (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(response.thread.id)
-                || response.thread.forkedFromId !== params.threadId || response.thread.modelProvider !== threadModelProvider
-                || !await matchesImportedHistory(response.thread.path, response.thread.id, threadModelProvider))) {
-                throw new Error('Codex returned an unexpected history fork for the imported thread');
-              }
-              providerHistoryFork = true;
+            response = await host.request<ThreadResumeResponse>(Method.ThreadResume, params, requestOptions);
+          } catch (error) {
+            if (startup.retriedResume || !hostUsesCodexProxy || opts.remoteHostId || indexedRolloutMissing) throw error;
+            const missingProvider = missingResumeProvider(error, threadModelProvider);
+            if (missingProvider) {
+              if (!await matchesImportedHistory(preparedResumePath, params.threadId, missingProvider)) throw error;
+            } else if (!isSavedModelProviderMismatch(error, threadModelProvider)) throw error;
+            startup.threadDispatched = false;
+            assertCurrentHost('provider history fork');
+            response = await host.request<ThreadResumeResponse>(Method.ThreadFork, params, requestOptions);
+            if (response.thread.id === opts.resumeSessionId || response.modelProvider !== threadModelProvider) {
+              throw new Error('Codex did not preserve the selected provider on the history fork');
             }
-            assertCurrentHost('thread/resume');
-            threadId = response.thread.id;
-            registerRootCodexMcpContext();
-            return response;
-          } finally {
-            if (registeredRootCodexThreadId !== resumeThreadId) unregisterCodexMcpContext(resumeThreadId);
+            if (missingProvider && (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(response.thread.id)
+              || response.thread.forkedFromId !== params.threadId || response.thread.modelProvider !== threadModelProvider
+              || !await matchesImportedHistory(response.thread.path, response.thread.id, threadModelProvider))) {
+              throw new Error('Codex returned an unexpected history fork for the imported thread');
+            }
+            providerHistoryFork = true;
           }
+          assertCurrentHost('thread/resume');
+          threadId = response.thread.id;
+          return response;
         };
         const resp = await requestResume();
         assertCurrentHost('thread/resume');

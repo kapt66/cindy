@@ -26,6 +26,8 @@ vi.mock('../../appSessionState.js', () => ({
   ownerScopedUserDataPath: state.forbidden,
   activeOwnerScopeKey: state.forbidden,
   isAppSessionBoundaryPending: state.forbidden,
+  onAppSessionInvalidated: () => () => {},
+  onAppSessionStable: () => () => {},
   dataOwnerStorageKey: (owner: string) => `test-${owner}`,
 }));
 vi.mock('../../ownerContext.js', () => ({

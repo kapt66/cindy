@@ -600,7 +600,7 @@ export class AcpAgent extends BaseAgent {
     const libraryRoot = reviewMode || hosted || remoteWorkspace ? undefined : opts[LIBRARY_READ_ROOT];
     const account = opts[NATIVE_SUBSCRIPTION_ACCOUNT];
     const accountDir = account && !account.defaultProfile && account.configDir ? account.configDir : undefined;
-    const localWorkingDir = !hosted && !application && !reviewMode && opts.workingDir && opts.workingDir.trim().length > 0
+    const localWorkingDir = !hosted && !remoteWorkspace && !application && !reviewMode && opts.workingDir && opts.workingDir.trim().length > 0
       ? opts.workingDir
       : undefined;
     const connectOptions: AcpEndpointConnectOptions = {

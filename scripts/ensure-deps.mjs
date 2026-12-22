@@ -241,6 +241,7 @@ export function resolvePnpmInstallInvocation(args, env = process.env, exists = f
     execPath: options.execPath,
     platform: options.platform,
     comSpec: options.comSpec,
+    exists,
   });
   return { ...invocation, displayCommand: `pnpm ${args.join(' ')}` };
 }

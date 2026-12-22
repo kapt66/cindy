@@ -701,7 +701,14 @@ describe('market Ghost session boundary', () => {
     expect(updateBody.indexOf('ownerLease.acquire()')).toBeGreaterThan(
       updateBody.indexOf('await resolveDevelopmentPackageConsent(authorization, inspected)'),
     );
-    expect(updateBody).toContain('assertGhostInstallConsent(');
+    expect(updateBody).toContain('verifyGhostPackageApproval(');
+    const consentSource = readFileSync(
+      resolve(process.cwd(), 'src/main/cindy-brain/ghostInstallConsent.ts'),
+      'utf8',
+    ).replace(/\r\n/g, '\n');
+    const verifyStart = consentSource.indexOf('export function verifyGhostPackageApproval(');
+    const verifyBody = consentSource.slice(verifyStart, consentSource.indexOf('\n}', verifyStart));
+    expect(verifyBody).toContain('assertGhostInstallConsent(decision, receiver, manifest, packageSha256);');
     expect(updateBody).toContain('inspected.packageSha256,');
 
     const policyStart = source.indexOf('const mekaDevInstallAuthorization = (');

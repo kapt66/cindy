@@ -520,7 +520,7 @@ describe('Shared create project picker', () => {
       'const { devices: selectableDevices, loaded: selectableDevicesLoaded } = useSelectableDevices();',
     );
     expect(newMakerDraftRouteSource).toContain('<DeviceSwitcherPill');
-    expect(deviceSwitcherPillSource).toContain('mcprRemoteLabel');
+    expect(deviceSwitcherPillSource).toContain('mcprRemoteHint');
     expect(deviceSwitcherPillSource).toContain('disabled={!device.online}');
     expect(newMakerDraftRouteSource).toContain('const handleDeviceChange = useCallback(');
     expect(newMakerDraftRouteSource).toContain('resolveDeviceSwitchWorkspace(');
@@ -582,7 +582,7 @@ describe('Shared create project picker', () => {
 
   it('hides the add-remote-project entry once a device is selected', () => {
     expect(folderPickerPopoverSource).toContain(
-      '{isProjectPicker && !mcprRemoteOnly && !psbRemoteOnly && onAddRemoteProject && !deviceScope && (',
+      '{isProjectPicker && !mcprRemoteOnly && !psbRemoteOnly && !psbProjectOnly && onAddRemoteProject && !deviceScope && (',
     );
     expect(folderPickerPopoverSource).toContain('onAddRemoteProject();');
     const emptyState = folderPickerPopoverSource.slice(
@@ -1026,6 +1026,8 @@ describe('Shared create project picker', () => {
       'mcpr-instance',
       'psb-workspace',
       'psb-channel-select',
+      'psb-project-channel-select',
+      'psb-project-deleted',
       'restore-last-created-workspace',
     ] as const;
     const calls = newMakerDraftRouteSource.match(/applyDraftTarget\(\{/g) ?? [];
@@ -1043,9 +1045,9 @@ describe('Shared create project picker', () => {
     expect(psbHandler).not.toContain('psb:');
     expect(newMakerDraftRouteSource).not.toContain('remoteWorkspace.draft.engineLocked');
     expect(newMakerDraftRouteSource).not.toContain('RemoteWorkspaceDraftHeader');
-    expect(newMakerDraftRouteSource).toContain('psbSelected={isPsbChannelSelected && !isMekaDraft}');
+    expect(newMakerDraftRouteSource).toContain('psbSelected={isPsbChannelSelected && !isPsbProjectChannel && !isMekaDraft}');
     expect(newMakerDraftRouteSource).toContain('onPsbRemoteSelect={handlePsbChannelSelect}');
-    expect(newMakerDraftRouteSource).toContain('psbRemoteOnly={isPsbChannelSelected}');
+    expect(newMakerDraftRouteSource).toContain('psbRemoteOnly={isPsbChannelSelected && !isPsbProjectChannel}');
     expect(newMakerDraftRouteSource).toContain('onSelectPsbWorkspace={handlePsbWorkspaceSelected}');
     expect(newMakerDraftRouteSource).toContain('onCreatePsbWorkspace={handleCreatePsbWorkspace}');
     expect(newMakerDraftRouteSource).toContain('psbWorkspaceTargetDisplayName(psbTarget)');

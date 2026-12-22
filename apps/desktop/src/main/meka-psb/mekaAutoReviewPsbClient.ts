@@ -107,7 +107,7 @@ const stepContext = reviewContext.extend({
   priorUnresolvedIssueTitles: z.array(z.string().max(512)).max(64).nullish(),
   inlineDiff: z.string().nullish(),
   inlineDiffTruncated: z.boolean().nullish(),
-  sessionPrompts: z.unknown(),
+  sessionPrompts: z.unknown().optional(),
 });
 const queueEntry = z.object({
   runId: id,

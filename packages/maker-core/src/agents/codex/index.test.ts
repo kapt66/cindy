@@ -13252,7 +13252,7 @@ describe('CodexAgent MCP thread context hooks', () => {
     host.request.mockImplementation(async (...args) => {
       if (args[0] === Method.ThreadStart || args[0] === Method.ThreadResume) {
         expect(order).toEqual(['discovery']);
-        expect(bound.get(resumeThreadId)).toBe(resume ? 'bot-instance' : undefined);
+        expect(bound.get(resumeThreadId)).toBeUndefined();
         order.push('native');
       }
       return original(...args);
@@ -13267,7 +13267,7 @@ describe('CodexAgent MCP thread context hooks', () => {
     expect(bound.size).toBe(0);
   });
 
-  it('clears the provisional MCP thread context when resume fails', async () => {
+  it('does not register a provisional MCP thread context when resume fails', async () => {
     const threadId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
     const register = vi.fn();
     const unregister = vi.fn();
@@ -13277,14 +13277,15 @@ describe('CodexAgent MCP thread context hooks', () => {
     }));
     installFakeHost(agent, method => {
       if (method === Method.ThreadResume) {
-        expect(register).toHaveBeenCalledWith(expect.objectContaining({ threadId, mcpCallerKind: 'root' }));
+        expect(register).not.toHaveBeenCalled();
         throw new Error('Resume unavailable');
       }
     });
     try {
       await expect(agent.startSession({ sessionId: 'task', sessionInstanceId: 'instance', resumeSessionId: threadId,
         workingDir: '/repo', model: 'gpt-5.4' })).rejects.toThrow('Resume unavailable');
-      expect(unregister).toHaveBeenCalledExactlyOnceWith(threadId, 'instance');
+      expect(register).not.toHaveBeenCalled();
+      expect(unregister).not.toHaveBeenCalled();
     } finally { await agent.dispose(); }
   });
 

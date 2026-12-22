@@ -41,7 +41,7 @@ interface RepoFilesProps extends MekaReviewPickerProps {
 
 const ACTION_LABELS: Record<MekaReviewChangedFile['action'], string> = { add: 'A', edit: 'M', delete: 'D' };
 const VIEW_PREFERENCE = 'mekaReviewSubmit.fileView';
-export const REVIEW_FILES_PANEL = 'modal-panel fixed inset-0 z-modal-nested m-auto flex h-[min(640px,calc(100vh-64px))] w-[min(760px,calc(100vw-48px))] flex-col overflow-hidden focus:outline-none';
+export const REVIEW_FILES_PANEL = 'fixed inset-0 z-modal-nested m-auto flex h-[min(640px,calc(100vh-64px))] w-[min(760px,calc(100vw-48px))] flex-col overflow-hidden focus:outline-none';
 const FILE_LIST_ROW = 'grid min-h-8 grid-cols-[16px_minmax(0,1fr)_auto] items-center gap-2 rounded-md px-3 py-1.5 hover:bg-[var(--surface-hover-soft)]';
 const SELECTION_COUNT = 'justify-self-end whitespace-nowrap text-right text-12 tabular-nums text-[var(--text-secondary)]';
 const TREE_INDENT = 16;
@@ -337,8 +337,9 @@ export function MekaReviewRepoFilesDialog({
       <Dialog.Portal>
         <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal-nested" />
         <Dialog.Content
-          className={REVIEW_FILES_PANEL}
+          className={`modal-panel ${REVIEW_FILES_PANEL}`}
           style={WINDOW_NO_DRAG_STYLE}
+          onPointerDownOutside={(event) => event.preventDefault()}
           onCloseAutoFocus={onCloseAutoFocus}
         >
           <header className="shrink-0 space-y-2 px-5 pt-5 pb-3">

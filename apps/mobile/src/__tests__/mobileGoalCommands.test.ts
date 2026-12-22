@@ -132,7 +132,7 @@ function existingHarness(args = 'target') {
     composerDocumentsEqual: (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b),
     applyComposerDocument: vi.fn(), normalizeComposerDocument, humanizeRemoteError,
     composerDraftSource, composerDraftScopeRef: { current: composerDraftSource },
-    isSharedTaskPeer: () => false, liveDiscussion: { current: { getRoute: () => 'agent' } },
+    isSharedTaskPeer: () => false, liveDiscussion: { current: { getRoute: () => 'agent' } }, showDiscussionAccessError: () => false,
     voiceDictationMarks: createComposerVoiceDictationMarks(), voiceDictationScope: () => 'existing-task',
     boundByokNeedsReselection: false, composerDraftHydrated: true, voiceState: 'idle', slashCommandsRef: { current: [] }, queueEditingRef: { current: null }, messageEditingRef: { current: null }, messageEditSubmittingRef: { current: false },
     composerDocumentProjectedText, serializeComposerDocument, reconcileComposerProjectedText, emptyComposerDocument,
@@ -395,7 +395,7 @@ describe('existing task /goal send boundary', () => {
     await send;
     expect(h.bindings.mobileDurableOutbox.add).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       deviceId: 'host', item: expect.objectContaining({ sessionId: 'existing-task', text: 'final text from the IME' }),
-    }), undefined);
+    }), undefined, undefined);
     expect(h.bindings.outboxSessionAliveRef.current).toBe('task-b');
   });
 
@@ -446,7 +446,7 @@ describe('existing task /goal send boundary', () => {
       state: 'queued',
       resourceRef: { collectionId: 'teammates', kind: 'bot', id: 'writer' },
       item: expect.objectContaining({ text: 'first teammate message', clientId: 'ordinary-message' }),
-    }));
+    }), undefined, undefined);
     expect(h.bindings.composerDocumentRef.current).toEqual(emptyComposerDocument());
     expect(h.bindings.composerInputRef.current.blur).not.toHaveBeenCalled();
     expect(h.bindings.Keyboard.dismiss).not.toHaveBeenCalled();
@@ -464,7 +464,7 @@ describe('existing task /goal send boundary', () => {
     expect(h.bindings.persistComposerDraftBeforeDetach).not.toHaveBeenCalled();
     expect(h.bindings.mobileDurableOutbox.add).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       item: expect.objectContaining({ text: 'older iOS build' }),
-    }));
+    }), undefined, undefined);
     expect(h.bindings.composerDocumentRef.current).toEqual(emptyComposerDocument());
   });
 
@@ -487,7 +487,7 @@ describe('existing task /goal send boundary', () => {
         text: '/visual-check review argument',
         slashCommandRanges: [{ start: 0, end: 13 }],
       }),
-    }));
+    }), undefined, undefined);
     expect(h.bindings.composerDocumentRef.current).toEqual(emptyComposerDocument());
   });
 
@@ -506,7 +506,7 @@ describe('existing task /goal send boundary', () => {
     try {
       await vi.waitFor(() => expect(h.bindings.mobileDurableOutbox.add).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
         item: expect.objectContaining({ text: 'message A' }),
-      })));
+      }), undefined, undefined));
 
       expect(h.bindings.requestMessageListFollowLatest).toHaveBeenCalledOnce();
       h.bindings.composerDocumentRef.current = nextDraft;
@@ -563,7 +563,7 @@ describe('existing task /goal send boundary', () => {
     expect(detach).toHaveBeenCalledOnce();
     expect(h.bindings.mobileDurableOutbox.add).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       item: expect.objectContaining({ text: '少一字', clientId: 'ordinary-message' }),
-    }));
+    }), undefined, undefined);
     expect(h.bindings.composerDocumentRef.current).toEqual(next);
   });
 
@@ -719,7 +719,7 @@ describe('existing task /goal send boundary', () => {
       expect(flushDocument).toHaveBeenCalledOnce();
       expect(h.bindings.mobileDurableOutbox.add).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
         item: expect.objectContaining({ clientId: 'ordinary-message', text: 'latest companion message after input read' }),
-      }));
+      }), undefined, undefined);
       expect(beginSend).toHaveBeenCalledTimes(2);
       expect(beginSend.mock.calls.map(([identity]) => identity.item.clientId)).toEqual(['ordinary-message', 'ordinary-message']);
       expect(requestWork).toHaveBeenCalledTimes(2);
@@ -935,7 +935,7 @@ describe('existing task /goal send boundary', () => {
     expect(h.bindings.beginOutboxBackgroundSend).toHaveBeenCalledTimes(2);
     expect(h.bindings.mobileDurableOutbox.add).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       item: expect.objectContaining({ sessionId: 'existing-task', text: 'ordinary follow-up' }),
-    }), undefined);
+    }), undefined, undefined);
     expect(h.bindings.composerInputRef.current.blur).toHaveBeenCalledTimes(goalDismissCount + 1);
     expect(h.bindings.setComposerVoiceHoldArmed).toHaveBeenCalledTimes(goalDismissCount + 1);
     expect(h.bindings.Keyboard.dismiss).toHaveBeenCalledTimes(goalDismissCount + 1);
@@ -960,6 +960,6 @@ describe('existing task /goal send boundary', () => {
     expect(h.bindings.mobileDurableOutbox.add).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       item: expect.objectContaining({ sessionId: 'existing-task', text: 'ordinary follow-up' }),
       resourceRef: { collectionId: 'companions', kind: 'bot', id: 'bot-1' },
-    }), undefined);
+    }), undefined, undefined);
   });
 });

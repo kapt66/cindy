@@ -2117,6 +2117,31 @@ test("resolvePnpmInvocation fallback shell behavior is explicit per platform", (
 				'""%CINDY_PNPM_CMD_ARG_0%" "%CINDY_PNPM_CMD_ARG_1%""',
 			],
 			env: {
+				CINDY_PNPM_CMD_ARG_0: "pnpm",
+				CINDY_PNPM_CMD_ARG_1: "--version",
+			},
+			shell: false,
+			windowsVerbatimArguments: true,
+		},
+	);
+	assert.deepEqual(
+		resolvePnpmInvocation(["--version"], {
+			execPath: "C:/node/node.exe",
+			npmExecPath: undefined,
+			platform: "win32",
+			comSpec: "C:/Windows/system32/cmd.exe",
+			exists: () => true,
+		}),
+		{
+			command: "C:/Windows/system32/cmd.exe",
+			args: [
+				"/d",
+				"/s",
+				"/v:off",
+				"/c",
+				'""%CINDY_PNPM_CMD_ARG_0%" "%CINDY_PNPM_CMD_ARG_1%""',
+			],
+			env: {
 				CINDY_PNPM_CMD_ARG_0: path.win32.join("C:/node", "pnpm.cmd"),
 				CINDY_PNPM_CMD_ARG_1: "--version",
 			},

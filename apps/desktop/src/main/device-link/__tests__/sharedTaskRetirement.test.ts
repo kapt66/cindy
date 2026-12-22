@@ -87,7 +87,7 @@ it('retains the physical writer through runtime, admitted commands and transport
   const db = new Database(join(f.identity.profile, 'owner.sqlite'));
   cleanup.push(() => db.close());
   db.exec("CREATE TABLE sessions(id TEXT PRIMARY KEY, title TEXT, status TEXT, source TEXT)");
-  db.exec(readFileSync('drizzle/0114_shared_task_events.sql', 'utf8'));
+  db.exec(readFileSync('drizzle/0117_shared_task_events.sql', 'utf8'));
   const entered = Promise.withResolvers<void>(), refresh = Promise.withResolvers<void>();
   state.db.client.query.mockImplementation(async (query, params = []) => {
     entered.resolve();

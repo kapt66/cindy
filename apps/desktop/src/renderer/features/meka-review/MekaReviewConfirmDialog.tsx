@@ -139,7 +139,8 @@ export function MekaReviewConfirmDialog({ info, requestId, sessionId, bridge, on
   return <Dialog.Root open onOpenChange={open => { if (!open && !submittingRef.current) onCancel(); }}>
     <Dialog.Portal>
       <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal-nested" />
-      <Dialog.Content className={PICKER_PANEL} style={WINDOW_NO_DRAG_STYLE} aria-describedby={undefined}
+      <Dialog.Content className={`modal-panel ${PICKER_PANEL}`} style={WINDOW_NO_DRAG_STYLE} aria-describedby={undefined}
+        onPointerDownOutside={event => event.preventDefault()}
         onKeyDownCapture={handleKey} onPointerDownCapture={() => { touched.current = true; }}
         onOpenAutoFocus={event => { event.preventDefault(); focusPrimary(); }}
         onEscapeKeyDown={event => { if (event.isComposing || event.keyCode === 229) event.preventDefault(); }}

@@ -8,63 +8,25 @@ import { getMekaP4SettingsService } from '../meka-settings/ipc.js';
 
 import type {
   XdtshareMekaFormalSection,
-  XdtshareMekaLegacyRole,
   XdtshareMekaManifest,
 } from './xdtshareFormat.pure.js';
 
+import {
+  NO_SHARE_MEKA_PREVIEW,
+  type ShareMekaBindingIdentity,
+  type ShareMekaBindingResolution,
+  type ShareMekaPreview,
+  type ShareMekaUnavailableReason,
+} from './mekaShareBindingTypes.js';
+
 const log = createLogger('meka-share-binding');
 
-export type ShareMekaUnavailableReason =
-  | 'project-missing'
-  | 'role-missing'
-  | 'workspace-unresolved'
-  | 'legacy-scope'
-  | 'error';
-
-export interface ShareMekaBindingIdentity {
-  projectId: string | null;
-  roleId: string | null;
-  legacyRole: XdtshareMekaLegacyRole | null;
-  projectName: string | null;
-  roleName: string | null;
-}
-
-export type ShareMekaBindingResolution =
-  | { present: false }
-  | ({
-      present: true;
-      status: 'bound';
-      workingDir: string;
-      extraDirs: string[];
-      formal: FormalSessionData | null;
-      targetJson: string | null;
-    } & ShareMekaBindingIdentity)
-  | ({
-      present: true;
-      status: 'unavailable';
-      reason: ShareMekaUnavailableReason;
-    } & ShareMekaBindingIdentity);
-
-export interface ShareMekaPreview {
-  present: boolean;
-  status: 'bound' | 'unavailable';
-  projectId: string | null;
-  roleId: string | null;
-  legacyRole: XdtshareMekaLegacyRole | null;
-  projectName: string | null;
-  roleName: string | null;
-  reason: 'none' | ShareMekaUnavailableReason;
-}
-
-export const NO_SHARE_MEKA_PREVIEW: ShareMekaPreview = {
-  present: false,
-  status: 'unavailable',
-  projectId: null,
-  roleId: null,
-  legacyRole: null,
-  projectName: null,
-  roleName: null,
-  reason: 'none',
+export {
+  NO_SHARE_MEKA_PREVIEW,
+  type ShareMekaBindingIdentity,
+  type ShareMekaBindingResolution,
+  type ShareMekaPreview,
+  type ShareMekaUnavailableReason,
 };
 
 export function toShareMekaPreview(resolution: ShareMekaBindingResolution): ShareMekaPreview {

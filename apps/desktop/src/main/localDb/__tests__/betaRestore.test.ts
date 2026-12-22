@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { BRAND_IDENTITY } from '@cindy/maker-shared/brand-identity';
 import { BetaRestore } from '../betaRestore';
 import { planBetaOwner, type BetaOwnerPlan } from '../betaPlan';
 import { stageBetaDatabase } from '../betaStage';
@@ -22,7 +23,7 @@ vi.mock('../betaMaintenance', async importOriginal => ({
 
 const drizzleDir = path.resolve(__dirname, '../../../../drizzle');
 const schema = createMigrationRuntimeManifest(drizzleDir).migrations.at(-1)!.seq;
-const database = 'cindy-test.db';
+const database = `${BRAND_IDENTITY.dbFilePrefix}-test.db`;
 const backup = database + '.bak.2026-12-01T10-00-00-000Z';
 const version = '0.1.184';
 const plan: BetaOwnerPlan = { database, backup, mode: 'backup', restoredAt: 1 };
@@ -166,7 +167,7 @@ it('refuses a hot journal or unexpected links without modifying either file', as
 });
 
 it('aborts all armed owners when a later owner cannot be protected', async () => {
-  expect(() => store.arm(root, version, schema, [plan, { database: 'cindy-other.db', mode: 'empty', restoredAt: null }])).toThrow();
+  expect(() => store.arm(root, version, schema, [plan, { database: `${BRAND_IDENTITY.dbFilePrefix}-other.db`, mode: 'empty', restoredAt: null }])).toThrow();
   await run();
   expect(stageBetaDatabase).not.toHaveBeenCalled();
   expect(fs.readdirSync(root).sort()).toEqual([database, backup]);

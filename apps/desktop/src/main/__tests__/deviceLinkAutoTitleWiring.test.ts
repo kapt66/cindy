@@ -25,7 +25,15 @@ function handlerBody(channel: string, nextChannel: string): string {
   const end = nextMatch ? start + 1 + nextMatch.index : -1;
   expect(start).toBeGreaterThan(-1);
   expect(end).toBeGreaterThan(start);
-  return registerSource.slice(start, end);
+  const body = registerSource.slice(start, end);
+  if (channel === 'INPUT_ENQUEUE') {
+    expect(body).toMatch(/ipcMain\.handle\(MAKER_INVOKE\.INPUT_ENQUEUE, \(event, sid, item, opts\) =>\s*enqueueInputRequest\(event, sid, item, opts\)\);/);
+    const helperStart = registerSource.indexOf('const enqueueInputRequest = async (');
+    expect(helperStart).toBeGreaterThan(-1);
+    expect(start).toBeGreaterThan(helperStart);
+    return registerSource.slice(helperStart, start);
+  }
+  return body;
 }
 
 describe('device-link auto-title wiring', () => {

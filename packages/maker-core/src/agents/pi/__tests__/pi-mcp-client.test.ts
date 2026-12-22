@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { mekaReviewShellGuidance } from '../../shared/meka-p4-shell.js';
 import { CINDY_BRIDGE_EXTENSION_SOURCE } from '../cindy-bridge-source.js';
 
 type GatewayFixtureOptions = {
@@ -41,6 +42,7 @@ function gatewayWithFetch(
     resolveFileWriteTargetPath: () => null, isCindyShellTool: () => false,
     resolvedCredentialEvidenceForHost: () => [],
     PERMISSION_TITLE: 'permission', PERMISSION_ALLOW: 'allow',
+    mekaReviewShellGuidance, gitReviewRequired: false,
   };
   runInNewContext(compiled, context);
   const client = new context.Client({ name: serverName, url: 'https://example.test/mcp' }, 'fake-token');

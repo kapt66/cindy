@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 
 const JS_ENTRY_EXTENSIONS = new Set([".js", ".cjs", ".mjs"]);
@@ -6,7 +7,7 @@ const WINDOWS_CMD_ARG_ENV_PREFIX = "CINDY_PNPM_CMD_ARG_";
 
 /**
  * @param {string[]} args 传给 pnpm 的参数
- * @param {{ npmExecPath?: string, npm_execpath?: string, execPath?: string, platform?: NodeJS.Platform | string, comSpec?: string }} options
+ * @param {{ npmExecPath?: string, npm_execpath?: string, execPath?: string, platform?: NodeJS.Platform | string, comSpec?: string, exists?: (target: string) => boolean }} options
  * 允许注入 npmExecPath／execPath／platform 覆写，便于测试；生产路径默认从 Node runtime 取 platform。
  * @returns {{ command: string, args: string[], shell: boolean, windowsVerbatimArguments?: boolean, env?: Record<string, string> }}
  */
@@ -39,12 +40,15 @@ export function resolvePnpmInvocation(args, options = {}) {
       options.comSpec,
     );
   }
-  if (isWindows)
+  if (isWindows) {
+    const exists = options.exists ?? fs.existsSync;
+    const siblingPnpmCmd = path.win32.join(path.win32.dirname(execPath), "pnpm.cmd");
     return resolveWindowsPnpmThroughCmd(
-      path.win32.join(path.win32.dirname(execPath), "pnpm.cmd"),
+      exists(siblingPnpmCmd) ? siblingPnpmCmd : "pnpm",
       args,
       options.comSpec,
     );
+  }
   return { command: "pnpm", args, shell: isWindows };
 }
 

@@ -63,7 +63,37 @@ test('falls back to PATH when npm_execpath is missing or stale', () => {
         '""%CINDY_PNPM_CMD_ARG_0%" "%CINDY_PNPM_CMD_ARG_1%""',
       ],
       env: {
-        CINDY_PNPM_CMD_ARG_0: path.win32.join('C:/node', 'pnpm.cmd'),
+        CINDY_PNPM_CMD_ARG_0: 'pnpm',
+        CINDY_PNPM_CMD_ARG_1: 'install',
+      },
+      shell: false,
+      windowsVerbatimArguments: true,
+      displayCommand: 'pnpm install',
+    },
+  );
+  const siblingPnpmCmd = path.win32.join('C:/node', 'pnpm.cmd');
+  assert.deepEqual(
+    resolvePnpmInstallInvocation(
+      ['install'],
+      { npm_execpath: 'C:/stale/pnpm.cmd' },
+      (target) => target === siblingPnpmCmd,
+      {
+        execPath: 'C:/node/node.exe',
+        platform: 'win32',
+        comSpec: 'C:/Windows/system32/cmd.exe',
+      },
+    ),
+    {
+      command: 'C:/Windows/system32/cmd.exe',
+      args: [
+        '/d',
+        '/s',
+        '/v:off',
+        '/c',
+        '""%CINDY_PNPM_CMD_ARG_0%" "%CINDY_PNPM_CMD_ARG_1%""',
+      ],
+      env: {
+        CINDY_PNPM_CMD_ARG_0: siblingPnpmCmd,
         CINDY_PNPM_CMD_ARG_1: 'install',
       },
       shell: false,

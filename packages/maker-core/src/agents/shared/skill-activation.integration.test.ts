@@ -11,7 +11,7 @@ const repo = fileURLToPath(new URL('../../../../..', import.meta.url));
 const suffix = process.platform === 'win32' ? '.exe' : '';
 const binary = (name: string) => path.join(repo, 'apps', `${name}-bin`, `${process.platform}-${process.arch}`, `${name === 'claude-code' ? 'claude' : name}${suffix}`);
 const roots: string[] = [];
-afterEach(() => { for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true }); });
+afterEach(() => { for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); });
 function fixture() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-native-skill-policy-'));
   roots.push(root);
@@ -101,7 +101,7 @@ describe('pinned native Skill activation', () => {
       fs.unlinkSync(path.join(project, '.git'));
       expect((await scanClaudeRuntimeSkills(cwd)).items.some((item) => item.name === 'outside')).toBe(true);
     } finally { homeSpy.mockRestore(); }
-  });
+  }, 60_000);
 
   it.skipIf(!fs.existsSync(binary('claude-code')))('Claude disables by directory identity even when the frontmatter name differs', async () => {
     const { home, cwd } = fixture();

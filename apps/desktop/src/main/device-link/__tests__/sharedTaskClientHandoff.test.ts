@@ -53,7 +53,7 @@ it.each(['dispose', 'handoff after two rebinds'])('%s waits for a real authority
   try {
     expect(writer.tryAcquire()).toBe(true);
     sql.exec("CREATE TABLE sessions(id TEXT PRIMARY KEY, title TEXT, status TEXT, source TEXT); INSERT INTO sessions VALUES('task','Task','active',NULL)");
-    sql.exec(fs.readFileSync('drizzle/0114_shared_task_events.sql', 'utf8'));
+    sql.exec(fs.readFileSync('drizzle/0117_shared_task_events.sql', 'utf8'));
     const detail = { sharedTaskId: 'share', ownerAccountId: 'alice', hostDeviceId: 'desktop',
       sessionId: 'task', title: 'Task', status: 'active', revision: 1, guests: [] };
     state.list.mockResolvedValueOnce([detail]).mockResolvedValue([]);

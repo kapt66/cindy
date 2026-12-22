@@ -270,7 +270,7 @@ describe('shared task temporary authority fences preserve membership', () => {
   it('kicks a single task, drops queued data, and accepts the existing guest after reopening', async () => {
     const transport = client();
     const policy = accessModeFixture(transport);
-    const wire = policy.guardSharedTaskDelivery(policy.facade);
+    const wire = policy.guardSharedTaskDelivery(policy.facade as never) as unknown as typeof policy.facade;
     __testing.setActiveClient(wire as never);
     openSharedTask(wire, 'before', true);
     expect(__testing.handleSubscriptionFrame(peer, subscribe).ok).toBe(true);

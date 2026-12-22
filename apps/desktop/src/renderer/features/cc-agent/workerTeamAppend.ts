@@ -62,7 +62,7 @@ export function snapshotWorkerTeamAppend(
       const localSessionId = isLocalExecution ? (execution ? executionSession?.id : worker.sessionId) : undefined;
       const localWorktree = !directoryLabelKey && localSessionId ? worktrees?.[localSessionId] : undefined;
       const projectDir = resolvedSession?.projectDir || rawDir;
-      const projectPath = directoryLabelKey ? rawDir
+      const projectPath = directoryLabelKey ? (rawDir ?? undefined)
         : localWorktree?.baseRepo ?? (projectDir ? collapseWorktreeDirForGrouping(projectDir) : undefined);
       const worktreeBase = !directoryLabelKey && rawDir ? groupingWorktreeBaseRepo(rawDir) : null;
       const worktreeParts = worktreeBase && rawDir

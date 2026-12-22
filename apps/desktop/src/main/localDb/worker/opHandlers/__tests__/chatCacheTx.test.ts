@@ -384,7 +384,7 @@ it('executes chatCache.execute write, writeDelta, read, and prune in inline DB w
   createMigratedSmokeDb(dbPath);
   const seed = new Database(dbPath);
   try {
-    seed.exec(readFileSync(new URL('../../../../../../drizzle/0133_chat_history_cache.sql', import.meta.url), 'utf8'));
+    seed.exec(readFileSync(new URL('../../../../../../drizzle/0136_chat_history_cache.sql', import.meta.url), 'utf8'));
   } finally {
     seed.close();
   }

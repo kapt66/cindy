@@ -292,6 +292,7 @@ export function MekaReviewActionConfirmDialog({ request, bridge, onFinish, onRel
             event.preventDefault();
             opener.focus();
           }}
+          onPointerDownOutside={event => event.preventDefault()}
         >
           <header className="shrink-0 space-y-3 border-b border-[var(--border-default)] px-5 py-4">
             <div className="flex items-start gap-3">

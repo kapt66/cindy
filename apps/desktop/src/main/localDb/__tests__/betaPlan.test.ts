@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { spawn } from 'node:child_process';
 import { transformSync } from 'esbuild';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { BRAND_IDENTITY } from '@cindy/maker-shared/brand-identity';
 import { planBetaOwner, planBetaRecovery } from '../betaPlan';
 import { createBetterSqliteDatabase } from '../betterSqliteFactory';
 import { configureMigrationRuntime } from '../migrationRuntime';
@@ -36,7 +37,7 @@ let file: string;
 
 beforeEach(() => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'beta recovery #'));
-  file = path.join(root, 'cindy-local-v1.db');
+  file = path.join(root, `${BRAND_IDENTITY.dbFilePrefix}-local-v1.db`);
   configureMigrationRuntime({ drizzleDir, isPackaged: false });
 });
 
@@ -82,7 +83,7 @@ describe('read-only beta recovery planning', () => {
 
   it('selects the latest compatible intact snapshot per owner and rejects malformed or foreign candidates', async () => {
     fixture(file, 2);
-    fixture(path.join(root, 'cindy-abc_123.db'), 0);
+    fixture(path.join(root, `${BRAND_IDENTITY.dbFilePrefix}-abc_123.db`), 0);
     fixture(file + '.bak.2026-12-01T10-00-00-000Z', 0);
     const backup = file + '.bak.2026-12-02T10-00-00-000Z';
     fixture(backup, 1);
@@ -94,11 +95,11 @@ describe('read-only beta recovery planning', () => {
     fixture(file + '.bak.2026-12-09T10-00-00-000Z', 1, 'DROP TABLE sessions');
     fixture(file + '.bak.2026-12-40T10-00-00-000Z', 1);
     fixture(file + '.bak.2026-12-08T10-00-00-000Z-wal', 1);
-    fixture(path.join(root, 'cindy-host-service.lock.db'), 1);
+    fixture(path.join(root, `${BRAND_IDENTITY.dbFilePrefix}-host-service.lock.db`), 1);
     fixture(path.join(root, 'other.db'), 1);
     const before = fs.readdirSync(root);
     await expect(planBetaRecovery(root, 1)).resolves.toEqual([
-      { database: 'cindy-abc_123.db', mode: 'current', restoredAt: null },
+      { database: `${BRAND_IDENTITY.dbFilePrefix}-abc_123.db`, mode: 'current', restoredAt: null },
       { database: path.basename(file), mode: 'backup', backup: path.basename(backup), restoredAt: Date.parse('2026-12-02T10:00:00Z') },
     ]);
     expect(fs.readdirSync(root)).toEqual(before);
@@ -118,7 +119,7 @@ describe('read-only beta recovery planning', () => {
 
   it('never borrows another owner’s backup when an older release needs an empty database', async () => {
     fixture(file, 2);
-    fixture(path.join(root, 'cindy-else.db.bak.2026-12-02T10-00-00-000Z'), 1);
+    fixture(path.join(root, `${BRAND_IDENTITY.dbFilePrefix}-else.db.bak.2026-12-02T10-00-00-000Z`), 1);
     await expect(planBetaRecovery(root, 1)).resolves.toEqual([
       { database: path.basename(file), mode: 'empty', restoredAt: null },
     ]);

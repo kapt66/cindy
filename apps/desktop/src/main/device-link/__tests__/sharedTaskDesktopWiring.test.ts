@@ -94,7 +94,7 @@ function fixture(direct?: typeof import('../directLink'), linkOptions?: Partial<
   const writer = createSqliteExclusiveFileLock(file, path => new Database(path, { timeout: 0 }));
   const sql = new Database(join(profile, 'account.db'));
   sql.exec('CREATE TABLE sessions(id TEXT PRIMARY KEY, title TEXT, status TEXT, source TEXT)');
-  sql.exec(readFileSync('drizzle/0114_shared_task_events.sql', 'utf8'));
+  sql.exec(readFileSync('drizzle/0117_shared_task_events.sql', 'utf8'));
   state.db.client.query.mockImplementation(async (q, args = []) => sql.prepare(q).all(...args));
   const daemon = { currentConnectionEpoch: 1, isConnected: true, currentEdgeState: { connected: false },
     revokeEdgeAndWait: vi.fn(async () => ({ status: 'confirmed' })) };

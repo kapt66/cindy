@@ -7785,7 +7785,6 @@ const MessageItem = memo(function MessageItem({
   onJumpToMessage,
 }: {
   pluginUi: PluginUiMessageCandidates;
-  ownerDeviceId?: string | null;
   message: ChatMessage;
   toolResult?: string;
   workingDir: string;

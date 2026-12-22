@@ -505,6 +505,12 @@
             "text": "sesi Agent",
             "when": "句中位置：sentence case 只大写首词，Agent 作为专名保持大写。"
           }
+        ],
+        "fr": [
+          {
+            "text": "sessions Agent",
+            "when": "Agent 运行时会话的复数。"
+          }
         ]
       }
     },

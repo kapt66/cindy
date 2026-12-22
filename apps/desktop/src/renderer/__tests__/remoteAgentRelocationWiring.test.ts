@@ -129,7 +129,7 @@ describe('被控电脑上的任务:换 Agent 所在电脑', () => {
       '...(taskComputerModelMemory ? { localModelMemory: taskComputerModelMemory } : {}),',
     );
     expect(selectorSource).toContain(
-      'const deviceId = remoteAgent ? (remoteBrowse?.deviceId ?? homeDeviceId) : deviceIdProp;',
+      'const deviceId = psbAutoReview ? undefined : remoteAgent ? (remoteBrowse?.deviceId ?? homeDeviceId) : deviceIdProp;',
     );
     expect(selectorSource).toContain(
       'const remoteAgentBrowsing = remoteAgent !== undefined && remoteBrowse !== null;',
@@ -156,7 +156,7 @@ describe('被控电脑上的任务:换 Agent 所在电脑', () => {
       'const unifiedModelPanelEnabled = !catalogDeviceId || !remoteProviders.unsupported || hasRemoteAgentRail;',
     );
     expect(selectorSource).toContain(
-      "const unifiedPanel = useUnifiedPanel && (configurationEnabled === 'harness' || remoteAgent !== undefined || !(deviceId && remoteProviders.unsupported));",
+      "const unifiedPanel = useUnifiedPanel && (configurationEnabled === 'harness'\n    || remoteAgent !== undefined || hasPluginEngines || !!readCatalogue || !!effectivePluginEngines?.engines.length\n    || !(deviceId && remoteProviders.unsupported));",
     );
     expect(selectorSource).toContain(
       'const unifiedPanel = useUnifiedPanel && (remoteAgent !== undefined || !(deviceId && remoteProviders.unsupported));',

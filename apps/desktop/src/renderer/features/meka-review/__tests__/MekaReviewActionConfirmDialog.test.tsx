@@ -490,5 +490,5 @@ it.each(['escape', 'close', 'cancel', 'dismissed', 'timeout', 'owner changed', '
   expect(screen.queryByRole('dialog', { name: request.title })).toBeNull();
   if (ending === 'dismissed' || ending === 'timeout') expect(respond).not.toHaveBeenCalled();
   else expect(respond).toHaveBeenCalledExactlyOnceWith({ requestId: request.requestId, cancelled: true });
-  if (ending === 'unmounted') expect(unsubscribe).toHaveBeenCalledTimes(2);
+  if (ending === 'unmounted') expect(unsubscribe).toHaveBeenCalledTimes(3);
 });

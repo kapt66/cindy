@@ -2243,7 +2243,9 @@ describe('cindy-bridge extension source', () => {
         normalizeReviewReadInput: () => false,
         resolvedCredentialEvidenceForHost: () => null,
         ownsPlanTool: () => true,
+        gitReviewRequired: false,
         mcpGateway: {
+          isConnectedServer: () => false,
           resolveHookedCall: () => undefined,
           isSchemaDisclosed: () => true,
           markPermissionSkipped: () => undefined,

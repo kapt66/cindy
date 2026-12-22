@@ -20,7 +20,7 @@ beforeEach(() => {
   db = new Database(':memory:');
   db.exec(`CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT, working_dir TEXT, project_dir TEXT, workspace_kind TEXT,
       source TEXT, created_at INTEGER, cleared_at INTEGER, agent_kind TEXT, user_send_at INTEGER, updated_at INTEGER,
-      context_tokens INTEGER, context_window INTEGER, codex_plan_json TEXT, list_preview TEXT, list_preview_role TEXT, list_message_count INTEGER);
+      context_tokens INTEGER, context_window INTEGER, im_channel TEXT, codex_plan_json TEXT, list_preview TEXT, list_preview_role TEXT, list_message_count INTEGER);
     CREATE TABLE messages(id TEXT PRIMARY KEY,client_id TEXT,session_id TEXT,role TEXT,content TEXT,created_at INTEGER,
       tool_use_id TEXT, agent_meta TEXT, agent_kind TEXT, rewind_at INTEGER, UNIQUE(session_id,client_id));
     CREATE TABLE bot_session_links(session_id TEXT, bot_id TEXT, role TEXT, route_key TEXT);

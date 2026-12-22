@@ -229,7 +229,7 @@ it.each(['darwin', 'linux'] as const)('assembles PSB collaboration and rechecks 
   expect(ports.getMainWindow()).toBe(main);
   expect(ports.getPsbOrigin()).toBe('https://psb.test');
   expect(automationReadiness.start).toHaveBeenCalledOnce();
-  expect(setMekaAutoReviewHostControl).toHaveBeenCalledExactlyOnceWith(automationReadiness);
+  expect(setMekaAutoReviewHostControl).not.toHaveBeenCalled();
   const readinessPorts = automationReadiness.start.mock.calls[0][0];
   expect(readinessPorts.subscribeRouteChanges).toBe(subscribeAutoReviewRouteChanges);
   expect(readinessPorts.evaluateAutoReviewReadiness).toBe(evaluateAutoReviewReadiness);
