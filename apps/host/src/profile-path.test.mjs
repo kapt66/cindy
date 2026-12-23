@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { BRAND_IDENTITY } from '@cindy/maker-shared/brand-identity';
 
 import {
   discoverHostOwner,
@@ -14,7 +15,10 @@ import {
 
 test('defaults to the global profile and reuses Desktop DB naming', () => {
   assert.equal(resolveHostRegion(), 'global');
-  assert.equal(ownerDatabasePath(path.join('/profile', 'CindyGlobal'), 'owner-1'), path.join('/profile', 'CindyGlobal', 'cindy-owner-1.db'));
+  assert.equal(
+    ownerDatabasePath(path.join('/profile', 'CindyGlobal'), 'owner-1'),
+    path.join('/profile', 'CindyGlobal', `${BRAND_IDENTITY.dbFilePrefix}-owner-1.db`),
+  );
 });
 
 test('accepts only explicit CN or global identities', () => {
@@ -55,10 +59,12 @@ test('discovers a single-account profile and refuses to guess across accounts', 
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'host-owner-'));
   try {
     assert.deepEqual(discoverHostOwner(root), { ownerId: null, reason: 'no account database in this profile' });
-    fs.writeFileSync(path.join(root, 'cindy-owner-a.db'), '');
-    fs.writeFileSync(path.join(root, 'cindy-host-runtime-owner-a.lock.db'), '');
+    fs.writeFileSync(path.join(root, 'cindy-legacy-owner.db'), '');
+    assert.deepEqual(discoverHostOwner(root), { ownerId: null, reason: 'no account database in this profile' });
+    fs.writeFileSync(path.join(root, `${BRAND_IDENTITY.dbFilePrefix}-owner-a.db`), '');
+    fs.writeFileSync(path.join(root, `${BRAND_IDENTITY.dbFilePrefix}-host-runtime-owner-a.lock.db`), '');
     assert.deepEqual(discoverHostOwner(root), { ownerId: 'owner-a', reason: null });
-    fs.writeFileSync(path.join(root, 'cindy-owner-b.db'), '');
+    fs.writeFileSync(path.join(root, `${BRAND_IDENTITY.dbFilePrefix}-owner-b.db`), '');
     assert.equal(discoverHostOwner(root).ownerId, null);
     assert.match(discoverHostOwner(root).reason, /2 accounts/);
   } finally {

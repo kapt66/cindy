@@ -7,6 +7,7 @@ import { join, win32 } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { promisify } from 'node:util';
 import { AdmissionError, WRITER_ADMISSION_LEDGER_FILE } from '@cindy/maker-core/handover-gate';
+import { BRAND_IDENTITY } from '@cindy/maker-shared/brand-identity';
 import { cutoverScope } from '../../../desktop/src/main/host-cutover-launch.js';
 import { pinDirectory } from '../../../desktop/src/main/utils/pinnedDirectory.js';
 import {
@@ -43,6 +44,15 @@ export function verifyWindowsProfileName(profile: string, physical: string) {
       profile.slice(3).split('\\').some(part => !part || /[.: ]$|:|~\d+(?:\.|$)/.test(part))) refuse();
 }
 
+const windowsDesktopProcessNames = [...new Set([
+  ...Object.values(BRAND_IDENTITY.executableNameByRegion),
+  'Cindy',
+  'CindyDev',
+  'Electron',
+])].map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+
+export const WINDOWS_DESKTOP_PROCESS_REGEX = `^(${windowsDesktopProcessNames})\\.exe$`;
+
 const inspectWindows = String.raw`
 $ErrorActionPreference = 'Stop'
 $root = $env:CINDY_CUTOVER_ROOT
@@ -63,9 +73,9 @@ $rows = @(Get-CimInstance Win32_Process)
 $child = $rows | Where-Object { $_.ProcessId -eq $helper }
 if ($null -eq $child.CreationDate -or $child.ParentProcessId -ne $hostId -or $child.SessionId -ne (Get-Process -Id $hostId).SessionId) { throw 'singleton' }
 $writers = @($rows | Where-Object {
-  $_.Name -match '^(Cindy|CindyDev|Electron)\.exe$' -and $_.ProcessId -notin @($helper,$hostId) -and
+  $_.Name -match '__WINDOWS_DESKTOP_PROCESS_REGEX__' -and $_.ProcessId -notin @($helper,$hostId) -and
   !($_.ParentProcessId -eq $helper -and $_.SessionId -eq $child.SessionId -and $_.CreationDate -ge $child.CreationDate -and $_.CommandLine -match ' --type=')
-} | ForEach-Object { $_.ProcessId })
+} | ForEach-Object { $_.ProcessId })`.replace('__WINDOWS_DESKTOP_PROCESS_REGEX__', WINDOWS_DESKTOP_PROCESS_REGEX) + String.raw`
 $handles = @()
 try {
   foreach ($file in [IO.Directory]::GetFiles($root)) {

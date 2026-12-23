@@ -91,7 +91,7 @@ cindy_bootstrap() (
     fi
   fi
   # Do not shadow a package-manager-owned install with a new user installation.
-  for executable in /usr/lib/cindy/Cindy /usr/bin/cindy /usr/bin/Cindy; do
+  for executable in /usr/lib/cindymeka/CindyMeka /usr/bin/cindymeka /usr/bin/CindyMeka /usr/lib/cindy/Cindy /usr/bin/cindy /usr/bin/Cindy; do
     if [[ $family == arch ]] && pacman -Qo -- "$executable" >/dev/null 2>&1; then
       fail 'Cindy is managed by pacman/AUR. Update it through that package manager.'
     fi
@@ -102,7 +102,7 @@ cindy_bootstrap() (
       fail 'Cindy is a system package. Update it through its package manager.'
     fi
   done
-  if pgrep -u "$(id -u)" -x Cindy >/dev/null; then
+  if pgrep -u "$(id -u)" -x CindyMeka >/dev/null; then
     fail 'Quit Cindy fully, then run this command again.'
   fi
   user_home=$(realpath -e -- "$HOME")
@@ -221,13 +221,13 @@ cindy_bootstrap() (
   bsdtar -xOf "$temp/package.deb" "$data_member" > "$temp/data.tar"
   # Read only the identity and helpers, into regular private files. Their bytes
   # are covered by the trusted DEB digest; no extracted paths are executed.
-  resources=./usr/lib/cindy/resources
+  resources=./usr/lib/cindymeka/resources
   for entry in linux-build-info linux/install-user.sh linux/register-desktop.sh; do
     bsdtar -xOf "$temp/data.tar" "$resources/$entry" > "$temp/${entry##*/}" || fail 'This package predates one-command installation support. Publish a newer Linux release.'
     [[ -s $temp/${entry##*/} ]] || fail 'Missing installation helper or build identity.'
   done
   mapfile -t fields < "$temp/linux-build-info"
-  [[ ${#fields[@]} -eq 5 && ${fields[0]} == cindy-linux-v1 && ${fields[1]} == "$version" && ${fields[2]} == "$arch" && ${fields[3]} == "$region" && ${fields[4]} == Cindy ]] || fail 'Package version, architecture or region does not match the selected release.'
+  [[ ${#fields[@]} -eq 5 && ${fields[0]} == cindy-linux-v1 && ${fields[1]} == "$version" && ${fields[2]} == "$arch" && ${fields[3]} == "$region" && ${fields[4]} == CindyMeka ]] || fail 'Package version, architecture or region does not match the selected release.'
   printf 'Installing to %s...\n' "$prefix"
   bash "$temp/install-user.sh" --install "$temp/package.deb" "$digest" "$prefix"
   if ! bash "$temp/register-desktop.sh" "$prefix"; then

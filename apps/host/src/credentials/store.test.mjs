@@ -5,9 +5,10 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
-import { brandExecutableName } from '@cindy/maker-shared/brand-identity';
+import { BRAND_IDENTITY, brandExecutableName } from '@cindy/maker-shared/brand-identity';
 import { createSourceElectronTree } from '../test-support/source-electron-tree.mjs';
 
+import { DEFAULT_LINUX_KEYRING_APPLICATION } from './linux-keyring.mjs';
 import { createCredentialStore, createPreparedLinuxCredentialStore, SafeStorageUnavailableError } from './store.mjs';
 import { decryptOsCryptPayload, deriveLinuxOsCryptKey, encryptOsCryptPayload } from './oscrypt.mjs';
 
@@ -117,6 +118,25 @@ test('macOS and Windows retain Desktop keychain identity and pass secrets only o
     }
     assert.throws(() => store.write('../outside', 'x'), /invalid credential key/);
   }
+});
+
+test('default credential application names match BRAND_IDENTITY.executableName on macOS, Windows and Linux', async (t) => {
+  assert.equal(DEFAULT_LINUX_KEYRING_APPLICATION, BRAND_IDENTITY.executableName);
+  const userDataDir = tempProfile(t);
+  fs.writeFileSync(path.join(userDataDir, 'keychain-identity'), `${BRAND_IDENTITY.executableName}\n`);
+  const calls = [];
+  const store = await createCredentialStore({
+    userDataDir,
+    platform: 'win32',
+    electronBinary: 'test-electron',
+    run: (_binary, _args, options) => {
+      calls.push(options.env.CINDY_HOST_CREDENTIAL_APP);
+      const { operation, value } = JSON.parse(options.input);
+      return { status: 0, stdout: JSON.stringify({ value: operation === 'encrypt' ? `sealed:${value}` : value.slice(7) }) };
+    },
+  });
+  store.write('synthetic', 'secret');
+  assert.deepEqual(calls, [BRAND_IDENTITY.executableName]);
 });
 
 test('native codec rejects an incomplete identity and does not replace a record when encryption fails', async (t) => {

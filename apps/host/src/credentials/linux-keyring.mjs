@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { BRAND_IDENTITY } from '@cindy/maker-shared/brand-identity';
 
 const run = promisify(execFile);
 
@@ -12,7 +13,7 @@ export class CredentialBackendUnavailableError extends Error {
   }
 }
 
-export const DEFAULT_LINUX_KEYRING_APPLICATION = 'Cindy';
+export const DEFAULT_LINUX_KEYRING_APPLICATION = BRAND_IDENTITY.executableName;
 
 export async function readLinuxKeyringSecret(application = DEFAULT_LINUX_KEYRING_APPLICATION) {
   try {

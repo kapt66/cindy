@@ -12,7 +12,7 @@ import {
 import { cutoverScope } from '../../../desktop/src/main/host-cutover-launch.js';
 import { prepareMigrationRuntimeManifest } from '../../../desktop/src/main/localDb/migrationRunner.js';
 import { captureCutoverStartup, startHostProfileCutover } from './production-cutover.js';
-import { verifyWindowsProfileName, type WindowsCutoverPorts } from './windows-production-cutover.js';
+import { verifyWindowsProfileName, WINDOWS_DESKTOP_PROCESS_REGEX, type WindowsCutoverPorts } from './windows-production-cutover.js';
 
 const denied = { code: 'HANDOVER_UNVERIFIED' };
 const reboot = { code: 'WRITER_RESTART_REQUIRED' };
@@ -89,6 +89,16 @@ function fixture(t: TestContext, journal: 'delete' | 'wal' = 'delete') {
   }
   return { state, profile, account, original, file, ledger, marker, manifest, capture, launch, unchanged, prepare };
 }
+
+test('Windows desktop writer regex matches Meka, legacy and Electron executables', () => {
+  const re = new RegExp(WINDOWS_DESKTOP_PROCESS_REGEX, 'i');
+  for (const name of ['CindyMeka.exe', 'CindyMekaDev.exe', 'Cindy.exe', 'CindyDev.exe', 'Electron.exe']) {
+    assert.equal(re.test(name), true, name);
+  }
+  for (const name of ['node.exe', 'CindyMekaHelper.exe', 'pwsh.exe']) {
+    assert.equal(re.test(name), false, name);
+  }
+});
 
 test('Windows path spelling must be the physical long name on a local drive', () => {
   const path = 'C:\\Users\\Example\\Cindy Data';

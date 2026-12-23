@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type fs from 'node:fs';
 import path from 'node:path';
+import { brandExecutableName } from '@cindy/maker-shared/brand-identity';
 import {
   resolveVerifiedWindowsPhysicalPath,
   sameVerifiedWindowsPhysicalPath,
@@ -173,7 +174,8 @@ export function coldStartVerifier(io: Files, pin: ReleasePin | null, launch: Lau
   return async () => {
     const { resources, platform, executable } = launch;
     const nodePlatform = asNodePlatform(platform);
-    const name = platform === 'darwin' ? 'MacOS/Cindy' : platform === 'win32' ? 'Cindy.exe' : 'Cindy';
+    const exe = brandExecutableName(launch.region === 'cn' ? 'cn' : launch.region === 'dev' ? 'dev' : 'global');
+    const name = platform === 'darwin' ? `MacOS/${exe}` : platform === 'win32' ? `${exe}.exe` : exe;
     let canonicalResources: string;
     let canonicalExecutable: string;
     let pathApi: typeof path;

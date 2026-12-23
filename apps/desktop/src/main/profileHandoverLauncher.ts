@@ -6,6 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { lstatSync, readFileSync, realpathSync, renameSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { createSqliteExclusiveFileLock } from '@cindy/maker-core/runtime-owner-lock';
+import { brandExecutableName } from '@cindy/maker-shared/brand-identity';
 import { stageExclusiveFileSync } from './utils/atomicWriteFile.js';
 import { recoveryFailure, recoveryStage, unavailableHost } from './profileHandoverRecovery.js';
 import {
@@ -566,7 +567,8 @@ function bundle(resources: string, input: Installation) {
   const root = join(canonicalResources, 'cindy-host');
   const node = join(root, 'bin', input.platform === 'win32' ? 'node.exe' : 'node');
   const main = join(root, 'bin', 'host.mjs');
-  const desktop = join(dirname(canonicalResources), input.platform === 'darwin' ? 'MacOS/Cindy' : input.platform === 'win32' ? 'Cindy.exe' : 'Cindy');
+  const exe = brandExecutableName(input.region);
+  const desktop = join(dirname(canonicalResources), input.platform === 'darwin' ? `MacOS/${exe}` : input.platform === 'win32' ? `${exe}.exe` : exe);
   const manifest = join(root, 'release.json');
   const verifiedManifest = verifyPhysicalPath(manifest, 'file', input.platform);
   const verifiedNode = verifyPhysicalPath(node, 'file', input.platform);

@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { BRAND_IDENTITY } from '@cindy/maker-shared/brand-identity';
 import { invokeSnapshotCodec } from './snapshot-codec.ts';
 import { spawnSync } from 'node:child_process';
 import { hostRuntimeLayout, resolveSourceElectronBinary } from '../runtime-layout.mjs';
@@ -20,7 +21,7 @@ export function createNativeCredentialCodec(options) {
     }),
   });
   if (identity.kind === 'abort') throw new Error('CREDENTIAL_IDENTITY_UNAVAILABLE');
-  const appName = identity.kind === 'rename' ? identity.appName : 'Cindy';
+  const appName = identity.kind === 'rename' ? identity.appName : BRAND_IDENTITY.executableName;
   const run = options.run ?? spawnSync;
   const layout = hostRuntimeLayout();
   const script = layout.credentialScript;

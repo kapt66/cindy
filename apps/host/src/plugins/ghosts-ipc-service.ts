@@ -143,6 +143,39 @@ export interface HostGhostsIpcServiceDeps {
   log?: Logger;
 }
 
+export function readMergedMarketGhostUpdatedAtById(
+  ghosts: readonly InstalledGhost[],
+  ledgerPaths: readonly string[],
+): Map<string, number> {
+  const merged = new Map<string, number>();
+  for (const ledgerPath of ledgerPaths) {
+    for (const [id, updatedAt] of readMarketGhostUpdatedAtById(ghosts, ledgerPath)) {
+      const previous = merged.get(id) ?? 0;
+      if (updatedAt > previous) merged.set(id, updatedAt);
+    }
+  }
+  return merged;
+}
+
+export function readMergedGhostComposerOrderHints(
+  ghosts: readonly InstalledGhost[],
+  primaryLedgerPath: string,
+  extraLedgerPaths: readonly string[],
+) {
+  const orderHints = readGhostComposerOrderHints(ghosts, primaryLedgerPath);
+  const updatedAtById = new Map<string, number>();
+  if (orderHints.updatedAtById instanceof Map) {
+    for (const [id, updatedAt] of orderHints.updatedAtById) updatedAtById.set(id, updatedAt);
+  } else if (orderHints.updatedAtById) {
+    for (const [id, updatedAt] of Object.entries(orderHints.updatedAtById)) updatedAtById.set(id, updatedAt);
+  }
+  for (const [id, updatedAt] of readMergedMarketGhostUpdatedAtById(ghosts, extraLedgerPaths)) {
+    const previous = updatedAtById.get(id) ?? 0;
+    if (updatedAt > previous) updatedAtById.set(id, updatedAt);
+  }
+  return { ...orderHints, updatedAtById };
+}
+
 export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
   const log = deps.log ?? createLogger('host-ghosts-ipc');
   const publishPush: HostGhostsIpcServiceDeps['publishPush'] = (channel, payload, owner) => {
@@ -276,7 +309,10 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
         ghosts,
         readGhostRecommendationEntries(),
         loadGhostRecentIds(),
-        readMarketGhostUpdatedAtById(ghosts, runtime.root('plugin-market', 'ledger.v1.json')),
+        readMergedMarketGhostUpdatedAtById(ghosts, [
+          runtime.root('plugin-market', 'ledger.v1.json'),
+          runtime.root('plugin-market', 'meka-ledger.v1.json'),
+        ]),
       );
     } catch {
       log.warn('ghost recommendation snapshot unavailable');
@@ -392,7 +428,11 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
     return projectGhostComposerEntries(
       ghosts,
       disabled,
-      readGhostComposerOrderHints(ghosts, runtime.root('plugin-market', 'ledger.v1.json')),
+      readMergedGhostComposerOrderHints(
+        ghosts,
+        runtime.root('plugin-market', 'ledger.v1.json'),
+        [runtime.root('plugin-market', 'meka-ledger.v1.json')],
+      ),
     );
   }
 

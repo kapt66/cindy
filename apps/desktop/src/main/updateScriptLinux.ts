@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { brandExecutableName } from '@cindy/maker-shared/brand-identity';
 import userInstallerSource from '../../resources/linux/install-user.sh?raw';
 import type { LinuxUserInstallation } from './linuxInstallation';
 
@@ -88,7 +89,8 @@ export function buildLinuxUpdateScript(params: LinuxUpdateScriptParams): string 
   const qLock = shellSingleQuote(lockFilePath);
   const qSha = shellSingleQuote(sha256);
   const userInstallation = params.userInstallation;
-  const launchPath = userInstallation ? `${userInstallation.prefix}/current/Cindy` : exePath;
+  const launchExecutable = path.posix.basename(exePath) || brandExecutableName();
+  const launchPath = userInstallation ? `${userInstallation.prefix}/current/${launchExecutable}` : exePath;
   const launch = [launchPath, ...(params.relaunchArgs ?? [])].map(shellSingleQuote).join(' ');
   const qAppLog = shellSingleQuote(path.posix.join(path.posix.dirname(logPath), 'cindy-relaunch.log'));
 

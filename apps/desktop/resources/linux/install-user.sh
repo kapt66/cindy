@@ -111,7 +111,7 @@ write_launcher() {
   # write cannot leave a truncated executable behind. Replacing it is safe:
   # the managed prefix owns this stable entry point.
   local quoted=${prefix//\'/\'\\\'\'}
-  printf '#!/bin/sh\nexec '\''%s/current/Cindy'\'' "$@"\n' "$quoted" > "$stage/launch"
+  printf '#!/bin/sh\nexec '\''%s/current/CindyMeka'\'' "$@"\n' "$quoted" > "$stage/launch"
   chmod 755 "$stage/launch"
   mv -Tf -- "$stage/launch" "$prefix/launch"
 }
@@ -136,8 +136,8 @@ bsdtar -xOf "$stage/package.deb" "$data_member" > "$stage/data.tar"
 mkdir "$stage/payload"
 # libarchive's secure defaults reject traversal and symlink escapes. Never use
 # -P / --absolute-paths or preserve archive ownership / setuid permissions.
-bsdtar -xf "$stage/data.tar" -C "$stage/payload" --no-same-owner --no-same-permissions ./usr/lib/cindy
-payload="$stage/payload/usr/lib/cindy"
+bsdtar -xf "$stage/data.tar" -C "$stage/payload" --no-same-owner --no-same-permissions ./usr/lib/cindymeka
+payload="$stage/payload/usr/lib/cindymeka"
 [[ -d $payload && ! -L $payload ]] || fail 'Missing Cindy payload.'
 info="$payload/resources/linux-build-info"
 [[ -f $info && ! -L $info ]] || fail 'This package predates user-install support; use a newer release.'
@@ -146,7 +146,7 @@ mapfile -t fields < "$info"
 version=${fields[1]} arch=${fields[2]} region=${fields[3]} executable=${fields[4]}
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+([+-][A-Za-z0-9.-]+)?$ ]] || fail 'Invalid build version.'
 [[ $region == global || $region == cn ]] || fail 'Only release builds can be installed.'
-[[ $executable == Cindy ]] || fail 'Unexpected executable identity.'
+[[ $executable == CindyMeka ]] || fail 'Unexpected executable identity.'
 case "$(uname -m):$arch" in x86_64:x64|aarch64:arm64) ;; *) fail 'Package architecture does not match this machine.' ;; esac
 [[ -z $expected_version || $version == "$expected_version" ]] || fail 'Downloaded version does not match the update manifest.'
 [[ -z $expected_region || $region == "$expected_region" ]] || fail 'Downloaded build belongs to a different region.'

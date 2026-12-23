@@ -6,6 +6,7 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import { pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { brandExecutableName } from '@cindy/maker-shared/brand-identity';
 import {
   resolveVerifiedWindowsPhysicalPath,
   sameVerifiedWindowsPhysicalPath,
@@ -83,9 +84,10 @@ function createSimulatedWindowsInstall(options: {
   }));
   const pin = { sha256: sha(sums), commit, modules: '137' };
 
+  const exeName = `${brandExecutableName('global')}.exe`;
   const canonInstall = 'C:\\Program Files\\Cindy';
   const canonResources = canonInstall + '\\resources';
-  const canonExe = canonInstall + '\\Cindy.exe';
+  const canonExe = `${canonInstall}\\${exeName}`;
   const canonHost = canonResources + '\\cindy-host';
 
   const makeEntry = (
@@ -154,7 +156,7 @@ function createSimulatedWindowsInstall(options: {
     out = out.replace(/^C:\\Program Files\\cindy(?=\\|$)/i, canonInstall);
     out = out.replace(/^C:\\Users\\RUNNER~1(?=\\|$)/i, 'C:\\Users\\runneradmin');
     out = out.replace(/^C:\\Users\\runneradmin\\AppData\\Roaming\\cindy(?=\\|$)/i, 'C:\\Users\\runneradmin\\AppData\\Roaming\\Cindy');
-    out = out.replace(/\\cindy\.exe$/i, '\\Cindy.exe');
+    out = out.replace(new RegExp(`\\\\${exeName.replace(/\./g, '\\.')}$`, 'i'), `\\${exeName}`);
     out = out.replace(/\\resources(?=\\|$)/i, '\\resources');
     out = out.replace(/\\cindy-host(?=\\|$)/i, '\\cindy-host');
     out = out.replace(/\\cindy-source\.json$/i, '\\cindy-source.json');
@@ -236,12 +238,14 @@ function createSimulatedWindowsInstall(options: {
 describe('G5 Windows physical path verification core and releaseHandoverCore', () => {
   it('accepts verified same-physical-path Windows aliases (drive case, dir/exe case, 8.3 short name, shortcut target)', async () => {
     const sim = createSimulatedWindowsInstall();
+    const exeName = `${brandExecutableName('global')}.exe`;
+    const lowerExeName = exeName.toLowerCase();
     const cases: Array<[string, string, string]> = [
       ['canonical', sim.canonResources, sim.canonExe],
-      ['lowercase-drive', 'c:\\Program Files\\Cindy\\resources', 'c:\\Program Files\\Cindy\\Cindy.exe'],
-      ['lowercase-exe', sim.canonResources, 'C:\\Program Files\\Cindy\\cindy.exe'],
-      ['short-8.3-progra~1', 'C:\\PROGRA~1\\Cindy\\resources', 'C:\\PROGRA~1\\Cindy\\Cindy.exe'],
-      ['mixed-alias-pair', 'C:\\PROGRA~1\\cindy\\resources', 'c:\\Program Files\\Cindy\\cindy.exe'],
+      ['lowercase-drive', 'c:\\Program Files\\Cindy\\resources', `c:\\Program Files\\Cindy\\${exeName}`],
+      ['lowercase-exe', sim.canonResources, `C:\\Program Files\\Cindy\\${lowerExeName}`],
+      ['short-8.3-progra~1', 'C:\\PROGRA~1\\Cindy\\resources', `C:\\PROGRA~1\\Cindy\\${exeName}`],
+      ['mixed-alias-pair', 'C:\\PROGRA~1\\cindy\\resources', `c:\\Program Files\\Cindy\\${lowerExeName}`],
     ];
 
     for (const [label, resources, executable] of cases) {
@@ -329,11 +333,12 @@ describe('G5 Windows physical path verification core and releaseHandoverCore', (
       { kind: 'file', platform: 'win32' },
     )).toThrow();
 
+    const exeName = `${brandExecutableName('global')}.exe`;
     const zeroInoSim = createSimulatedWindowsInstall({ inoZeroOnExe: true });
     await expect(coldStartVerifier(zeroInoSim.io as unknown as typeof fs, zeroInoSim.pin, {
       ...zeroInoSim.target,
       resources: zeroInoSim.canonResources,
-      executable: 'C:\\Program Files\\Cindy\\cindy.exe',
+      executable: `C:\\Program Files\\Cindy\\${exeName.toLowerCase()}`,
       packaged: true,
       custom: false,
       reset: false,
@@ -357,7 +362,7 @@ describe('G5 Windows physical path verification core and releaseHandoverCore', (
     await expect(coldStartVerifier(reparseSim.io as unknown as typeof fs, reparseSim.pin, {
       ...reparseSim.target,
       resources: 'C:\\PROGRA~1\\Cindy\\resources',
-      executable: 'C:\\PROGRA~1\\Cindy\\Cindy.exe',
+      executable: `C:\\PROGRA~1\\Cindy\\${exeName}`,
       packaged: true,
       custom: false,
       reset: false,
@@ -369,7 +374,7 @@ describe('G5 Windows physical path verification core and releaseHandoverCore', (
     await expect(coldStartVerifier(swapSim.io as unknown as typeof fs, swapSim.pin, {
       ...swapSim.target,
       resources: 'C:\\PROGRA~1\\Cindy\\resources',
-      executable: 'C:\\PROGRA~1\\Cindy\\Cindy.exe',
+      executable: `C:\\PROGRA~1\\Cindy\\${exeName}`,
       packaged: true,
       custom: false,
       reset: false,

@@ -1,9 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { BRAND_IDENTITY } from '@cindy/maker-shared/brand-identity';
 import { hostReleaseRegion } from './runtime-layout.mjs';
 
-const DB_FILE_PREFIX = 'cindy';
+const DB_FILE_PREFIX = BRAND_IDENTITY.dbFilePrefix;
+const DB_FILE_REGEX = new RegExp(`^${DB_FILE_PREFIX.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}-(.+)\\.db$`);
 
 export function resolveHostRegion(raw = process.env.CINDY_HOST_REGION, release = hostReleaseRegion()) {
   const requested = raw === undefined || raw === null || raw === '' ? null : raw;
@@ -35,7 +37,7 @@ export function discoverHostOwner(userDataDir) {
   }
   const owners = new Set();
   for (const entry of entries) {
-    const match = /^cindy-(.+)\.db$/.exec(entry);
+    const match = DB_FILE_REGEX.exec(entry);
     if (!match) continue;
     if (match[1].includes('.lock')) continue;
     owners.add(match[1]);

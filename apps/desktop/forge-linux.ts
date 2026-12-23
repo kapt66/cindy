@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { MakerDeb, debianArch, type MakerDebConfig } from '@electron-forge/maker-deb';
 import type { MakerOptions } from '@electron-forge/maker-base';
+import { brandExecutableName } from '@cindy/maker-shared/brand-identity';
 import { CINDY_MIME_TYPE, SHARE_MIME_TYPE } from './src/shared/fileTypes';
 
 export const LINUX_FILE_MIME_TYPES = [CINDY_MIME_TYPE, SHARE_MIME_TYPE] as const;
@@ -108,6 +109,7 @@ export function stageLinuxBuildInfo(
     || !/^[0-9]+\.[0-9]+\.[0-9]+([+-][A-Za-z0-9.-]+)?$/.test(version)) {
     throw new Error('Invalid Linux build identity');
   }
+  const executableName = brandExecutableName(region as 'global' | 'cn' | 'dev');
   fs.writeFileSync(path.join(buildPath, 'resources', 'linux-build-info'),
-    `cindy-linux-v1\n${version}\n${arch}\n${region}\n${region === 'dev' ? 'CindyDev' : 'Cindy'}\n`);
+    `cindy-linux-v1\n${version}\n${arch}\n${region}\n${executableName}\n`);
 }

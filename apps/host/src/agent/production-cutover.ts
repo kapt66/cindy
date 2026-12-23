@@ -197,13 +197,20 @@ async function userProcessTable() {
   });
   const output = await query;
   const rows = new Map<number, { parent: number; identity: string; stable: boolean; desktop: boolean }>();
+  const desktopProcessNames = [...new Set([
+    ...Object.values(BRAND_IDENTITY.executableNameByRegion),
+    'Cindy',
+    'CindyDev',
+    'Electron',
+  ])].map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+  const desktopProcessRe = new RegExp(`(?:^|\\/)(?:${desktopProcessNames})(?:\\.app\\/|$)`, 'i');
   for (const line of output.stdout.trimEnd().split('\n')) {
     const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\w{3}\s+\w{3}\s+\d+\s+\d\d:\d\d:\d\d\s+\d{4})\s+(.+)$/.exec(line);
     if (!match) throw new AdmissionError('HANDOVER_UNVERIFIED');
     const pid = Number(match[2]);
     if (Number(match[1]) === process.getuid?.() && pid !== query.child.pid)
       rows.set(pid, { parent: Number(match[3]), identity: createHash('sha256').update(match[4] + '/' + match[5]).digest('hex'),
-        desktop: /(?:^|\/)(?:Cindy|Electron)(?:\.app\/|$)/i.test(match[5]), stable: Date.parse(match[4] + ' GMT') + 1000 < sampledAt });
+        desktop: desktopProcessRe.test(match[5]), stable: Date.parse(match[4] + ' GMT') + 1000 < sampledAt });
   }
   if (!rows.has(process.pid)) throw new AdmissionError('HANDOVER_UNVERIFIED');
   return rows;

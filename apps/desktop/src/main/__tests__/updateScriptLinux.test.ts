@@ -72,6 +72,12 @@ describe('buildLinuxUpdateScript structure', () => {
     expect(portable).toContain('flock -n 9');
     expect(portable).toContain('INSTALL_EXIT=$?');
     if (process.platform !== 'win32') execFileSync('bash', ['-n'], { input: portable });
+
+    const mekaPortable = buildLinuxUpdateScript(makeParams({
+      exePath: '/home/user/Cindy/releases/1.0.0-aaa/CindyMeka',
+      userInstallation: { prefix: '/home/user/Cindy', current: 'releases/1.0.0-aaa', region: 'global', version: '1.0.1' },
+    }));
+    expect(mekaPortable).toContain("nohup '/home/user/Cindy/current/CindyMeka' >>");
   });
 
   it('installs the staged .deb through one pkexec bash shell', () => {

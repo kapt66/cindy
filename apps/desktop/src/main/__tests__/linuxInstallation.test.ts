@@ -13,6 +13,7 @@ import {
   isLinuxPkexecPreauthorized,
   missingLinuxUserInstallTools,
   linuxUserDesktopName,
+  recognizeLinuxUserInstallationAsync,
 } from '../linuxInstallation';
 import {
   CindyMakerDeb,
@@ -23,11 +24,18 @@ import {
 } from '../../../forge-linux';
 import { buildLinuxUpdateScript } from '../updateScriptLinux';
 import { resolveDesktopLaunchAction } from '../desktopLaunchArgv';
-import { allDeepLinkSchemes } from '@cindy/maker-shared/brand-identity';
+import { allDeepLinkSchemes, brandExecutableName } from '@cindy/maker-shared/brand-identity';
 import { CINDY_MIME_TYPE, SHARE_MIME_TYPE } from '../../shared/fileTypes';
 
 describe('Linux install routing', () => {
   it('requires exact Debian package ownership, not the existence of dpkg', () => {
+    const mekaExe = brandExecutableName();
+    const mekaPkg = mekaExe.toLowerCase();
+    const mekaDevExe = brandExecutableName('dev');
+    const mekaDevPkg = mekaDevExe.toLowerCase();
+    expect(isDebianManagedInstallation(`/usr/lib/${mekaPkg}/${mekaExe}`, () => `${mekaPkg}: /usr/lib/${mekaPkg}/${mekaExe}\n`)).toBe(true);
+    expect(isDebianManagedInstallation(`/usr/lib/${mekaPkg}/${mekaExe}`, () => `${mekaPkg}:amd64: /usr/lib/${mekaPkg}/${mekaExe}\n`)).toBe(true);
+    expect(isDebianManagedInstallation(`/usr/lib/${mekaDevPkg}/${mekaDevExe}`, () => `${mekaDevPkg}: /usr/lib/${mekaDevPkg}/${mekaDevExe}\n`)).toBe(true);
     expect(isDebianManagedInstallation('/usr/lib/cindy/Cindy', () => 'cindy: /usr/lib/cindy/Cindy\n')).toBe(true);
     expect(isDebianManagedInstallation('/usr/lib/cindy/Cindy', () => 'cindy:amd64: /usr/lib/cindy/Cindy\n')).toBe(true);
     expect(isDebianManagedInstallation('/home/test/Cindy', () => 'cindy: /usr/lib/cindy/Cindy\n')).toBe(false);
@@ -218,17 +226,19 @@ describe.skipIf(process.platform !== 'linux')('user installer transaction smoke 
     ].join('');
     return Buffer.concat([Buffer.from(header, 'ascii'), data, Buffer.from(data.length % 2 ? '\n' : '')]);
   }
+  const exeName = brandExecutableName();
+  const pkgDirName = exeName.toLowerCase();
   beforeAll(async () => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-install-test-'));
     prefix = path.join(root, 'home', "Cindy's space $literal");
     fs.mkdirSync(path.join(root, 'home'));
     const results = await Promise.allSettled(['1.0.0', '1.0.1', '1.0.2', '1.0.3', '1.0.4', '1.0.5'].map(async (version) => {
       const pkg = path.join(root, version);
-      const appDir = path.join(pkg, 'usr', 'lib', 'cindy');
+      const appDir = path.join(pkg, 'usr', 'lib', pkgDirName);
       fs.mkdirSync(path.join(appDir, 'resources'), { recursive: true });
-      fs.writeFileSync(path.join(appDir, 'Cindy'), '#!/bin/sh\nprintf "%s\\n" "fixture"\n', { mode: 0o755 });
+      fs.writeFileSync(path.join(appDir, exeName), '#!/bin/sh\nprintf "%s\\n" "fixture"\n', { mode: 0o755 });
       if (version === '1.0.4' || version === '1.0.5') {
-        fs.writeFileSync(path.join(appDir, 'Cindy'), [
+        fs.writeFileSync(path.join(appDir, exeName), [
           '#!/bin/sh', 'printf "%s\\n" "$$" "$@" > "$CINDY_TEST_LAUNCH_LOG"',
           'if [ -n "${CINDY_TEST_FAKE_EXIT:-}" ]; then echo "fake: ozone init failed" >&2; sleep 1.5; exit 1; fi',
           'echo "fake: started" >&2', 'exec sleep 10', '',
@@ -272,7 +282,7 @@ describe.skipIf(process.platform !== 'linux')('user installer transaction smoke 
     fs.writeFileSync(path.join(target, 'current', 'resources', 'icon.png'), 'x');
     fs.writeFileSync(path.join(target, 'launch'), '#!/bin/sh\nprintf "fixture\\n"\n', { mode: 0o755 });
   }
-  it('installs, rejects corrupt/wrong builds, applies two updates, and retains previous releases', () => {
+  it('installs, rejects corrupt/wrong builds, applies two updates, and retains previous releases', async () => {
     const first = run('1.0.0');
     expect(first.stderr).toBe('');
     expect(first.status).toBe(0);
@@ -281,8 +291,10 @@ describe.skipIf(process.platform !== 'linux')('user installer transaction smoke 
     fs.rmSync(path.join(prefix, 'launch'));
     expect(run('1.0.0').status).toBe(0);
     expect(execFileSync(path.join(prefix, 'launch'), { encoding: 'utf8' })).toBe('fixture\n');
-    const find = () => findLinuxUserInstallation(path.join(prefix, 'current', 'Cindy'), path.join(root, 'home'), process.getuid!());
+    const find = () => findLinuxUserInstallation(path.join(prefix, 'current', exeName), path.join(root, 'home'), process.getuid!());
     expect(find()).toEqual({ prefix, current: before, region: 'global' });
+    await expect(recognizeLinuxUserInstallationAsync(path.join(prefix, 'current', exeName), path.join(root, 'home'), process.getuid!()))
+      .resolves.toEqual({ prefix, current: before, region: 'global' });
     expect(run('1.0.1', true, { digest: '0'.repeat(64) }).status).not.toBe(0);
     expect(run('1.0.1', true, { version: '9.9.9' }).status).not.toBe(0);
     expect(run('1.0.1', true, { region: 'cn' }).status).not.toBe(0);
@@ -312,11 +324,11 @@ describe.skipIf(process.platform !== 'linux')('user installer transaction smoke 
     expect(fs.existsSync(path.join(prefix, 'releases', '1.0.2-' + packages.get('1.0.2')!.digest))).toBe(false);
     expect(run('1.0.2', true).status).toBe(0);
     expect(fs.readlinkSync(path.join(prefix, 'previous'))).toBe(installed);
-    expect(fs.existsSync(path.join(prefix, before, 'Cindy'))).toBe(true);
+    expect(fs.existsSync(path.join(prefix, before, exeName))).toBe(true);
     expect(fs.readdirSync(path.join(prefix, 'releases')).some((name) => name.startsWith('.stage.'))).toBe(false);
     expect(find()?.current).toContain('1.0.2');
-    expect(findLinuxUserInstallation(path.join(prefix, before, 'Cindy'), path.join(root, 'home'), process.getuid!())).toBeNull();
-    expect(findLinuxUserInstallation(path.join(prefix, 'current', 'Cindy'), prefix, process.getuid!())).toBeNull();
+    expect(findLinuxUserInstallation(path.join(prefix, before, exeName), path.join(root, 'home'), process.getuid!())).toBeNull();
+    expect(findLinuxUserInstallation(path.join(prefix, 'current', exeName), prefix, process.getuid!())).toBeNull();
   });
   it.each([false, true])('retries hard-interrupted installs without modifying retained releases (apply=%s)', (apply) => {
     const prefix = path.join(root, 'home', `interrupted-${apply}`);
@@ -357,7 +369,7 @@ describe.skipIf(process.platform !== 'linux')('user installer transaction smoke 
     expect(run('1.0.1', false, { prefix }).status).toBe(0);
     expect(fs.readlinkSync(path.join(prefix, 'current'))).toBe(current);
     expect(execFileSync(path.join(prefix, 'launch'), { encoding: 'utf8' })).toBe('fixture\n');
-    expect(findLinuxUserInstallation(path.join(prefix, 'current', 'Cindy'), path.join(root, 'home'), process.getuid!())?.current).toBe(current);
+    expect(findLinuxUserInstallation(path.join(prefix, 'current', exeName), path.join(root, 'home'), process.getuid!())?.current).toBe(current);
   });
   it('reinstalls a retained version without reusing or deleting its directory', () => {
     const prefix = path.join(root, 'home', 'retained');
@@ -375,7 +387,7 @@ describe.skipIf(process.platform !== 'linux')('user installer transaction smoke 
     fs.symlinkSync('missing-release', dangling);
     expect(run('1.0.2', true, { prefix }).status).toBe(0);
     expect(fs.readlinkSync(dangling)).toBe('missing-release');
-    expect(fs.existsSync(path.join(prefix, 'current', 'Cindy'))).toBe(true);
+    expect(fs.existsSync(path.join(prefix, 'current', exeName))).toBe(true);
   });
   it('registers and cleanly unregisters desktop entry, shared-mime-info XML and user install', () => {
     stageManagedPrefix(prefix);
@@ -542,7 +554,7 @@ describe.skipIf(process.platform !== 'linux')('user installer transaction smoke 
       const script = buildLinuxUpdateScript({
         pid: 2147483647,
         debPath: pkg.file, sha256: valid ? pkg.digest : 'f'.repeat(64), sizeBytes: pkg.size,
-        exePath: path.join(prefix, before, 'Cindy'), lockFilePath, logPath,
+        exePath: path.join(prefix, before, exeName), lockFilePath, logPath,
         userInstallation: { prefix, current: before, region: 'global', version },
         relaunchArgs: ['--ozone-platform=wayland', '--password-store=gnome-libsecret'],
         timings: { lockHeartbeatSeconds: 1, verifyTimeoutSeconds: 3, verifyRetryAtSeconds: 2, verifyStableSeconds: 1 },
@@ -576,7 +588,7 @@ describe.skipIf(process.platform !== 'linux')('user installer transaction smoke 
     fs.rmSync(logPath, { force: true });
     const result = spawnSync('setsid', ['bash', '-c', buildLinuxUpdateScript({
       pid: 2147483647, debPath: pkg.file, sha256: pkg.digest, sizeBytes: pkg.size,
-      exePath: path.join(prefix, current, 'Cindy'), lockFilePath, logPath,
+      exePath: path.join(prefix, current, exeName), lockFilePath, logPath,
       userInstallation: { prefix, current, region: 'global', version: '1.0.4' },
       timings: { lockHeartbeatSeconds: 1, verifyTimeoutSeconds: 6, verifyRetryAtSeconds: 2, verifyStableSeconds: 3 },
     })], {

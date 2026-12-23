@@ -81,6 +81,21 @@ test("ci/lib.mjs PACKAGED_APP_NAME_BY_REGION mirrors brandIdentity.executableNam
   assert.deepEqual(actual, expected);
 });
 
+test("ci/lib.mjs PACKAGED_APP_ID_BY_REGION mirrors brandIdentity.appIdByRegion", () => {
+  const expected = extractRegionMap(
+    brandIdentitySource,
+    "appIdByRegion",
+    "brandIdentity.ts appIdByRegion",
+  );
+  const libSource = readSource("apps/desktop/scripts/ci/lib.mjs");
+  const actual = extractRegionMap(
+    libSource,
+    "PACKAGED_APP_ID_BY_REGION",
+    "ci/lib.mjs PACKAGED_APP_ID_BY_REGION",
+  );
+  assert.deepEqual(actual, expected);
+});
+
 test("smoke-packaged.mjs PACKAGED_APP_NAME mirrors brandIdentity.executableName", () => {
   const smokeSource = readSource("apps/desktop/scripts/smoke-packaged.mjs");
   const value = extractLiteral(
@@ -157,17 +172,19 @@ test("dev-embed-search.mjs DB_FILE_PREFIX (known gap: 仍写死上游 'cindy',�
   assert.notEqual(value, DB_FILE_PREFIX);
 });
 
-test("forge-linux.ts build-info executable 名 (known gap: 仍写死上游 'Cindy' / 'CindyDev',不等于 executableNameByRegion)", () => {
+test("forge-linux.ts build-info executable 名派生自 brandExecutableName", () => {
   const source = readSource("apps/desktop/forge-linux.ts");
-  const match = /region === 'dev' \? '([^']+)' : '([^']+)'/.exec(source);
-  assert.ok(match, "pattern not found: forge-linux.ts build-info executable 三元表达式");
-  assert.equal(match[1], "CindyDev");
-  assert.equal(match[2], "Cindy");
-  assert.notEqual(match[1], EXECUTABLE_NAME_BY_REGION.dev);
-  assert.notEqual(match[2], EXECUTABLE_NAME_BY_REGION.global);
+  assert.match(
+    source,
+    /import \{[^}]*\bbrandExecutableName\b[^}]*\} from '@cindy\/maker-shared\/brand-identity';/,
+  );
+  assert.match(
+    source,
+    /brandExecutableName\(region as 'global' \| 'cn' \| 'dev'\)/,
+  );
 });
 
-test("linux 用户级安装脚本要求的可执行名 (known gap: 仍写死上游 'Cindy',不等于 executableName)", () => {
+test("linux 用户级安装脚本要求的可执行名与安装目录镜像 brandIdentity.executableName", () => {
   const installUser = readSource("apps/desktop/resources/linux/install-user.sh");
   const launchName = extractLiteral(
     installUser,
@@ -179,11 +196,17 @@ test("linux 用户级安装脚本要求的可执行名 (known gap: 仍写死上�
     /\[\[ \$executable == ([A-Za-z0-9_.-]+) \]\]/,
     "install-user.sh build-info executable 断言",
   );
+  const installUserPayloadDir = extractLiteral(
+    installUser,
+    /\.\/usr\/lib\/([a-z0-9_.-]+)/,
+    "install-user.sh payload 目录",
+  );
 
   const omarchy = readSource("apps/desktop/resources/linux/install-omarchy.sh");
+  const expectedLower = EXECUTABLE_NAME.toLowerCase();
   const payloadName = extractLiteral(
     omarchy,
-    /\/usr\/lib\/cindy\/([A-Za-z0-9_.-]+) /,
+    new RegExp(`/usr/lib/${expectedLower}/([A-Za-z0-9_.-]+) `),
     "install-omarchy.sh 系统安装探测路径",
   );
   const pgrepName = extractLiteral(
@@ -196,14 +219,16 @@ test("linux 用户级安装脚本要求的可执行名 (known gap: 仍写死上�
     /\$\{fields\[4\]\} == ([A-Za-z0-9_.-]+) \]\]/,
     "install-omarchy.sh build-info executable 断言",
   );
+  const omarchyResourcesDir = extractLiteral(
+    omarchy,
+    /resources=\.\/usr\/lib\/([a-z0-9_.-]+)\/resources/,
+    "install-omarchy.sh resources 目录",
+  );
 
-  assert.equal(launchName, "Cindy");
-  assert.equal(identityName, "Cindy");
-  assert.equal(payloadName, "Cindy");
-  assert.equal(pgrepName, "Cindy");
-  assert.equal(fieldName, "Cindy");
+  assert.equal(installUserPayloadDir, expectedLower);
+  assert.equal(omarchyResourcesDir, expectedLower);
   for (const value of [launchName, identityName, payloadName, pgrepName, fieldName]) {
-    assert.notEqual(value, EXECUTABLE_NAME);
+    assert.equal(value, EXECUTABLE_NAME);
   }
 });
 

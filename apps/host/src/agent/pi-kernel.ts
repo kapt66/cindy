@@ -30,8 +30,9 @@ type HostPiKernelManager = PiKernelManagerCore;
 function defaultOfficialBaseUrl(): string {
   const override = process.env.XDT_CDN_BASE_URL?.trim();
   if (override) return override;
-  try { return readAuthEndpoints(resolveHostRegion()).cdnBaseUrl ?? 'https://cdn.cindy.app/cindy'; }
-  catch { return 'https://cdn.cindy.app/cindy'; }
+  const cdnBaseUrl = readAuthEndpoints(resolveHostRegion()).cdnBaseUrl?.trim();
+  if (cdnBaseUrl) return cdnBaseUrl;
+  throw new Error('Pi official release CDN base URL is not configured');
 }
 
 function parseUpstreamRelease(value: unknown): HostRelease {
@@ -140,14 +141,19 @@ async function installHostPiBinaryRelease(
 }
 
 export function createHostPiKernelManager(userDataDir: string, overrides?: Partial<HostPiKernelDeps> & { officialBaseUrl?: string; platform?: NodeJS.Platform }): HostPiKernelManager {
-  const root = path.join(userDataDir, 'pi'); const base = overrides?.officialBaseUrl ?? defaultOfficialBaseUrl();
+  const root = path.join(userDataDir, 'pi');
+  const resolveOfficialBase = () => overrides?.officialBaseUrl ?? defaultOfficialBaseUrl();
   const platform = overrides?.platform ?? process.platform;
   const probe = overrides?.probe ?? probeBinaryVersion;
   const deps: HostPiKernelDeps = {
     current: overrides?.current ?? (() => undefined), probe,
-    lookup: overrides?.lookup ?? (async (source, signal) => source === 'upstream'
-      ? parseUpstreamRelease(await fetchJson('https://api.github.com/repos/earendil-works/pi/releases/latest', signal))
-      : parseOfficialRelease(await fetchJson(`${base.replace(/\/$/, '')}/manifest-${process.platform}-${process.arch}.json`, signal), base)),
+    lookup: overrides?.lookup ?? (async (source, signal) => {
+      if (source === 'upstream') {
+        return parseUpstreamRelease(await fetchJson('https://api.github.com/repos/earendil-works/pi/releases/latest', signal));
+      }
+      const base = resolveOfficialBase();
+      return parseOfficialRelease(await fetchJson(`${base.replace(/\/$/, '')}/manifest-${process.platform}-${process.arch}.json`, signal), base);
+    }),
     install: overrides?.install ?? ((root, release, signal, onPhase, onDownloadProgress) => installHostPiBinaryRelease(root, release as HostRelease, { platform, probe }, signal, onPhase, onDownloadProgress as (progress: DownloadProgress) => void)),
     writeSelection: overrides?.writeSelection ?? atomicWriteFileSync,
     beforePublish: overrides?.beforePublish,

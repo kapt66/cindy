@@ -122,3 +122,36 @@ test('Host Pi kernel remote provider exposes status, check and install actions',
   await provider.invoke!({ controllerDeviceId: 'desktop' }, { collectionId: 'pi-kernel', actionId: 'install', input: { source: 'official', version: '1.2.3' }, client: { protocolVersion: 1, primitives: [] } });
   assert.deepEqual(calls, [{ source: 'official', version: '1.2.3' }]);
 });
+
+test('Host Pi official lookup fails closed without falling back to upstream CDN when unconfigured', async t => {
+  const endpointDir = await fs.mkdtemp(path.join(os.tmpdir(), 'host-pi-no-cdn-'));
+  t.after(() => fs.rm(endpointDir, { recursive: true, force: true }));
+  await fs.writeFile(
+    path.join(endpointDir, 'endpoint.global.json'),
+    JSON.stringify({ authApiBaseUrl: 'https://auth.example.test' }),
+  );
+  await fs.writeFile(
+    path.join(endpointDir, 'endpoint.json'),
+    JSON.stringify({ authApiBaseUrl: 'https://auth.example.test' }),
+  );
+  const prevCdn = process.env.XDT_CDN_BASE_URL;
+  const prevEndpointDir = process.env.CINDY_HOST_ENDPOINT_DIR;
+  delete process.env.XDT_CDN_BASE_URL;
+  process.env.CINDY_HOST_ENDPOINT_DIR = endpointDir;
+  t.after(() => {
+    if (prevCdn === undefined) delete process.env.XDT_CDN_BASE_URL;
+    else process.env.XDT_CDN_BASE_URL = prevCdn;
+    if (prevEndpointDir === undefined) delete process.env.CINDY_HOST_ENDPOINT_DIR;
+    else process.env.CINDY_HOST_ENDPOINT_DIR = prevEndpointDir;
+  });
+  const fetchedUrls: string[] = [];
+  t.mock.method(hostOutbound, 'outboundFetch', async (url: string) => {
+    fetchedUrls.push(String(url));
+    throw new Error('should not fetch');
+  });
+  const manager = createHostPiKernelManager(endpointDir, { current: () => undefined });
+  const checked = await manager.check();
+  assert.equal(checked.official.error, true);
+  assert.equal(checked.official.release, null);
+  assert.equal(fetchedUrls.some(url => url.includes('cdn.cindy.app')), false);
+});
