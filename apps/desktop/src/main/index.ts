@@ -12,6 +12,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { setDefaultAutoSelectFamilyAttemptTimeout } from 'node:net';
 import { exit, stderr } from 'node:process';
+import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import {
   BRAND_IDENTITY,
   MAX_DESKTOP_DEVICE_ID_LENGTH,
@@ -244,7 +245,7 @@ async function startDesktop(): Promise<void> {
       const { t } = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
       const message = recoveryMessage(error, t);
       stderr.write(`[cindy] ${message}\n`);
-      dialog.showErrorBox('Cindy', message);
+      dialog.showErrorBox(BRAND_NAME, message);
       exit(1);
     }
   }

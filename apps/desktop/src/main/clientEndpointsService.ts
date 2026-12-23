@@ -3,6 +3,7 @@ import path from 'node:path';
 import { getInstanceConfig } from './instance-runtime/config.js';
 
 import { app, clipboard, dialog, ipcMain, net, netLog } from 'electron';
+import { BRAND_NAME } from '@cindy/maker-shared/branding';
 
 import {
   getBundledEndpointManifest,
@@ -402,7 +403,7 @@ export async function promptRetryDialog(
     });
     const clicked = dialog.showMessageBoxSync({
       type: 'warning',
-      title: 'Cindy',
+      title: BRAND_NAME,
       message: content.message,
       detail: content.detail,
       buttons: content.buttons,

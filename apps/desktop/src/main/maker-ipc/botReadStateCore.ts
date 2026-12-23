@@ -1,5 +1,6 @@
 import { lstatSync, realpathSync } from 'node:fs';
 import path from 'node:path';
+import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import { resolveApprovedUserDataRoot } from '../utils/approvedUserDataRoot.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import type { createBotReadStateStorage } from './botReadStateStorage.js';
@@ -56,7 +57,7 @@ export function createBotWindowAccess<W, E extends { sender: S }, S>(deps: {
     && (window === deps.mainWindow() || deps.isSecondary(window)) && deps.isTrustedWindow(window));
   return { accepts, assertSender(event: E) {
     deps.assertTrustedSender(event);
-    if (!accepts(deps.windowFromSender(event.sender))) throwIpcError('PERMISSION_DENIED', '此操作仅限 Cindy 完整应用窗口');
+    if (!accepts(deps.windowFromSender(event.sender))) throwIpcError('PERMISSION_DENIED', `此操作仅限 ${BRAND_NAME} 完整应用窗口`);
   } };
 }
 

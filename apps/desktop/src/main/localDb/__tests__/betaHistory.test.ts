@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import { afterAll, beforeAll, expect, it, onTestFinished } from 'vitest';
+import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import { exportBetaHistory } from '../betaHistory.js';
 import { createBetterSqliteDatabase } from '../betterSqliteFactory.js';
 import { runMigrationReplay } from '../migrationRunner.js';
@@ -223,7 +224,7 @@ it('写完后账号代次发生变化时仅清理本次报告', async () => {
   const current = () => {
     const file = fs.readdirSync(output).find(name => name !== path.basename(previous));
     if (!file) return true;
-    sawReport = fs.readFileSync(path.join(output, file), 'utf8').includes('Cindy Beta');
+    sawReport = fs.readFileSync(path.join(output, file), 'utf8').includes(`${BRAND_NAME} Beta`);
     return !sawReport;
   };
   await expect(exportBetaHistory(archive, active, output, current)).rejects.toThrow('BETA_HISTORY_UNAVAILABLE');

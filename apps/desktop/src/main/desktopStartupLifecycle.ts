@@ -1,4 +1,5 @@
 import type { App, Dialog, Protocol } from 'electron';
+import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import { GHOST_SCHEME } from '../shared/ghost.js';
 import { REMOTE_MEDIA_SCHEME } from '../shared/remoteMediaUrl.js';
 
@@ -21,7 +22,7 @@ export async function showStartupErrorBox(
   platform: NodeJS.Platform = process.platform,
 ): Promise<void> {
   if (platform === 'linux') await app.whenReady();
-  dialog.showErrorBox('Cindy', message);
+  dialog.showErrorBox(BRAND_NAME, message);
 }
 
 export function createDesktopReadyInitializer(app: Pick<App, 'whenReady'>, admitted: () => boolean, initialize: () => Promise<void>) {

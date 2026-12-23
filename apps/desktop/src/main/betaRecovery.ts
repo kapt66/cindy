@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { app, dialog, ipcMain, safeStorage } from 'electron';
+import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import { betaRecoveryActions, type BetaRecoveryAction, type BetaRecoveryResult } from '../shared/betaRecovery';
 import { supportsBetaUpdateChannel } from '../shared/updateChannelCapability';
 import { CURRENT_CINDY_REGION } from '../shared/brandRegion';
@@ -189,7 +190,7 @@ export function registerBetaRecovery(getOwner: () => string | null, ownerFile: (
         }
         if (action === 'export') {
           const current = () => owner === getOwner() && file === ownerFile();
-          const report = await exportBetaHistory(displayed.saved, file, path.join(app.getPath('downloads'), 'Cindy'), current);
+          const report = await exportBetaHistory(displayed.saved, file, path.join(app.getPath('downloads'), BRAND_NAME), current);
           if (!current()) throw new Error('BETA_OWNER_CHANGED');
           return { available, report };
         }

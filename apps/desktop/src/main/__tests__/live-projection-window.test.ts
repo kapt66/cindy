@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events';
 
 import type { BrowserWindow, HandlerDetails } from 'electron';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { BRAND_NAME } from '@cindy/maker-shared/branding';
 
 import { registerLiveProjection, restoreHiddenProjectionSource } from '../live-projection-window.js';
 
@@ -115,7 +116,7 @@ describe('live projection', () => {
       action: 'allow',
       outlivesOpener: false,
       overrideBrowserWindowOptions: {
-        show: false, title: 'Cindy Live', width: 1280, height: 720, resizable: false,
+        show: false, title: `${BRAND_NAME} Live`, width: 1280, height: 720, resizable: false,
         useContentSize: true,
         webPreferences: {
           preload: undefined, sandbox: true, contextIsolation: true, webSecurity: true,
@@ -130,7 +131,7 @@ describe('live projection', () => {
     const { owner, child } = setup();
     owner.webContents.emit('did-create-window', child, request);
     const event = { preventDefault: vi.fn() };
-    const title = () => child.emit('page-title-updated', event, 'Cindy Live');
+    const title = () => child.emit('page-title-updated', event, `${BRAND_NAME} Live`);
     const paint = () => child.emit('ready-to-show');
     child.emit('page-title-updated', event, 'other');
     expect(event.preventDefault).toHaveBeenCalledOnce();

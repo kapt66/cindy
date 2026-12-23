@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import { acquireHostAdmission, AdmissionError, WRITER_ADMISSION_LEDGER_FILE } from '@cindy/maker-core/handover-gate';
 import { attachAdoptedDesktop, authenticatedClientSingleton, cutoverScope, cutoverSocket } from '../host-cutover-launch';
 import { linuxCutoverPaths, linuxDesktopLaunchPaths, linuxDesktopTarget, publishLinuxRetirement } from '../linuxCutoverBinding';
@@ -62,7 +63,7 @@ it.each([['REBOOT', 'WRITER_RESTART_REQUIRED'], ['OFFLINE', 'HOST_OFFLINE']] as 
     ready.resolve();
     await shown;
     expect(showErrorBox).toHaveBeenCalledTimes(1);
-    expect(showErrorBox).toHaveBeenCalledWith('Cindy', expected(key, stage));
+    expect(showErrorBox).toHaveBeenCalledWith(BRAND_NAME, expected(key, stage));
   },
 );
 
@@ -70,7 +71,7 @@ it.each(['darwin', 'win32'] as const)('shows the recovery dialog immediately on 
   const whenReady = vi.fn(async () => {});
   const showErrorBox = vi.fn();
   const shown = showStartupErrorBox({ whenReady }, { showErrorBox }, render(recoveryFailure('REBOOT')), platform);
-  expect(showErrorBox).toHaveBeenCalledWith('Cindy', expected('WRITER_RESTART_REQUIRED', 'REBOOT'));
+  expect(showErrorBox).toHaveBeenCalledWith(BRAND_NAME, expected('WRITER_RESTART_REQUIRED', 'REBOOT'));
   expect(whenReady).not.toHaveBeenCalled();
   await shown;
 });

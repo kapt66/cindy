@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
+import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import { closeLiveView, useLiveView } from './liveView';
 
 afterEach(() => {
@@ -19,7 +20,7 @@ it('keeps a single read-only view across settings visits and resets on native cl
   const close = vi.spyOn(child, 'close').mockImplementation(() => {});
   const first = renderHook(useLiveView);
   act(first.result.current.toggle);
-  expect(child.document.title).toBe('Cindy Live');
+  expect(child.document.title).toBe(`${BRAND_NAME} Live`);
   expect(child.document.querySelector('iframe')?.getAttribute('sandbox')).toBe('allow-same-origin');
   first.unmount();
   const next = renderHook(useLiveView);

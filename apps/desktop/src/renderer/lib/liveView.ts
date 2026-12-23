@@ -1,7 +1,10 @@
 import { useSyncExternalStore } from 'react';
+import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import { projectLiveView } from './liveProjection';
 import { isSecondaryWindow } from './secondaryWindow';
 import { isSidebarWindow } from './sidebarWindow';
+
+const LIVE_VIEW_TITLE = `${BRAND_NAME} Live`;
 
 const listeners = new Set<() => void>();
 let active: { child: Window; dispose: () => void } | undefined;
@@ -31,7 +34,7 @@ function toggle() {
   try {
     const page = child.document;
     const frame = page.createElement('iframe');
-    frame.title = 'Cindy Live';
+    frame.title = LIVE_VIEW_TITLE;
     frame.setAttribute('sandbox', 'allow-same-origin');
     frame.style.cssText = 'display:block;width:100vw;height:100vh;border:0;pointer-events:none';
     page.body.style.cssText = 'margin:0;overflow:hidden;-webkit-app-region:drag';
@@ -50,7 +53,7 @@ function toggle() {
         stop();
       },
     };
-    page.title = 'Cindy Live';
+    page.title = LIVE_VIEW_TITLE;
     notify();
   } catch (error) {
     if (active) closeLiveView();

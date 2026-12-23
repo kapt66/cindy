@@ -1,5 +1,6 @@
 import type { DomesticImScope } from './im/domesticImOwnershipCore.js';
 import type { IMHost } from '@cindy/im';
+import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import { createHmac, randomBytes } from 'node:crypto';
 import { OverrideSettingsError, type OverrideSettingsCommitOptions } from './maker-host/override-settings-file.js';
 
@@ -361,7 +362,7 @@ export class WecomGroupNotificationCore implements WecomGroupNotificationPublish
       if (scope && generation !== this.configGeneration) throw new Error('WECOM_GROUP_CONFIG_CHANGED');
     };
     return this.enqueue(async () => {
-      for (const chunk of splitUtf8(markdown.trim() || 'Cindy 通知')) {
+      for (const chunk of splitUtf8(markdown.trim() || `${BRAND_NAME} 通知`)) {
         check();
         if (!this.getState().enabled) throw new Error('WECOM_GROUP_NOTIFICATIONS_DISABLED');
         await this.send(this.requireStoredUrl(), chunk, scope, check);
