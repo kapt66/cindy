@@ -14,6 +14,7 @@ import {
   DESKTOP_ROOT,
   RELEASE_DIR,
   PACKAGED_APP_NAME,
+  packagedAppId,
   packagedAppName,
   loadDotenv,
   exec,
@@ -336,7 +337,7 @@ function runForgeMake({
   let release = process.env.CINDY_REMOTE_DAEMON_RELEASE_DIR?.trim();
   if (!release) {
     const daemonVersion = versionless ? '0.0.1' : version;
-    const bundleId = region === 'cn' ? 'com.xd.cindycn.remote-daemon' : 'com.xd.cindy.remote-daemon';
+    const bundleId = `${packagedAppId(region)}.remote-daemon`;
     const target = desktopDaemonTarget(daemonRoot, platform, arch, bundleId);
     execFileSync(process.execPath, ['scripts/package-release.mjs', '--version', daemonVersion,
       '--bundle-id', bundleId, ...target.args], {

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { grantPath, readGrant } from '../credentials/recovery.js';
 import { rememberWindowsStandby, windowsStandbyRemoved } from '../service/windowsStandby.js';
 
 let root: string;
@@ -41,4 +42,25 @@ it('does not touch task state on other platforms', async () => {
   expect(await windowsStandbyRemoved(root, grant, 'linux', query)).toBe(false);
   expect(query).not.toHaveBeenCalled();
   expect(fs.readdirSync(path.join(root, 'state'))).toEqual([]);
+});
+
+it('accepts Meka and legacy standby service names in recovery grants and rejects unknown names', () => {
+  const validId = '00000000-0000-0000-0000-000000000001';
+  const validScope = 'a'.repeat(64);
+  for (const serviceName of ['cindy-meka', 'cindy-meka-dev', 'cindy', 'cindycn']) {
+    fs.writeFileSync(grantPath(root), JSON.stringify({
+      id: validId,
+      scope: validScope,
+      installDir: path.resolve(root),
+      serviceName,
+    }));
+    expect(readGrant(root)?.serviceName).toBe(serviceName);
+  }
+  fs.writeFileSync(grantPath(root), JSON.stringify({
+    id: validId,
+    scope: validScope,
+    installDir: path.resolve(root),
+    serviceName: 'untrusted-service',
+  }));
+  expect(readGrant(root)).toBeNull();
 });

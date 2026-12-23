@@ -148,7 +148,11 @@
 
 !macro customUnInstall
   ${IfNot} ${isUpdated}
-    !if "${APP_ID}" == "com.xd.cindycn"
+    !if "${APP_ID}" == "com.xd.cindy.meka"
+      !insertmacro cindyRemoveDesktopStandby "CindyMeka" "cindy-meka-remote-daemon"
+    !else if "${APP_ID}" == "com.xd.cindy.meka.dev"
+      !insertmacro cindyRemoveDesktopStandby "CindyMekaDev" "cindy-meka-dev-remote-daemon"
+    !else if "${APP_ID}" == "com.xd.cindycn"
       !insertmacro cindyRemoveDesktopStandby "Cindy" "cindycn-remote-daemon"
     !else if "${APP_ID}" == "com.xd.cindydev"
       !insertmacro cindyRemoveDesktopStandby "CindyDev" "cindy-remote-daemon"

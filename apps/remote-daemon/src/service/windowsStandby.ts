@@ -7,7 +7,7 @@ import type { RecoveryGrant } from '../credentials/recovery.js';
 const execFileAsync = promisify(execFile);
 
 async function readTask(serviceName: string) {
-  if (!['cindy', 'cindycn'].includes(serviceName)) throw new Error('INVALID_STANDBY_SERVICE');
+  if (!['cindy', 'cindycn', 'cindy-meka', 'cindy-meka-dev'].includes(serviceName)) throw new Error('INVALID_STANDBY_SERVICE');
   const script = String.raw`$ErrorActionPreference = 'Stop'
 $scheduler = New-Object -ComObject Schedule.Service
 $scheduler.Connect()

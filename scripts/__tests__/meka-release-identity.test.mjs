@@ -7,6 +7,9 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import {
+  signMacRemoteDaemon,
+} from '../../apps/desktop/scripts/ci/lib.mjs';
+import {
   artifactBaseName,
   buildBuildInfo,
 } from '../../apps/desktop/scripts/ci/package-lib.mjs';
@@ -305,7 +308,60 @@ test('macOS release accepts the existing Meka certificate without requiring nota
   assert.match(branch[1], /signing: \{ mode: 'self-signed' \}/);
   assert.doesNotMatch(branch[1], /applePassword|notarizeMacApp|signAndPackMacApp/);
   assert.match(ciLib, /identity\.timestamp === false \? '' : ' --timestamp'/);
+  assert.match(ciLib, /signMacRemoteDaemon\(appPath,\s*identity\.signIdentity,\s*\{\s*timestamp:\s*identity\.timestamp !== false\s*\}\)/);
+  assert.match(ciLib, /const hotfixZipPath = path\.join\(artifactDir,\s*`\$\{baseName\}-\$\{arch\}\.zip`\)/);
   assert.match(envExample, /MAC_SIGNING_MODE=developer-id/);
+});
+
+test('signMacRemoteDaemon omits --timestamp for self-signed/ad-hoc and includes it for Developer ID', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-sign-daemon-'));
+  try {
+    const appPath = path.join(root, 'CindyMeka.app');
+    const daemonRoot = path.join(appPath, 'Contents', 'Resources', 'remote-daemon');
+    const releaseDir = path.join(daemonRoot, 'release');
+    const nativeDir = path.join(releaseDir, 'native');
+    const toolsDir = path.join(releaseDir, 'CindyRemoteDaemon.app', 'Contents', 'Resources', 'tools', 'remote-desktop');
+    fs.mkdirSync(nativeDir, { recursive: true });
+    fs.mkdirSync(toolsDir, { recursive: true });
+    fs.writeFileSync(path.join(nativeDir, 'node'), 'fake-node');
+    fs.writeFileSync(path.join(toolsDir, 'helper'), 'fake-helper');
+    fs.writeFileSync(path.join(daemonRoot, 'release-manifest.json'), JSON.stringify({ version: '1.0.0' }));
+
+    const selfSignedCalls = [];
+    signMacRemoteDaemon(appPath, 'SelfSignedCert', {
+      timestamp: false,
+      execFileSyncImpl: (cmd, args) => selfSignedCalls.push({ cmd, args }),
+    });
+    assert.equal(selfSignedCalls.length, 3);
+    for (const call of selfSignedCalls) {
+      assert.equal(call.cmd, '/usr/bin/codesign');
+      assert.equal(call.args.includes('--timestamp'), false);
+      assert.equal(call.args.includes('SelfSignedCert'), true);
+    }
+
+    const devIdCalls = [];
+    signMacRemoteDaemon(appPath, 'Developer ID Application: Example', {
+      execFileSyncImpl: (cmd, args) => devIdCalls.push({ cmd, args }),
+    });
+    assert.equal(devIdCalls.length, 3);
+    for (const call of devIdCalls) {
+      assert.equal(call.cmd, '/usr/bin/codesign');
+      assert.equal(call.args.includes('--timestamp'), true);
+      assert.equal(call.args.includes('Developer ID Application: Example'), true);
+    }
+
+    const adhocCalls = [];
+    signMacRemoteDaemon(appPath, '-', {
+      timestamp: true,
+      execFileSyncImpl: (cmd, args) => adhocCalls.push({ cmd, args }),
+    });
+    assert.equal(adhocCalls.length, 3);
+    for (const call of adhocCalls) {
+      assert.equal(call.args.includes('--timestamp'), false);
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('packaged version assertion reads the version out of the asar archive', () => {

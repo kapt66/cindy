@@ -12,13 +12,24 @@ describe('Windows desktop standby uninstall', () => {
     const branches = fullUninstall.matchAll(
       /!(?:else )?if "\$\{APP_ID\}" == "([^"]+)"\s+!insertmacro cindyRemoveDesktopStandby "([^"]+)" "([^"]+)"/g,
     );
-    const expected = Object.entries(BRAND_IDENTITY.appIdByRegion).map(([region, appId]) => [
-      appId,
-      BRAND_IDENTITY.userDataDirNameByRegion[region],
-      region === 'cn' ? 'cindycn-remote-daemon' : 'cindy-remote-daemon',
-    ]);
-    expect(Array.from(branches, (match) => match.slice(1))).toEqual(expect.arrayContaining(expected));
-    expect(uninstall.match(/!insertmacro cindyRemoveDesktopStandby/g)).toHaveLength(expected.length);
+    const expectedByAppId = new Map();
+    for (const [region, appId] of Object.entries(BRAND_IDENTITY.appIdByRegion)) {
+      expectedByAppId.set(appId, [
+        appId,
+        BRAND_IDENTITY.userDataDirNameByRegion[region],
+        region === 'dev' ? 'cindy-meka-dev-remote-daemon' : 'cindy-meka-remote-daemon',
+      ]);
+    }
+    const expected = Array.from(expectedByAppId.values());
+    const legacy = [
+      ['com.xd.cindycn', 'Cindy', 'cindycn-remote-daemon'],
+      ['com.xd.cindydev', 'CindyDev', 'cindy-remote-daemon'],
+      ['com.xd.cindy', 'CindyGlobal', 'cindy-remote-daemon'],
+    ];
+    const actual = Array.from(branches, (match) => match.slice(1));
+    expect(actual).toEqual(expect.arrayContaining(expected));
+    expect(actual).toEqual(expect.arrayContaining(legacy));
+    expect(uninstall.match(/!insertmacro cindyRemoveDesktopStandby/g)).toHaveLength(expected.length + legacy.length);
   });
 
   it('uses the current profile for standby cleanup and restores all-users mode even when no grant exists', () => {

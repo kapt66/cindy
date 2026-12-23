@@ -61,6 +61,18 @@ export function packagedAppName(region = 'global') {
   return name;
 }
 
+export const PACKAGED_APP_ID_BY_REGION = Object.freeze({
+  cn: 'com.xd.cindy.meka',
+  global: 'com.xd.cindy.meka',
+  dev: 'com.xd.cindy.meka.dev',
+});
+
+export function packagedAppId(region = 'global') {
+  const appId = PACKAGED_APP_ID_BY_REGION[region];
+  if (!appId) throw new Error(`unknown region: ${region}`);
+  return appId;
+}
+
 export const RELEASE_ARTIFACT_BASENAME_BY_REGION = Object.freeze({
   cn: 'cindy-meka',
   global: 'cindy-meka',
@@ -676,14 +688,18 @@ export function verifyMacContactsPermissions(appPath, { keychainAccessGroup, sig
   );
 }
 
-export function signMacRemoteDaemon(appPath, identity) {
+export function signMacRemoteDaemon(
+  appPath,
+  identity,
+  { timestamp = true, execFileSyncImpl = execFileSync } = {},
+) {
   const helperEntitlementsPath = path.join(DESKTOP_ROOT, '../remote-daemon/native-macos/daemon.entitlements.plist');
   const root = path.join(appPath, 'Contents', 'Resources', 'remote-daemon');
   if (!fs.existsSync(root)) return;
   const release = path.join(root, 'release');
   const bundle = path.join(release, 'CindyRemoteDaemon.app');
-  const sign = (file, entitlements = []) => execFileSync('/usr/bin/codesign', [
-    '--force', ...(identity === '-' ? [] : ['--timestamp']), '--options', 'runtime',
+  const sign = (file, entitlements = []) => execFileSyncImpl('/usr/bin/codesign', [
+    '--force', ...(identity !== '-' && timestamp ? ['--timestamp'] : []), '--options', 'runtime',
     '--sign', identity, ...entitlements, file,
   ], { stdio: 'inherit' });
   for (const directory of [path.join(release, 'native'), path.join(bundle, 'Contents/Resources/tools/remote-desktop')]) {
@@ -740,7 +756,7 @@ export function signMacAppWithIdentity(
     ? macSignOptions.filter((option) => option !== '--timestamp')
     : macSignOptions;
   const signBase = `/usr/bin/codesign ${signOptions.join(' ')} "${identity.signIdentity}"`;
-  signMacRemoteDaemon(appPath, identity.signIdentity);
+  signMacRemoteDaemon(appPath, identity.signIdentity, { timestamp: identity.timestamp !== false });
   const frameworksDir = path.join(appPath, 'Contents', 'Frameworks');
 
   const asarUnpackedDir = path.join(appPath, 'Contents', 'Resources', 'app.asar.unpacked');
@@ -1162,7 +1178,7 @@ export function signAndPackMacApp({
   console.log('==> Creating DMG...');
   createMacDMG(appPath, dmgPath, `${appName} Installer`, identity);
 
-  const hotfixZipPath = path.join(artifactDir, `${baseName}-${arch}-hotfix.zip`);
+  const hotfixZipPath = path.join(artifactDir, `${baseName}-${arch}.zip`);
   console.log('==> Creating hotfix ZIP...');
   if (fs.existsSync(hotfixZipPath)) fs.unlinkSync(hotfixZipPath);
   exec(`/usr/bin/ditto -c -k "${packagedDir}" "${hotfixZipPath}"`);

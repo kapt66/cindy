@@ -12571,7 +12571,7 @@ async function initializeReadyDesktop(): Promise<void> {
     const stop = startDesktopStandby({
       profile: desktopServiceProfile(),
       installDir: process.platform === 'darwin' ? path.resolve(exeDir, '../..') : exeDir,
-      serviceName: CURRENT_CINDY_REGION === 'cn' ? 'cindycn' : 'cindy',
+      serviceName: CURRENT_CINDY_REGION === 'dev' ? 'cindy-meka-dev' : 'cindy-meka',
       scope: () => {
         const auth = authManager.getAuthState();
         if (agentNetIdentityRefused() || agentNetReenrollmentApprovalRequired() ||

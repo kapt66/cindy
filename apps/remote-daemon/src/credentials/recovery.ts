@@ -37,7 +37,7 @@ export function readGrant(root: string): RecoveryGrant | null {
     const grant = JSON.parse(fs.readFileSync(grantPath(root), 'utf8'));
     if (typeof grant.id === 'string' && /^[0-9a-f-]{36}$/.test(grant.id) &&
         typeof grant.scope === 'string' && /^[0-9a-f]{64}$/.test(grant.scope) &&
-        path.isAbsolute(grant.installDir) && ['cindy', 'cindycn'].includes(grant.serviceName)) return grant;
+        path.isAbsolute(grant.installDir) && ['cindy', 'cindycn', 'cindy-meka', 'cindy-meka-dev'].includes(grant.serviceName)) return grant;
   } catch {}
   return null;
 }

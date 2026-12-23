@@ -71,11 +71,21 @@ public struct DesktopInputCaller {
     guard let bundle = Bundle(url: appURL), let identifier = bundle.bundleIdentifier,
       let mainExecutable = bundle.executableURL else { return nil }
 #if DESKTOP_INPUT_REMOTE_DAEMON
-    guard ["com.xd.cindy.remote-daemon", "com.xd.cindycn.remote-daemon"].contains(identifier) else { return nil }
+    guard [
+      "com.xd.cindy.meka.remote-daemon",
+      "com.xd.cindy.meka.dev.remote-daemon",
+      "com.xd.cindy.remote-daemon",
+      "com.xd.cindycn.remote-daemon",
+    ].contains(identifier) else { return nil }
 #elseif DESKTOP_INPUT_PERSONAL
     guard identifier.range(of: "^app\\.cindy\\.personal\\.[a-f0-9]{16}$", options: .regularExpression) != nil else { return nil }
 #else
-    guard ["com.xd.cindy", "com.xd.cindycn"].contains(identifier) else { return nil }
+    guard [
+      "com.xd.cindy.meka",
+      "com.xd.cindy.meka.dev",
+      "com.xd.cindy",
+      "com.xd.cindycn",
+    ].contains(identifier) else { return nil }
 #endif
     executable = mainExecutable.resolvingSymlinksInPath()
     let rule = "anchor apple generic and identifier \"\(identifier)\" and certificate leaf[subject.OU] = \"\(team)\""

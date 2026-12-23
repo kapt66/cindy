@@ -94,7 +94,7 @@ function main() {
   const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-sign-'));
   const packagedDir = path.join(workDir, `${appName}-darwin-${arch}`);
   const stageDir = path.join(workDir, 'out');
-  const outputs = [`${baseName}-${arch}.dmg`, `${baseName}-${arch}-hotfix.zip`]
+  const outputs = [`${baseName}-${arch}.dmg`, `${baseName}-${arch}.zip`]
     .map((name) => path.join(artifactDir, name));
   try {
     console.log(`==> Unpacking ${unsignedName}...`);
