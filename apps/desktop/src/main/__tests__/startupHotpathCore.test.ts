@@ -124,6 +124,53 @@ describe('createAppDisplayVersionCache', () => {
     expect(await failingAsync.prewarm()).toEqual({ display: '3.0.0', detail: '3.0.0' });
     expect(failingAsync.get()).toEqual({ display: '3.0.0', detail: '3.0.0' });
   });
+
+  it('delegates formatting to custom formatVersion across packaged, dev, and error fallback paths', async () => {
+    const formatVersion = vi.fn(({ version, isPackaged, gitBranch, gitSha }) => {
+      const base = `${version} (0.1.198)`;
+      const suffix = !isPackaged && gitBranch && gitSha ? ` · ${gitBranch}@${gitSha}` : '';
+      const text = `${base}${suffix}`;
+      return { display: text, detail: text };
+    });
+
+    const packaged = createAppDisplayVersionCache({
+      isPackaged: () => true,
+      getVersion: () => '0.0.56',
+      readGitTextSync: () => 'unused',
+      readGitTextAsync: async () => 'unused',
+      formatVersion,
+    });
+    expect(packaged.get()).toEqual({
+      display: '0.0.56 (0.1.198)',
+      detail: '0.0.56 (0.1.198)',
+    });
+
+    const devPrewarm = createAppDisplayVersionCache({
+      isPackaged: () => false,
+      getVersion: () => '0.0.0',
+      readGitTextSync: () => 'unused',
+      readGitTextAsync: async (args) => (args[0] === 'branch' ? 'meka/main' : 'abc1234'),
+      formatVersion,
+    });
+    expect(await devPrewarm.prewarm()).toEqual({
+      display: '0.0.0 (0.1.198) · meka/main@abc1234',
+      detail: '0.0.0 (0.1.198) · meka/main@abc1234',
+    });
+
+    const devError = createAppDisplayVersionCache({
+      isPackaged: () => false,
+      getVersion: () => '0.0.0',
+      readGitTextSync: () => null,
+      readGitTextAsync: async () => {
+        throw new Error('git unavailable');
+      },
+      formatVersion,
+    });
+    expect(await devError.prewarm()).toEqual({
+      display: '0.0.0 (0.1.198)',
+      detail: '0.0.0 (0.1.198)',
+    });
+  });
 });
 
 describe('cleanupLegacyDevShortcutOnce', () => {

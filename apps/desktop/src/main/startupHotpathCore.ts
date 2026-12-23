@@ -9,11 +9,19 @@ export interface AppDisplayVersionInfo {
   detail: string;
 }
 
+export interface AppDisplayVersionFormatInput {
+  version: string;
+  isPackaged: boolean;
+  gitBranch: string | null;
+  gitSha: string | null;
+}
+
 export interface AppDisplayVersionDeps {
   isPackaged: () => boolean;
   getVersion: () => string;
   readGitTextSync: (args: readonly string[]) => string | null;
   readGitTextAsync: (args: readonly string[]) => Promise<string | null>;
+  formatVersion?: (input: AppDisplayVersionFormatInput) => AppDisplayVersionInfo;
 }
 
 export interface AppDisplayVersionCache {
@@ -40,16 +48,28 @@ export function createAppDisplayVersionCache(
   let cached: AppDisplayVersionInfo | null = null;
   let prewarmPromise: Promise<AppDisplayVersionInfo> | null = null;
 
+  const format = (
+    version: string,
+    isPackaged: boolean,
+    gitBranch: string | null,
+    gitSha: string | null,
+  ): AppDisplayVersionInfo =>
+    deps.formatVersion
+      ? deps.formatVersion({ version, isPackaged, gitBranch, gitSha })
+      : isPackaged
+        ? { display: version, detail: version }
+        : formatAppDisplayVersion(version, gitBranch, gitSha);
+
   const get = (): AppDisplayVersionInfo => {
     if (cached) return cached;
     const version = deps.getVersion();
     if (deps.isPackaged()) {
-      cached = { display: version, detail: version };
+      cached = format(version, true, null, null);
       return cached;
     }
     const branch = deps.readGitTextSync(['branch', '--show-current']);
     const sha = deps.readGitTextSync(['rev-parse', '--short=7', 'HEAD']);
-    cached = formatAppDisplayVersion(version, branch, sha);
+    cached = format(version, false, branch, sha);
     return cached;
   };
 
@@ -58,7 +78,7 @@ export function createAppDisplayVersionCache(
     if (prewarmPromise) return prewarmPromise;
     const version = deps.getVersion();
     if (deps.isPackaged()) {
-      cached = { display: version, detail: version };
+      cached = format(version, true, null, null);
       return Promise.resolve(cached);
     }
     prewarmPromise = Promise.all([
@@ -67,13 +87,13 @@ export function createAppDisplayVersionCache(
     ])
       .then(([branch, sha]) => {
         if (!cached) {
-          cached = formatAppDisplayVersion(version, branch, sha);
+          cached = format(version, false, branch, sha);
         }
         return cached;
       })
       .catch(() => {
         if (!cached) {
-          cached = { display: version, detail: version };
+          cached = format(version, false, null, null);
         }
         return cached;
       });

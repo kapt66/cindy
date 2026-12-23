@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+  createMekaAppDisplayVersionCache,
   formatAppDisplayVersionInfo,
   resolveAppDisplayVersionInfo,
 } from '../appDisplayVersion';
@@ -124,5 +125,86 @@ describe('resolveAppDisplayVersionInfo', () => {
     });
     expect(readGitText).toHaveBeenCalledWith(['branch', '--show-current']);
     expect(readGitText).toHaveBeenCalledWith(['rev-parse', '--short=7', 'HEAD']);
+  });
+});
+
+describe('createMekaAppDisplayVersionCache', () => {
+  it('appends the synced upstream Cindy baseline in parentheses for packaged builds and caches without spawning git', async () => {
+    const getVersion = vi.fn(() => '0.0.56');
+    const readGitTextSync = vi.fn(() => 'should-not-run');
+    const readGitTextAsync = vi.fn(async () => 'should-not-run');
+
+    const cache = createMekaAppDisplayVersionCache({
+      isPackaged: () => true,
+      getVersion,
+      readGitTextSync,
+      readGitTextAsync,
+    });
+
+    const expected = {
+      display: `0.0.56 (${MEKA_UPSTREAM_CINDY_SYNC_BASELINE.version})`,
+      detail: `0.0.56 (${MEKA_UPSTREAM_CINDY_SYNC_BASELINE.version})`,
+    };
+    expect(cache.get()).toEqual(expected);
+    expect(cache.get()).toEqual(expected);
+    expect(await cache.prewarm()).toEqual(expected);
+    expect(getVersion).toHaveBeenCalledTimes(1);
+    expect(readGitTextSync).not.toHaveBeenCalled();
+    expect(readGitTextAsync).not.toHaveBeenCalled();
+  });
+
+  it('prewarms dev git metadata asynchronously while keeping the upstream version in parentheses', async () => {
+    const readGitTextSync = vi.fn(() => 'should-not-run');
+    const readGitTextAsync = vi.fn(async (args: readonly string[]) =>
+      args[0] === 'branch' ? 'meka/main' : '33be5fa',
+    );
+
+    const cache = createMekaAppDisplayVersionCache({
+      isPackaged: () => false,
+      getVersion: () => '0.0.0',
+      readGitTextSync,
+      readGitTextAsync,
+    });
+
+    const expected = {
+      display: `0.0.0 (${MEKA_UPSTREAM_CINDY_SYNC_BASELINE.version}) · meka/main@33be5fa`,
+      detail: `0.0.0 (${MEKA_UPSTREAM_CINDY_SYNC_BASELINE.version}) · meka/main@33be5fa`,
+    };
+    const [first, second] = await Promise.all([cache.prewarm(), cache.prewarm()]);
+    expect(first).toEqual(expected);
+    expect(second).toBe(first);
+    expect(cache.get()).toBe(first);
+    expect(readGitTextAsync).toHaveBeenCalledTimes(2);
+    expect(readGitTextSync).not.toHaveBeenCalled();
+  });
+
+  it('preserves the upstream version in parentheses on cold sync dev get and async prewarm errors', async () => {
+    const syncCache = createMekaAppDisplayVersionCache({
+      isPackaged: () => false,
+      getVersion: () => '0.0.0',
+      readGitTextSync: (args) => (args[0] === 'branch' ? 'meka/main' : '33be5fa'),
+      readGitTextAsync: async () => 'unused',
+    });
+    expect(syncCache.get()).toEqual({
+      display: `0.0.0 (${MEKA_UPSTREAM_CINDY_SYNC_BASELINE.version}) · meka/main@33be5fa`,
+      detail: `0.0.0 (${MEKA_UPSTREAM_CINDY_SYNC_BASELINE.version}) · meka/main@33be5fa`,
+    });
+
+    const failingCache = createMekaAppDisplayVersionCache({
+      isPackaged: () => false,
+      getVersion: () => '0.0.0',
+      readGitTextSync: () => null,
+      readGitTextAsync: async () => {
+        throw new Error('git unavailable');
+      },
+    });
+    expect(await failingCache.prewarm()).toEqual({
+      display: `0.0.0 (${MEKA_UPSTREAM_CINDY_SYNC_BASELINE.version})`,
+      detail: `0.0.0 (${MEKA_UPSTREAM_CINDY_SYNC_BASELINE.version})`,
+    });
+    expect(failingCache.get()).toEqual({
+      display: `0.0.0 (${MEKA_UPSTREAM_CINDY_SYNC_BASELINE.version})`,
+      detail: `0.0.0 (${MEKA_UPSTREAM_CINDY_SYNC_BASELINE.version})`,
+    });
   });
 });

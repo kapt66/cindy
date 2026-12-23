@@ -18,10 +18,10 @@ import {
 import { captureProjectRoot, type ProjectRootIdentity } from '@cindy/maker-core/at-resources';
 import {
   cleanupLegacyDevShortcutOnce,
-  createAppDisplayVersionCache,
   readGitTextAsyncDefault,
   type AppDisplayVersionInfo,
 } from './startupHotpathCore.js';
+import { createMekaAppDisplayVersionCache } from './appDisplayVersion.js';
 import { PLUGIN_RETIREMENT_TIMEOUT_MS } from './cindy-brain/pluginRetirement.js';
 import { createOrcaMemberRefresh, deliverOrcaMemberRead } from './orcaMemberReadCore.js';
 import { deliverCloudDirectoryRead, isCloudDirectoryRead } from './cloud-settings-client/directoryDelivery.js';
@@ -347,7 +347,7 @@ function readGitText(args: readonly string[]): string | null {
   }
 }
 
-const appDisplayVersionCache = createAppDisplayVersionCache({
+const appDisplayVersionCache = createMekaAppDisplayVersionCache({
   isPackaged: () => app.isPackaged,
   getVersion: () => app.getVersion(),
   readGitTextSync: (args) => readGitText(args),

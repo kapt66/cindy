@@ -1,8 +1,18 @@
 import { MEKA_UPSTREAM_CINDY_SYNC_BASELINE } from './plugin-market/clientIdentity';
+import {
+  createAppDisplayVersionCache,
+  type AppDisplayVersionCache,
+  type AppDisplayVersionDeps,
+} from './startupHotpathCore.js';
 
 export interface AppDisplayVersionInfo {
   display: string;
   detail: string;
+}
+
+export interface CreateMekaAppDisplayVersionCacheDeps
+  extends Omit<AppDisplayVersionDeps, 'formatVersion'> {
+  upstreamVersion?: string | null;
 }
 
 export interface FormatAppDisplayVersionInput {
@@ -72,5 +82,22 @@ export function resolveAppDisplayVersionInfo({
     isPackaged: false,
     gitBranch: readGitText(['branch', '--show-current']),
     gitSha: readGitText(['rev-parse', '--short=7', 'HEAD']),
+  });
+}
+
+export function createMekaAppDisplayVersionCache({
+  upstreamVersion = MEKA_UPSTREAM_CINDY_SYNC_BASELINE.version,
+  ...deps
+}: CreateMekaAppDisplayVersionCacheDeps): AppDisplayVersionCache {
+  return createAppDisplayVersionCache({
+    ...deps,
+    formatVersion: ({ version, isPackaged, gitBranch, gitSha }) =>
+      formatAppDisplayVersionInfo({
+        version,
+        upstreamVersion,
+        isPackaged,
+        gitBranch,
+        gitSha,
+      }),
   });
 }

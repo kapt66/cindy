@@ -1188,6 +1188,13 @@ Host 接线锚点由 `mcp-providers.ts:418` 漂移到 `:47`（导入）+ `:513`�
 - **自动化门禁**：**无自动化覆盖**（`forgeMekaResources` 覆盖的是随包 Meka 资源树，不是应用 icon）
 - **实机验证**：打包后看 exe/dmg/窗口/托盘图标为 Meka 图标；`resources/icon.*` 三个文件都存在且非空
 
+#### WL-6.8 桌面端展示版本号附带上游 Cindy 基线版本号
+
+- **不变量**：桌面端左下角版本行与设置关于页的展示版本号必须按 `<mekaVersion> (<upstreamVersion>)` 格式在括号内附带 `MEKA_UPSTREAM_CINDY_SYNC_BASELINE.version`（开发态后续保留 ` · <branch>@<sha>`）；底层 `app.getVersion()`、`window.electronAPI.appVersion`、自动更新比较与埋点上报继续保持纯 Meka 版本号，不得把主进程版本缓存直接绕回上游默认格式化。
+- **代码锚点**：`apps/desktop/src/main/appDisplayVersion.ts`（`formatAppDisplayVersionInfo` / `createMekaAppDisplayVersionCache`）、`apps/desktop/src/main/startupHotpathCore.ts`（`createAppDisplayVersionCache` 的 `formatVersion` 注入点）、`apps/desktop/src/main/bootstrap-electron.ts`（`appDisplayVersionCache` 与 `get-app-display-version-info` IPC）、`apps/desktop/src/main/plugin-market/clientIdentity.ts`（`MEKA_UPSTREAM_CINDY_SYNC_BASELINE.version`）。
+- **自动化门禁**：`pnpm --filter desktop exec vitest run src/main/__tests__/appDisplayVersion.test.ts src/main/__tests__/startupHotpathCore.test.ts src/main/__tests__/appDisplayVersionWiring.guard.test.ts src/renderer/__tests__/userInfoSectionMobileDownload.test.tsx` 与 `pnpm test:guard`（`appDisplayVersionWiring.guard.test.ts` 锁死主进程入口不得绕过 `createMekaAppDisplayVersionCache`）。
+- **实机验证**：启动桌面端查看左下角用户卡版本行与设置 → 关于页，打包态显示 `CN · <mekaVersion> (<upstreamVersion>)`（开启 Beta 时后接 `Beta`），开发态在括号版本号后继续显示分支与短提交号。
+
 ### WL-8 Meka 技能链与技能市场
 
 **保护的不变量**：Meka 技能有**独立 provenance 与分发渠道**，不被上游 Cindy 技能市场动作
