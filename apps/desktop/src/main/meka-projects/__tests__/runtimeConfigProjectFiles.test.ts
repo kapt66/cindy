@@ -47,11 +47,12 @@ vi.mock('../../meka-settings/ipc.js', () => ({
 }));
 
 describe('Meka runtime project/role resolution', () => {
+  let listBundledSkills: typeof import('../runtimeConfig.js').listBundledSkills;
   let resolveMekaRuntimeConfig: typeof import('../runtimeConfig.js').resolveMekaRuntimeConfig;
   let resolveMekaPlatformRuntimeSkills: typeof import('../runtimeConfig.js').resolveMekaPlatformRuntimeSkills;
 
   beforeAll(async () => {
-    ({ resolveMekaRuntimeConfig, resolveMekaPlatformRuntimeSkills } =
+    ({ listBundledSkills, resolveMekaRuntimeConfig, resolveMekaPlatformRuntimeSkills } =
       await import('../runtimeConfig.js'));
   });
 
@@ -203,6 +204,34 @@ describe('Meka runtime project/role resolution', () => {
     } finally {
       environment.p4RootPath = null;
       await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('ignores CP437/Latin1 mojibake sibling directories under bundled skills while still rejecting real duplicates', async () => {
+    const pollutedRoot = await mkdtemp(path.join(tmpdir(), 'meka-bundled-mojibake-'));
+    const realDupRoot = await mkdtemp(path.join(tmpdir(), 'meka-bundled-dup-'));
+    try {
+      for (const category of ['通用', '═¿╙├', 'Í¨ÓÃ']) {
+        const dir = path.join(pollutedRoot, category, 'platform', 'meka-submit-flow');
+        await mkdir(dir, { recursive: true });
+        await writeFile(path.join(dir, 'SKILL.md'), '---\nname: meka-submit-flow\n---\n', 'utf8');
+      }
+      const catalog = await listBundledSkills(pollutedRoot);
+      expect(catalog.get('meka-submit-flow')).toBe(
+        path.join(pollutedRoot, '通用', 'platform', 'meka-submit-flow', 'SKILL.md'),
+      );
+
+      for (const category of ['通用', 'custom']) {
+        const dir = path.join(realDupRoot, category, 'platform', 'meka-submit-flow');
+        await mkdir(dir, { recursive: true });
+        await writeFile(path.join(dir, 'SKILL.md'), '---\nname: meka-submit-flow\n---\n', 'utf8');
+      }
+      await expect(listBundledSkills(realDupRoot)).rejects.toThrow(
+        'duplicate bundled Meka skill id: meka-submit-flow',
+      );
+    } finally {
+      await rm(pollutedRoot, { recursive: true, force: true });
+      await rm(realDupRoot, { recursive: true, force: true });
     }
   });
 });

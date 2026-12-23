@@ -3,16 +3,19 @@ import path from 'node:path';
 
 import { parseFrontmatter } from '../../../../../packages/maker-core/src/agents/shared/customization-scanner.js';
 import type { MekaSkillCatalogEntry } from '../../shared/meka-projects.js';
-import { bundledMekaSkillsRoot } from './resourcePaths.js';
+import { bundledMekaSkillsRoot, findShadowedMojibakeDirectories } from './resourcePaths.js';
 
 function stringValue(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() ? value.trim() : undefined;
 }
 
 async function childDirectories(root: string): Promise<string[]> {
-  return (await readdir(root, { withFileTypes: true }))
+  const names = (await readdir(root, { withFileTypes: true }))
     .filter((entry) => entry.isDirectory())
-    .map((entry) => entry.name)
+    .map((entry) => entry.name);
+  const shadowed = findShadowedMojibakeDirectories(names);
+  return names
+    .filter((name) => !shadowed.has(name))
     .sort((left, right) => left.localeCompare(right, 'zh-CN'));
 }
 

@@ -400,6 +400,103 @@ export function resolveWindowsSystemTar(env = process.env, exists = fs.existsSyn
   return exists(candidate) ? candidate : null;
 }
 
+const ZIP_EOCD_SIGNATURE = 0x06054b50;
+const ZIP64_LOCATOR_SIGNATURE = 0x07064b50;
+const ZIP64_EOCD_SIGNATURE = 0x06064b50;
+const ZIP_CD_SIGNATURE = 0x02014b50;
+const ZIP_UTF8_FLAG = 0x0800;
+
+function readRange(fd, offset, length) {
+  const buf = Buffer.allocUnsafe(length);
+  let totalRead = 0;
+  while (totalRead < length) {
+    const read = fs.readSync(fd, buf, totalRead, length - totalRead, offset + totalRead);
+    if (read === 0) break;
+    totalRead += read;
+  }
+  return buf.subarray(0, totalRead);
+}
+
+export function assertZipEntriesUseUtf8(zipPath) {
+  const fd = fs.openSync(zipPath, 'r');
+  try {
+    const { size } = fs.fstatSync(fd);
+    const tailLen = Math.min(size, 65557);
+    if (tailLen < 22) {
+      throw new Error(`Invalid ZIP archive (too small): ${zipPath}`);
+    }
+    const tailStart = size - tailLen;
+    const tail = readRange(fd, tailStart, tailLen);
+    let eocdPos = -1;
+    for (let pos = tail.length - 22; pos >= 0; pos -= 1) {
+      if (tail.readUInt32LE(pos) === ZIP_EOCD_SIGNATURE) {
+        const commentLen = tail.readUInt16LE(pos + 20);
+        if (pos + 22 + commentLen === tail.length) {
+          eocdPos = pos;
+          break;
+        }
+      }
+    }
+    if (eocdPos < 0) {
+      throw new Error(`Invalid ZIP archive (missing EOCD): ${zipPath}`);
+    }
+    let cdSize = tail.readUInt32LE(eocdPos + 12);
+    let cdOffset = tail.readUInt32LE(eocdPos + 16);
+    if (cdSize === 0xffffffff || cdOffset === 0xffffffff) {
+      const locatorOffset = tailStart + eocdPos - 20;
+      if (locatorOffset < 0) {
+        throw new Error(`Invalid ZIP64 archive (missing locator): ${zipPath}`);
+      }
+      const locator = readRange(fd, locatorOffset, 20);
+      if (locator.length < 20 || locator.readUInt32LE(0) !== ZIP64_LOCATOR_SIGNATURE) {
+        throw new Error(`Invalid ZIP64 archive (corrupt locator): ${zipPath}`);
+      }
+      const zip64EocdOffset = Number(locator.readBigUInt64LE(8));
+      const zip64Eocd = readRange(fd, zip64EocdOffset, 56);
+      if (zip64Eocd.length < 56 || zip64Eocd.readUInt32LE(0) !== ZIP64_EOCD_SIGNATURE) {
+        throw new Error(`Invalid ZIP64 archive (corrupt EOCD): ${zipPath}`);
+      }
+      cdSize = Number(zip64Eocd.readBigUInt64LE(40));
+      cdOffset = Number(zip64Eocd.readBigUInt64LE(48));
+    }
+    const cd = readRange(fd, cdOffset, cdSize);
+    const utf8Decoder = new TextDecoder('utf-8', { fatal: true });
+    let offset = 0;
+    while (offset + 46 <= cd.length) {
+      if (cd.readUInt32LE(offset) !== ZIP_CD_SIGNATURE) {
+        throw new Error(`Invalid ZIP central directory header at offset ${offset}: ${zipPath}`);
+      }
+      const flags = cd.readUInt16LE(offset + 8);
+      const nameLen = cd.readUInt16LE(offset + 28);
+      const extraLen = cd.readUInt16LE(offset + 30);
+      const commentLen = cd.readUInt16LE(offset + 32);
+      const nameEnd = offset + 46 + nameLen;
+      if (nameEnd > cd.length) {
+        throw new Error(`Truncated ZIP central directory entry at offset ${offset}: ${zipPath}`);
+      }
+      const nameBytes = cd.subarray(offset + 46, nameEnd);
+      const hasNonAscii = nameBytes.some((byte) => byte >= 0x80);
+      if (hasNonAscii) {
+        if ((flags & ZIP_UTF8_FLAG) === 0) {
+          throw new Error(
+            `ZIP archive contains non-ASCII entry without UTF-8 flag (bit 11): hex=${nameBytes.toString('hex')} (${zipPath})`,
+          );
+        }
+        try {
+          utf8Decoder.decode(nameBytes);
+        } catch {
+          throw new Error(
+            `ZIP archive contains non-ASCII entry with invalid UTF-8 bytes: hex=${nameBytes.toString('hex')} (${zipPath})`,
+          );
+        }
+      }
+      offset = nameEnd + extraLen + commentLen;
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 export function createWindowsHotfixZip({
   packagedDir,
   hotfixZipPath,
@@ -408,6 +505,7 @@ export function createWindowsHotfixZip({
   readdirSync = fs.readdirSync,
   rmSync = fs.rmSync,
   execFileSyncImpl = execFileSync,
+  verifyZip = execFileSyncImpl === execFileSync ? assertZipEntriesUseUtf8 : () => {},
   warn = console.warn,
 }) {
   const entries = readdirSync(packagedDir).sort();
@@ -420,9 +518,20 @@ export function createWindowsHotfixZip({
     try {
       execFileSyncImpl(
         tarPath,
-        ['-a', '-cf', hotfixZipPath, '-C', packagedDir, '--', ...entries],
+        [
+          '-a',
+          '-cf',
+          hotfixZipPath,
+          '--options',
+          'zip:hdrcharset=UTF-8',
+          '-C',
+          packagedDir,
+          '--',
+          ...entries,
+        ],
         { stdio: 'inherit', windowsHide: true },
       );
+      verifyZip(hotfixZipPath);
       return { method: 'tar', executable: tarPath };
     } catch (err) {
       rmSync(hotfixZipPath, { force: true });
@@ -438,5 +547,6 @@ export function createWindowsHotfixZip({
     ],
     { stdio: 'inherit', windowsHide: true },
   );
+  verifyZip(hotfixZipPath);
   return { method: 'powershell', executable: 'powershell' };
 }

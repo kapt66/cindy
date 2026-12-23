@@ -54,4 +54,30 @@ describe('listMekaSkillCatalog', () => {
     const root = await createTempDir('meka-skill-catalog-missing-');
     await expect(listMekaSkillCatalog(path.join(root, 'missing'))).resolves.toEqual([]);
   });
+
+  it('skips CP437/Latin1 mojibake sibling directories left behind by legacy non-UTF-8 Windows hotfix overlays', async () => {
+    const root = await createTempDir('meka-skill-catalog-mojibake-');
+    const skillBody = [
+      '---',
+      'name: meka-submit-flow',
+      'description: Submit review flow',
+      '---',
+      '# Submit Flow',
+    ].join('\n');
+    for (const category of ['通用', '═¿╙├', 'Í¨ÓÃ']) {
+      const skillRoot = path.join(root, category, 'platform', 'meka-submit-flow');
+      await mkdir(skillRoot, { recursive: true });
+      await writeFile(path.join(skillRoot, 'SKILL.md'), skillBody, 'utf8');
+    }
+
+    await expect(listMekaSkillCatalog(root)).resolves.toEqual([
+      {
+        skillId: 'meka-submit-flow',
+        category: '通用',
+        subCategory: 'platform',
+        description: 'Submit review flow',
+        filePath: '通用/platform/meka-submit-flow/SKILL.md',
+      },
+    ]);
+  });
 });

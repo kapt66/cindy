@@ -1195,6 +1195,13 @@ Host 接线锚点由 `mcp-providers.ts:418` 漂移到 `:47`（导入）+ `:513`�
 - **自动化门禁**：`pnpm --filter desktop exec vitest run src/main/__tests__/appDisplayVersion.test.ts src/main/__tests__/startupHotpathCore.test.ts src/main/__tests__/appDisplayVersionWiring.guard.test.ts src/renderer/__tests__/userInfoSectionMobileDownload.test.tsx` 与 `pnpm test:guard`（`appDisplayVersionWiring.guard.test.ts` 锁死主进程入口不得绕过 `createMekaAppDisplayVersionCache`）。
 - **实机验证**：启动桌面端查看左下角用户卡版本行与设置 → 关于页，打包态显示 `CN · <mekaVersion> (<upstreamVersion>)`（开启 Beta 时后接 `Beta`），开发态在括号版本号后继续显示分支与短提交号。
 
+#### WL-6.9 Windows 热更包非 ASCII 路径 UTF-8 编码与残留乱码目录自愈
+
+- **不变量**：Windows 热更 ZIP 打包使用系统 `tar.exe` 时必须显式传入 `--options zip:hdrcharset=UTF-8` 并在产出后校验全部非 ASCII 条目均带有 ZIP UTF-8 标志位（bit 11），校验失败时自动回退并阻止坏包发布，避免 `resources/meka/skills/通用/...` 解压出 `═¿╙├` 乱码目录；同时桌面端随包技能扫描与技能目录列表在存在正常兄弟目录时必须忽略对应的历史 CP437/Latin1 乱码镜像目录，使已覆盖更新污染的机器无感自愈，且不放松对真实重复技能 ID 的报错。
+- **代码锚点**：`apps/desktop/scripts/ci/package-lib.mjs`（`createWindowsHotfixZip` / `assertZipEntriesUseUtf8`）、`apps/desktop/src/main/meka-projects/resourcePaths.ts`（`findShadowedMojibakeDirectories`）、`apps/desktop/src/main/meka-projects/runtimeConfig.ts`（`listBundledSkills`）、`apps/desktop/src/main/meka-projects/skillCatalog.ts`（`listMekaSkillCatalog`）。
+- **自动化门禁**：`node --test scripts/__tests__/package-args.test.mjs` 与 `pnpm --filter desktop exec vitest run src/main/meka-projects/__tests__/skillCatalog.test.ts src/main/meka-projects/__tests__/runtimeConfigProjectFiles.test.ts`。
+- **实机验证**：中文 Windows 环境下打出的热更包解压后 `resources/meka/skills/` 下仅有 `通用/` 无乱码目录；已同时存在 `通用/` 与 `═¿╙├/` 的旧安装升级后新建 Meka 会话不再报 `duplicate bundled Meka skill id`。
+
 ### WL-8 Meka 技能链与技能市场
 
 **保护的不变量**：Meka 技能有**独立 provenance 与分发渠道**，不被上游 Cindy 技能市场动作

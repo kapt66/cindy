@@ -10,6 +10,7 @@ import {
   PLATFORM_ARCHS,
   VERSIONLESS_VERSION,
   assertPageManualCommitted,
+  assertZipEntriesUseUtf8,
   buildBuildInfo,
   createWindowsHotfixZip,
   debianArch,
@@ -349,6 +350,8 @@ test('createWindowsHotfixZip 优先使用原生 System32 tar.exe，失败或缺�
     '-a',
     '-cf',
     "C:\\Cindy's Out\\cindy-1.0.0-hotfix.zip",
+    '--options',
+    'zip:hdrcharset=UTF-8',
     '-C',
     "C:\\Cindy's Out\\Cindy-win32-arm64",
     '--',
@@ -356,6 +359,29 @@ test('createWindowsHotfixZip 优先使用原生 System32 tar.exe，失败或缺�
     'Cindy.exe',
     'resources',
   ]);
+
+  calls.length = 0;
+  removed.length = 0;
+  warnings.length = 0;
+  let verifyAttempts = 0;
+  const fallbackOnBadUtf8 = createWindowsHotfixZip({
+    packagedDir: "C:\\Cindy's Out\\Cindy-win32-arm64",
+    hotfixZipPath: "C:\\Cindy's Out\\cindy-1.0.0-hotfix.zip",
+    env: { SystemRoot: 'C:\\Windows' },
+    existsSync: () => true,
+    readdirSync: () => ['Cindy.exe'],
+    rmSync: (p) => removed.push(p),
+    execFileSyncImpl: (cmd, args) => calls.push({ cmd, args }),
+    verifyZip: () => {
+      verifyAttempts += 1;
+      if (verifyAttempts === 1) throw new Error('missing UTF-8 flag');
+    },
+    warn: (msg) => warnings.push(msg),
+  });
+  assert.deepEqual(fallbackOnBadUtf8, { method: 'powershell', executable: 'powershell' });
+  assert.equal(verifyAttempts, 2);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].cmd, 'powershell');
 
   calls.length = 0;
   removed.length = 0;
@@ -408,29 +434,83 @@ test('createWindowsHotfixZip 优先使用原生 System32 tar.exe，失败或缺�
   );
 });
 
-test('createWindowsHotfixZip 在 Windows 上用系统 tar.exe 生成无 ./ 前缀的标准 ZIP', { skip: process.platform !== 'win32' }, (t) => {
+test('assertZipEntriesUseUtf8 拒绝缺少 UTF-8 标志位（bit 11）的非 ASCII ZIP 条目', (t) => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-zip-utf8-check-'));
+  t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+  const badZipPath = path.join(temp, 'legacy-gbk.zip');
+  const gbkEntryName = Buffer.from([0xcd, 0xa8, 0xd3, 0xc3, 0x2f]);
+  const localHeader = Buffer.alloc(30 + gbkEntryName.length);
+  localHeader.writeUInt32LE(0x04034b50, 0);
+  localHeader.writeUInt16LE(20, 4);
+  localHeader.writeUInt16LE(0, 6);
+  localHeader.writeUInt16LE(gbkEntryName.length, 26);
+  gbkEntryName.copy(localHeader, 30);
+
+  const cdHeader = Buffer.alloc(46 + gbkEntryName.length);
+  cdHeader.writeUInt32LE(0x02014b50, 0);
+  cdHeader.writeUInt16LE(20, 4);
+  cdHeader.writeUInt16LE(20, 6);
+  cdHeader.writeUInt16LE(0, 8);
+  cdHeader.writeUInt16LE(gbkEntryName.length, 28);
+  cdHeader.writeUInt32LE(0, 42);
+  gbkEntryName.copy(cdHeader, 46);
+
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(1, 8);
+  eocd.writeUInt16LE(1, 10);
+  eocd.writeUInt32LE(cdHeader.length, 12);
+  eocd.writeUInt32LE(localHeader.length, 16);
+
+  fs.writeFileSync(badZipPath, Buffer.concat([localHeader, cdHeader, eocd]));
+  assert.throws(
+    () => assertZipEntriesUseUtf8(badZipPath),
+    /non-ASCII entry without UTF-8 flag \(bit 11\): hex=cda8d3c32f/,
+  );
+});
+
+test('createWindowsHotfixZip 在 Windows 上用系统 tar.exe 生成无 ./ 前缀且非 ASCII 路径为 UTF-8 的标准 ZIP', { skip: process.platform !== 'win32' }, (t) => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-hotfix-zip-'));
   t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
   const packagedDir = path.join(temp, 'Cindy-win32-arm64');
   const hotfixZipPath = path.join(temp, 'cindy-1.0.0-hotfix.zip');
-  fs.mkdirSync(path.join(packagedDir, 'resources'), { recursive: true });
+  fs.mkdirSync(path.join(packagedDir, 'resources', 'meka', 'skills', '通用', 'platform', 'meka-submit-flow'), { recursive: true });
   fs.writeFileSync(path.join(packagedDir, 'Cindy.exe'), 'exe-bytes');
   fs.writeFileSync(path.join(packagedDir, '-dash.txt'), 'dash-bytes');
   fs.writeFileSync(path.join(packagedDir, 'resources', 'app.json'), '{"ok":true}');
+  fs.writeFileSync(
+    path.join(packagedDir, 'resources', 'meka', 'skills', '通用', 'platform', 'meka-submit-flow', 'SKILL.md'),
+    'name: meka-submit-flow\n',
+  );
 
   const result = createWindowsHotfixZip({ packagedDir, hotfixZipPath });
   assert.equal(result.method, 'tar');
   assert.ok(fs.existsSync(hotfixZipPath));
+  assert.doesNotThrow(() => assertZipEntriesUseUtf8(hotfixZipPath));
 
-  const listed = spawnSync(result.executable, ['-tf', hotfixZipPath], { encoding: 'utf8' });
-  assert.equal(listed.status, 0, listed.stderr);
-  const files = listed.stdout
-    .trim()
-    .split(/\r?\n/)
-    .map((line) => line.replace(/\\/g, '/'))
-    .filter((line) => line && !line.endsWith('/'))
-    .sort();
-  assert.deepEqual(files, ['-dash.txt', 'Cindy.exe', 'resources/app.json']);
+  const buf = fs.readFileSync(hotfixZipPath);
+  const cdNames = [];
+  let offset = 0;
+  while ((offset = buf.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]), offset)) !== -1) {
+    const flags = buf.readUInt16LE(offset + 8);
+    const nameLen = buf.readUInt16LE(offset + 28);
+    const extraLen = buf.readUInt16LE(offset + 30);
+    const commentLen = buf.readUInt16LE(offset + 32);
+    const nameBytes = buf.subarray(offset + 46, offset + 46 + nameLen);
+    const decoded = nameBytes.toString('utf8').replace(/\\/g, '/');
+    if (decoded.includes('通用')) {
+      assert.notEqual(flags & 0x0800, 0, `expected UTF-8 flag for ${decoded}`);
+    }
+    if (!decoded.endsWith('/')) cdNames.push(decoded);
+    offset += 46 + nameLen + extraLen + commentLen;
+  }
+  cdNames.sort();
+  assert.deepEqual(cdNames, [
+    '-dash.txt',
+    'Cindy.exe',
+    'resources/app.json',
+    'resources/meka/skills/通用/platform/meka-submit-flow/SKILL.md',
+  ]);
 });
 
 test('debianArch: deb 架构名与 maker-deb 一致', () => {

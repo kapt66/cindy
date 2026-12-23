@@ -28,7 +28,11 @@ import {
   readCustomRoleManifest,
   readEffectiveProjectConfig,
 } from './projectConfig.js';
-import { bundledMekaRolesRoot, bundledMekaSkillsRoot } from './resourcePaths.js';
+import {
+  bundledMekaRolesRoot,
+  bundledMekaSkillsRoot,
+  findShadowedMojibakeDirectories,
+} from './resourcePaths.js';
 
 const log = createLogger('meka-projects:runtime-config');
 const SAFE_SKILL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
@@ -217,8 +221,9 @@ function normalizeDiscoveredSkillId(
   return candidate;
 }
 
-export async function listBundledSkills(): Promise<Map<string, string>> {
-  const root = bundledMekaSkillsRoot();
+export async function listBundledSkills(
+  root = bundledMekaSkillsRoot(),
+): Promise<Map<string, string>> {
   const result = new Map<string, string>();
 
   async function walk(directory: string): Promise<void> {
@@ -233,9 +238,13 @@ export async function listBundledSkills(): Promise<Map<string, string>> {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
       throw error;
     }
+    const shadowedDirs = findShadowedMojibakeDirectories(
+      entries.filter((entry) => entry.isDirectory()).map((entry) => entry.name),
+    );
     for (const entry of entries) {
       const absolute = path.join(directory, entry.name);
       if (entry.isDirectory()) {
+        if (shadowedDirs.has(entry.name)) continue;
         await walk(absolute);
       } else if (entry.isFile() && entry.name === 'SKILL.md') {
         const id = path.basename(path.dirname(absolute));
