@@ -1,8 +1,8 @@
 export const PROTOCOL_VERSION = 5 as const;
 
-export const CC_MGR_BUNDLE_VERSION = '0.0.13' as const;
+export const CC_MGR_BUNDLE_VERSION = '0.0.14' as const;
 
-export const CC_MGR_COMPATIBLE_FALLBACK_BUNDLE_VERSIONS = ['0.0.12'] as const;
+export const CC_MGR_COMPATIBLE_FALLBACK_BUNDLE_VERSIONS = ['0.0.13', '0.0.12'] as const;
 
 export type RpcId = number;
 

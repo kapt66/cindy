@@ -274,7 +274,7 @@ transport 身份，`agentType` 为 `claude` 或 `codex` 时才进入支持判断
 - Claude 的 MCPRouter/SSH cc-mgr `protocol/hello` 必须携带
   `CC_MGR_BUNDLE_VERSION`。客户端可以兼容旧 daemon 不回显 bundle 字段，但不能省略请求
   参数；否则新版本 daemon 会返回 `[INVALID_PARAMS] bundleVersion is required (string)`。
-- 当前 pin 是 bundle `0.0.13` / protocol `5`（`packages/maker-cc-manager/src/protocol.ts`
+- 当前 pin 是 bundle `0.0.14` / protocol `5`（`packages/maker-cc-manager/src/protocol.ts`
   的 `PROTOCOL_VERSION` 与 `CC_MGR_BUNDLE_VERSION`，包内 `protocol.test.ts` 硬断言这两个值）。
   daemon 按连接协商版本隔离能力：protocol `2` 保留 Claude query/session 与 host
   `toolGuards`；protocol `3` 才开放 immutable bundle、Codex revision/thread routing 和
@@ -284,12 +284,15 @@ transport 身份，`agentType` 为 `claude` 或 `codex` 时才进入支持判断
   protocol 不同同样属于不可部署的 pin mismatch，MCPRouter 构建期和 tunnel 启动前都必须阻断。
   ⚠️ 每次上游同步后都要重新核对本节版本号与实际代码一致——2026-09 同步把 pin 从
   `0.0.9/protocol 4` 提升到 `0.0.10/protocol 5`，本节曾因此落后一版。
-  （2026-11-19：SDK 0.3 边界合并改变产物字节后 pin 升到 `0.0.12`；发布侧遇到
-  「同路径内容不同，拒绝覆盖」时先确认产物确实变了再 bump，不要放宽不可覆盖约束。）
-  Bundle `0.0.13` 支持[Claude 隧道在重连时更新 MCP 挂载](protocol-compatibility/meka-claude-tunnel-mcp-attach.md)。
-- CDN 发布 `0.0.13` 后，仍 pin `0.0.12` 的 MCPRouter 镜像若用 WebSocket 1011 的
-  `cc-manager bundle pin mismatch` 明确拒绝新版本，Desktop 会按白名单改用对端的
-  `0.0.12` 重开一次，并要求 hello 确认该 bundle 和当前的 protocol 5。镜像升 pin 后直接走
+  （2026-11-19：SDK 0.3 边界合并改变产物字节后 pin 升到 `0.0.12`；2026-12-23：反向 HTTP
+  MCP 代理、`ANTHROPIC_SMALL_FAST_MODEL` 隔离与第十二轮依赖升级改变产物字节后 pin 升到
+  `0.0.14`；发布侧遇到「同路径内容不同，拒绝覆盖」时先确认产物确实变了再 bump，不要放宽不可覆盖约束。）
+  Bundle `0.0.13` 支持[Claude 隧道在重连时更新 MCP 挂载](protocol-compatibility/meka-claude-tunnel-mcp-attach.md)；
+  Bundle `0.0.14` 进一步提供统一远程工作区反向 HTTP MCP 代理（`mcp/proxy/open`）与
+  `ANTHROPIC_SMALL_FAST_MODEL` 环境隔离。
+- CDN 发布 `0.0.14` 后，仍 pin `0.0.13` 或 `0.0.12` 的 MCPRouter 镜像若用 WebSocket 1011 的
+  `cc-manager bundle pin mismatch` 明确拒绝新版本，Desktop 会按白名单改用对端的兼容版本
+  （`0.0.13` / `0.0.12`）重开一次，并要求 hello 确认该 bundle 和当前的 protocol 5。镜像升 pin 后直接走
   首次握手。HTTP Upgrade 错误的正文不参与降级判定。Codex 数据隧道的版本和首帧凭据取自同一次
   控制握手，写首帧前再次核对控制通道归属。只有无人等待的在途协商会收到取消，取消会关闭
   正在 Upgrade 的 WebSocket。

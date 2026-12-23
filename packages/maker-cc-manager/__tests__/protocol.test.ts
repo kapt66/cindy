@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   CC_MGR_BUNDLE_VERSION,
+  CC_MGR_COMPATIBLE_FALLBACK_BUNDLE_VERSIONS,
   PROTOCOL_VERSION,
   METHODS,
   NOTIFICATIONS,
@@ -23,8 +24,9 @@ describe('protocol constants', () => {
     expect(PROTOCOL_VERSION).toBe(5);
   });
 
-  it('pins the daemon bundle that reconciles tunneled MCP on attach without changing v5', () => {
-    expect(CC_MGR_BUNDLE_VERSION).toBe('0.0.13');
+  it('pins the daemon bundle with reverse HTTP MCP proxy and compatible v5 fallbacks', () => {
+    expect(CC_MGR_BUNDLE_VERSION).toBe('0.0.14');
+    expect(CC_MGR_COMPATIBLE_FALLBACK_BUNDLE_VERSIONS).toEqual(['0.0.13', '0.0.12']);
   });
 
   it('METHODS has expected method names', () => {
