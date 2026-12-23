@@ -3,11 +3,19 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 export const NODE_SEA_FUSE_SENTINEL = 'NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2';
+const MACOS_EBADARCH_ERRNO = -86;
 
-function isNonExecutableArchError(error) {
+export function isNonExecutableArchError(error) {
+  const errno = error && typeof error === 'object' ? error.errno : undefined;
   const code = error && typeof error === 'object' ? error.code : undefined;
   const message = error instanceof Error ? error.message : String(error ?? '');
-  return code === 'EBADARCH' || code === 'ENOEXEC' || /bad cpu type|EBADARCH|ENOEXEC/i.test(message);
+  return (
+    errno === MACOS_EBADARCH_ERRNO ||
+    code === 'EBADARCH' ||
+    code === 'ENOEXEC' ||
+    code === `Unknown system error ${MACOS_EBADARCH_ERRNO}` ||
+    /bad cpu type|EBADARCH|ENOEXEC|Unknown system error -86\b/i.test(message)
+  );
 }
 
 export function desktopDaemonTarget(root, platform, arch, bundleId) {
@@ -24,7 +32,12 @@ export function desktopDaemonTarget(root, platform, arch, bundleId) {
   };
 }
 
-/** @param {(file: string, args: string[], options: { encoding: 'utf8', timeout: number }) => string} [run] */
+/**
+ * @param {string} arch
+ * @param {Record<string, string | undefined>} [env]
+ * @param {(file: string, args: string[], options: { encoding: 'utf8', timeout: number }) => string} [run]
+ * @param {(file: string) => Buffer} [readFile]
+ */
 export function macDaemonNode(
   arch,
   env = process.env,

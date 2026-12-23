@@ -1,6 +1,11 @@
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { desktopDaemonTarget, macDaemonNode, NODE_SEA_FUSE_SENTINEL } from '../../scripts/desktop-target.mjs';
+import {
+  desktopDaemonTarget,
+  isNonExecutableArchError,
+  macDaemonNode,
+  NODE_SEA_FUSE_SENTINEL,
+} from '../../scripts/desktop-target.mjs';
 import {
   buildNativeMediaCargoEnv,
   buildNativeMediaCargoPlan,
@@ -99,6 +104,35 @@ describe('build-native-media cargo targeting', () => {
     expect(lipoCalls).toEqual([['xcrun', 'lipo', node, '-verify_arch', arch === 'x64' ? 'x86_64' : 'arm64']]);
     expect(() => macDaemonNode(arch, env, ebadarchRun as never, () => Buffer.from(process.version))).toThrow('SEA fuse');
     expect(() => macDaemonNode(arch, env, ebadarchRun as never, () => Buffer.from(NODE_SEA_FUSE_SENTINEL))).toThrow('version');
+
+    const libuvEbadarchLipoCalls: string[][] = [];
+    const libuvEbadarchRun = (file: string, args: string[]) => {
+      if (file === node) {
+        const err = Object.assign(
+          new Error(`spawnSync ${node} Unknown system error -86`),
+          { errno: -86, code: 'Unknown system error -86' },
+        );
+        throw err;
+      }
+      libuvEbadarchLipoCalls.push([file, ...args]);
+      return '';
+    };
+    expect(macDaemonNode(arch, env, libuvEbadarchRun as never, () => validBytes)).toBe(node);
+    expect(libuvEbadarchLipoCalls).toEqual([
+      ['xcrun', 'lipo', node, '-verify_arch', arch === 'x64' ? 'x86_64' : 'arm64'],
+    ]);
+
+    const enoentRun = () => {
+      throw Object.assign(new Error(`spawnSync ${node} ENOENT`), { errno: -2, code: 'ENOENT' });
+    };
+    expect(() => macDaemonNode(arch, env, enoentRun as never, () => validBytes)).toThrow('ENOENT');
+
+    expect(isNonExecutableArchError(Object.assign(new Error('spawnSync'), { errno: -86 }))).toBe(true);
+    expect(isNonExecutableArchError(Object.assign(new Error('spawnSync'), { code: 'Unknown system error -86' }))).toBe(true);
+    expect(isNonExecutableArchError(new Error(`spawnSync ${node} Unknown system error -86`))).toBe(true);
+    expect(isNonExecutableArchError(Object.assign(new Error('spawnSync'), { errno: -85, code: 'Unknown system error -85' }))).toBe(false);
+    expect(isNonExecutableArchError(new Error(`spawnSync ${node} Unknown system error -860`))).toBe(false);
+    expect(isNonExecutableArchError(null)).toBe(false);
   });
 
   it('resolves explicit Windows and macOS targets and leaves Linux native', () => {
