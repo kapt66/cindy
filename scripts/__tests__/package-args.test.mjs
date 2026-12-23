@@ -432,6 +432,26 @@ test('createWindowsHotfixZip 优先使用原生 System32 tar.exe，失败或缺�
       }),
     /packaged directory is empty/,
   );
+
+  removed.length = 0;
+  assert.throws(
+    () =>
+      createWindowsHotfixZip({
+        packagedDir: 'C:\\out\\Cindy-win32-arm64',
+        hotfixZipPath: 'C:\\out\\bad-powershell.zip',
+        env: { SystemRoot: 'C:\\Windows' },
+        existsSync: () => false,
+        readdirSync: () => ['Cindy.exe'],
+        rmSync: (p) => removed.push(p),
+        execFileSyncImpl: () => {},
+        verifyZip: () => {
+          throw new Error('powershell zip failed utf8 check');
+        },
+        warn: () => {},
+      }),
+    /powershell zip failed utf8 check/,
+  );
+  assert.deepEqual(removed, ['C:\\out\\bad-powershell.zip', 'C:\\out\\bad-powershell.zip']);
 });
 
 test('assertZipEntriesUseUtf8 拒绝缺少 UTF-8 标志位（bit 11）的非 ASCII ZIP 条目', (t) => {
@@ -467,6 +487,98 @@ test('assertZipEntriesUseUtf8 拒绝缺少 UTF-8 标志位（bit 11）的非 ASC
     () => assertZipEntriesUseUtf8(badZipPath),
     /non-ASCII entry without UTF-8 flag \(bit 11\): hex=cda8d3c32f/,
   );
+});
+
+test('assertZipEntriesUseUtf8 拒绝截断中央目录、空中央目录、LFH 缺少 bit-11 与名称不一致，并支持 ZIP64 extra offset', (t) => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-zip-utf8-hardening-'));
+  t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+  const utf8Name = Buffer.from('通用/SKILL.md', 'utf8');
+
+  const buildZip = ({
+    lfhFlags = 0x0800,
+    cdFlags = 0x0800,
+    lfhName = utf8Name,
+    cdName = utf8Name,
+    cdExtra = Buffer.alloc(0),
+    cdCommentLen = 0,
+    cdOffsetOverride = null,
+    cdSizeOverride = null,
+    totalEntriesOverride = 1,
+    cdLocalHeaderOffset32 = 0,
+  } = {}) => {
+    const localHeader = Buffer.alloc(30 + lfhName.length);
+    localHeader.writeUInt32LE(0x04034b50, 0);
+    localHeader.writeUInt16LE(20, 4);
+    localHeader.writeUInt16LE(lfhFlags, 6);
+    localHeader.writeUInt16LE(lfhName.length, 26);
+    lfhName.copy(localHeader, 30);
+
+    const cdHeader = Buffer.alloc(46 + cdName.length + cdExtra.length);
+    cdHeader.writeUInt32LE(0x02014b50, 0);
+    cdHeader.writeUInt16LE(20, 4);
+    cdHeader.writeUInt16LE(20, 6);
+    cdHeader.writeUInt16LE(cdFlags, 8);
+    cdHeader.writeUInt16LE(cdName.length, 28);
+    cdHeader.writeUInt16LE(cdExtra.length, 30);
+    cdHeader.writeUInt16LE(cdCommentLen, 32);
+    cdHeader.writeUInt32LE(cdLocalHeaderOffset32, 42);
+    cdName.copy(cdHeader, 46);
+    cdExtra.copy(cdHeader, 46 + cdName.length);
+
+    const eocd = Buffer.alloc(22);
+    eocd.writeUInt32LE(0x06054b50, 0);
+    eocd.writeUInt16LE(totalEntriesOverride, 8);
+    eocd.writeUInt16LE(totalEntriesOverride, 10);
+    eocd.writeUInt32LE(cdSizeOverride ?? cdHeader.length, 12);
+    eocd.writeUInt32LE(cdOffsetOverride ?? localHeader.length, 16);
+
+    return Buffer.concat([localHeader, cdHeader, eocd]);
+  };
+
+  const validZipPath = path.join(temp, 'valid.zip');
+  fs.writeFileSync(validZipPath, buildZip());
+  assert.doesNotThrow(() => assertZipEntriesUseUtf8(validZipPath));
+
+  const zip64Extra = Buffer.alloc(12);
+  zip64Extra.writeUInt16LE(0x0001, 0);
+  zip64Extra.writeUInt16LE(8, 2);
+  zip64Extra.writeBigUInt64LE(0n, 4);
+  const zip64ExtraPath = path.join(temp, 'zip64-extra.zip');
+  fs.writeFileSync(zip64ExtraPath, buildZip({ cdExtra: zip64Extra, cdLocalHeaderOffset32: 0xffffffff }));
+  assert.doesNotThrow(() => assertZipEntriesUseUtf8(zip64ExtraPath));
+
+  const emptyCdPath = path.join(temp, 'empty-cd.zip');
+  const emptyEocd = Buffer.alloc(22);
+  emptyEocd.writeUInt32LE(0x06054b50, 0);
+  emptyEocd.writeUInt16LE(0, 8);
+  emptyEocd.writeUInt16LE(0, 10);
+  emptyEocd.writeUInt32LE(0, 12);
+  emptyEocd.writeUInt32LE(0, 16);
+  fs.writeFileSync(emptyCdPath, emptyEocd);
+  assert.throws(() => assertZipEntriesUseUtf8(emptyCdPath), /Invalid ZIP central directory bounds/);
+
+  const oobCdPath = path.join(temp, 'oob-cd.zip');
+  fs.writeFileSync(oobCdPath, buildZip({ cdOffsetOverride: 999999 }));
+  assert.throws(() => assertZipEntriesUseUtf8(oobCdPath), /Invalid ZIP central directory bounds/);
+
+  const truncatedEntryPath = path.join(temp, 'truncated-entry.zip');
+  fs.writeFileSync(truncatedEntryPath, buildZip({ cdCommentLen: 16 }));
+  assert.throws(() => assertZipEntriesUseUtf8(truncatedEntryPath), /Truncated ZIP central directory entry/);
+
+  const countMismatchPath = path.join(temp, 'count-mismatch.zip');
+  fs.writeFileSync(countMismatchPath, buildZip({ totalEntriesOverride: 2 }));
+  assert.throws(() => assertZipEntriesUseUtf8(countMismatchPath), /Invalid ZIP central directory entry count/);
+
+  const lfhMissingFlagPath = path.join(temp, 'lfh-no-bit11.zip');
+  fs.writeFileSync(lfhMissingFlagPath, buildZip({ lfhFlags: 0, cdFlags: 0x0800 }));
+  assert.throws(
+    () => assertZipEntriesUseUtf8(lfhMissingFlagPath),
+    /local file header contains non-ASCII entry without UTF-8 flag \(bit 11\)/,
+  );
+
+  const lfhMismatchPath = path.join(temp, 'lfh-name-mismatch.zip');
+  fs.writeFileSync(lfhMismatchPath, buildZip({ lfhName: Buffer.from('其他/SKILL.md', 'utf8') }));
+  assert.throws(() => assertZipEntriesUseUtf8(lfhMismatchPath), /local file header name mismatch/);
 });
 
 test('createWindowsHotfixZip 在 Windows 上用系统 tar.exe 生成无 ./ 前缀且非 ASCII 路径为 UTF-8 的标准 ZIP', { skip: process.platform !== 'win32' }, (t) => {

@@ -11,7 +11,7 @@ import {
   tryCopyVerifiedCachedArchive,
   verifyLocalFileDigest,
 } from '../../tools/shared/pinned-archive-cache.mjs';
-import { verifyPinnedVendors } from '../vendor-update.mjs';
+import { tryVerifyViaCdnManifest, verifyPinnedVendors } from '../vendor-update.mjs';
 
 const sha256 = (buf) => createHash('sha256').update(buf).digest('hex');
 
@@ -58,6 +58,23 @@ test('saveVerifiedCachedArchive 与 tryCopyVerifiedCachedArchive 校验命中并
   assert.deepEqual(fs.readFileSync(dest), payload);
 
   const cachedPath = pinnedArchiveCachePath({ cacheDir, kind: 'codex', version: '0.179.0', platformKey: 'win32-x64', sha256: digest });
+  const sameSizeTampered = Buffer.from('X'.repeat(payload.length));
+  assert.equal(sameSizeTampered.length, payload.length);
+  fs.writeFileSync(cachedPath, sameSizeTampered);
+  assert.equal(await verifyLocalFileDigest(cachedPath, digest, payload.length), null);
+
+  assert.equal(saveVerifiedCachedArchive({
+    cacheDir,
+    kind: 'codex',
+    version: '0.179.0',
+    platformKey: 'win32-x64',
+    expectedSha256: digest,
+    expectedSize: payload.length,
+    sourcePath: src,
+  }), true);
+  assert.deepEqual(fs.readFileSync(cachedPath), payload);
+  assert.ok(await verifyLocalFileDigest(cachedPath, digest, payload.length));
+
   fs.writeFileSync(cachedPath, Buffer.from('tampered-archive-payload-bytes'));
   assert.equal(await verifyLocalFileDigest(cachedPath, digest, payload.length), null);
 
@@ -170,4 +187,76 @@ test('verifyPinnedVendors 命中 CDN manifest + 本地归档缓存时零全量�
   assert.equal(calls.some((entry) => entry.includes('downloads.claude.ai')), false);
   assert.equal(calls.some((entry) => entry.includes('openai/codex')), false);
   assert.equal(calls.some((entry) => entry.includes('earendil-works/pi')), false);
+  assert.equal(
+    calls.filter((entry) => entry.startsWith(`GET ${cdnBase}/manifest-${platform}-canary.json`)).length,
+    1,
+  );
+  assert.equal(
+    calls.filter((entry) => entry.startsWith(`GET ${cdnBase}/manifest-${platform}.json`)).length,
+    1,
+  );
+});
+
+test('tryVerifyViaCdnManifest 对并发 manifest 请求去重并在失败后清除缓存允许重试', async () => {
+  const cdnBase = 'https://cdn.example.test/cindy-meka';
+  const platform = 'win32-x64';
+  const digest = 'a'.repeat(64);
+  const manifestCache = new Map();
+  let failManifest = true;
+  let manifestFetches = 0;
+
+  const fetchImpl = async (url, opts = {}) => {
+    if (url.includes(`/manifest-${platform}`)) {
+      manifestFetches += 1;
+      await Promise.resolve();
+      if (failManifest) {
+        throw new Error('transient network failure');
+      }
+      if (url.includes('-canary.json')) {
+        return new Response(JSON.stringify({
+          codexPackage: {
+            version: '0.179.0',
+            file: `codex-package/0.179.0/${platform}/codex-package.tar.gz`,
+            sha256: digest,
+            size: 100,
+          },
+        }), { status: 200 });
+      }
+      return new Response('not found', { status: 404 });
+    }
+    if (opts.method === 'HEAD') {
+      return new Response(null, { status: 200 });
+    }
+    throw new Error(`Unexpected fetch: ${url}`);
+  };
+
+  const params = {
+    cdnBase,
+    platform,
+    kind: 'codex',
+    version: '0.179.0',
+    asset: { sha256: digest, size: 100 },
+    manifestCache,
+    fetchImpl,
+  };
+
+  const firstAttempt = await Promise.all([
+    tryVerifyViaCdnManifest(params),
+    tryVerifyViaCdnManifest(params),
+  ]);
+  assert.deepEqual(firstAttempt, [null, null]);
+  assert.equal(manifestFetches, 2);
+  assert.equal(manifestCache.has(platform), false);
+
+  failManifest = false;
+  const secondAttempt = await Promise.all([
+    tryVerifyViaCdnManifest(params),
+    tryVerifyViaCdnManifest(params),
+  ]);
+  assert.deepEqual(secondAttempt, [
+    { size: 100, source: 'cdn' },
+    { size: 100, source: 'cdn' },
+  ]);
+  assert.equal(manifestFetches, 4);
+  assert.equal(manifestCache.has(platform), true);
 });

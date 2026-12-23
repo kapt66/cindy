@@ -99,11 +99,35 @@ describe('build-native-media cargo targeting', () => {
       lipoCalls.push([file, ...args]);
       return '';
     };
-    const validBytes = Buffer.from(`header ${NODE_SEA_FUSE_SENTINEL} ${process.version} footer`);
+    const validBytes = Buffer.from(`header ${NODE_SEA_FUSE_SENTINEL} ${process.version}\0 footer`);
     expect(macDaemonNode(arch, env, ebadarchRun as never, () => validBytes)).toBe(node);
     expect(lipoCalls).toEqual([['xcrun', 'lipo', node, '-verify_arch', arch === 'x64' ? 'x86_64' : 'arm64']]);
-    expect(() => macDaemonNode(arch, env, ebadarchRun as never, () => Buffer.from(process.version))).toThrow('SEA fuse');
+    expect(
+      macDaemonNode(
+        arch,
+        env,
+        ebadarchRun as never,
+        () => Buffer.from(`${NODE_SEA_FUSE_SENTINEL}\0node.js/${process.version}\0`),
+      ),
+    ).toBe(node);
+    expect(() => macDaemonNode(arch, env, ebadarchRun as never, () => Buffer.from(`${process.version}\0`))).toThrow('SEA fuse');
     expect(() => macDaemonNode(arch, env, ebadarchRun as never, () => Buffer.from(NODE_SEA_FUSE_SENTINEL))).toThrow('version');
+    expect(
+      () => macDaemonNode(
+        arch,
+        env,
+        ebadarchRun as never,
+        () => Buffer.from(`${NODE_SEA_FUSE_SENTINEL}\0${process.version}0\0`),
+      ),
+    ).toThrow('version');
+    expect(
+      () => macDaemonNode(
+        arch,
+        env,
+        ebadarchRun as never,
+        () => Buffer.from(`${NODE_SEA_FUSE_SENTINEL}\0${process.version} footer`),
+      ),
+    ).toThrow('version');
 
     const libuvEbadarchLipoCalls: string[][] = [];
     const libuvEbadarchRun = (file: string, args: string[]) => {

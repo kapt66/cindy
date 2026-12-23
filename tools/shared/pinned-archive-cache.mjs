@@ -95,7 +95,6 @@ export function saveVerifiedCachedArchive({
     const stat = fs.statSync(sourcePath);
     if (!stat.isFile()) return false;
     if (expectedSize != null && stat.size !== expectedSize) return false;
-    if (fs.existsSync(cachedPath) && fs.statSync(cachedPath).size === stat.size) return true;
     fs.mkdirSync(path.dirname(cachedPath), { recursive: true });
     tmpPath = `${cachedPath}.tmp-${process.pid}-${randomUUID()}`;
     fs.copyFileSync(sourcePath, tmpPath);

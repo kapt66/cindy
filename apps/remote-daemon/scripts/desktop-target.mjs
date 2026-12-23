@@ -62,7 +62,7 @@ export function macDaemonNode(
     if (!bytes.includes(Buffer.from(NODE_SEA_FUSE_SENTINEL))) {
       throw new Error(`Wrong ${key} runtime: missing SEA fuse sentinel`);
     }
-    if (!bytes.includes(Buffer.from(process.version))) {
+    if (!bytes.includes(Buffer.from(`${process.version}\0`))) {
       throw new Error(`Wrong ${key} runtime: version ${process.version} not found in binary`);
     }
     return binary;

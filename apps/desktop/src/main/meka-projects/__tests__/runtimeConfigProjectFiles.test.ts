@@ -207,11 +207,11 @@ describe('Meka runtime project/role resolution', () => {
     }
   });
 
-  it('ignores CP437/Latin1 mojibake sibling directories under bundled skills while still rejecting real duplicates', async () => {
+  it('ignores CP437/Latin1/CP1252 mojibake sibling directories under bundled skills while still rejecting real duplicates', async () => {
     const pollutedRoot = await mkdtemp(path.join(tmpdir(), 'meka-bundled-mojibake-'));
     const realDupRoot = await mkdtemp(path.join(tmpdir(), 'meka-bundled-dup-'));
     try {
-      for (const category of ['通用', '═¿╙├', 'Í¨ÓÃ']) {
+      for (const category of ['通用', '═¿╙├', 'Í¨ÓÃ', 'ΘÇÜτö¿', 'é€šç”¨']) {
         const dir = path.join(pollutedRoot, category, 'platform', 'meka-submit-flow');
         await mkdir(dir, { recursive: true });
         await writeFile(path.join(dir, 'SKILL.md'), '---\nname: meka-submit-flow\n---\n', 'utf8');

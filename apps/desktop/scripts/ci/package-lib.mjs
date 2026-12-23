@@ -404,6 +404,8 @@ const ZIP_EOCD_SIGNATURE = 0x06054b50;
 const ZIP64_LOCATOR_SIGNATURE = 0x07064b50;
 const ZIP64_EOCD_SIGNATURE = 0x06064b50;
 const ZIP_CD_SIGNATURE = 0x02014b50;
+const ZIP_LFH_SIGNATURE = 0x04034b50;
+const ZIP64_EXTRA_HEADER_ID = 0x0001;
 const ZIP_UTF8_FLAG = 0x0800;
 
 function readRange(fd, offset, length) {
@@ -417,6 +419,37 @@ function readRange(fd, offset, length) {
   return buf.subarray(0, totalRead);
 }
 
+function resolveZipLocalHeaderOffset(cd, offset, nameEnd, extraLen, zipPath) {
+  const localHeaderOffset32 = cd.readUInt32LE(offset + 42);
+  if (localHeaderOffset32 !== 0xffffffff) {
+    return localHeaderOffset32;
+  }
+  const uncompressedSize32 = cd.readUInt32LE(offset + 24);
+  const compressedSize32 = cd.readUInt32LE(offset + 20);
+  const extra = cd.subarray(nameEnd, nameEnd + extraLen);
+  let pos = 0;
+  while (pos + 4 <= extra.length) {
+    const headerId = extra.readUInt16LE(pos);
+    const dataSize = extra.readUInt16LE(pos + 2);
+    const dataStart = pos + 4;
+    const dataEnd = dataStart + dataSize;
+    if (dataEnd > extra.length) {
+      throw new Error(`Truncated ZIP extra field at central directory offset ${offset}: ${zipPath}`);
+    }
+    if (headerId === ZIP64_EXTRA_HEADER_ID) {
+      let cursor = dataStart;
+      if (uncompressedSize32 === 0xffffffff) cursor += 8;
+      if (compressedSize32 === 0xffffffff) cursor += 8;
+      if (cursor + 8 > dataEnd) {
+        throw new Error(`Invalid ZIP64 extra field for local header offset at ${offset}: ${zipPath}`);
+      }
+      return Number(extra.readBigUInt64LE(cursor));
+    }
+    pos = dataEnd;
+  }
+  throw new Error(`Missing ZIP64 extra field for local header offset at ${offset}: ${zipPath}`);
+}
+
 export function assertZipEntriesUseUtf8(zipPath) {
   const fd = fs.openSync(zipPath, 'r');
   try {
@@ -427,6 +460,9 @@ export function assertZipEntriesUseUtf8(zipPath) {
     }
     const tailStart = size - tailLen;
     const tail = readRange(fd, tailStart, tailLen);
+    if (tail.length !== tailLen) {
+      throw new Error(`Truncated ZIP tail: ${zipPath}`);
+    }
     let eocdPos = -1;
     for (let pos = tail.length - 22; pos >= 0; pos -= 1) {
       if (tail.readUInt32LE(pos) === ZIP_EOCD_SIGNATURE) {
@@ -440,9 +476,10 @@ export function assertZipEntriesUseUtf8(zipPath) {
     if (eocdPos < 0) {
       throw new Error(`Invalid ZIP archive (missing EOCD): ${zipPath}`);
     }
+    let totalEntries = tail.readUInt16LE(eocdPos + 10);
     let cdSize = tail.readUInt32LE(eocdPos + 12);
     let cdOffset = tail.readUInt32LE(eocdPos + 16);
-    if (cdSize === 0xffffffff || cdOffset === 0xffffffff) {
+    if (cdSize === 0xffffffff || cdOffset === 0xffffffff || totalEntries === 0xffff) {
       const locatorOffset = tailStart + eocdPos - 20;
       if (locatorOffset < 0) {
         throw new Error(`Invalid ZIP64 archive (missing locator): ${zipPath}`);
@@ -452,17 +489,39 @@ export function assertZipEntriesUseUtf8(zipPath) {
         throw new Error(`Invalid ZIP64 archive (corrupt locator): ${zipPath}`);
       }
       const zip64EocdOffset = Number(locator.readBigUInt64LE(8));
+      if (!Number.isSafeInteger(zip64EocdOffset) || zip64EocdOffset < 0 || zip64EocdOffset + 56 > size) {
+        throw new Error(`Invalid ZIP64 archive (EOCD offset out of bounds): ${zipPath}`);
+      }
       const zip64Eocd = readRange(fd, zip64EocdOffset, 56);
       if (zip64Eocd.length < 56 || zip64Eocd.readUInt32LE(0) !== ZIP64_EOCD_SIGNATURE) {
         throw new Error(`Invalid ZIP64 archive (corrupt EOCD): ${zipPath}`);
       }
+      totalEntries = Number(zip64Eocd.readBigUInt64LE(32));
       cdSize = Number(zip64Eocd.readBigUInt64LE(40));
       cdOffset = Number(zip64Eocd.readBigUInt64LE(48));
     }
+    if (
+      !Number.isSafeInteger(totalEntries) ||
+      totalEntries <= 0 ||
+      !Number.isSafeInteger(cdOffset) ||
+      !Number.isSafeInteger(cdSize) ||
+      cdOffset < 0 ||
+      cdSize <= 0 ||
+      cdOffset + cdSize > size
+    ) {
+      throw new Error(`Invalid ZIP central directory bounds: ${zipPath}`);
+    }
     const cd = readRange(fd, cdOffset, cdSize);
+    if (cd.length !== cdSize) {
+      throw new Error(`Truncated ZIP central directory (expected ${cdSize} bytes, got ${cd.length}): ${zipPath}`);
+    }
     const utf8Decoder = new TextDecoder('utf-8', { fatal: true });
     let offset = 0;
-    while (offset + 46 <= cd.length) {
+    let parsedEntries = 0;
+    while (offset < cd.length) {
+      if (offset + 46 > cd.length) {
+        throw new Error(`Truncated ZIP central directory header at offset ${offset}: ${zipPath}`);
+      }
       if (cd.readUInt32LE(offset) !== ZIP_CD_SIGNATURE) {
         throw new Error(`Invalid ZIP central directory header at offset ${offset}: ${zipPath}`);
       }
@@ -471,7 +530,8 @@ export function assertZipEntriesUseUtf8(zipPath) {
       const extraLen = cd.readUInt16LE(offset + 30);
       const commentLen = cd.readUInt16LE(offset + 32);
       const nameEnd = offset + 46 + nameLen;
-      if (nameEnd > cd.length) {
+      const nextOffset = nameEnd + extraLen + commentLen;
+      if (nextOffset > cd.length) {
         throw new Error(`Truncated ZIP central directory entry at offset ${offset}: ${zipPath}`);
       }
       const nameBytes = cd.subarray(offset + 46, nameEnd);
@@ -489,8 +549,38 @@ export function assertZipEntriesUseUtf8(zipPath) {
             `ZIP archive contains non-ASCII entry with invalid UTF-8 bytes: hex=${nameBytes.toString('hex')} (${zipPath})`,
           );
         }
+        const localHeaderOffset = resolveZipLocalHeaderOffset(cd, offset, nameEnd, extraLen, zipPath);
+        if (!Number.isSafeInteger(localHeaderOffset) || localHeaderOffset < 0 || localHeaderOffset + 30 > size) {
+          throw new Error(`Invalid ZIP local file header offset ${localHeaderOffset}: ${zipPath}`);
+        }
+        const lfh = readRange(fd, localHeaderOffset, 30);
+        if (lfh.length !== 30 || lfh.readUInt32LE(0) !== ZIP_LFH_SIGNATURE) {
+          throw new Error(`Invalid ZIP local file header at offset ${localHeaderOffset}: ${zipPath}`);
+        }
+        const lfhFlags = lfh.readUInt16LE(6);
+        if ((lfhFlags & ZIP_UTF8_FLAG) === 0) {
+          throw new Error(
+            `ZIP archive local file header contains non-ASCII entry without UTF-8 flag (bit 11): hex=${nameBytes.toString('hex')} (${zipPath})`,
+          );
+        }
+        const lfhNameLen = lfh.readUInt16LE(26);
+        if (localHeaderOffset + 30 + lfhNameLen > size) {
+          throw new Error(`Truncated ZIP local file header name at offset ${localHeaderOffset}: ${zipPath}`);
+        }
+        const lfhNameBytes = readRange(fd, localHeaderOffset + 30, lfhNameLen);
+        if (lfhNameBytes.length !== lfhNameLen || !lfhNameBytes.equals(nameBytes)) {
+          throw new Error(
+            `ZIP archive local file header name mismatch at offset ${localHeaderOffset}: cd=${nameBytes.toString('hex')} lfh=${lfhNameBytes.toString('hex')} (${zipPath})`,
+          );
+        }
       }
-      offset = nameEnd + extraLen + commentLen;
+      parsedEntries += 1;
+      offset = nextOffset;
+    }
+    if (offset !== cd.length || parsedEntries <= 0 || parsedEntries !== totalEntries) {
+      throw new Error(
+        `Invalid ZIP central directory entry count (parsed=${parsedEntries}, expected=${totalEntries}, offset=${offset}/${cd.length}): ${zipPath}`,
+      );
     }
   } finally {
     fs.closeSync(fd);
@@ -538,15 +628,20 @@ export function createWindowsHotfixZip({
       warn(`WARN: native tar.exe failed (${err?.message ?? err}); falling back to PowerShell Compress-Archive`);
     }
   }
-  execFileSyncImpl(
-    'powershell',
-    [
-      '-NoProfile',
-      '-Command',
-      `Compress-Archive -Path '${escapePowerShellSingleQuoted(packagedDir)}\\*' -DestinationPath '${escapePowerShellSingleQuoted(hotfixZipPath)}'`,
-    ],
-    { stdio: 'inherit', windowsHide: true },
-  );
-  verifyZip(hotfixZipPath);
+  try {
+    execFileSyncImpl(
+      'powershell',
+      [
+        '-NoProfile',
+        '-Command',
+        `Compress-Archive -Path '${escapePowerShellSingleQuoted(packagedDir)}\\*' -DestinationPath '${escapePowerShellSingleQuoted(hotfixZipPath)}'`,
+      ],
+      { stdio: 'inherit', windowsHide: true },
+    );
+    verifyZip(hotfixZipPath);
+  } catch (err) {
+    rmSync(hotfixZipPath, { force: true });
+    throw err;
+  }
   return { method: 'powershell', executable: 'powershell' };
 }

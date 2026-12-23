@@ -1,4 +1,4 @@
-import { MEKA_UPSTREAM_CINDY_SYNC_BASELINE } from './plugin-market/clientIdentity';
+import { MEKA_UPSTREAM_CINDY_SYNC_BASELINE } from './plugin-market/clientIdentity.js';
 import {
   createAppDisplayVersionCache,
   type AppDisplayVersionCache,

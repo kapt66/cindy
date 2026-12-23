@@ -55,7 +55,7 @@ describe('listMekaSkillCatalog', () => {
     await expect(listMekaSkillCatalog(path.join(root, 'missing'))).resolves.toEqual([]);
   });
 
-  it('skips CP437/Latin1 mojibake sibling directories left behind by legacy non-UTF-8 Windows hotfix overlays', async () => {
+  it('skips CP437/Latin1/CP1252 mojibake sibling directories for both GBK and UTF-8 bytes left behind by legacy non-UTF-8 Windows hotfix overlays', async () => {
     const root = await createTempDir('meka-skill-catalog-mojibake-');
     const skillBody = [
       '---',
@@ -64,7 +64,7 @@ describe('listMekaSkillCatalog', () => {
       '---',
       '# Submit Flow',
     ].join('\n');
-    for (const category of ['通用', '═¿╙├', 'Í¨ÓÃ']) {
+    for (const category of ['通用', '═¿╙├', 'Í¨ÓÃ', 'ΘÇÜτö¿', 'é€šç”¨']) {
       const skillRoot = path.join(root, category, 'platform', 'meka-submit-flow');
       await mkdir(skillRoot, { recursive: true });
       await writeFile(path.join(skillRoot, 'SKILL.md'), skillBody, 'utf8');

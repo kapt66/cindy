@@ -177,24 +177,43 @@ async function downloadAndHashUrl(url, destPath, fetchImpl = fetch) {
   return { sha256: hash.digest('hex'), size };
 }
 
-async function tryVerifyViaCdnManifest({ cdnBase, platform, kind, version, asset, manifestCache, fetchImpl }) {
+export async function tryVerifyViaCdnManifest({ cdnBase, platform, kind, version, asset, manifestCache, fetchImpl }) {
   if (!cdnBase) return null;
   if (kind !== 'claude' && kind !== 'codex' && kind !== 'pi') return null;
-  if (!manifestCache.has(platform)) {
-    const loaded = [];
-    for (const suffix of ['-canary', '']) {
-      try {
-        const res = await fetchImpl(`${cdnBase}/manifest-${platform}${suffix}.json?t=${encodeURIComponent(version)}`, {
-          headers: { 'user-agent': 'cindy-vendor-update' },
-          signal: AbortSignal.timeout(10_000),
-        });
-        if (res.ok) loaded.push(await res.json());
-      } catch {
+  let manifestsPromise = manifestCache.get(platform);
+  if (!manifestsPromise) {
+    manifestsPromise = (async () => {
+      const loaded = [];
+      let lastError = null;
+      for (const suffix of ['-canary', '']) {
+        try {
+          const res = await fetchImpl(`${cdnBase}/manifest-${platform}${suffix}.json?t=${encodeURIComponent(version)}`, {
+            headers: { 'user-agent': 'cindy-vendor-update' },
+            signal: AbortSignal.timeout(10_000),
+          });
+          if (res.ok) loaded.push(await res.json());
+        } catch (error) {
+          lastError = error;
+        }
       }
-    }
-    manifestCache.set(platform, loaded);
+      if (loaded.length === 0 && lastError) {
+        throw lastError;
+      }
+      return loaded;
+    })().catch((error) => {
+      if (manifestCache.get(platform) === manifestsPromise) {
+        manifestCache.delete(platform);
+      }
+      throw error;
+    });
+    manifestCache.set(platform, manifestsPromise);
   }
-  const manifests = manifestCache.get(platform) ?? [];
+  let manifests;
+  try {
+    manifests = (await manifestsPromise) ?? [];
+  } catch {
+    return null;
+  }
   const field = kind === 'claude' ? 'claudeCode' : kind === 'codex' ? 'codexPackage' : 'pi';
   for (const manifest of manifests) {
     const entry = manifest?.[field];
