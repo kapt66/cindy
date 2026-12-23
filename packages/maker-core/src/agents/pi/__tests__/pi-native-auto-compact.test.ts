@@ -1027,6 +1027,29 @@ describe("PiAgent native auto-compaction ownership", () => {
     }
   });
 
+  it("writes the next budget into routerCompactionOverride when a hot switch changes contextWindowBudget", async () => {
+    const handle = await startWithBudget(50_000);
+    try {
+      knobs.nativeSettings = {
+        ...(knobs.nativeSettings as { compaction?: Record<string, unknown> }),
+        compaction: {
+          ...(knobs.nativeSettings?.compaction as Record<string, unknown>),
+          modelOverrides: {
+            ...((knobs.nativeSettings?.compaction as { modelOverrides?: Record<string, unknown> } | undefined)?.modelOverrides ?? {}),
+            "cindy/n": { reserveTokens: budgetReserve(100_000, 80_000) },
+          },
+        },
+      };
+      await handle.setModel!("n", { contextWindowBudget: 80_000 });
+      expect(readLatestPiSettings().compaction?.reserveTokens).toBe(budgetReserve(100_000, 80_000));
+      expect(readLatestPiSettings().compaction?.modelOverrides?.["cindy-runtime-router/selected-task"]?.reserveTokens)
+        .toBe(budgetReserve(100_000, 80_000));
+      expect(handle.getUsageSnapshot().contextWindow).toBe(80_000);
+    } finally {
+      await handle.close();
+    }
+  });
+
   it("rejects an unexpected runtime window rather than claiming an unapplied reserve", async () => {
     const deps = buildDeps();
     deps.runtimeConfig = {

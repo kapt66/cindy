@@ -246,4 +246,26 @@ describe("start_team tool", () => {
     expect(body).not.toHaveProperty("first_worker_permission_mode");
     expect(body).not.toHaveProperty("first_worker_permission_mode_upgraded");
   });
+
+  it("rejects expected_revision without saved_team_id as INVALID_PARAMS and unhandled saved_team_id as UNSUPPORTED_CAPABILITY", async () => {
+    const startTeam = vi.fn();
+    const registry = new XdtHelperToolRegistry();
+    registerStartTeamTool(registry, {
+      sessionId: "lead-session-1",
+      vendorOptions: undefined,
+      supportsSavedTeams: true,
+      startTeam,
+    });
+
+    const missingId = parse(await registry.call("start_team", { expected_revision: 2 }));
+    expect(missingId).toMatchObject({ ok: false, errorCode: "INVALID_PARAMS" });
+    expect(String((missingId.data as { hint?: string } | undefined)?.hint)).toContain("expected_revision");
+
+    const unsupportedSaved = parse(await registry.call("start_team", { saved_team_id: "tpl-1", expected_revision: 2 }));
+    expect(unsupportedSaved).toMatchObject({ ok: false, errorCode: "UNSUPPORTED_CAPABILITY" });
+
+    const unsupportedSavedOnly = parse(await registry.call("start_team", { saved_team_id: "tpl-1" }));
+    expect(unsupportedSavedOnly).toMatchObject({ ok: false, errorCode: "UNSUPPORTED_CAPABILITY" });
+    expect(startTeam).not.toHaveBeenCalled();
+  });
 });

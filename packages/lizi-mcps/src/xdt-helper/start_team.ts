@@ -84,8 +84,11 @@ export function registerStartTeamTool(
         );
       }
 
-      if (expected_revision !== undefined || saved_team_id !== undefined) {
+      if (expected_revision !== undefined && saved_team_id === undefined) {
         return errorPayload('INVALID_PARAMS', 'expected_revision 只能与 saved_team_id 一起传。');
+      }
+      if (saved_team_id !== undefined) {
+        return errorPayload('UNSUPPORTED_CAPABILITY', '当前宿主不支持使用常用团队开启协同。');
       }
       const effectiveWorkerPermissionMode =
         ctx.vendorOptions?.[READ_ONLY_WORKFLOW_LOCK_VENDOR_OPTION] === true

@@ -7411,7 +7411,12 @@ export class PiAgent extends BaseAgent {
           sessionContextWindowBudget: nextSessionContextWindowBudget,
           piCompactionPct: sessionPiAutoCompactPct, packages: nativePackagePaths,
           disabledSkills: disabledSkillLaunch,
-          routerCompactionOverride: desiredRouterCompactionOverride(verifiedWindow, effectiveProviderId, model),
+          routerCompactionOverride: desiredRouterCompactionOverride(
+            verifiedWindow,
+            effectiveProviderId,
+            model,
+            nextSessionContextWindowBudget,
+          ),
         });
         ctx.contextWindow = verifiedWindow;
         ctx.workingContextWindow = workingContextWindow;
