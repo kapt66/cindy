@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { BRAND_IDENTITY } from '@cindy/maker-shared/brand-identity';
 
 const run = promisify(execFile);
 const linuxReader = [
@@ -11,18 +12,31 @@ const linuxReader = [
   'fi',
 ].join('\n');
 
+export function betaReleaseMetadataArchiveEntry(platform: NodeJS.Platform): string {
+  switch (platform) {
+    case 'win32':
+      return 'resources/beta-recovery.json';
+    case 'darwin':
+      return `${BRAND_IDENTITY.executableName}.app/Contents/Resources/beta-recovery.json`;
+    case 'linux':
+      return `./usr/lib/${BRAND_IDENTITY.executableName.toLowerCase()}/resources/beta-recovery.json`;
+    default:
+      throw new Error('unsupported_recovery_platform');
+  }
+}
+
 function metadataCommand(file: string, platform: NodeJS.Platform): [string, string[]] {
+  const entry = betaReleaseMetadataArchiveEntry(platform);
   switch (platform) {
     case 'win32':
       return [
         path.win32.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe'),
-        ['-xOf', file, 'resources/beta-recovery.json'],
+        ['-xOf', file, entry],
       ];
     case 'darwin':
-      return ['/usr/bin/tar', ['-xOf', file, 'Cindy.app/Contents/Resources/beta-recovery.json']];
+      return ['/usr/bin/tar', ['-xOf', file, entry]];
     case 'linux':
-      return ['/bin/bash', ['-o', 'pipefail', '-c', linuxReader, 'cindy-release', file,
-        './usr/lib/cindy/resources/beta-recovery.json']];
+      return ['/bin/bash', ['-o', 'pipefail', '-c', linuxReader, `${BRAND_IDENTITY.cdnPrefix}-release`, file, entry]];
     default:
       throw new Error('unsupported_recovery_platform');
   }

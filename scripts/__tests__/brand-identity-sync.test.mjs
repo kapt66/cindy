@@ -263,3 +263,29 @@ test("linux register-desktop.sh 注册的深链 scheme 镜像 brandIdentity 的 
     );
   }
 });
+
+test("beta recovery derives Meka asset filenames and archive metadata paths from BRAND_IDENTITY", () => {
+  const betaRelease = readSource("apps/desktop/src/main/betaRelease.ts");
+  const betaMetadata = readSource("apps/desktop/src/main/betaReleaseMetadata.ts");
+  const forge = readSource("apps/desktop/forge.config.ts");
+
+  assert.match(betaRelease, /BRAND_IDENTITY\.cdnPrefix/);
+  assert.doesNotMatch(betaRelease, /\/cindy-\$\{version\}/);
+  assert.doesNotMatch(betaRelease, /-hotfix\.zip/);
+
+  assert.match(
+    forge,
+    /name:\s*CINDY_EXE\.toLowerCase\(\)/,
+    "Linux deb package name remains lowercased CINDY_EXE",
+  );
+  assert.match(
+    betaMetadata,
+    /\$\{BRAND_IDENTITY\.executableName\}\.app\/Contents\/Resources\/beta-recovery\.json/,
+  );
+  assert.match(
+    betaMetadata,
+    /\.\/usr\/lib\/\$\{BRAND_IDENTITY\.executableName\.toLowerCase\(\)\}\/resources\/beta-recovery\.json/,
+  );
+  assert.doesNotMatch(betaMetadata, /Cindy\.app\/Contents\/Resources\/beta-recovery\.json/);
+  assert.doesNotMatch(betaMetadata, /\.\/usr\/lib\/cindy\/resources\/beta-recovery\.json/);
+});

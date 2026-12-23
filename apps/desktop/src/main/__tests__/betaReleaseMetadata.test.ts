@@ -5,7 +5,8 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import JSZip from 'jszip';
 import { afterEach, beforeEach, expect, it } from 'vitest';
-import { readBetaReleaseSchema } from '../betaReleaseMetadata';
+import { BRAND_IDENTITY } from '@cindy/maker-shared/brand-identity';
+import { betaReleaseMetadataArchiveEntry, readBetaReleaseSchema } from '../betaReleaseMetadata';
 
 let root: string;
 beforeEach(async () => {
@@ -17,13 +18,14 @@ afterEach(async () => {
 
 async function buildRelease(metadata?: string) {
   if (process.platform === 'linux') {
+    const debPackage = BRAND_IDENTITY.executableName.toLowerCase();
     const file = path.join(root, 'installer.deb');
     const pkg = path.join(root, 'payload');
-    const resources = path.join(pkg, 'usr/lib/cindy/resources');
+    const resources = path.join(pkg, 'usr/lib', debPackage, 'resources');
     await mkdir(resources, { recursive: true });
     await mkdir(path.join(pkg, 'DEBIAN'));
     await writeFile(path.join(pkg, 'DEBIAN/control'), [
-      'Package: cindy', 'Version: 1.2.3', 'Architecture: all',
+      `Package: ${debPackage}`, 'Version: 1.2.3', 'Architecture: all',
       'Maintainer: CI <ci@example.com>', 'Description: test', '',
     ].join('\n'));
     if (metadata) await writeFile(path.join(resources, 'beta-recovery.json'), metadata);
@@ -31,13 +33,24 @@ async function buildRelease(metadata?: string) {
     return file;
   }
   const file = path.join(root, 'hotfix.zip');
-  const resources = process.platform === 'darwin' ? 'Cindy.app/Contents/Resources' : 'resources';
+  const resources = process.platform === 'darwin'
+    ? `${BRAND_IDENTITY.executableName}.app/Contents/Resources`
+    : 'resources';
   const zip = new JSZip();
   zip.file(resources + '/drizzle/meta/_journal.json', '{"entries":[{"idx":999}]}');
   if (metadata) zip.file(resources + '/beta-recovery.json', metadata);
   await writeFile(file, await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' }));
   return file;
 }
+
+it('derives Meka archive metadata entry paths for Windows, macOS and Linux', () => {
+  expect(betaReleaseMetadataArchiveEntry('win32')).toBe('resources/beta-recovery.json');
+  expect(betaReleaseMetadataArchiveEntry('darwin'))
+    .toBe(`${BRAND_IDENTITY.executableName}.app/Contents/Resources/beta-recovery.json`);
+  expect(betaReleaseMetadataArchiveEntry('linux'))
+    .toBe(`./usr/lib/${BRAND_IDENTITY.executableName.toLowerCase()}/resources/beta-recovery.json`);
+  expect(() => betaReleaseMetadataArchiveEntry('freebsd')).toThrow('unsupported_recovery_platform');
+});
 
 it('reads the packaged recovery protocol without unpacking the application', async () => {
   const file = await buildRelease('{"protocol":1,"schema":174}\n');

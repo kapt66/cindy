@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { BRAND_IDENTITY, type CindyRegion } from '@cindy/maker-shared/brand-identity';
 import { getBundledEndpointManifest } from '@cindy/maker-shared/client-endpoints';
 import { CURRENT_CINDY_REGION } from '../shared/brandRegion';
 import { ENDPOINT_MANIFEST_BASE_URL } from '../shared/endpoints';
@@ -22,10 +23,90 @@ export interface PreparedBetaRelease extends ReleaseAsset {
   schema: number;
 }
 
-async function fetchReleaseAsset(): Promise<ReleaseAsset> {
-  const base = ENDPOINT_MANIFEST_BASE_URL;
-  if (CURRENT_CINDY_REGION === 'dev'
-    || !getBundledEndpointManifest(CURRENT_CINDY_REGION, `${base}/endpoint.json`)) {
+function isLoopbackOrUnspecifiedHost(hostname: string): boolean {
+  const normalized = hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  return (
+    normalized === 'localhost'
+    || normalized.endsWith('.localhost')
+    || normalized === '::1'
+    || normalized === '::'
+    || normalized === '0.0.0.0'
+    || normalized === '::ffff:0:0'
+    || normalized.startsWith('::ffff:7f')
+    || /^127(?:\.\d{1,3}){3}$/.test(normalized)
+  );
+}
+
+function hasUnsafePathSegment(rawUrl: string): boolean {
+  if (rawUrl.includes('\\')) return true;
+  const schemeEnd = rawUrl.indexOf('://');
+  if (schemeEnd < 0) return true;
+  const pathStart = rawUrl.indexOf('/', schemeEnd + 3);
+  if (pathStart < 0) return false;
+  return rawUrl.slice(pathStart).split('/').some(segment => segment === '.' || segment === '..');
+}
+
+export function resolveBetaReleaseSourceBaseUrl(
+  region: CindyRegion,
+  baseUrl: string,
+): string | null {
+  if (region === 'dev') return null;
+  const normalized = baseUrl.trim().replace(/\/+$/, '');
+  if (!normalized) return null;
+  if (getBundledEndpointManifest(region, `${normalized}/endpoint.json`)) {
+    return normalized;
+  }
+  const otherRegion = region === 'cn' ? 'global' : 'cn';
+  if (getBundledEndpointManifest(otherRegion, `${normalized}/endpoint.json`)) {
+    return null;
+  }
+  if (hasUnsafePathSegment(normalized)) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(normalized);
+  } catch {
+    return null;
+  }
+  if (
+    parsed.protocol !== 'https:'
+    || parsed.username
+    || parsed.password
+    || parsed.search
+    || parsed.hash
+    || !parsed.hostname
+    || isLoopbackOrUnspecifiedHost(parsed.hostname)
+  ) {
+    return null;
+  }
+  return parsed.href.replace(/\/+$/, '');
+}
+
+export function expectedBetaReleaseAssetFile(
+  version: string,
+  platform: NodeJS.Platform,
+  arch: string,
+): string {
+  const key = `${platform}-${arch}`;
+  const prefix = BRAND_IDENTITY.cdnPrefix;
+  if (platform === 'linux') {
+    const debArch = arch === 'x64' ? 'amd64' : arch;
+    return `app/${key}/${prefix}-${version}-${debArch}.deb`;
+  }
+  const archSuffix = platform === 'darwin' ? `-${arch}` : '';
+  return `hotfix/${key}/${prefix}-${version}${archSuffix}.zip`;
+}
+
+export interface BetaReleaseSourceOptions {
+  region?: CindyRegion;
+  baseUrl?: string;
+}
+
+async function fetchReleaseAsset(source?: BetaReleaseSourceOptions): Promise<ReleaseAsset> {
+  const base = resolveBetaReleaseSourceBaseUrl(
+    source?.region ?? CURRENT_CINDY_REGION,
+    source?.baseUrl ?? ENDPOINT_MANIFEST_BASE_URL,
+  );
+  if (!base) {
     throw new Error('release_source_unavailable');
   }
   const key = `${process.platform}-${process.arch}`;
@@ -55,10 +136,7 @@ async function fetchReleaseAsset(): Promise<ReleaseAsset> {
   }
   const linux = process.platform === 'linux';
   const asset = linux ? manifest.app.installer : manifest.app.hotfix;
-  const arch = process.platform === 'darwin' ? `-${process.arch}` : '';
-  const file = linux
-    ? `app/${key}/cindy-${version}-${process.arch === 'x64' ? 'amd64' : process.arch}.deb`
-    : `hotfix/${key}/cindy-${version}${arch}-hotfix.zip`;
+  const file = expectedBetaReleaseAssetFile(version, process.platform, process.arch);
   if (!asset || asset.file !== file || !Number.isSafeInteger(asset.size) || asset.size <= 0
     || typeof asset.sha256 !== 'string' || !/^[a-f0-9]{64}$/i.test(asset.sha256)) {
     throw new Error('release_asset_invalid');
@@ -80,8 +158,11 @@ function checkReleaseFile(file: string, size: number): () => void {
   };
 }
 
-export async function stageBetaRelease(updatesDir: string): Promise<PreparedBetaRelease> {
-  const asset = await fetchReleaseAsset();
+export async function stageBetaRelease(
+  updatesDir: string,
+  source?: BetaReleaseSourceOptions,
+): Promise<PreparedBetaRelease> {
+  const asset = await fetchReleaseAsset(source);
   const dir = path.join(updatesDir, 'beta-release');
   const file = path.join(dir, process.platform === 'linux' ? 'installer.deb' : 'hotfix.zip');
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -117,8 +198,11 @@ export async function stageBetaRelease(updatesDir: string): Promise<PreparedBeta
   return { ...asset, file, schema };
 }
 
-export async function verifyBetaRelease(release: PreparedBetaRelease): Promise<() => void> {
-  const asset = await fetchReleaseAsset();
+export async function verifyBetaRelease(
+  release: PreparedBetaRelease,
+  source?: BetaReleaseSourceOptions,
+): Promise<() => void> {
+  const asset = await fetchReleaseAsset(source);
   if (release.version !== asset.version || release.url !== asset.url || release.sha256 !== asset.sha256
     || release.size !== asset.size) throw new Error('release_target_changed');
   const assertUnchanged = checkReleaseFile(release.file, asset.size);

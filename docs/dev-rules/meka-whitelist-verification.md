@@ -1202,6 +1202,13 @@ Host 接线锚点由 `mcp-providers.ts:418` 漂移到 `:47`（导入）+ `:513`�
 - **自动化门禁**：`node --test scripts/__tests__/package-args.test.mjs` 与 `pnpm --filter desktop exec vitest run src/main/meka-projects/__tests__/skillCatalog.test.ts src/main/meka-projects/__tests__/runtimeConfigProjectFiles.test.ts`。
 - **实机验证**：中文 Windows 环境下打出的热更包解压后 `resources/meka/skills/` 下仅有 `通用/` 无乱码目录；已同时存在 `通用/` 与 `═¿╙├/` 的旧安装升级后新建 Meka 会话不再报 `duplicate bundled Meka skill id`。
 
+#### WL-6.10 Beta 回退正式版链路的 Meka 品牌源地址、产物命名与包内元数据路径
+
+- **不变量**：Beta 回退正式版链路不得硬编码上游 Cindy 的 CDN 白名单、包名前缀（`cindy-` / `-hotfix.zip`）或安装包内路径（`Cindy.app/` / `./usr/lib/cindy/`）。源地址校验既允许当前区域的 bundled endpoint manifest，也允许构建期烘焙的 Meka HTTPS `ENDPOINT_MANIFEST_BASE_URL`（同时继续严格拒绝 `CURRENT_CINDY_REGION === 'dev'`、跨区 bundled 清单、非 HTTPS、含凭据/查询串/片段、环回地址与路径穿越）；产物文件名校验从 `BRAND_IDENTITY.cdnPrefix` 与 Meka 实际发布契约派生（Windows `hotfix/${key}/cindy-meka-${version}.zip`、macOS `hotfix/${key}/cindy-meka-${version}-${arch}.zip`、Linux `app/${key}/cindy-meka-${version}-${debArch}.deb`，拒绝上游 `cindy-` 与 `-hotfix.zip`）；安装包内 `beta-recovery.json` 路径从 `BRAND_IDENTITY.executableName` 派生（macOS `CindyMeka.app/Contents/Resources/beta-recovery.json`、Linux `./usr/lib/cindymeka/resources/beta-recovery.json`，与 `forge.config.ts` 中 `CindyMakerDeb` 的 `name: CINDY_EXE.toLowerCase()` 对齐）。
+- **代码锚点**：`apps/desktop/src/main/betaRelease.ts`（`resolveBetaReleaseSourceBaseUrl` / `expectedBetaReleaseAssetFile` / `fetchReleaseAsset`）、`apps/desktop/src/main/betaReleaseMetadata.ts`（`betaReleaseMetadataArchiveEntry` / `metadataCommand`）、`packages/maker-shared/src/brandIdentity.ts`（`BRAND_IDENTITY.cdnPrefix` / `BRAND_IDENTITY.executableName`）、`apps/desktop/forge.config.ts`（`CindyMakerDeb` `name: CINDY_EXE.toLowerCase()`）。
+- **自动化门禁**：`pnpm --filter desktop exec vitest run src/main/__tests__/betaRelease.test.ts src/main/__tests__/betaReleaseMetadata.test.ts src/main/__tests__/updateService.test.ts` 与 `node --test scripts/__tests__/brand-identity-sync.test.mjs scripts/__tests__/meka-whitelist-contract.test.mjs`。
+- **实机验证**：在烘焙了 Meka 发布 `ENDPOINT_MANIFEST_BASE_URL` 的 Beta 打包版本中触发「回退正式版」预览与安装，确认能从 Meka CDN 拉取正式版 manifest 与 `cindy-meka-*` 产物，并无解压读取 `beta-recovery.json` 校验 schema 后正常交接更新器。
+
 ### WL-8 Meka 技能链与技能市场
 
 **保护的不变量**：Meka 技能有**独立 provenance 与分发渠道**，不被上游 Cindy 技能市场动作

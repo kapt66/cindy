@@ -421,8 +421,8 @@ describe('explicit Beta recovery to the official release', () => {
     const asset = { size: payload.length, sha256 };
     return { app: {
       version,
-      hotfix: { ...asset, file: `hotfix/${key}/cindy-${version}${arch}-hotfix.zip` },
-      installer: { ...asset, file: `app/${key}/cindy-${version}-amd64.deb` },
+      hotfix: { ...asset, file: `hotfix/${key}/${BRAND_IDENTITY.cdnPrefix}-${version}${arch}.zip` },
+      installer: { ...asset, file: `app/${key}/${BRAND_IDENTITY.cdnPrefix}-${version}-amd64.deb` },
     } };
   }
 
@@ -439,7 +439,7 @@ describe('explicit Beta recovery to the official release', () => {
     vi.spyOn(os, 'tmpdir').mockReturnValue(TEST_ROOT);
     vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
     Object.defineProperty(process, 'resourcesPath', { value: TEST_ROOT, configurable: true });
-    fs.writeFileSync(path.join(TEST_ROOT, 'cindy-updater.exe'), 'updater');
+    fs.writeFileSync(path.join(TEST_ROOT, `${BRAND_IDENTITY.updaterName}.exe`), 'updater');
     readUpdateChannelSettings.mockReturnValue({ enableBeta: true, orgDefaultEnableBeta: false });
     readAutoUpdateSettings.mockReturnValue({ autoRelaunchOnIdle: false });
     checkDebianManagedInstallation.mockReturnValue({ status: 'managed' });
@@ -530,6 +530,7 @@ describe('explicit Beta recovery to the official release', () => {
     for (const invalid of [
       { ...app, version: '0.0.63-beta' },
       { ...app, hotfix: { ...app.hotfix, file: 'https://untrusted.invalid/app.zip' } },
+      { ...app, hotfix: { ...app.hotfix, file: `hotfix/darwin-x64/cindy-${version}-x64-hotfix.zip` } },
       { ...app, hotfix: { ...app.hotfix, file: app.hotfix.file.replace('darwin-x64', 'darwin-arm64') } },
       { ...app, hotfix: { ...app.hotfix, sha256: '1234' } },
       { ...app, hotfix: { ...app.hotfix, size: 0 } },
