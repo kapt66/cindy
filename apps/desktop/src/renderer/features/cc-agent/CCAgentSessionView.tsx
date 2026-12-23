@@ -1,4 +1,5 @@
 import { useSessionMessageNavigation } from './hooks/useSessionMessageNavigation';
+import { buildContextUsageCreateOpts } from './contextUsageCreateOpts';
 import { SessionHistorySearch } from './SessionHistorySearch';
 import { manualQueueMergeRunLengths } from '../../../shared/manualQueueMerge';
 import { queueDispatchRow } from '../../../shared/agentInputQueue';
@@ -5190,24 +5191,13 @@ function CCAgentSessionContent({
           });
         return true;
       }
-      const createOpts = session?.workingDir
-        ? {
-            agentKind: session.agentKind === 'pi' ? ('pi' as const) : ('claude-code' as const),
-            workingDir: session.workingDir,
-            model: session.model,
-            orcaRole: session.orcaRole ?? null,
-            effort: session.effort,
-            fastMode,
-            permissionMode: session.permissionMode,
-            userPrompt: getUserPrompt(),
-            ...(remoteDeviceId ? {} : { makerMemoryEnabled: getMakerMemoryEnabled() }),
-            extraDirs: session.extraDirs ?? [],
-            writableDirs: session.writableDirs ?? [],
-            displayReasoning: 'summarized' as const,
-            ...(session.remoteHostId ? { remoteHostId: session.remoteHostId } : {}),
-            ...(session.sdkSessionId ? { resumeSessionId: session.sdkSessionId } : {}),
-          }
-        : undefined;
+      const createOpts = buildContextUsageCreateOpts({
+        session,
+        fastMode,
+        userPrompt: getUserPrompt(),
+        makerMemoryEnabled: getMakerMemoryEnabled(),
+        remoteDeviceId,
+      });
       const cardClientId = insertSystemCard('context', { usage: undefined });
       if (!cardClientId) return true;
       void makerApiFor(sessionId)

@@ -18,6 +18,7 @@ import { isSharedTaskPeer, parseProviderSharePeer } from '@cindy/device-link';
 import { isPluginEngineRemoteHostId } from '../../../shared/meka-router.js';
 import { pluginEngineKeyFromProviderId } from '../../../shared/pluginEngines.js';
 import { assertRendererSessionSourceAllowed } from './sessionSourceGuard.js';
+import { isLibraryExtraDirSlot } from '../../maker-ipc/extraDirsValidator.js';
 import { consumeWritableDirectoryPickerGrants, WritableDirectoryPickerGrantError } from '../../maker-ipc/writableDirectoryPickerGrant.js';
 import { forgetProvisionalSession, isProvisionalSession, markProvisionalSession } from '../provisionalSessions.js';
 import { touchRecentWorkdir } from './recentWorkdirsCore.js';
@@ -153,6 +154,17 @@ export async function createUserSession(body: unknown, ports: UserSessionCreateP
       (typeof bodyObj.agentDeviceId !== 'string' || !/^[A-Za-z0-9_.:-]{1,128}$/.test(bodyObj.agentDeviceId))
     ) {
       throwIpcError('INVALID_PARAMS', 'agentDeviceId must be a device id');
+    }
+    if (bodyObj.extraDirs !== undefined) {
+      if (
+        !Array.isArray(bodyObj.extraDirs) ||
+        !bodyObj.extraDirs.every((dir) => typeof dir === 'string')
+      ) {
+        throwIpcError('INVALID_PARAMS', 'extraDirs must be string[]');
+      }
+      if (bodyObj.extraDirs.some((dir) => isLibraryExtraDirSlot(dir.trim()))) {
+        throwIpcError('INVALID_PARAMS', 'extraDirs must not contain Host-owned library slots');
+      }
     }
     const requestedKind =
       (createBody?.workspaceKind as 'project' | 'dialogue' | 'meka' | undefined) ?? 'project';

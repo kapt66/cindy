@@ -63,6 +63,7 @@ import {
   INHERITED_CAPABILITY_SELECTION,
   appendAutoReviewUserIntent,
   MAIN_OWNED_SEND_CONTEXT,
+  LIBRARY_READ_ROOT,
   PINNED_SKILL_INVOCATION,
   type AgentKind,
   type AgentEvent,
@@ -77,6 +78,7 @@ import { createOrcaMcpServer, type OrcaMcpDeps } from '../../../../../../package
 import { applyLeadVendorOptions, createAcpLeadBriefingHandoff, prepareAcpRoleBriefingForStart, renderOrcaRoleInstructions } from '../orcaSessionStartOptions.js';
 import { createOrcaInterAgentDispatcher, formatOrcaAgentText } from '../orcaInterAgentDispatcher.js';
 import { createSessionOptionsReconciler } from '../sessionOptionsReconciler.js';
+import { libraryExtraDirSlot } from '../extraDirsValidator.js';
 import { createSessionStderrOptions } from '../sessionRequest.js';
 import { CODEX_RESUME_NOT_READY_WIRE_MESSAGE, projectPersistedAgentFacingUserText } from '@cindy/maker-shared/agent-input-projection';
 import { formatQuotesForSend, stripChatQuoteMarkerLines } from '@cindy/maker-shared/chat-quotes';
@@ -109,6 +111,7 @@ import {
   createMakerSendTransaction,
   isSubscriptionAccountUnavailableError,
   liveSharedNativeId,
+  prepareDirectoryGrantsForBootstrap,
   restoreTrustedDesktopQueuedOrigin,
   stampTrustedDeviceLinkQueuedOrigin,
   stampTrustedDesktopQueuedOrigin,
@@ -122,7 +125,7 @@ import type { MakerSessionCreateOpts } from '../sessionRequest';
 import { CredentialModeSwitchBusyError } from '../../maker-host/codex-credential-switch';
 import path from 'node:path';
 import os from 'node:os';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import * as ownerContext from '../../ownerContext.js';
 import ts from 'typescript';
 import { createWorkingDirectoryRecovery } from '../workingDirectoryRecovery';
@@ -11055,5 +11058,92 @@ describe('lazy-create reconciles stale frontend remoteHostId after an earlier re
       id: 'session-1',
       remoteHostId: 'psb:867abde7',
     });
+  });
+
+  it('lazy-creates a Meka-bound session with a persisted library slot without LAZY_CREATE_FAILED and still blocks forged wire slots', async () => {
+    const tempRoot = mkdtempSync(path.join(os.tmpdir(), 'cindy-meka-lazy-lib-'));
+    try {
+      const workspace = path.join(tempRoot, 'workspace');
+      const userDir = path.join(tempRoot, 'user-ref');
+      const libraryRoot = path.join(tempRoot, 'plugin-library');
+      mkdirSync(workspace, { recursive: true });
+      mkdirSync(userDir, { recursive: true });
+      mkdirSync(libraryRoot, { recursive: true });
+
+      const persistedSlots = [userDir, libraryExtraDirSlot(libraryRoot)];
+      const persistExistingSession = vi.fn(async () => {});
+      const bootstrapSession = vi.fn(async (opts: MakerSessionCreateOpts) => {
+        await prepareDirectoryGrantsForBootstrap(opts, {
+          readPersistedWritableDirs: async () => [],
+          persistExistingSession,
+        });
+        return {
+          session: createSession({
+            id: opts.id ?? 'meka-lib-session',
+            agentKind: opts.agentKind as AgentKind,
+            workDir: opts.workingDir,
+          }),
+          didInjectOrcaInstructions: false,
+          didInjectProjectContext: false,
+        };
+      });
+      const reconcileCreateOptsWithDb = createSessionOptionsReconciler({
+        log: { warn: vi.fn() },
+        readSession: async () => ({
+          agentKind: 'codex',
+          model: 'gpt-5.4',
+          sdkSessionId: null,
+          providerId: 'meka',
+          effort: undefined,
+          fastMode: false,
+          permissionMode: 'ask',
+          planModeEnabled: false,
+          agentDeviceId: null,
+          remoteHostId: null,
+          workingDir: workspace,
+          workspaceKind: 'project',
+          mekaProjectId: 'saga2',
+          mekaRoleId: 'saga2-default-role',
+          mekaRole: null,
+        }),
+        readExtraDirs: async () => persistedSlots,
+      });
+
+      const { deps } = createDeps({
+        getSession: () => undefined,
+        bootstrapSession,
+        readSessionExtraDirsFromDb: async () => persistedSlots,
+        reconcileCreateOptsWithDb,
+      });
+      const result = await createMakerSendTransaction(deps).sendToAgentAccepted(
+        'meka-lib-session',
+        'hello after restart',
+        {
+          id: 'meka-lib-session',
+          agentKind: 'codex',
+          workingDir: workspace,
+        },
+      );
+      expect(result).toMatchObject({ accepted: true });
+      expect(bootstrapSession).toHaveBeenCalledOnce();
+      expect(bootstrapSession.mock.calls[0][0].extraDirs).toEqual([userDir, libraryRoot]);
+      expect(bootstrapSession.mock.calls[0][0][LIBRARY_READ_ROOT]).toBe(libraryRoot);
+      expect(persistExistingSession).not.toHaveBeenCalled();
+
+      await expect(
+        createMakerSendTransaction(deps).sendToAgentAccepted(
+          'meka-lib-session',
+          'forged send',
+          {
+            id: 'meka-lib-session',
+            agentKind: 'codex',
+            workingDir: workspace,
+            extraDirs: [libraryExtraDirSlot(libraryRoot)],
+          },
+        ),
+      ).rejects.toThrow('[INVALID_PARAMS]');
+    } finally {
+      rmSync(tempRoot, { recursive: true, force: true });
+    }
   });
 });

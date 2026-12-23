@@ -2,7 +2,13 @@ import { expandLocalHomeWorkingDir } from '../device-link/remote-workdir-guard.j
 import { isSafeSessionPathSegment } from '../sessionIds.js';
 import { isLibraryExtraDirSlot } from './extraDirsValidator.js';
 
-import { acpHarnessKeyFromProviderId, type CreateSessionOptions, type EngineKind, type WorkspaceKind } from '@cindy/maker-core';
+import {
+  LIBRARY_READ_ROOT,
+  acpHarnessKeyFromProviderId,
+  type CreateSessionOptions,
+  type EngineKind,
+  type WorkspaceKind,
+} from '@cindy/maker-core';
 
 import { isSharedTaskPeer, parseProviderSharePeer } from '@cindy/device-link';
 import { canCombineAgentDeviceWithRemoteHost, isPluginEngineRemoteHostId } from '../../shared/meka-router.js';
@@ -139,8 +145,9 @@ export function readCreateSessionOpts(
       throwIpcError('INVALID_PARAMS', 'invalid plugin engine target device');
     }
   }
-  const callerOpts: Record<string, unknown> = { ...body };
+  const callerOpts: Record<PropertyKey, unknown> = { ...body };
   delete callerOpts.modelGroupStart;
+  delete callerOpts[LIBRARY_READ_ROOT];
   return {
     ...callerOpts,
     requireResumeSessionId: undefined,

@@ -4,6 +4,8 @@ import { dbToMakerEngineKind } from '../../shared/agentKindConversion.js';
 import { hasMekaAssistantBinding } from '../../shared/mekaAssistantSession.js';
 import { getDbClient } from '../localDb/client/current.js';
 import { sessions } from '../localDb/schema.js';
+import { throwIpcError } from '../utils/ipcValidate.js';
+import { directoryGrantsForRuntime, isLibraryExtraDirSlot } from './extraDirsValidator.js';
 import { reconcileCreateOptsFromPersistedSession } from './sessionCreateReconciliation.js';
 import type { MakerSessionCreateOpts as CreateOpts } from './sessionRequest.js';
 import type { createLogger } from '../logger.js';
@@ -56,6 +58,12 @@ export function createSessionOptionsReconciler(deps: {
     co: CreateOpts,
     options: SessionOptionsReconcileOptions = {},
   ): Promise<void> {
+    if (
+      Array.isArray(co.extraDirs) &&
+      co.extraDirs.some((dir) => typeof dir === 'string' && isLibraryExtraDirSlot(dir.trim()))
+    ) {
+      throwIpcError('INVALID_PARAMS', 'extraDirs must not contain Host-owned library slots');
+    }
     await reconcileCreateOptsFromPersistedSession<SessionExecutionRow>({
       sessionId,
       requirePersistedSession: options.requirePersistedSession,
@@ -107,7 +115,9 @@ export function createSessionOptionsReconciler(deps: {
           co.mekaProjectId = row.mekaProjectId;
           co.mekaRoleId = row.mekaRoleId;
           co.mekaRole = (row.mekaRole ?? null) as CreateOpts['mekaRole'];
-          if (deps.readExtraDirs) co.extraDirs = await deps.readExtraDirs(sessionId);
+          if (deps.readExtraDirs) {
+            Object.assign(co, directoryGrantsForRuntime(await deps.readExtraDirs(sessionId)));
+          }
         }
       },
       onRequiredFailure: (error) => {

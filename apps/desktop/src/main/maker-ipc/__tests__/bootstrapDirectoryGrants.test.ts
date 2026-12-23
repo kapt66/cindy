@@ -9,6 +9,7 @@ import ts from 'typescript';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { prepareDirectoryGrantsForBootstrap } from '../makerSendTransaction';
+import { createSessionOptionsReconciler } from '../sessionOptionsReconciler';
 import type { MakerSessionCreateOpts } from '../sessionRequest';
 
 const cleanupDirs: string[] = [];
@@ -269,5 +270,84 @@ describe('bootstrap directory-grant wiring', () => {
     expect(prepareGrants).toBeLessThan(runtimeFactory?.getStart(source) ?? -1);
     expect(bootstrap).toContain('if (existing) await persistSessionFields(sessionId, patch);');
     expect(bootstrap).toContain('readPersistedWritableDirs: readSessionWritableDirsFromDb');
+  });
+
+  it('converts persisted Meka extra_dirs library slots into runtime grants and rejects forged wire slots', async () => {
+    const { workspace, shared, output } = makeGrantTree();
+    const persistedSlots = [output, libraryExtraDirSlot(shared)];
+    const reconcile = createSessionOptionsReconciler({
+      log: { warn: vi.fn() },
+      readSession: async () => ({
+        agentKind: 'codex',
+        model: 'gpt-5.4',
+        sdkSessionId: null,
+        providerId: 'meka',
+        effort: undefined,
+        fastMode: false,
+        permissionMode: 'ask',
+        planModeEnabled: false,
+        agentDeviceId: null,
+        remoteHostId: null,
+        workingDir: workspace,
+        workspaceKind: 'project',
+        mekaProjectId: 'saga2',
+        mekaRoleId: 'saga2-default-role',
+        mekaRole: null,
+      }),
+      readExtraDirs: async () => persistedSlots,
+    });
+
+    const co: MakerSessionCreateOpts = {
+      id: 'session-meka-lib',
+      agentKind: 'codex',
+      model: 'gpt-5.4',
+      workingDir: workspace,
+    };
+    await reconcile('session-meka-lib', co);
+    expect(co.extraDirs).toEqual([output, shared]);
+    expect(co[LIBRARY_READ_ROOT]).toBe(shared);
+
+    const persistExistingSession = vi.fn(async () => {});
+    await prepareDirectoryGrantsForBootstrap(co, {
+      readPersistedWritableDirs: async () => [],
+      persistExistingSession,
+    });
+    expect(co.extraDirs).toEqual([output, shared]);
+    expect(co[LIBRARY_READ_ROOT]).toBe(shared);
+    expect(persistExistingSession).not.toHaveBeenCalled();
+
+    const clearedReconcile = createSessionOptionsReconciler({
+      log: { warn: vi.fn() },
+      readSession: async () => ({
+        agentKind: 'codex',
+        model: 'gpt-5.4',
+        sdkSessionId: null,
+        providerId: 'meka',
+        effort: undefined,
+        fastMode: false,
+        permissionMode: 'ask',
+        planModeEnabled: false,
+        agentDeviceId: null,
+        remoteHostId: null,
+        workingDir: workspace,
+        workspaceKind: 'meka',
+        mekaProjectId: 'saga2',
+        mekaRoleId: 'saga2-default-role',
+        mekaRole: null,
+      }),
+      readExtraDirs: async () => [output],
+    });
+    await clearedReconcile('session-meka-lib', co);
+    expect(co.extraDirs).toEqual([output]);
+    expect(co[LIBRARY_READ_ROOT]).toBeNull();
+
+    const forged: MakerSessionCreateOpts = {
+      id: 'session-meka-lib',
+      agentKind: 'codex',
+      model: 'gpt-5.4',
+      workingDir: workspace,
+      extraDirs: [`  ${libraryExtraDirSlot(shared)}`],
+    };
+    await expect(reconcile('session-meka-lib', forged)).rejects.toThrow('[INVALID_PARAMS]');
   });
 });

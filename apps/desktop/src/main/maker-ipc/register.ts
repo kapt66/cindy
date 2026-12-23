@@ -2144,7 +2144,10 @@ import {
 import { supportsRemoteGhostGrantPlatform } from '../device-link/controllerPlatform.js';
 import { beginRemoteSendTrace } from '../device-link/remoteSendTrace.js';
 import { stampSharedTaskInput } from './sharedTaskInput.js';
-import { createSharedTaskContextUsageGuard } from './sharedTaskContextUsage.js';
+import {
+  createSharedTaskContextUsageGuard,
+  prepareContextUsageColdStartCreateOpts,
+} from './sharedTaskContextUsage.js';
 import { createSharedTaskSettingGuard } from './sharedTaskSetting.js';
 import { assertSharedTaskInteractionResolveCurrent, isSessionSharedTaskActive, setSharedTaskInteractionReader, setSharedTaskQueueReader } from '../device-link/sharedTaskDispatch.js';
 
@@ -26322,20 +26325,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       check();
       let sess = maker.getSession(sessionId);
       if (!sess) {
-        const trustedCreateOpts = await sharedTaskAccess.resolveCreateOpts(
-          createOpts, async () => ({
-            ...await readSharedTaskTaskCreateOpts(sessionId),
-            extraDirs: extraDirsForRuntime(await readSessionExtraDirsFromDb(sessionId)),
-            writableDirs: await readSessionWritableDirsFromDb(sessionId),
-          }),
-        );
-        if (!trustedCreateOpts) {
-          throwIpcError('NOT_FOUND', `Session ${sessionId} is not running`);
-        }
-        const co = buildCreateOptsWithStderr({ ...(trustedCreateOpts as CreateOpts), id: sessionId });
-        await reconcileCreateOptsAgainstDb(sessionId, co, {
-          requirePersistedSession: true,
-          failClosedOnReadError: true,
+        const co = await prepareContextUsageColdStartCreateOpts(sessionId, createOpts, {
+          sharedTaskAccess,
+          readSharedTaskTaskCreateOpts,
+          buildCreateOptsWithStderr,
+          reconcileCreateOptsAgainstDb,
+          readSessionExtraDirsFromDb,
+          readSessionWritableDirsFromDb,
         });
         if (co.agentKind !== 'claude-code') {
           throwIpcError(
@@ -26353,21 +26349,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           throwIpcError('NOT_FOUND', `Working directory is missing for session ${sessionId}`);
         }
         await synthesizeOrcaVendorOptionsFromDb(sessionId, co);
-        if (co.extraDirs === undefined) {
-          try {
-            const row = await readSessionExtraDirsFromDb(sessionId);
-            if (row.length > 0) Object.assign(co, directoryGrantsForRuntime(row));
-          } catch (err) {
-            log.warn('context-usage lazy-create: read extra_dirs from DB failed (non-fatal)', {
-              sessionId,
-              err: err instanceof Error ? err.message : String(err),
-            });
-          }
-        }
-        if (co.writableDirs === undefined) {
-          const row = await readSessionWritableDirsFromDb(sessionId).catch(() => []);
-          if (row.length > 0) co.writableDirs = row;
-        }
         try {
           check();
           await ensureRemoteReadyForSessionStart({ createOpts: co });

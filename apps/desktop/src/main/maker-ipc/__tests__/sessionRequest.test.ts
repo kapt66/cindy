@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { sharedTaskHostPeer } from '@cindy/device-link';
+import { LIBRARY_READ_ROOT } from '@cindy/maker-core';
 
 import { readCreateSessionOpts, withCreateSessionStderr } from '../sessionRequest';
 
@@ -35,6 +36,18 @@ describe('session IPC request parsing', () => {
   it('drops a model group token supplied by the caller', () => {
     const opts = readCreateSessionOpts({ agentKind: 'codex', model: 'gpt-5.4', workingDir: '/workspace', modelGroupStart: 'tok' });
     expect('modelGroupStart' in opts).toBe(false);
+  });
+
+  it('strips an in-process caller-smuggled LIBRARY_READ_ROOT symbol', () => {
+    const opts = readCreateSessionOpts({
+      agentKind: 'codex',
+      model: 'gpt-5.4',
+      workingDir: '/workspace',
+      extraDirs: ['/var/plugin-library'],
+      [LIBRARY_READ_ROOT]: '/var/plugin-library',
+    });
+    expect(LIBRARY_READ_ROOT in opts).toBe(false);
+    expect(opts[LIBRARY_READ_ROOT]).toBeUndefined();
   });
 
   it('rejects invalid create-session required fields before Maker side effects', () => {

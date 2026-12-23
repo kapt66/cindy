@@ -300,4 +300,74 @@ describe('createUserSession explicit Meka binding (2026-11-20)', () => {
       ).rejects.toThrow('SSH workspaces');
     }
   });
+
+  it('rejects Host-owned library slots in extraDirs for both ordinary and Meka session creation', async () => {
+    for (const payload of [
+      {
+        id: 'ordinary-forged-library-slot',
+        agentKind: 'codex',
+        model: 'gpt-5.4',
+        workingDir: '/repo',
+        extraDirs: ['cindy-library:/var/plugin-library'],
+      },
+      {
+        id: 'meka-forged-library-slot',
+        agentKind: 'codex',
+        model: 'gpt-5.4',
+        mekaProjectId: 'project-a',
+        mekaRoleId: 'role-a',
+        extraDirs: ['  cindy-library:/var/plugin-library'],
+      },
+    ]) {
+      await expect(createUserSession(payload, ports())).rejects.toThrow(
+        'extraDirs must not contain Host-owned library slots',
+      );
+    }
+
+    for (const invalidExtraDirs of ['not-an-array', 123, null, {}, ['/shared/docs', 42], [null]]) {
+      await expect(
+        createUserSession(
+          {
+            id: 'invalid-extra-dirs-shape',
+            agentKind: 'codex',
+            model: 'gpt-5.4',
+            workspaceKind: 'dialogue',
+            extraDirs: invalidExtraDirs,
+          },
+          ports(),
+        ),
+      ).rejects.toThrow('extraDirs must be string[]');
+    }
+
+    await createUserSession(
+      {
+        id: 'ordinary-valid-extra-dirs',
+        agentKind: 'codex',
+        model: 'gpt-5.4',
+        workspaceKind: 'dialogue',
+        extraDirs: ['/shared/docs'],
+      },
+      ports(),
+    );
+    expect(h.inserted.at(-1)).toMatchObject({
+      id: 'ordinary-valid-extra-dirs',
+      extraDirs: JSON.stringify(['/shared/docs']),
+    });
+
+    await createUserSession(
+      {
+        id: 'meka-valid-extra-dirs',
+        agentKind: 'codex',
+        model: 'gpt-5.4',
+        mekaProjectId: 'project-a',
+        mekaRoleId: 'role-a',
+        extraDirs: ['/shared/docs'],
+      },
+      ports(),
+    );
+    expect(h.inserted.at(-1)).toMatchObject({
+      id: 'meka-valid-extra-dirs',
+      extraDirs: JSON.stringify(['/shared/docs']),
+    });
+  });
 });
