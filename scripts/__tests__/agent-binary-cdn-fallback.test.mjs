@@ -329,3 +329,17 @@ test('downloadDirDistFromCdn: 未提供 validate 时不下载也不动原目录'
   assert.equal(served.hits(), 0);
   assert.equal(fs.readFileSync(path.join(destDir, 'stale.txt'), 'utf8'), 'old');
 });
+
+test('downloadFromCdn: codex-single 映射单文件 codex CDN 路径并完成双段校验', async () => {
+  routes.set('/manifest-win32-x64-canary.json', serveJson(manifest('codex', {
+    file: `codex/${VERSION}/win32-x64/codex.exe.gz`,
+  })));
+  routes.set(`/codex/${VERSION}/win32-x64/codex.exe.gz`, serveGz());
+
+  const binPath = tmpBinPath('codex.exe');
+  const r = await downloadFromCdn({ kind: 'codex-single', version: VERSION, platformKey: 'win32-x64', binPath });
+
+  assert.equal(r.gzVerified, true);
+  assert.equal(r.binaryVerified, true);
+  assert.deepEqual(fs.readFileSync(binPath), BINARY);
+});

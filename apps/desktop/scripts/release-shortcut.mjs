@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { ensureBinary } from '../../../scripts/ensure-agent-binaries.mjs';
+import { ensurePublishedRuntimes } from '../../../scripts/ensure-agent-binaries.mjs';
 import {
   packageArgsForShortcut,
   parseReleaseShortcutArgs,
@@ -90,8 +90,7 @@ async function main() {
 
   for (const arch of targetArchs(options.platform, options.arch)) {
     const platformKey = `${options.platform}-${arch}`;
-    await ensureBinary('claude', platformKey);
-    await ensureBinary('codex', platformKey);
+    await ensurePublishedRuntimes(platformKey);
   }
 
   const startedAt = Date.now();

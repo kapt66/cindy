@@ -26,6 +26,7 @@ const CDN_DOWNLOAD_TIMEOUTS = Object.freeze({
 const KIND_CDN = {
   claude: { pathPrefix: 'claude-code', base: 'claude', manifestField: 'claudeCode' },
   codex: { pathPrefix: 'codex', base: 'codex', manifestField: 'codex' },
+  'codex-single': { pathPrefix: 'codex', base: 'codex', manifestField: 'codex' },
   ripgrep: { pathPrefix: 'ripgrep', base: 'rg', manifestField: 'ripgrep' },
 };
 
