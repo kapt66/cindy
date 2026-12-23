@@ -1,6 +1,8 @@
 import { expect, it, vi } from 'vitest';
+import { providerShareHostPeer, sharedTaskHostPeer } from '@cindy/device-link';
 import { modelDisableKey, remoteProviderDisableKey, type AgentKind, type CatalogModel, type ModelDisableOverrides, type ProviderView } from '@cindy/model-providers';
 import { DEFAULT_MEKA_AUTO_REVIEW_SETTINGS, type MekaAutoReviewModelSelection } from '../../../shared/meka-automation-readiness.js';
+import type { PsbAutoReviewDeviceAvailability } from '../../../shared/mekaAutoReviewRoutePolicy.js';
 import type { ModelGroupRoute } from '../../../shared/modelGroups.js';
 import type { PluginEngineView } from '../../../shared/pluginEngines.js';
 import { createMekaAutoReviewRouteAdmission } from '../mekaAutoReviewRouteAdmissionCore.js';
@@ -31,7 +33,7 @@ function setup() {
   const groups = new Map<string, ModelGroupRoute>();
   const remoteEngines = vi.fn(async () => [pluginEngine]);
   const localEngines = vi.fn(() => [pluginEngine]);
-  let online = true;
+  let online: boolean | PsbAutoReviewDeviceAvailability = true;
   let gatewayKey = true;
   let apiKey = true;
   let scope = 'owner';
@@ -50,7 +52,7 @@ function setup() {
   const settings = (modelSelection?: MekaAutoReviewModelSelection) => ({ ...DEFAULT_MEKA_AUTO_REVIEW_SETTINGS, enabled: true, modelSelection });
   return {
     ...admission, settings, providers, auxiliary, groups, localEngines, remoteEngines,
-    setOnline(value: boolean) { online = value; },
+    setOnline(value: boolean | PsbAutoReviewDeviceAvailability) { online = value; },
     setGatewayKey(value: boolean) { gatewayKey = value; },
     setApiKey(value: boolean) { apiKey = value; },
     setOverrides(value: ModelDisableOverrides) { overrides = value; },
@@ -131,22 +133,55 @@ it('requires a real model group and dynamically chooses a runnable member withou
 
 it('checks the chosen ACP device and exact model even with an available local ACP engine', async () => {
   const f = setup();
+  const sharedAcp = { ...remoteAcp, agentDeviceId: 'share:fixture' };
   f.setOnline(false);
   expect(await f.validateAutoReviewModelSelection(remoteAcp)).toMatchObject({ reason: 'device-offline' });
-  expect(await f.validateAutoReviewModelSelection({ ...remoteAcp, agentDeviceId: 'share:fixture' }))
-    .toMatchObject({ reason: 'shared-device' });
+  expect(await f.validateAutoReviewModelSelection(sharedAcp)).toMatchObject({ reason: 'device-offline' });
+  f.setOnline('unavailable');
+  expect(await f.validateAutoReviewModelSelection(sharedAcp)).toMatchObject({ reason: 'engine-unavailable' });
   expect(f.localEngines).not.toHaveBeenCalled();
   expect(f.remoteEngines).not.toHaveBeenCalled();
-  f.setOnline(true);
+  f.setOnline('online');
   await expect(f.resolveAutoReviewExecution(f.settings(remoteAcp), signal)).resolves.toMatchObject({ engine: 'acp', agentDeviceId: 'target-peer' });
   expect(f.remoteEngines).toHaveBeenCalledWith('target-peer', expect.any(Function));
+  await expect(f.resolveAutoReviewExecution(f.settings(sharedAcp), signal)).resolves.toMatchObject({ engine: 'acp', agentDeviceId: 'share:fixture' });
+  expect(f.remoteEngines).toHaveBeenCalledWith('share:fixture', expect.any(Function));
   expect(await f.validateAutoReviewModelSelection({ ...remoteAcp, model: 'missing' })).toMatchObject({ reason: 'model-unavailable' });
   f.setOverrides({ disabledModels: { [modelDisableKey(remoteProviderDisableKey('target-peer', remoteAcp.providerId), remoteAcp.model)]: true } });
   expect(await f.evaluateAutoReviewReadiness(f.settings(remoteAcp))).toMatchObject({ availableEngines: [] });
+  f.setOverrides({ disabledModels: { [modelDisableKey(remoteProviderDisableKey('share:fixture', sharedAcp.providerId), sharedAcp.model)]: true } });
+  expect(await f.validateAutoReviewModelSelection(sharedAcp)).toMatchObject({ ok: true });
+  f.remoteEngines.mockResolvedValueOnce([{ ...pluginEngine, disabledModels: [{ id: sharedAcp.model, displayName: 'Gemini' }] }]);
+  expect(await f.validateAutoReviewModelSelection(sharedAcp)).toMatchObject({ reason: 'model-unavailable' });
+  expect(await f.validateAutoReviewModelSelection({ ...remoteAcp, agentDeviceId: providerShareHostPeer('fixture', 'host') }))
+    .toMatchObject({ reason: 'provider-unsupported' });
+  expect(await f.validateAutoReviewModelSelection({ ...remoteAcp, agentDeviceId: sharedTaskHostPeer('room-1', 'host') }))
+    .toMatchObject({ reason: 'provider-unsupported' });
   expect(await f.validateAutoReviewModelSelection({ ...remoteAcp, agentDeviceId: null })).toMatchObject({ ok: true });
 });
 
-it.each([null, 'target-peer'])('rejects a host-bound ACP route on PSB for device %s', async agentDeviceId => {
+it('falls back to an online shared ACP candidate inside a model group and denies remote builtin on share devices', async () => {
+  const f = setup();
+  const sharedAcp = { agentKind: 'acp' as const, providerId: remoteAcp.providerId, model: remoteAcp.model, agentDeviceId: 'share:fixture' };
+  expect(await f.validateAutoReviewModelSelection({ ...meka, agentDeviceId: 'share:fixture' }))
+    .toMatchObject({ reason: 'remote-builtin-engine' });
+  f.providers[0] = { ...f.providers[0], connected: false };
+  f.groups.set('group-share', { id: 'group-share', name: 'Shared Review', strategy: 'order', candidates: [
+    { agentKind: 'codex', providerId: 'meka', model: model.id },
+    sharedAcp,
+  ] });
+  const selection = { modelGroup: 'group-share' };
+  await expect(f.resolveAutoReviewExecution(f.settings(selection), signal)).resolves.toMatchObject({
+    engine: 'acp', providerId: sharedAcp.providerId, model: sharedAcp.model, agentDeviceId: 'share:fixture',
+  });
+  await expect(f.evaluateAutoReviewReadiness(f.settings(selection))).resolves.toEqual({
+    preferredEngine: 'acp', availableEngines: ['acp'],
+  });
+  f.setOnline('unavailable');
+  await expect(f.validateAutoReviewModelSelection(selection)).resolves.toMatchObject({ ok: false });
+});
+
+it.each([null, 'target-peer', 'share:fixture'])('rejects a host-bound ACP route on PSB for device %s', async agentDeviceId => {
   const f = setup();
   f.localEngines.mockReturnValue([{ ...pluginEngine, hostModelRouting: { protocols: ['openai-responses'] } }]);
   f.remoteEngines.mockResolvedValue([{ ...pluginEngine, hostModelRouting: { protocols: ['openai-responses'] } }]);

@@ -946,7 +946,6 @@ import {
   releaseDeviceLinkOwnershipBeforeLogout,
   handleDeviceLinkSystemResume,
   onDeviceLinkConnectivitySignal,
-  isDeviceLinkPeerOnline,
   handleDeviceLinkSystemSuspend,
   getControllerName,
   hasDirectDesktopFilePath,
@@ -988,7 +987,12 @@ import { readSessionCollabAccessMode, registerSessionDiscussionIpc } from './dis
 import { SESSION_DISCUSSION_IPC, type CollabAccessMode, type SessionDiscussionState } from '../shared/sessionDiscussionMode.js';
 import { registerMekaPsbCollabIpc } from './meka-psb/mekaPsbCollabIpc.js';
 import { registerMekaAutomationReadinessIpc } from './meka-psb/mekaAutomationReadinessIpc.js';
-import { evaluateAutoReviewReadiness, resolveAutoReviewExecution, subscribeAutoReviewRouteChanges } from './meka-psb/mekaAutoReviewRouteAdmission.js';
+import {
+  evaluateAutoReviewReadiness,
+  getAutoReviewRemoteDeviceAvailability,
+  resolveAutoReviewExecution,
+  subscribeAutoReviewRouteChanges,
+} from './meka-psb/mekaAutoReviewRouteAdmission.js';
 import { getMekaAutoReviewRuntimeSnapshot, startMekaAutoReviewRuntime, toMekaAutoReviewPanelReadinessUpdate } from './meka-psb/mekaAutoReviewRuntime.js';
 import { reconcileInterruptedMekaAutoReviewRuns, registerMekaAutoReviewSession } from './meka-psb/mekaAutoReviewSessionsCore.js';
 import { emitSessionCreated } from './localDb/ipc/sessionCreatedBroadcast.js';
@@ -9132,7 +9136,7 @@ const registerIpcHandlers = () => {
         subscribeScopeChange: subscribeAutoReviewScope,
         subscribeRouteChanges: subscribeAutoReviewRouteChanges,
         subscribeRecovery: subscribeAutoReviewRecovery,
-        isRemoteDeviceOnline: isDeviceLinkPeerOnline,
+        isRemoteDeviceOnline: getAutoReviewRemoteDeviceAvailability,
         resolveAutoReviewExecution,
         readSessionHistoryScope: readAutoReviewHistoryScope,
         async registerAutoReviewSession(opened, meta, signal, context) {

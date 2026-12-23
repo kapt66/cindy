@@ -118,8 +118,21 @@ const providersRef = vi.hoisted(() => {
       models: { codex: [codexModel('codex/gpt-5.6-sol', 'codex/gpt-5.6-sol')] },
     },
   ] as unknown[];
-  return { DEFAULT_PROVIDERS, providers: DEFAULT_PROVIDERS, remoteProviders: [] as unknown[] };
+  return {
+    DEFAULT_PROVIDERS,
+    providers: DEFAULT_PROVIDERS,
+    remoteProviders: [] as unknown[],
+    receivedShares: [] as unknown[],
+    selectableDevices: [] as { deviceId: string; name: string; online: boolean }[],
+  };
 });
+vi.mock('@/hooks/useControllableDevices', () => ({
+  useSelectableDevices: () => ({ devices: providersRef.selectableDevices, loaded: true }),
+}));
+vi.mock('@/features/provider-share/providerShareStore', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/features/provider-share/providerShareStore')>()),
+  useProviderShareReceived: () => ({ received: providersRef.receivedShares, loaded: true }),
+}));
 vi.mock('@/hooks/useProviders', () => ({
   useProviders: () => ({ providers: providersRef.providers, providerOrder: [] }),
 }));
@@ -177,6 +190,8 @@ beforeEach(() => {
   requestProviderModelsAutoRefresh.mockClear();
   providersRef.providers = providersRef.DEFAULT_PROVIDERS;
   providersRef.remoteProviders = [];
+  providersRef.receivedShares = [];
+  providersRef.selectableDevices = [];
   (window as unknown as { electronAPI: unknown }).electronAPI = {
     maker: { requestProviderModelsAutoRefresh },
   };
@@ -340,6 +355,72 @@ it('uses the PSB catalog instead of the locally installed agent list', async () 
     }
     fireEvent.click(picker.getByRole('option', { name: /Managed PSB/ }));
     expect(onUnifiedSelect).toHaveBeenCalledWith(expect.objectContaining({ providerId: 'meka', engine: 'codex', modelId: 'meka-ready' }));
+  } finally {
+    cleanup();
+  }
+});
+
+it('shows online shared ACP plugin engines in psb-auto-review and hides offline, paused, or revoked shares', async () => {
+  const baseShare = {
+    memberId: 'member-1',
+    providerId: 'acp-plugin:antigravity:agy',
+    providerLabel: 'Antigravity',
+    hostDeviceId: 'host-peer',
+    deviceName: 'Alice Mac',
+    owner: { displayName: 'Alice', avatarUrl: null, region: 'cn' as const },
+    status: 'active' as const,
+    hostOnline: true,
+    hostCapable: true,
+  };
+  providersRef.receivedShares = [
+    { ...baseShare, shareId: 'online-share' },
+    { ...baseShare, shareId: 'offline-share', hostOnline: false, hostCapable: false },
+    { ...baseShare, shareId: 'paused-share', status: 'paused' as const },
+    { ...baseShare, shareId: 'incapable-share', hostCapable: false },
+  ];
+  const baseEngine = {
+    key: 'antigravity:agy',
+    providerId: 'acp-plugin:antigravity:agy',
+    ghostId: 'antigravity',
+    harnessId: 'agy',
+    name: 'Antigravity',
+    availability: { state: 'available' as const },
+    permissionModes: [{ id: 'ask' as const, displayName: 'Ask' }],
+    defaultPermissionMode: 'ask' as const,
+    remoteUse: { supported: true, enabled: true },
+  };
+  const onSelectPluginEngine = vi.fn();
+  try {
+    renderSelector({
+      executionTarget: 'psb-auto-review',
+      unifiedAgents: [],
+      onUnifiedSelect: vi.fn(),
+      pluginEngines: {
+        engines: [
+          { ...baseEngine, deviceId: 'share:online-share', deviceName: 'Alice', models: [{ id: 'gemini-4-neon', displayName: 'Shared Online Neon' }] },
+          { ...baseEngine, deviceId: 'share:offline-share', deviceName: 'Bob', models: [{ id: 'gemini-4-offline', displayName: 'Shared Offline Neon' }] },
+          { ...baseEngine, deviceId: 'share:paused-share', deviceName: 'Carol', models: [{ id: 'gemini-4-paused', displayName: 'Shared Paused Neon' }] },
+          { ...baseEngine, deviceId: 'share:incapable-share', deviceName: 'Dave', models: [{ id: 'gemini-4-incapable', displayName: 'Shared Incapable Neon' }] },
+          { ...baseEngine, deviceId: 'share:revoked-share', deviceName: 'Eve', models: [{ id: 'gemini-4-revoked', displayName: 'Shared Revoked Neon' }] },
+        ],
+        active: null,
+        onSelect: onSelectPluginEngine,
+      },
+    });
+    await openDropdown();
+    const picker = within(screen.getByTestId('model-options-popover'));
+    fireEvent.click(document.querySelector<HTMLElement>('[data-rail-item="all"]')!);
+    const onlineOption = picker.getByRole('option', { name: /Shared Online Neon/ });
+    expect(onlineOption).toBeTruthy();
+    for (const hidden of ['Shared Offline Neon', 'Shared Paused Neon', 'Shared Incapable Neon', 'Shared Revoked Neon']) {
+      expect(picker.queryByRole('option', { name: new RegExp(hidden) })).toBeNull();
+    }
+    fireEvent.click(onlineOption);
+    expect(onSelectPluginEngine).toHaveBeenCalledWith(expect.objectContaining({
+      providerId: 'acp-plugin:antigravity:agy',
+      modelId: 'gemini-4-neon',
+      deviceId: 'share:online-share',
+    }));
   } finally {
     cleanup();
   }

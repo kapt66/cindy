@@ -1,5 +1,6 @@
 import { DEFAULT_MEKA_AUTO_REVIEW_SETTINGS, type MekaAutomationReadinessStatus, type MekaAutoReviewSchedulerState,
   type MekaAutoReviewSessionOpenResult, type MekaAutoReviewSessionsByRunId, type MekaAutoReviewSettings } from '../../shared/meka-automation-readiness.js';
+import type { PsbAutoReviewDeviceAvailability } from '../../shared/mekaAutoReviewRoutePolicy.js';
 import { createLogger } from '../logger.js';
 import { createMekaReviewConfirmationStore, targetScopeHash } from '../mcp-integrations/mekaReviewConfirmationStore.js';
 import { createMekaAutoReviewPsbPort, mekaOperationErrorDetail } from './mekaAutoReviewPsbClient.js';
@@ -53,7 +54,7 @@ interface RuntimeDeps {
   subscribeScopeChange(listener: () => void): () => void;
   subscribeRouteChanges(listener: (source?: 'model' | 'device') => void): () => void;
   subscribeRecovery?(listener: (deviceId?: string) => void): () => void;
-  isRemoteDeviceOnline?(deviceId: string): boolean;
+  isRemoteDeviceOnline?(deviceId: string): boolean | PsbAutoReviewDeviceAvailability;
   resolveAutoReviewExecution(settings: MekaAutoReviewSettings, signal: AbortSignal, avoid?: ReadonlySet<string>): Promise<ResolvedAutoReviewExecution>;
 }
 

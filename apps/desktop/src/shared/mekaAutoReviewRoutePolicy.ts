@@ -4,16 +4,27 @@ import {
 } from '@cindy/model-providers';
 import { MEKA_MANAGED_MODEL_PROVIDER_ID } from './meka-model-supply-action.js';
 import { isPluginEngineOfferedRemotely, type PluginEngineView } from './pluginEngines.js';
-import { isProviderShareAgentDeviceId } from './providerShare.js';
 import { remoteCodexProviderAvailability } from './remoteCodexAvailability.js';
 
-export type PsbAutoReviewUnavailableReason = 'remote-builtin-engine' | 'shared-device' | 'device-offline'
+export type PsbAutoReviewDeviceAvailability = 'online' | 'offline' | 'unavailable';
+
+export function evaluatePsbAutoReviewProviderShareAvailability(share: {
+  status: string;
+  hostOnline?: boolean;
+  hostDeviceOnline?: boolean;
+  hostCapable?: boolean;
+} | null | undefined): PsbAutoReviewDeviceAvailability {
+  if (!share || share.status !== 'active') return 'unavailable';
+  if ((share.hostDeviceOnline ?? share.hostOnline) !== true) return 'offline';
+  return share.hostCapable === false ? 'unavailable' : 'online';
+}
+
+export type PsbAutoReviewUnavailableReason = 'remote-builtin-engine' | 'device-offline'
   | 'engine-unavailable' | 'provider-unavailable' | 'subscription-oauth' | 'loopback'
   | 'chat-bridged' | 'credential-unavailable' | 'provider-unsupported' | 'model-unavailable';
 
 export const PSB_AUTO_REVIEW_UNAVAILABLE_KEYS = {
   'remote-builtin-engine': 'chat.remoteError.REMOTE_PROVIDER_UNSUPPORTED',
-  'shared-device': 'chat.remoteError.REMOTE_PROVIDER_UNSUPPORTED',
   'device-offline': 'mekaAutoReview.modelUnavailable',
   'engine-unavailable': 'mekaAutoReview.modelUnavailable',
   'provider-unavailable': 'mekaAutoReview.modelUnavailable',
@@ -58,13 +69,17 @@ function unavailable(reason: PsbAutoReviewUnavailableReason): PsbAutoReviewRoute
 export function evaluatePsbAutoReviewCandidate(candidate: PsbAutoReviewCandidate): PsbAutoReviewRouteDecision {
   const { agentKind, agentDeviceId, model } = candidate;
   if (agentKind === 'acp') {
-    if (isProviderShareAgentDeviceId(agentDeviceId)) return unavailable('shared-device');
     if (agentDeviceId && candidate.deviceOnline !== true) return unavailable('device-offline');
     const engine = candidate.pluginEngine;
     if (!engine || engine.availability.state !== 'available' || engine.suspended
       || (candidate.providerId && candidate.providerId !== engine.providerId)
       || (agentDeviceId && !isPluginEngineOfferedRemotely(engine))) return unavailable('engine-unavailable');
-    if (model && (model === 'default' ? engine.defaultModelAllowed === false : !engine.models.some(item => item.id === model))) {
+    if (model) {
+      if (engine.disabledModels?.some(item => item.id === model)
+        || (model === 'default' ? engine.defaultModelAllowed === false : !engine.models.some(item => item.id === model))) {
+        return unavailable('model-unavailable');
+      }
+    } else if (engine.models.length === 0 && engine.defaultModelAllowed === false) {
       return unavailable('model-unavailable');
     }
     return { ok: true };

@@ -30,9 +30,16 @@ import type { GhostErrandPermissionMode } from '../../shared/ghost.js';
 import { isPluginTaskPermissionMode, PLUGIN_TASK_PERMISSION_MODES } from '../../shared/pluginTasks.js';
 import { isMekaAutoReviewModelPrefsId, MEKA_AUTO_REVIEW_MODEL_PREFS_ID } from '../../shared/meka-automation-readiness.js';
 import { redactSubmitErrorText } from '../../shared/meka-submit-error';
-import { evaluatePsbAutoReviewCandidate, PSB_AUTO_REVIEW_UNAVAILABLE_KEYS, type PsbAutoReviewRouteDecision } from '../../shared/mekaAutoReviewRoutePolicy';
+import {
+  evaluatePsbAutoReviewCandidate,
+  evaluatePsbAutoReviewProviderShareAvailability,
+  PSB_AUTO_REVIEW_UNAVAILABLE_KEYS,
+  type PsbAutoReviewRouteDecision,
+} from '../../shared/mekaAutoReviewRoutePolicy';
 import { pluginEngineHostProviderIdFromProviderId, pluginEngineKeyFromProviderId } from '../../shared/pluginEngines';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare';
+import { providerShareAgentDeviceId } from '@/features/provider-share/providerShareFormat';
+import { useProviderShareReceived } from '@/features/provider-share/providerShareStore';
 import { toast } from '@/lib/toast';
 import { useMekaModelAllowlist } from '@/lib/useMekaModelAllowlist';
 
@@ -99,6 +106,7 @@ export function PluginTaskPrefs({
   const [saving, setSaving] = useState(false);
   const { providers, disabledProviders } = useProviders();
   const { devices: selectableDevices } = useSelectableDevices();
+  const { received: receivedShares } = useProviderShareReceived();
   const { hasSavedKey, canReadKey, isReconciling } = useApiKey();
   const { selection: mekaModelAllowlist, refresh: refreshMekaModelAllowlist } = useMekaModelAllowlist(mekaModel ? prefsId : null);
   const managedSupplyReady = providers.some(provider => isMekaManagedPickerProvider(provider) &&
@@ -180,7 +188,8 @@ export function PluginTaskPrefs({
   const assessAutoReviewCandidate = (candidate: ModelGroupCandidate): PsbAutoReviewRouteDecision => {
     const { agentKind, agentDeviceId, providerId, model } = candidate;
     const unavailable = { ok: false, reason: 'model-unavailable', messageKey: PSB_AUTO_REVIEW_UNAVAILABLE_KEYS['model-unavailable'] } as const;
-    const isDisabled = (id: string) => disabledProviders?.[agentDeviceId ? remoteProviderDisableKey(agentDeviceId, id) : id] === true;
+    const isDisabled = (id: string) => !isProviderShareAgentDeviceId(agentDeviceId)
+      && disabledProviders?.[agentDeviceId ? remoteProviderDisableKey(agentDeviceId, id) : id] === true;
     if (candidate.off || !providerId || !model || isDisabled(providerId)) return unavailable;
     if (agentKind !== 'acp') {
       return evaluatePsbAutoReviewCandidate({
@@ -191,14 +200,24 @@ export function PluginTaskPrefs({
       });
     }
 
-    const key = pluginEngineKeyFromProviderId(providerId);
-    const deviceOnline = selectableDevices.some(device => device.deviceId === agentDeviceId && device.online);
-    const route = { agentKind, agentDeviceId, providerId, model, deviceOnline };
-    if (isProviderShareAgentDeviceId(agentDeviceId) || (agentDeviceId && !deviceOnline)) {
-      return evaluatePsbAutoReviewCandidate(route);
-    }
     if (pluginEngineHostProviderIdFromProviderId(providerId)) {
       return { ok: false, reason: 'provider-unsupported', messageKey: PSB_AUTO_REVIEW_UNAVAILABLE_KEYS['provider-unsupported'] };
+    }
+    const key = pluginEngineKeyFromProviderId(providerId);
+    const shareAvailability = isProviderShareAgentDeviceId(agentDeviceId)
+      ? evaluatePsbAutoReviewProviderShareAvailability(
+          receivedShares.find(share => providerShareAgentDeviceId(share.shareId) === agentDeviceId),
+        )
+      : undefined;
+    if (shareAvailability === 'unavailable') {
+      return { ok: false, reason: 'engine-unavailable', messageKey: PSB_AUTO_REVIEW_UNAVAILABLE_KEYS['engine-unavailable'] };
+    }
+    const deviceOnline = isProviderShareAgentDeviceId(agentDeviceId)
+      ? shareAvailability === 'online'
+      : selectableDevices.some(device => device.deviceId === agentDeviceId && device.online);
+    const route = { agentKind, agentDeviceId, providerId, model, deviceOnline };
+    if (agentDeviceId && !deviceOnline) {
+      return evaluatePsbAutoReviewCandidate(route);
     }
     const engine = key ? pluginEngines?.engines.find(item =>
       item.key === key && (item.deviceId ?? null) === (agentDeviceId ?? null)) : undefined;

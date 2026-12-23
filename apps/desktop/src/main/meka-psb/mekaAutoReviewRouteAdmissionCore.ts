@@ -1,9 +1,10 @@
+import { isSharedTaskPeer, parseProviderSharePeer } from '@cindy/device-link';
 import { getModel, isModelDisabled, isProviderDisabled, remoteProviderDisableKey, type AgentKind, type ModelDisableOverrides, type ProviderView } from '@cindy/model-providers';
 import type { Effort, EngineKind } from '@cindy/maker-core';
 import type { MekaAutoReviewModelSelection, MekaAutoReviewSettings } from '../../shared/meka-automation-readiness.js';
 import {
   evaluatePsbAutoReviewCandidate, PSB_AUTO_REVIEW_UNAVAILABLE_KEYS,
-  type PsbAutoReviewRouteDecision, type PsbAutoReviewUnavailableReason,
+  type PsbAutoReviewDeviceAvailability, type PsbAutoReviewRouteDecision, type PsbAutoReviewUnavailableReason,
 } from '../../shared/mekaAutoReviewRoutePolicy.js';
 import { resolveModelGroupCandidateEffort, type ModelGroupRoute } from '../../shared/modelGroups.js';
 import {
@@ -50,7 +51,7 @@ interface AdmissionDeps {
   modelGroup(groupId: string): ModelGroupRoute | null;
   auxiliaryRoutes(): readonly RouteSelection[];
   overrides(): ModelDisableOverrides;
-  isDeviceOnline(deviceId: string): boolean | Promise<boolean>;
+  isDeviceOnline(deviceId: string): boolean | PsbAutoReviewDeviceAvailability | Promise<boolean | PsbAutoReviewDeviceAvailability>;
   localEngines(): readonly PluginEngineView[];
   remoteEngines(deviceId: string, assertCurrent: () => void): Promise<readonly PluginEngineView[]>;
   hasApiKey(providerId: string, agent: AgentKind): boolean;
@@ -90,9 +91,14 @@ export function createMekaAutoReviewRouteAdmission(deps: AdmissionDeps) {
     const overrides = deps.overrides();
     const deviceEngines = new Map<string, Promise<readonly PluginEngineView[]>>();
     const isDisabled = (providerId: string, model: string, deviceId?: string | null) => {
+      if (isProviderShareAgentDeviceId(deviceId)) return false;
       const key = deviceId ? remoteProviderDisableKey(deviceId, providerId) : providerId;
       return isProviderDisabled(overrides, key) || isModelDisabled(overrides, key, model);
     };
+
+    const normalizeDeviceAvailability = (
+      value: boolean | PsbAutoReviewDeviceAvailability,
+    ): PsbAutoReviewDeviceAvailability => (typeof value === 'boolean' ? (value ? 'online' : 'offline') : value);
 
     async function assess(selection: RouteSelection): Promise<Assessment> {
       assertCurrent();
@@ -116,22 +122,28 @@ export function createMekaAutoReviewRouteAdmission(deps: AdmissionDeps) {
           fastMode: selection.fastMode,
         } };
       }
-      if (isProviderShareAgentDeviceId(agentDeviceId) || (agentDeviceId && !await deps.isDeviceOnline(agentDeviceId))) {
-        const decision = evaluatePsbAutoReviewCandidate({ agentKind: engine, providerId, model, agentDeviceId, deviceOnline: false });
-        return decision.ok ? denied('engine-unavailable') : decision;
+      if (agentDeviceId && (isSharedTaskPeer(agentDeviceId) || parseProviderSharePeer(agentDeviceId))) {
+        return denied('provider-unsupported');
       }
-      assertCurrent();
       const key = pluginEngineKeyFromProviderId(providerId);
+      if (key && !isMekaTunnelPluginEngineProviderAllowed(providerId)) return denied('provider-unsupported');
+      if (agentDeviceId) {
+        const initialAvailability = normalizeDeviceAvailability(await deps.isDeviceOnline(agentDeviceId));
+        assertCurrent();
+        if (initialAvailability === 'unavailable') return denied('engine-unavailable');
+        if (initialAvailability === 'offline') return denied('device-offline');
+      }
       if (!key || isDisabled(providerId, model, agentDeviceId)) return denied('engine-unavailable');
-      if (!isMekaTunnelPluginEngineProviderAllowed(providerId)) return denied('provider-unsupported');
       if (agentDeviceId && !deviceEngines.has(agentDeviceId)) {
         deviceEngines.set(agentDeviceId, deps.remoteEngines(agentDeviceId, assertCurrent).catch(() => []));
       }
       const engines = agentDeviceId ? await deviceEngines.get(agentDeviceId) : deps.localEngines();
       assertCurrent();
-      const deviceOnline = agentDeviceId ? await deps.isDeviceOnline(agentDeviceId) : undefined;
+      const availability = agentDeviceId ? normalizeDeviceAvailability(await deps.isDeviceOnline(agentDeviceId)) : 'online';
       assertCurrent();
-      if (deviceOnline === false) return denied('device-offline');
+      if (availability === 'unavailable') return denied('engine-unavailable');
+      if (availability === 'offline') return denied('device-offline');
+      const deviceOnline = agentDeviceId ? true : undefined;
       const view = engines?.find(item => item.key === key);
       if (!view || isDisabled(view.providerId, model, agentDeviceId)) return denied('engine-unavailable');
       if (view.disabledModels?.some(item => item.id === model)) return denied('model-unavailable');

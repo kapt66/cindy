@@ -874,6 +874,7 @@ test('errand-prefs:set uses shared PSB admission for Meka and its dev plugin', a
   const oauth = { ...codex, providerId: 'openai' };
   const acp = { agentKind: 'acp', providerId: 'acp-plugin:antigravity:agy', model: 'gemini-test' };
   const remoteAcp = { ...acp, agentDeviceId: 'device-b' };
+  const sharedAcp = { ...acp, agentDeviceId: 'share:fixture' };
   const pluginEngine = { key: 'antigravity:agy', providerId: acp.providerId, availability: { state: 'available' },
     remoteUse: { supported: true, enabled: true }, models: [{ id: acp.model }] };
   const model = { id: codex.model, name: 'Test model', defaultEffort: null };
@@ -883,6 +884,7 @@ test('errand-prefs:set uses shared PSB admission for Meka and its dev plugin', a
   const group = { id: 'review-group', name: 'Review', strategy: 'order', candidates: [oauth, byok] };
   let gatewayKey = true;
   let deviceOnline = true;
+  let shareAvailability = 'online';
   const admission = createMekaAutoReviewRouteAdmission({
     scope: () => 'owner-a',
     providers: () => [provider('meka', 'managed', { codex: responsesRoute }), provider('openai', 'oauth'), provider('xd', 'apiKey'),
@@ -890,7 +892,7 @@ test('errand-prefs:set uses shared PSB admission for Meka and its dev plugin', a
     modelGroup: id => id === group.id ? group : null,
     auxiliaryRoutes: () => [],
     overrides: () => ({}),
-    isDeviceOnline: async id => id === 'device-b' && deviceOnline,
+    isDeviceOnline: async id => (id === 'share:fixture' ? shareAvailability : id === 'device-b' && deviceOnline),
     localEngines: () => [pluginEngine],
     remoteEngines: async () => [pluginEngine],
     hasApiKey: id => id === 'byok',
@@ -905,7 +907,7 @@ test('errand-prefs:set uses shared PSB admission for Meka and its dev plugin', a
     },
   });
   const persist = (config, ghostId = 'meka-workspace') => fx.invoke('ghosts:errand-prefs:set', [ghostId, config]);
-  for (const config of [meka, xd, byok, acp, remoteAcp, { modelGroup: group.id }]) {
+  for (const config of [meka, xd, byok, acp, remoteAcp, sharedAcp, { modelGroup: group.id }]) {
     const { body } = await persist(config);
     assert.equal(body.ok, true, JSON.stringify(body.error));
   }
@@ -915,9 +917,10 @@ test('errand-prefs:set uses shared PSB admission for Meka and its dev plugin', a
 
   gatewayKey = false;
   deviceOnline = false;
+  shareAvailability = 'unavailable';
   const pushCount = fx.pushes.length;
   for (const [config, reason] of [[oauth, 'subscription-oauth'], [xd, 'credential-unavailable'],
-    [savedRemoteModel, 'remote-builtin-engine'], [remoteAcp, 'device-offline'], [{ modelGroup: 'missing' }, 'model-group-missing']]) {
+    [savedRemoteModel, 'remote-builtin-engine'], [remoteAcp, 'device-offline'], [sharedAcp, 'engine-unavailable'], [{ modelGroup: 'missing' }, 'model-group-missing']]) {
     const result = await persist(config, devId);
     assert.equal(result.body.ok, false);
     assert.equal(result.body.error.code, 'INVALID_PARAMS');
