@@ -1,3 +1,5 @@
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { BRAND_NAME } from '../branding.js';
 import {
@@ -227,5 +229,31 @@ describe('派生 helper', () => {
     };
     expect(allDeepLinkSchemes(legacyLike)).toEqual(['xdt-maker']);
     expect(allUserDataDirNames('cn', legacyLike)).toEqual(['xdt-maker']);
+  });
+
+  it('可被 Node 原生 ESM 直接按包导出与源码路径加载', () => {
+    const sourceUrl = pathToFileURL(fileURLToPath(new URL('../brandIdentity.ts', import.meta.url))).href;
+    const stdout = execFileSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `const byPkg = await import('@cindy/maker-shared/brand-identity');
+const byPath = await import(${JSON.stringify(sourceUrl)});
+process.stdout.write(JSON.stringify({
+  pkgDisplayName: byPkg.BRAND_IDENTITY.displayName,
+  pkgExecutableName: byPkg.brandExecutableName(),
+  pathDisplayName: byPath.BRAND_IDENTITY.displayName,
+  pathExecutableName: byPath.brandExecutableName(),
+}));`,
+      ],
+      { encoding: 'utf8' },
+    );
+    expect(JSON.parse(stdout)).toEqual({
+      pkgDisplayName: BRAND_NAME,
+      pkgExecutableName: BRAND_IDENTITY.executableName,
+      pathDisplayName: BRAND_NAME,
+      pathExecutableName: BRAND_IDENTITY.executableName,
+    });
   });
 });
