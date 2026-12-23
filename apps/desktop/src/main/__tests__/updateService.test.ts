@@ -2594,7 +2594,7 @@ describe('app update forward-only policy', () => {
     },
   );
 
-  it.each([1, 3])('keeps an interrupted Mac patch available for manual installation after %i attempts', async (applyAttempts) => {
+  it.each([1, 2])('keeps an interrupted Mac patch available for manual installation after %i attempts', async (applyAttempts) => {
     fetchManifest.mockResolvedValue(updateManifest());
     const dir = path.join(TEST_USER_DATA, 'updates');
     fs.mkdirSync(dir, { recursive: true });
@@ -2626,7 +2626,7 @@ describe('app update forward-only policy', () => {
 
   describe('first Mac background check after an interrupted update', () => {
     const stagedVersion = '0.0.65';
-    const applyAttempts = 3;
+    const applyAttempts = 2;
 
     async function prepareColdStart(
       file: 'cached' | 'corrupt' | 'missing',
@@ -2688,27 +2688,41 @@ describe('app update forward-only policy', () => {
     });
 
     it('preserves accumulated attempts after repeated failed Mac handoffs and rechecks', async () => {
-      const { service, readInfo } = await prepareColdStart('cached', 'idle');
+      const { service, readInfo } = await prepareColdStart('cached', 'idle', stagedVersion, { applyAttempts: 1 });
       const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
       service.initUpdateService();
       try {
         await vi.advanceTimersByTimeAsync(10_000);
         await vi.waitFor(() => expect(service.getUpdateStatus()).toBe('ready'));
-        for (const expected of [applyAttempts + 1, applyAttempts + 2]) {
-          spawnProcess.mockImplementationOnce(() => ({
-            unref: vi.fn(),
-            on: vi.fn((event: string, listener: (code: number) => void) => {
-              if (event === 'close') queueMicrotask(() => listener(5));
-            }),
-          }));
-          ipcListeners.get('update-relaunch')?.({}, 'dark');
-          await vi.waitFor(() => expect(service.getUpdateStatus()).toBe('error'));
-          expect.soft(readInfo()).toMatchObject({ version: stagedVersion, applyAttempts: expected });
 
-          await expect(service.checkForUpdate()).resolves.toBe('ready');
-          expect.soft(readInfo()).toMatchObject({ version: stagedVersion, applyAttempts: expected });
-          await expect(ipcHandlers.get('update-relaunch-auto')?.({}, 'dark')).resolves.toMatchObject({ accepted: false });
-        }
+        spawnProcess.mockImplementationOnce(() => ({
+          unref: vi.fn(),
+          on: vi.fn((event: string, listener: (code: number) => void) => {
+            if (event === 'close') queueMicrotask(() => listener(5));
+          }),
+        }));
+        ipcListeners.get('update-relaunch')?.({}, 'dark');
+        await vi.waitFor(() => expect(service.getUpdateStatus()).toBe('error'));
+        expect.soft(readInfo()).toMatchObject({ version: stagedVersion, applyAttempts: 2 });
+
+        await expect(service.checkForUpdate()).resolves.toBe('ready');
+        expect.soft(readInfo()).toMatchObject({ version: stagedVersion, applyAttempts: 2 });
+        await expect(ipcHandlers.get('update-relaunch-auto')?.({}, 'dark')).resolves.toMatchObject({ accepted: false });
+
+        spawnProcess.mockImplementationOnce(() => ({
+          unref: vi.fn(),
+          on: vi.fn((event: string, listener: (code: number) => void) => {
+            if (event === 'close') queueMicrotask(() => listener(5));
+          }),
+        }));
+        ipcListeners.get('update-relaunch')?.({}, 'dark');
+        await vi.waitFor(() => expect(service.getUpdateStatus()).toBe('error'));
+        expect.soft(readInfo()).toMatchObject({ version: stagedVersion, applyAttempts: 3 });
+
+        await expect(service.checkForUpdate()).resolves.toBe('apply_exhausted');
+        expect(
+          JSON.parse(fs.readFileSync(path.join(TEST_USER_DATA, 'updates', 'apply-state.json'), 'utf8')),
+        ).toMatchObject({ version: stagedVersion, attempts: 3, abandoned: true });
         expect(exit).not.toHaveBeenCalled();
       } finally {
         service.stopUpdateService();
@@ -2911,6 +2925,108 @@ describe('app update forward-only policy', () => {
       ).toMatchObject({ version: '0.0.65', attempts: 3, abandoned: true });
       expect(ipcHandlers.get('update-get-status')?.()).toMatchObject({
         status: 'error',
+        errorCode: 'update_apply_exhausted',
+      });
+    } finally {
+      service.stopUpdateService();
+    }
+  });
+
+  it.each([
+    '../outside.zip',
+    '..\\outside.zip',
+    '.',
+    '..',
+    'nested/staged.zip',
+    'staged.zip:stream',
+    'staged\u0000.zip',
+  ])('rejects unsafe patch-info.json fileName %s during startup patch check', async (badFileName) => {
+    readAutoUpdateSettings.mockReturnValue({ autoRelaunchOnIdle: false });
+    const updatesDir = path.join(TEST_USER_DATA, 'updates');
+    const outsidePath = path.join(TEST_USER_DATA, 'outside.zip');
+    fs.mkdirSync(updatesDir, { recursive: true });
+    fs.writeFileSync(outsidePath, 'outside-file');
+    fs.writeFileSync(
+      path.join(updatesDir, 'patch-info.json'),
+      JSON.stringify({ version: '0.0.65', fileName: badFileName, sha256: 'f'.repeat(64) }),
+    );
+    fetchManifest.mockResolvedValue(null);
+
+    const service = await freshUpdateService('win32');
+    service.initUpdateService();
+    try {
+      await expect(ipcHandlers.get('update-check-startup')?.()).resolves.toMatchObject({
+        hasUpdate: false,
+        action: 'none',
+      });
+      expect(fs.existsSync(outsidePath)).toBe(true);
+      expect(service.getUpdateStatus()).not.toBe('ready');
+    } finally {
+      service.stopUpdateService();
+    }
+  });
+
+  it('rejects absolute patch-info.json fileName paths during startup patch check', async () => {
+    readAutoUpdateSettings.mockReturnValue({ autoRelaunchOnIdle: false });
+    const updatesDir = path.join(TEST_USER_DATA, 'updates');
+    const outsidePath = path.join(TEST_ROOT, 'absolute-outside.zip');
+    fs.mkdirSync(updatesDir, { recursive: true });
+    fs.writeFileSync(outsidePath, 'outside-file');
+    fs.writeFileSync(
+      path.join(updatesDir, 'patch-info.json'),
+      JSON.stringify({ version: '0.0.65', fileName: outsidePath, sha256: 'f'.repeat(64) }),
+    );
+    fetchManifest.mockResolvedValue(null);
+
+    const service = await freshUpdateService('win32');
+    service.initUpdateService();
+    try {
+      await expect(ipcHandlers.get('update-check-startup')?.()).resolves.toMatchObject({
+        hasUpdate: false,
+        action: 'none',
+      });
+      expect(fs.existsSync(outsidePath)).toBe(true);
+      expect(service.getUpdateStatus()).not.toBe('ready');
+    } finally {
+      service.stopUpdateService();
+    }
+  });
+
+  it('abandons a macOS staged patch on startup once apply attempts reach MAX_APPLY_ATTEMPTS', async () => {
+    readAutoUpdateSettings.mockReturnValue({ autoRelaunchOnIdle: false });
+    const updatesDir = path.join(TEST_USER_DATA, 'updates');
+    const stagedPath = path.join(updatesDir, 'staged.zip');
+    fs.mkdirSync(updatesDir, { recursive: true });
+    fs.writeFileSync(stagedPath, 'update');
+    fs.writeFileSync(
+      path.join(updatesDir, 'patch-info.json'),
+      JSON.stringify({
+        version: '0.0.65',
+        fileName: 'staged.zip',
+        sha256: 'f'.repeat(64),
+        enableBeta: false,
+        applyAttempts: 3,
+      }),
+    );
+    fetchManifest.mockResolvedValue(updateManifest('0.0.65'));
+
+    const service = await freshUpdateService('darwin');
+    service.initUpdateService();
+    try {
+      await expect(ipcHandlers.get('update-check-startup')?.()).resolves.toMatchObject({
+        hasUpdate: false,
+        action: 'none',
+      });
+      expect(fs.existsSync(stagedPath)).toBe(false);
+      expect(fs.existsSync(path.join(updatesDir, 'patch-info.json'))).toBe(false);
+      expect(
+        JSON.parse(fs.readFileSync(path.join(updatesDir, 'apply-state.json'), 'utf8')),
+      ).toMatchObject({ version: '0.0.65', attempts: 3, abandoned: true });
+      await expect(service.checkForUpdate(updateManifest('0.0.65'))).resolves.toBe('apply_exhausted');
+      expect(service.getUpdateStatus()).toBe('error');
+      expect(ipcHandlers.get('update-get-status')?.()).toMatchObject({
+        status: 'error',
+        version: '0.0.65',
         errorCode: 'update_apply_exhausted',
       });
     } finally {

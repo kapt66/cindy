@@ -785,6 +785,19 @@ function clearApplyStateFor(version: string): void {
   }
 }
 
+function isSafePatchFileName(fileName: unknown): fileName is string {
+  return (
+    typeof fileName === 'string'
+    && fileName !== ''
+    && !/[\x00-\x1f\x7f:]/.test(fileName)
+    && path.basename(fileName) === fileName
+    && path.win32.basename(fileName) === fileName
+    && path.posix.basename(fileName) === fileName
+    && fileName !== '.'
+    && fileName !== '..'
+  );
+}
+
 function discardStagedPatchOnDiskFor(version: string): void {
   if (isUpdateApplyCommitted()) {
     log.info('skipping staged patch discard — update apply already in flight');
@@ -794,13 +807,7 @@ function discardStagedPatchOnDiskFor(version: string): void {
     const infoPath = path.join(getUpdatesDir(), PATCH_INFO_FILE);
     const info = JSON.parse(fs.readFileSync(infoPath, 'utf-8')) as PatchInfo;
     if (!isSameVersionRecord(info.version, version)) return;
-    if (
-      typeof info.fileName === 'string'
-      && info.fileName !== ''
-      && path.basename(info.fileName) === info.fileName
-      && info.fileName !== '.'
-      && info.fileName !== '..'
-    ) {
+    if (isSafePatchFileName(info.fileName)) {
       try {
         fs.unlinkSync(path.join(getUpdatesDir(), info.fileName));
       } catch {
@@ -828,6 +835,8 @@ function stagedApplyAttemptsFor(version: string): number {
     const infoPath = path.join(getUpdatesDir(), PATCH_INFO_FILE);
     const info = JSON.parse(fs.readFileSync(infoPath, 'utf-8')) as PatchInfo;
     if (!isSameVersionRecord(info.version, version)) return 0;
+    const currentEnableBeta = readObservedEnableBetaFromDisk();
+    if (typeof info.enableBeta === 'boolean' && info.enableBeta !== currentEnableBeta) return 0;
     const attempts = info.applyAttempts;
     return typeof attempts === 'number' && Number.isFinite(attempts) ? attempts : 0;
   } catch {
@@ -895,8 +904,7 @@ function readPatchInfo(updatesDir: string): PatchInfo | undefined {
     if (
       typeof patchInfo?.version !== 'string' ||
       !patchInfo.version ||
-      typeof patchInfo.fileName !== 'string' ||
-      !patchInfo.fileName
+      !isSafePatchFileName(patchInfo.fileName)
     ) {
       return undefined;
     }
@@ -912,6 +920,7 @@ function restoreInterruptedMacUpdate(): void {
   if (!patchInfo || patchInfo.enableBeta !== observedEnableBeta
     || typeof applyAttempts !== 'number' || !Number.isSafeInteger(applyAttempts) || applyAttempts <= 0
     || appUpdateRelation(patchInfo.version, patchInfo.targetArch) !== 'newer') return;
+  if (spentApplyAttemptsFor(patchInfo.version) >= MAX_APPLY_ATTEMPTS) return;
 
   rememberInterruptedMacUpdate(patchInfo.version, updateChannelEpoch, applyAttempts);
   log.warn('macOS update v%s incomplete, waiting for explicit installation', patchInfo.version);
@@ -965,10 +974,7 @@ function checkExistingPatch(): {
 
   const attempts = patchInfo.applyAttempts ?? 0;
   const totalAttempts = spentApplyAttemptsFor(patchInfo.version);
-  if (process.platform === 'darwin' && attempts > 0) {
-    rememberInterruptedMacUpdate(patchInfo.version, updateChannelEpoch, attempts);
-    log.warn('macOS update v%s incomplete, waiting for explicit installation', patchInfo.version);
-  } else if (totalAttempts >= MAX_APPLY_ATTEMPTS) {
+  if (totalAttempts >= MAX_APPLY_ATTEMPTS) {
     log.error(
       'Patch v%s failed to apply %d times — giving up, clearing patch',
       patchInfo.version,
@@ -982,6 +988,10 @@ function checkExistingPatch(): {
     });
     discardExistingPatch(patchInfo, patchFilePath, true);
     return { action: 'check' };
+  }
+  if (process.platform === 'darwin' && attempts > 0) {
+    rememberInterruptedMacUpdate(patchInfo.version, updateChannelEpoch, attempts);
+    log.warn('macOS update v%s incomplete, waiting for explicit installation', patchInfo.version);
   }
 
   readyVersion = patchInfo.version;
