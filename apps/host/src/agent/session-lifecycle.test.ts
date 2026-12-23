@@ -3,7 +3,10 @@ import { mkdirSync, mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { Maker, type BaseAgent, type Session } from '@cindy/maker-core';
+import { LIBRARY_READ_ROOT, Maker, type BaseAgent, type Session } from '@cindy/maker-core';
+import { libraryExtraDirSlot } from '../../../desktop/src/main/maker-ipc/extraDirsValidator.js';
+import { libraryGrantRevocationsPath } from '../../../desktop/src/main/cindy-brain/libraryGrantRevocationCore.js';
+import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
 import { eq } from 'drizzle-orm';
 import { configureHostOwner } from './claude-auth.mjs';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
@@ -373,4 +376,82 @@ test('the child insert verifies the original token inside its SQLite transaction
   await insert();
   assert.deepEqual(await f.db.query("SELECT source,parent_session_id,permission_mode FROM sessions WHERE id='child'"),
     [{ source: 'review', parent_session_id: f.input.id, permission_mode: 'ask' }]);
+});
+
+test('Host create converts stored library slots for runtime, filters pending revocations, clears stale symbols, and rejects forged input', async t => {
+  const f = await fixture(t);
+  const userDir = mkdtempSync(path.join(os.tmpdir(), 'host-extra-user-'));
+  const libraryDir = mkdtempSync(path.join(os.tmpdir(), 'host-extra-lib-'));
+  t.after(() => {
+    rmSync(userDir, { recursive: true, force: true });
+    rmSync(libraryDir, { recursive: true, force: true });
+  });
+
+  await assert.rejects(
+    f.create({ extraDirs: [libraryExtraDirSlot(libraryDir)] }),
+    /extraDirs must not contain Host-owned library slots/,
+  );
+
+  await f.create({ deferRuntimeStart: true });
+  await f.db.drizzle
+    .update(sessions)
+    .set({ extraDirs: JSON.stringify([userDir, libraryExtraDirSlot(libraryDir)]) })
+    .where(eq(sessions.id, f.input.id));
+
+  const seenOpts: Array<{ extraDirs?: string[]; libraryRoot?: string | null }> = [];
+  const graph = f.ports.getAgentGraph()!;
+  const capturingPorts: HostRuntimeSessionCreatePorts = {
+    ...f.ports,
+    getAgentGraph: () => ({
+      maker: {
+        ...graph.maker,
+        async createSession(opts, ...rest) {
+          seenOpts.push({ extraDirs: opts.extraDirs, libraryRoot: opts[LIBRARY_READ_ROOT] });
+          return graph.maker.createSession(opts, ...rest);
+        },
+      },
+    }),
+  };
+
+  await createHostSessionUnderLock(
+    capturingPorts,
+    { ...f.input },
+    f.input.id,
+    { assertCurrent() {} },
+  );
+  assert.deepEqual(seenOpts.at(-1), {
+    extraDirs: [userDir, libraryDir],
+    libraryRoot: libraryDir,
+  });
+
+  const ownerDir = ownerScopedPath(f.profile, f.owner.dataOwnerId);
+  mkdirSync(ownerDir, { recursive: true });
+  writeFileSync(
+    libraryGrantRevocationsPath(ownerDir),
+    JSON.stringify({
+      version: 1,
+      entries: [
+        {
+          id: 'rev-1',
+          ghostId: 'xd-mivo',
+          ownerId: f.owner.dataOwnerId,
+          root: libraryDir,
+          recordedAt: Date.now(),
+          expectedBefore: { bindingGeneration: null, bindingRealPath: null, rootPhysicalId: null },
+          committed: true,
+        },
+      ],
+    }),
+  );
+
+  await createHostSessionUnderLock(
+    capturingPorts,
+    { ...f.input, [LIBRARY_READ_ROOT]: libraryDir } as Record<string, unknown>,
+    f.input.id,
+    { assertCurrent() {} },
+  );
+  assert.deepEqual(seenOpts.at(-1), {
+    extraDirs: [userDir],
+    libraryRoot: null,
+  });
 });

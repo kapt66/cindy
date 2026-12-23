@@ -8,6 +8,7 @@ import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../../deskt
 import { buildDialogueWorkspaceDir, ensureDialogueWorkspaceDir } from '../../../desktop/src/main/localDb/dialogueWorkspace.js';
 import type { LocalRouteAdmissionOpts } from '../../../desktop/src/main/maker-ipc/localRouteAdmission.ts';
 import { readHostCreateSessionOpts } from '../create-session-request.js';
+import { directoryGrantsForRuntime } from '../../../desktop/src/main/maker-ipc/extraDirsValidator.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import type { HostTaskExecutionFacts } from './send-preflight.js';
 import { storedSessionOptions } from './input-queue.mjs';
@@ -145,7 +146,8 @@ export async function createHostSessionUnderLock(ports: HostRuntimeSessionCreate
       throwIpcError('PRECONDITION_FAILED', 'This task id already belongs to a different task');
     ports.assertProviderExecutionSupported(id, stored ? stored.providerId : opts.providerId, stored?.sdkSessionId);
     const startOpts = stored ? {
-      ...opts, ...storedSessionOptions(stored), extraDirs: stored.extraDirs, writableDirs: stored.writableDirs, id,
+      ...opts, ...storedSessionOptions(stored), ...directoryGrantsForRuntime(stored.extraDirs ?? []),
+      writableDirs: stored.writableDirs, id,
       workspaceKind: stored.workspaceKind === 'dialogue' ? 'dialogue' as const : opts.workspaceKind ?? 'project' as const,
     } : opts;
     await ports.admitLocalRoute(startOpts);

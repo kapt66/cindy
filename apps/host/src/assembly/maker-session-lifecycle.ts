@@ -3,6 +3,7 @@ import { matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry'
 import { eq, or } from 'drizzle-orm';
 import { sessions as sessionTable } from '../../../desktop/src/main/localDb/schema.js';
 import { getDbClient, getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
+import { readSessionExtraDirsFromDb } from '../../../desktop/src/main/maker-host/session-storage.js';
 import { expandLocalHomeWorkingDir } from '../../../desktop/src/main/device-link/remote-workdir-guard.js';
 import { readNewTaskWorkspaceKind } from '../../../desktop/src/main/mcp-integrations/projectManagementCore.js';
 import { normalizeWorkingDirForStorage } from '../../../desktop/src/shared/workingDir.js';
@@ -30,11 +31,17 @@ export function hostSessionRowPorts(): Required<Pick<HostRuntimeSessionCreatePor
         planModeEnabled: sessionTable.planModeEnabled, sdkSessionId: sessionTable.sdkSessionId,
         workspaceKind: sessionTable.workspaceKind, orcaRole: sessionTable.orcaRole, parentSessionId: sessionTable.parentSessionId,
         orcaRemoteLead: sessionTable.orcaRemoteLead, source: sessionTable.source,
-        extraDirs: sessionTable.extraDirs, writableDirs: sessionTable.writableDirs,
+        writableDirs: sessionTable.writableDirs,
         remoteHostId: sessionTable.remoteHostId, agentDeviceId: sessionTable.agentDeviceId,
       }).from(sessionTable).where(eq(sessionTable.id, id)).limit(1);
-      return row ? { ...row, workingDir: row.workingDir || null,
-        extraDirs: JSON.parse(row.extraDirs), writableDirs: JSON.parse(row.writableDirs) } : null;
+      if (!row) return null;
+      const extraDirs = await readSessionExtraDirsFromDb(id);
+      return {
+        ...row,
+        workingDir: row.workingDir || null,
+        extraDirs,
+        writableDirs: JSON.parse(row.writableDirs),
+      };
     },
     async isDirectoryUnclaimed(id, directory) {
       const [row] = await db.select({ id: sessionTable.id }).from(sessionTable).where(or(
