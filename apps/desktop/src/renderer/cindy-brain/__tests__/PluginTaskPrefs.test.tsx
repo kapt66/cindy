@@ -25,6 +25,19 @@ const state = vi.hoisted(() => ({
   enginesSettled: false,
   providers: [] as ProviderView[],
   onlineDevices: [] as { deviceId: string; name: string; online: boolean }[],
+  receivedShares: [] as {
+    shareId: string;
+    memberId: string;
+    providerId: string;
+    providerLabel: string;
+    hostDeviceId: string;
+    deviceName: string;
+    owner: { displayName: string; avatarUrl: string | null; region: 'cn' | 'global' };
+    status: 'active' | 'paused';
+    hostOnline: boolean;
+    hostDeviceOnline?: boolean;
+    hostCapable: boolean;
+  }[],
   routeDevices: [] as { deviceId: string; name: string }[],
   toastError: vi.fn(),
   activate: vi.fn(),
@@ -42,6 +55,10 @@ vi.mock('@/hooks/useAvailableAgents', () => ({ useModelPickerAgents: () => [] })
 vi.mock('@/hooks/useApiKey', () => ({ useApiKey: () => ({ canReadKey: false }) }));
 vi.mock('@/hooks/useProviders', () => ({ useProviders: () => ({ providers: state.providers }) }));
 vi.mock('@/hooks/useControllableDevices', () => ({ useSelectableDevices: () => ({ devices: state.onlineDevices, loaded: true }) }));
+vi.mock('@/features/provider-share/providerShareStore', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/features/provider-share/providerShareStore')>()),
+  useProviderShareReceived: () => ({ received: state.receivedShares, loaded: true }),
+}));
 vi.mock('@/lib/toast', () => ({ toast: { error: state.toastError } }));
 vi.mock('@/hooks/usePluginEngines', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/hooks/usePluginEngines')>()),
@@ -138,6 +155,7 @@ beforeEach(() => {
   state.enginesSettled = false;
   state.providers = [];
   state.onlineDevices = [];
+  state.receivedShares = [];
   state.routeDevices = [{ deviceId: 'share:abc', name: 'Shared' }];
   state.toastError.mockClear();
   state.activate.mockReset().mockResolvedValue('ready');
@@ -230,7 +248,7 @@ it('keeps a remembered remote Antigravity route selectable in both Meka model fi
     expect.objectContaining({ agentDeviceId: 'peer', model: 'gemini-4-neon', effort: 'high' })));
 });
 
-it.each(['byok', 'meka', 'remote-acp', 'acp-host', 'none'] as const)('uses the PSB rules for a mixed model group (%s)', async fallback => {
+it.each(['byok', 'meka', 'remote-acp', 'shared-acp', 'shared-acp-offline', 'shared-acp-revoked', 'acp-host', 'none'] as const)('uses the PSB rules for a mixed model group (%s)', async fallback => {
   const owner = getDataOwnerGeneration();
   setDataOwnerGeneration(`review-group-${fallback}`, owner.generation + 1);
   const model = { id: 'review-model', name: 'Review model', contextWindow: 128_000, efforts: [], defaultEffort: null };
@@ -258,6 +276,25 @@ it.each(['byok', 'meka', 'remote-acp', 'acp-host', 'none'] as const)('uses the P
     state.onlineDevices = [{ deviceId: agentDeviceId, name: 'Review peer', online: true }];
     state.remoteEngines.set(agentDeviceId, [{ ...antigravity, remoteUse: { supported: true, enabled: true } }]);
     candidates.push({ agentKind: 'acp', providerId: antigravity.providerId, model: 'gemini-4-neon', agentDeviceId });
+  } else if (fallback === 'shared-acp' || fallback === 'shared-acp-offline' || fallback === 'shared-acp-revoked') {
+    const shareId = 'shared-review';
+    const agentDeviceId = `share:${shareId}`;
+    if (fallback !== 'shared-acp-revoked') {
+      state.receivedShares = [{
+        shareId,
+        memberId: 'member-1',
+        providerId: antigravity.providerId,
+        providerLabel: antigravity.name,
+        hostDeviceId: 'teammate-host',
+        deviceName: 'Teammate Mac',
+        owner: { displayName: 'Alice', avatarUrl: null, region: 'cn' },
+        status: 'active',
+        hostOnline: fallback === 'shared-acp',
+        hostCapable: fallback === 'shared-acp',
+      }];
+    }
+    state.remoteEngines.set(agentDeviceId, [{ ...antigravity, remoteUse: { supported: true, enabled: true } }]);
+    candidates.push({ agentKind: 'acp', providerId: antigravity.providerId, model: 'gemini-4-neon', agentDeviceId });
   } else {
     candidates.push({ agentKind: 'codex', providerId: fallback === 'none' ? 'byok' : fallback, model: model.id, off: fallback === 'none' });
   }
@@ -272,7 +309,7 @@ it.each(['byok', 'meka', 'remote-acp', 'acp-host', 'none'] as const)('uses the P
   try {
     render(<PluginTaskPrefs ghostId="meka-workspace" />);
     fireEvent.click(await screen.findByTestId('pick-review-group'));
-    if (fallback === 'none' || fallback === 'acp-host') {
+    if (fallback === 'none' || fallback === 'acp-host' || fallback === 'shared-acp-offline' || fallback === 'shared-acp-revoked') {
       const error = fallback === 'acp-host'
         ? 'chat.remoteError.REMOTE_PROVIDER_UNSUPPORTED'
         : 'chat.remoteError.REMOTE_NATIVE_OAUTH_UNAVAILABLE';

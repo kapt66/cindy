@@ -360,6 +360,7 @@ import { readModelGroupsConfigForSelected } from '../../desktop/src/main/model-g
 import { resolvePsbEndpoint } from '../../desktop/src/main/remote-workspace/psbEndpoint.js';
 import { uiText } from '../../desktop/src/main/uiText.js';
 import { isMekaAutoReviewModelPrefsId } from '../../desktop/src/shared/meka-automation-readiness.js';
+import { isProviderShareAgentDeviceId } from '../../desktop/src/shared/providerShare.js';
 import { expandMergedSources, findModelGroupRoute } from '../../desktop/src/shared/modelGroups.js';
 import { cindyAiAccountName } from '../../desktop/src/shared/cindyAiPresentation.js';
 import { createHostAuxiliaryModels, hostOneshotCredentials } from './agent/auxiliary-models.js';
@@ -3710,6 +3711,7 @@ const hostAutoReviewAdmission = createMekaAutoReviewRouteAdmission({
   auxiliaryRoutes: () => auxiliaryChainSessionCandidates(hostAuxiliaryModelChain.chain.getEffectiveAuxiliaryModelRefs()),
   overrides: readModelDisableOverrides,
   async isDeviceOnline(deviceId) {
+    if (isProviderShareAgentDeviceId(deviceId)) return 'unavailable';
     const directory = await deviceLink?.listAccountDevices().catch(() => null);
     return directory?.accountDirectory === true && directory.devices.some(device =>
       device.deviceId === deviceId && device.online && device.remoteControlEnabled && device.controlEnabled && !device.isSelf);

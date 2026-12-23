@@ -88,6 +88,32 @@ describe('runMekaAutoReviewSession', () => {
     }
   });
 
+  it('passes shared ACP agentDeviceId with psbRemoteHostId and stops immediately when the share becomes unavailable', async () => {
+    vi.useFakeTimers();
+    const { deps, input, session } = setup();
+    let availability: 'online' | 'offline' | 'unavailable' = 'online';
+    input.checkReported.mockResolvedValue(false);
+    const result = runMekaAutoReviewSession({
+      ...deps,
+      resolveExecution: () => ({ model: 'gemini-4-neon', providerId: 'acp-plugin:antigravity:agy', agentDeviceId: 'share:s1' }),
+      isRemoteDeviceOnline: () => availability,
+    }, { ...input, engine: 'acp', timeoutMs: 60_000 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(deps.maker.createSession).toHaveBeenCalledWith(expect.objectContaining({
+      agentKind: 'acp',
+      agentDeviceId: 'share:s1',
+      remoteHostId: 'psb:fixture',
+      providerId: 'acp-plugin:antigravity:agy',
+      model: 'gemini-4-neon',
+    }), expect.any(AbortSignal));
+    availability = 'unavailable';
+    await vi.advanceTimersByTimeAsync(1_000);
+    const outcome = await result;
+    expect(outcome).toMatchObject({ exitKind: 'crashed', errorMessage: expect.stringContaining('分享模型已不可用') });
+    expect(outcome.failureCode).toBeUndefined();
+    expect(session.abort).toHaveBeenCalledOnce();
+  });
+
   it.each([
     { phase: 'review', round: 0, jiraKey: 'SAGA-30', submissionTitle: '  【V0.2】【程序】技能编辑器\r\n 修改 FunAudio.cs  ',
       title: 'Meka自动化审查(1)：SAGA-30 【V0.2】【程序】技能编辑器 修改 FunAudio.cs' },

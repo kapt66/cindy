@@ -20,6 +20,7 @@ import { isPsbSessionHeaderTransport } from '../../shared/psb-remote-workspace.j
 import { observeHookTurn, type HookTurnObserverDeps, type ObservableSession } from '../hook-control/turnObserver.js';
 import { MEKA_SUBMIT_PROVIDER_ID } from '../mcp-integrations/mekaVcsMcpCore.js';
 import type { MekaAutoReviewRunSessionEntry } from '../../shared/meka-automation-readiness.js';
+import type { PsbAutoReviewDeviceAvailability } from '../../shared/mekaAutoReviewRoutePolicy.js';
 import type { MekaAutoReviewScheduleRunTerminalStatus, MekaAutoReviewSessionRegistrationHandle } from './mekaAutoReviewSessionsCore.js';
 import { classifyAutoReviewFault, faultReport, isRetryablePsbError, withAutoReviewDeadline, type AutoReviewFaultCode } from './mekaAutoReviewRecovery.js';
 
@@ -195,7 +196,7 @@ export interface MekaAutoReviewSessionRunnerDeps<S extends RunnerSession = Runne
     getSessionCloseReason?(session: S): ReturnType<Maker['getSessionCloseReason']>;
   };
   resolveExecution(engine: EngineKind, signal: AbortSignal): Execution | Promise<Execution>;
-  isRemoteDeviceOnline?(deviceId: string): boolean;
+  isRemoteDeviceOnline?(deviceId: string): boolean | PsbAutoReviewDeviceAvailability;
   registerAutoReviewSession?(
     session: S,
     meta: MekaAutoReviewSessionMeta,
@@ -243,7 +244,7 @@ export async function runMekaAutoReviewSession<S extends RunnerSession>(
   let deviceTimer: ReturnType<typeof setInterval> | undefined;
   let offlineSince: number | undefined;
   let pendingDisconnect: Exit | undefined;
-  let isRemoteOnline: (() => boolean) | undefined;
+  let readRemoteAvailability: (() => PsbAutoReviewDeviceAvailability) | undefined;
   let runHeartbeatTimer: ReturnType<typeof setInterval> | undefined;
   let cleanupError: string | undefined;
   let unbindWorkspace: (() => void) | undefined;
@@ -281,7 +282,7 @@ export async function runMekaAutoReviewSession<S extends RunnerSession>(
   const abort = () => cancel('aborted');
   const fail = (exit: Exit) => {
     if ((!exit.failureCode || exit.failureCode === 'remote_device_offline' || exit.failureCode === 'network_transient')
-      && (offlineSince !== undefined || isRemoteOnline?.() === false)) {
+      && (offlineSince !== undefined || readRemoteAvailability?.() === 'offline')) {
       offlineSince ??= Date.now();
       pendingDisconnect = exit;
     } else {
@@ -333,12 +334,20 @@ export async function runMekaAutoReviewSession<S extends RunnerSession>(
     signal.throwIfAborted();
     if (execution.agentDeviceId && deps.isRemoteDeviceOnline && canCombineAgentDeviceWithRemoteHost(input.engine, input.psbRemoteHostId)) {
       const id = execution.agentDeviceId;
-      const isOnline = deps.isRemoteDeviceOnline;
-      isRemoteOnline = () => isOnline(id);
+      const checkAvailability = deps.isRemoteDeviceOnline;
+      readRemoteAvailability = () => {
+        const result = checkAvailability(id);
+        return typeof result === 'boolean' ? (result ? 'online' : 'offline') : result;
+      };
       const checkDevice = () => {
-        if (isRemoteOnline?.()) {
+        const availability = readRemoteAvailability?.();
+        if (availability === 'online') {
           offlineSince = undefined;
           if (pendingDisconnect) finish({ ...pendingDisconnect, failureCode: 'network_transient' });
+        } else if (availability === 'unavailable') {
+          offlineSince = undefined;
+          if (pendingDisconnect) finish(pendingDisconnect);
+          else if (finish({ exitKind: 'crashed', errorMessage: '所选分享模型已不可用、已暂停或权限已变更' })) controller.abort();
         } else {
           offlineSince ??= Date.now();
           if (Date.now() - offlineSince >= deviceOfflineGraceMs) cancel('crashed', 'remote_device_offline');

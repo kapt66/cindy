@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import type { AgentKind, CatalogModel, ProviderView, RoutingDescriptor } from '@cindy/model-providers';
 import type { PluginEngineView } from '../pluginEngines';
-import { evaluatePsbAutoReviewCandidate, isPsbAutoReviewProviderAllowed } from '../mekaAutoReviewRoutePolicy';
+import {
+  evaluatePsbAutoReviewCandidate,
+  evaluatePsbAutoReviewProviderShareAvailability,
+  isPsbAutoReviewProviderAllowed,
+} from '../mekaAutoReviewRoutePolicy';
 
 const model: CatalogModel = { id: 'review-model', name: 'Review Model', contextWindow: 128_000, efforts: [], defaultEffort: null };
 
@@ -52,7 +56,7 @@ describe('PSB auto-review route policy', () => {
     expect(evaluatePsbAutoReviewCandidate({ agentKind: 'codex', provider: mixed, model: responses.id })).toEqual({ ok: true });
   });
 
-  it('allows local and online own ACP, while rejecting shared and unavailable routes', () => {
+  it('allows local, online own, and online shared ACP, while rejecting unavailable, offline, disabled, and remote-builtin routes', () => {
     const pluginEngine: PluginEngineView = {
       key: 'antigravity:agy', providerId: 'acp-plugin:antigravity:agy', ghostId: 'antigravity', harnessId: 'agy',
       name: 'Antigravity', availability: { state: 'available' },
@@ -63,11 +67,32 @@ describe('PSB auto-review route policy', () => {
     expect(evaluatePsbAutoReviewCandidate(candidate)).toEqual({ ok: true });
     expect(evaluatePsbAutoReviewCandidate({ ...candidate, agentDeviceId: 'own-device', deviceOnline: true })).toEqual({ ok: true });
     expect(evaluatePsbAutoReviewCandidate({ ...candidate, agentDeviceId: 'own-device', deviceOnline: false })).toMatchObject({ reason: 'device-offline' });
-    expect(evaluatePsbAutoReviewCandidate({ ...candidate, agentDeviceId: 'share:abc', deviceOnline: true })).toMatchObject({ reason: 'shared-device' });
+    expect(evaluatePsbAutoReviewCandidate({ ...candidate, agentDeviceId: 'share:abc', deviceOnline: true })).toEqual({ ok: true });
+    expect(evaluatePsbAutoReviewCandidate({ ...candidate, agentDeviceId: 'share:abc', deviceOnline: false })).toMatchObject({ reason: 'device-offline' });
+    expect(evaluatePsbAutoReviewCandidate({
+      ...candidate, agentDeviceId: 'share:abc', deviceOnline: true,
+      pluginEngine: { ...pluginEngine, disabledModels: [{ id: 'gemini-neon', displayName: 'Gemini Neon' }] },
+    })).toMatchObject({ reason: 'model-unavailable' });
     expect(evaluatePsbAutoReviewCandidate({ ...candidate, model: 'removed' })).toMatchObject({ reason: 'model-unavailable' });
     expect(evaluatePsbAutoReviewCandidate({
       ...candidate, agentDeviceId: 'own-device', deviceOnline: true,
       pluginEngine: { ...pluginEngine, remoteUse: { supported: true, enabled: false } },
     })).toMatchObject({ reason: 'engine-unavailable' });
+    expect(evaluatePsbAutoReviewCandidate({
+      ...candidate, agentDeviceId: 'share:abc', deviceOnline: true,
+      pluginEngine: { ...pluginEngine, suspended: true },
+    })).toMatchObject({ reason: 'engine-unavailable' });
+    expect(evaluatePsbAutoReviewCandidate({
+      agentKind: 'codex', provider: provider('codex'), model: model.id, agentDeviceId: 'share:abc',
+    })).toMatchObject({ reason: 'remote-builtin-engine' });
+  });
+
+  it('evaluates received provider share availability for PSB auto-review', () => {
+    expect(evaluatePsbAutoReviewProviderShareAvailability(null)).toBe('unavailable');
+    expect(evaluatePsbAutoReviewProviderShareAvailability({ status: 'paused', hostOnline: true, hostCapable: true })).toBe('unavailable');
+    expect(evaluatePsbAutoReviewProviderShareAvailability({ status: 'active', hostOnline: false, hostCapable: false })).toBe('offline');
+    expect(evaluatePsbAutoReviewProviderShareAvailability({ status: 'active', hostOnline: true, hostDeviceOnline: false, hostCapable: true })).toBe('offline');
+    expect(evaluatePsbAutoReviewProviderShareAvailability({ status: 'active', hostOnline: true, hostCapable: false })).toBe('unavailable');
+    expect(evaluatePsbAutoReviewProviderShareAvailability({ status: 'active', hostOnline: true, hostCapable: true })).toBe('online');
   });
 });

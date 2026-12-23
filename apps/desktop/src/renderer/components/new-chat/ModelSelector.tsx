@@ -160,7 +160,11 @@ import {
 } from '@/hooks/useAgentCapabilities';
 import { useApiKey } from '@/hooks/useApiKey';
 import { useSelectableDevices } from '@/hooks/useControllableDevices';
-import { evaluatePsbAutoReviewCandidate, isPsbAutoReviewProviderAllowed } from '../../../shared/mekaAutoReviewRoutePolicy';
+import {
+  evaluatePsbAutoReviewCandidate,
+  evaluatePsbAutoReviewProviderShareAvailability,
+  isPsbAutoReviewProviderAllowed,
+} from '../../../shared/mekaAutoReviewRoutePolicy';
 import { useConnectedSource } from '@/hooks/useConnectedSource';
 import { useGatewayModelPricing, useReferenceModelPricing } from '@/hooks/useModelPricing';
 import {
@@ -1121,18 +1125,28 @@ function ModelSelectorContentView({
   const psbAutoReview = executionTarget === 'psb-auto-review';
   const remoteAgent = psbAutoReview ? undefined : requestedRemoteAgent;
   const { devices: selectableDevices } = useSelectableDevices();
+  const { received: receivedShares } = useProviderShareReceived();
   const pluginEngines = useMemo(() => {
     if (!psbAutoReview || !requestedPluginEngines) return requestedPluginEngines;
     return {
       ...requestedPluginEngines,
-      engines: requestedPluginEngines.engines.filter(engine => evaluatePsbAutoReviewCandidate({
-        agentKind: 'acp',
-        agentDeviceId: engine.deviceId,
-        deviceOnline: selectableDevices.some(device => device.deviceId === engine.deviceId && device.online),
-        pluginEngine: engine,
-      }).ok),
+      engines: requestedPluginEngines.engines.filter(engine => {
+        const deviceOnline = !engine.deviceId
+          ? undefined
+          : isProviderShareAgentDeviceId(engine.deviceId)
+            ? evaluatePsbAutoReviewProviderShareAvailability(
+                receivedShares.find(share => providerShareAgentDeviceId(share.shareId) === engine.deviceId),
+              ) === 'online'
+            : selectableDevices.some(device => device.deviceId === engine.deviceId && device.online);
+        return evaluatePsbAutoReviewCandidate({
+          agentKind: 'acp',
+          agentDeviceId: engine.deviceId,
+          deviceOnline,
+          pluginEngine: engine,
+        }).ok;
+      }),
     };
-  }, [psbAutoReview, requestedPluginEngines, selectableDevices]);
+  }, [psbAutoReview, requestedPluginEngines, selectableDevices, receivedShares]);
   const confirmDialog = useOptionalConfirmDialog();
   const pickerGeneration = useRef(0);
   useLayoutEffect(() => () => {
@@ -1149,7 +1163,6 @@ function ModelSelectorContentView({
   const resolveCurrentSourceId = actualRoute ? actualSourceIdForModel : effectiveSourceIdForModel;
   const { t, i18n } = useTranslation();
   const favoritePluginModelCount = useFavoritePluginModelCount(pluginModels?.models ?? []);
-  const { received: receivedShares } = useProviderShareReceived();
   const remoteAgentDeviceId = remoteAgent?.selectedDeviceId ?? null;
   const draftActivePluginEngine = modelGroupsProp?.onAttach && !modelGroupsProp.managedMeta?.pendingSwitch
     ? pluginEngines?.active ?? null
