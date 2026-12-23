@@ -4,7 +4,7 @@ import { isAbsolute, join, relative, sep } from 'node:path';
 import Database from 'better-sqlite3';
 import { acquireHostAdmission, AdmissionError } from '@cindy/maker-core/handover-gate';
 import { prepareMigrationRuntimeManifest, readMigrationStartVersion } from '../../../desktop/src/main/localDb/migrationRunner.js';
-import { resolveHostAppDataDir, resolveHostRegion } from '../profile-path.mjs';
+import { HOST_DATA_DIR_NAME, resolveHostAppDataDir, resolveHostRegion } from '../profile-path.mjs';
 import { isHostLeaseDatabaseName } from '../runtime-lock.js';
 import { createDesktopScanner } from './profile-coexistence.js';
 import type { importLinuxProfileOnce } from './linux-profile-import.js';
@@ -57,7 +57,7 @@ export async function admitHostProfile(profile: string, drizzleDir: string, cuto
       cutover.assertCurrent();
       if (await realpath(cutover.target) !== root) throw new AdmissionError('HANDOVER_UNVERIFIED');
       if (process.platform === 'linux') {
-        const dedicated = join(resolveHostAppDataDir(), 'CindyHost', resolveHostRegion());
+        const dedicated = join(resolveHostAppDataDir(), HOST_DATA_DIR_NAME, resolveHostRegion());
         if (!cutover.importSource || await realpath(dedicated) !== root) throw new AdmissionError('HANDOVER_UNVERIFIED');
       }
       if (cutover.importSource) {

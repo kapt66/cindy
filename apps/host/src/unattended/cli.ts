@@ -4,13 +4,18 @@ import { hostname, userInfo } from 'node:os';
 import path from 'node:path';
 import { readHostProcessStatus, requestHostRemote } from '../control.mjs';
 import { activateBootVault } from './vault.ts';
-import { prepareProfile, registrationPath, serviceIdentity, type BootIdentity } from '../../../desktop/src/main/unattendedHostCore.js';
+import {
+  bootServiceName,
+  prepareProfile,
+  registrationPath,
+  serviceIdentity,
+  type BootIdentity,
+} from '../../../desktop/src/main/unattendedHostCore.js';
 export { prepareProfile, serviceIdentity } from '../../../desktop/src/main/unattendedHostCore.js';
 
 export function bootRegistration(id: BootIdentity) {
   const linux = id.platform === 'linux';
-  const name = linux ? 'cindy-host-' + id.region + '-' + id.uid + '.service'
-    : 'app.cindy.host.boot.' + id.region + '.' + id.uid;
+  const name = bootServiceName(id);
   const result = spawnSync(linux ? '/usr/bin/systemctl' : '/bin/launchctl',
     linux ? ['is-enabled', name] : ['print', 'system/' + name], { encoding: 'utf8', timeout: 5000 });
   return result.error ? 'unknown' : result.status === 0 && (!linux || result.stdout.trim() === 'enabled')

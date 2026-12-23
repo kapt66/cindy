@@ -361,7 +361,15 @@ test('owner-named projects remain readable without exposing other profiles’ pr
     }
   }
   for (const outcome of outcomes) assert.deepEqual(outcome, outcomes[0]);
-  for (const relative of ['Cindy', 'CindyDev', 'xdt-maker', path.join('CindyHost', 'cn'), path.join('CindyHost', 'global')]) {
+  for (const relative of [
+    'Cindy',
+    'CindyDev',
+    'xdt-maker',
+    path.join('CindyMekaHost', 'cn'),
+    path.join('CindyMekaHost', 'global'),
+    path.join('CindyHost', 'cn'),
+    path.join('CindyHost', 'global'),
+  ]) {
     const profile = path.join(f.appDataDir, relative);
     const foreign = ownerScopedPath(profile, OTHER, 'source');
     f.put('projects-root-settings.json', { directory: foreign });

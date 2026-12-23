@@ -70,7 +70,7 @@ func serviceKey(account: String, create: Bool) -> Data {
           let chain else { fail("System keychain unavailable.") }
     let item: [String: Any] = [
         kSecClass as String: kSecClassGenericPassword,
-        kSecAttrService as String: "Cindy Unattended Host",
+        kSecAttrService as String: "Cindy Meka Unattended Host",
         kSecAttrAccount as String: account
     ]
     var found: CFTypeRef?
@@ -121,7 +121,7 @@ func run() throws {
         FileHandle.standardOutput.write(data)
         return
     }
-    let label = "app.cindy.host.boot.\(region).\(uid)"
+    let label = "app.cindy-meka.host.boot.\(region).\(uid)"
     let domain = "system/" + label
     let file = URL(fileURLWithPath: "/Library/LaunchDaemons/\(label).plist")
     let job: NSDictionary = [

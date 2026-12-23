@@ -65,7 +65,7 @@ def setup(action, uid, flags):
     user = pwd.getpwuid(uid)
     require(user.pw_gid != 0 and re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_.-]*", user.pw_name), "Invalid service user.")
     require(re.fullmatch(r"[/ a-zA-Z0-9_.+-]+", str(BIN)), "Install under a stable path such as /opt/cindy-host.")
-    name = f"cindy-host-{REGION}-{uid}"
+    name = f"cindy-meka-host-{REGION}-{uid}"
     unit = UNITS / (name + ".service")
     credential = f"{name}-{user.pw_name}.key"
     key = KEYS / credential

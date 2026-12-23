@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { BRAND_IDENTITY } from '@cindy/maker-shared/brand-identity';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -18,7 +19,7 @@ describe('native worktree journal watcher', () => {
   afterEach(async () => { stop?.(); vi.restoreAllMocks(); await fs.rm(state.root, { recursive: true, force: true }); });
 
   const readPublishedRecords = async (id: string) => {
-    const directory = path.join(state.root, 'app-data', 'Cindy', 'shared-worktree-recycle-journals');
+    const directory = path.join(state.root, 'app-data', BRAND_IDENTITY.userDataDirName, 'shared-worktree-recycle-journals');
     return Promise.all((await fs.readdir(directory)).map(async (name) => {
       const { root } = JSON.parse(await fs.readFile(path.join(directory, name), 'utf8'));
       return JSON.parse(await fs.readFile(path.join(root, id + '.json'), 'utf8'));

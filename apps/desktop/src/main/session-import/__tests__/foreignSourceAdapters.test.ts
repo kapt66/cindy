@@ -855,10 +855,23 @@ const piTask = (id: string, cwd: string, request: string) => [
 
 describe('tasks run by the other Cindy edition on this computer', () => {
   it('resolves the sibling edition profiles and never the running one', () => {
-    expect(peerEditionUserDataDirs(ownUserData())).toEqual([peerUserData()]);
-    expect(peerEditionUserDataDirs(peerUserData())).toEqual([ownUserData()]);
-    expect(peerEditionUserDataDirs(path.join(appSupport(), 'CindyDev'))).toEqual([peerUserData(), ownUserData()]);
-    expect(peerEditionUserDataDirs(path.join(home, 'CindyHost', 'cn'))).toEqual([path.join(home, 'CindyHost', 'global')]);
+    const mekaUserData = path.join(appSupport(), 'CindyMeka');
+    const cindyHostCn = path.join(home, 'CindyHost', 'cn');
+    const mekaHostCn = path.join(home, 'CindyMekaHost', 'cn');
+    expect(peerEditionUserDataDirs(ownUserData())).toEqual([mekaUserData, peerUserData()]);
+    expect(peerEditionUserDataDirs(peerUserData())).toEqual([mekaUserData, ownUserData()]);
+    expect(peerEditionUserDataDirs(mekaUserData)).toEqual([peerUserData(), ownUserData()]);
+    expect(peerEditionUserDataDirs(path.join(appSupport(), 'CindyDev'))).toEqual([mekaUserData, peerUserData(), ownUserData()]);
+    expect(peerEditionUserDataDirs(cindyHostCn)).toEqual([
+      path.join(home, 'CindyHost', 'global'),
+      path.join(home, 'CindyMekaHost', 'global'),
+      mekaHostCn,
+    ]);
+    expect(peerEditionUserDataDirs(mekaHostCn)).toEqual([
+      path.join(home, 'CindyMekaHost', 'global'),
+      path.join(home, 'CindyHost', 'global'),
+      cindyHostCn,
+    ]);
     expect(peerEditionUserDataDirs(null)).toEqual([]);
   });
 

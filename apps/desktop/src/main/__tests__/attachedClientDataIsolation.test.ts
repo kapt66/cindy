@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AdmissionError } from '@cindy/maker-core/handover-gate';
+import { BRAND_IDENTITY } from '@cindy/maker-shared/brand-identity';
 import {
   ATTACHED_CLIENT_DATA_PARENT,
   acquireScopedSingleInstanceLock,
@@ -55,6 +56,7 @@ describe('attachedClientDataCore', () => {
       sameDirectoryCutover: true,
     });
     expect(layout).not.toBeNull();
+    expect(ATTACHED_CLIENT_DATA_PARENT).toBe(`${BRAND_IDENTITY.userDataDirName}Client`);
     expect(layout!.profileDir).toBe(profileDir);
     expect(layout!.root).toBe(path.join(appDataDir, ATTACHED_CLIENT_DATA_PARENT, `global-${layout!.scope.slice(0, 16)}`));
     expect(layout!.sessionDataDir).toBe(path.join(layout!.root, 'session'));

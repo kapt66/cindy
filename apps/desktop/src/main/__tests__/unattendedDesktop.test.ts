@@ -45,10 +45,10 @@ describe('desktop selection when an unattended service is installed', () => {
   it('uses only a trusted service record for this account and edition, preserving normal startup after disable', () => {
     const homedir = temporaryHome();
     const file = join(homedir, 'job');
-    const registration = '/etc/systemd/system/cindy-host-global-501.service';
+    const registration = '/etc/systemd/system/cindy-meka-host-global-501.service';
     expect(registrationPath({ platform: 'darwin', region: 'cn', uid: 501 }))
-      .toBe('/Library/LaunchDaemons/app.cindy.host.boot.cn.501.plist');
-    const credential = 'cindy-host-global-501-test.key';
+      .toBe('/Library/LaunchDaemons/app.cindy-meka.host.boot.cn.501.plist');
+    const credential = 'cindy-meka-host-global-501-test.key';
     const data = ['[Service]', 'User=test', 'LoadCredentialEncrypted=' + credential + ':/etc/credstore.encrypted/' + credential,
       'ExecStart="/opt/cindy/bin/node" "/opt/cindy/bin/host.mjs" unattended serve', ''].join('\n');
     writeFileSync(file, data);
@@ -58,7 +58,7 @@ describe('desktop selection when an unattended service is installed', () => {
       stat: (name: string) => name === registration ? stat() : undefined,
       canonical: (name: string) => name, read: () => data,
     };
-    expect(installedService('linux', 'global', files)?.profile).toBe(join(homedir, '.cindy-host-unattended', 'global', 'profile'));
+    expect(installedService('linux', 'global', files)?.profile).toBe(join(homedir, '.cindy-meka-host-unattended', 'global', 'profile'));
     expect(installedService('linux', 'cn', files)).toBeNull();
     expect(installedService('linux', 'global', { ...files, stat: () => undefined })).toBeNull();
     for (const changes of [{ uid: 501 }, { nlink: 2 }, { mode: 0o100666 }, { size: 100_000 }, { isFile: () => false }]) {

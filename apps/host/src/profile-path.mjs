@@ -6,6 +6,7 @@ import { hostReleaseRegion } from './runtime-layout.mjs';
 
 const DB_FILE_PREFIX = BRAND_IDENTITY.dbFilePrefix;
 const DB_FILE_REGEX = new RegExp(`^${DB_FILE_PREFIX.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}-(.+)\\.db$`);
+export const HOST_DATA_DIR_NAME = `${BRAND_IDENTITY.userDataDirName}Host`;
 
 export function resolveHostRegion(raw = process.env.CINDY_HOST_REGION, release = hostReleaseRegion()) {
   const requested = raw === undefined || raw === null || raw === '' ? null : raw;
@@ -25,7 +26,7 @@ export function resolveHostDataDir(options = {}) {
   const explicit = env.CINDY_HOST_DATA_DIR?.trim() || env.XDT_USER_DATA_DIR?.trim();
   if (explicit) return path.resolve(explicit);
   const appData = resolveHostAppDataDir(options);
-  return path.join(appData, 'CindyHost', resolveHostRegion(env.CINDY_HOST_REGION));
+  return path.join(appData, HOST_DATA_DIR_NAME, resolveHostRegion(env.CINDY_HOST_REGION));
 }
 
 export function discoverHostOwner(userDataDir) {

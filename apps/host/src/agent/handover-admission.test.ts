@@ -16,6 +16,7 @@ import {
   WRITER_ADMISSION_LEDGER_FILE, WRITER_ADMISSION_MARKER_FILE, type HandoverGate,
 } from '@cindy/maker-core/handover-gate';
 import { prepareMigrationRuntimeManifest } from '../../../desktop/src/main/localDb/migrationRunner.js';
+import { HOST_DATA_DIR_NAME } from '../profile-path.mjs';
 import { admitHostProfile, type LockedWalIndex } from './handover-admission.js';
 import { retireDesktopTransports } from '../../../desktop/src/main/host-cutover-launch.js';
 import { captureCutoverStartup, openProductionCutover } from './production-cutover.js';
@@ -23,7 +24,7 @@ import { captureCutoverStartup, openProductionCutover } from './production-cutov
 function fixture(t: TestContext) {
   const appData = mkdtempSync(join(tmpdir(), 'writer-admission-'));
   t.after(() => rmSync(appData, { recursive: true, force: true }));
-  const profile = join(appData, 'CindyHost', process.env.CINDY_HOST_REGION || 'global');
+  const profile = join(appData, HOST_DATA_DIR_NAME, process.env.CINDY_HOST_REGION || 'global');
   mkdirSync(profile, { recursive: true });
   if (process.platform === 'linux') {
     const original = process.env.CINDY_HOST_APP_DATA_DIR;

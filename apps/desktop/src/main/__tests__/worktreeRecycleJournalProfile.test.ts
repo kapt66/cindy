@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { BRAND_IDENTITY } from '@cindy/maker-shared/brand-identity';
 import { configureAppDataDir, configureUserDataDir, getAppDataDir, getUserDataDir } from '../userDataPath.js';
 import { newRecycleRecord, readRecycleRecord, writeRecycleRecord, type WorktreeRecycleRecord } from '../worktree/recycleJournal.js';
 
@@ -81,7 +82,7 @@ it.each(['physical', 'linked', 'ancestor'] as const)('publishes guarded recycle 
   };
   await writeRecycleRecord(removed, undefined, ok, ok);
   expect(await readRecycleRecord(record.meta.path)).toEqual(removed);
-  const locations = path.join(appData, 'Cindy', 'shared-worktree-recycle-journals');
+  const locations = path.join(appData, BRAND_IDENTITY.userDataDirName, 'shared-worktree-recycle-journals');
   const files = fs.readdirSync(locations);
   expect(files).toHaveLength(1);
   expect(JSON.parse(fs.readFileSync(path.join(locations, files[0]), 'utf8')).root).toBe(path.join(configuredProfile, 'worktree-recycle'));

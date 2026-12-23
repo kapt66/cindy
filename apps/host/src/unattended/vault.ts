@@ -1,4 +1,8 @@
-import type { BootIdentity } from '../../../desktop/src/main/unattendedHostCore.js';
+import {
+  bootCredentialName,
+  UNATTENDED_PROFILE_DIR_NAME,
+  type BootIdentity,
+} from '../../../desktop/src/main/unattendedHostCore.js';
 import { createCipheriv, createDecipheriv, createSecretKey, randomBytes } from 'node:crypto';
 import { closeSync, constants, fstatSync, openSync, readFileSync, writeFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
@@ -10,7 +14,7 @@ let active: { profile: string; codec: Codec } | undefined;
 export function unattendedCodec(profile: string) {
   if (!active) {
     const root = path.dirname(path.resolve(profile));
-    if (path.basename(path.dirname(root)) === '.cindy-host-unattended' && path.basename(profile) === 'profile')
+    if (path.basename(path.dirname(root)) === UNATTENDED_PROFILE_DIR_NAME && path.basename(profile) === 'profile')
       throw new Error('Use cindy-host unattended for this profile.');
     return undefined;
   }
@@ -53,7 +57,7 @@ function osKey(id: BootIdentity) {
   delete process.env.CREDENTIALS_DIRECTORY;
   if (!directory || !/^\/run\/credentials\/[a-zA-Z0-9._:-]+\.service$/.test(directory))
     throw new Error('Use sudo ./bin/cindy-boot login or enable to start the system service.');
-  const file = path.join(directory, 'cindy-host-' + id.region + '-' + id.uid + '-' + id.username + '.key');
+  const file = path.join(directory, bootCredentialName(id));
   const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const st = fstatSync(fd);

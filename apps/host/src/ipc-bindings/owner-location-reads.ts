@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
 import { legacyBrandUserDataDirNames } from '@cindy/maker-shared/brand-identity';
+import { HOST_DATA_DIR_NAME } from '../profile-path.mjs';
 import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
 import { resolveOfficialUserDataDirs } from '../../../desktop/src/main/devCliFlags.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
@@ -71,6 +72,8 @@ export function createOwnerLocationReaders({ ownerLocations: deps }: OwnerLocati
     const standardProfiles = [
       ...resolveOfficialUserDataDirs(deps.appDataDir),
       ...legacyBrandUserDataDirNames().map(name => path.join(deps.appDataDir, name)),
+      path.join(deps.appDataDir, HOST_DATA_DIR_NAME, 'cn'),
+      path.join(deps.appDataDir, HOST_DATA_DIR_NAME, 'global'),
       path.join(deps.appDataDir, 'CindyHost', 'cn'),
       path.join(deps.appDataDir, 'CindyHost', 'global'),
     ];

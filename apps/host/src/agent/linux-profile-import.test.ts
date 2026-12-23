@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import { acquireHostAdmission, WRITER_ADMISSION_MARKER_FILE } from '@cindy/maker-core/handover-gate';
+import { HOST_DATA_DIR_NAME } from '../profile-path.mjs';
 import { admitHostProfile } from './handover-admission.js';
 import { prepareMigrationRuntimeManifest } from '../../../desktop/src/main/localDb/migrationRunner.js';
 import { linuxCutoverPaths, linuxDesktopTarget, publishLinuxRetirement } from '../../../desktop/src/main/linuxCutoverBinding.js';
@@ -104,7 +105,7 @@ for (const interruption of ['second retirement check', 'before sidecar rename', 
       else process.env.CINDY_HOST_APP_DATA_DIR = oldRoot;
     });
     const source = join(root, 'legacy');
-    const target = join(root, 'CindyHost', process.env.CINDY_HOST_REGION || 'global');
+    const target = join(root, HOST_DATA_DIR_NAME, process.env.CINDY_HOST_REGION || 'global');
     const drizzle = join(root, 'drizzle');
     for (const path of [source, target, drizzle]) await fs.mkdir(path, { recursive: true });
     await fs.writeFile(join(drizzle, '0000_test.sql'), 'SELECT 1');

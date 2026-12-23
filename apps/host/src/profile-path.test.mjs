@@ -6,6 +6,7 @@ import test from 'node:test';
 import { BRAND_IDENTITY } from '@cindy/maker-shared/brand-identity';
 
 import {
+  HOST_DATA_DIR_NAME,
   discoverHostOwner,
   ownerDatabasePath,
   resolveHostDataDir,
@@ -35,8 +36,9 @@ test('a release answers its build region and refuses a CINDY_HOST_REGION of the 
 
 test('explicit Host data dirs retain Desktop XDT_USER_DATA_DIR semantics', () => {
   const base = { XDG_CONFIG_HOME: path.join('/config-home') };
-  assert.equal(resolveHostDataDir({ env: base, appDataDir: '/appdata' }), path.join('/appdata', 'CindyHost', 'global'));
-  assert.equal(resolveHostDataDir({ env: { ...base, CINDY_HOST_REGION: 'cn' }, appDataDir: '/appdata' }), path.join('/appdata', 'CindyHost', 'cn'));
+  assert.equal(HOST_DATA_DIR_NAME, `${BRAND_IDENTITY.userDataDirName}Host`);
+  assert.equal(resolveHostDataDir({ env: base, appDataDir: '/appdata' }), path.join('/appdata', HOST_DATA_DIR_NAME, 'global'));
+  assert.equal(resolveHostDataDir({ env: { ...base, CINDY_HOST_REGION: 'cn' }, appDataDir: '/appdata' }), path.join('/appdata', HOST_DATA_DIR_NAME, 'cn'));
   assert.equal(resolveHostDataDir({ env: { ...base, XDT_USER_DATA_DIR: '/data/desktop' }, appDataDir: '/appdata' }), path.resolve('/data/desktop'));
   assert.equal(resolveHostDataDir({ env: { ...base, CINDY_HOST_DATA_DIR: './host-data' }, appDataDir: '/appdata' }), path.resolve('./host-data'));
 });
@@ -50,8 +52,8 @@ test('owner IDs are mandatory and cannot escape the profile directory', () => {
 test('source and installed Hosts default to an independent profile without taking over Desktop data', () => {
   const options = { packaged: true, appDataDir: '/appdata', env: {} };
   assert.equal(resolveHostDataDir({ ...options, packaged: false }), resolveHostDataDir(options));
-  assert.equal(resolveHostDataDir(options), path.join('/appdata', 'CindyHost', 'global'));
-  assert.equal(resolveHostDataDir({ ...options, env: { CINDY_HOST_REGION: 'cn' } }), path.join('/appdata', 'CindyHost', 'cn'));
+  assert.equal(resolveHostDataDir(options), path.join('/appdata', HOST_DATA_DIR_NAME, 'global'));
+  assert.equal(resolveHostDataDir({ ...options, env: { CINDY_HOST_REGION: 'cn' } }), path.join('/appdata', HOST_DATA_DIR_NAME, 'cn'));
   assert.equal(resolveHostDataDir({ ...options, env: { CINDY_HOST_DATA_DIR: '/isolated/host' } }), path.resolve('/isolated/host'));
 });
 
@@ -75,7 +77,7 @@ test('discovers a single-account profile and refuses to guess across accounts', 
 test('the Host uses the app-data root passed by its launcher, refuses a relative one, and computes it otherwise', () => {
   const passed = path.join(os.tmpdir(), 'cindy-passed-app-data');
   assert.equal(resolveHostAppDataDir({ env: { CINDY_HOST_APP_DATA_DIR: passed, APPDATA: path.join(os.tmpdir(), 'other') } }), passed);
-  assert.equal(resolveHostDataDir({ env: { CINDY_HOST_APP_DATA_DIR: passed } }), path.join(passed, 'CindyHost', 'global'));
+  assert.equal(resolveHostDataDir({ env: { CINDY_HOST_APP_DATA_DIR: passed } }), path.join(passed, HOST_DATA_DIR_NAME, 'global'));
   assert.throws(() => resolveHostAppDataDir({ env: { CINDY_HOST_APP_DATA_DIR: 'relative/app-data' } }), /must be an absolute directory/);
   const computed = path.join(os.tmpdir(), 'cindy-computed-app-data');
   assert.equal(resolveHostAppDataDir({ env: { APPDATA: computed } }), computed);

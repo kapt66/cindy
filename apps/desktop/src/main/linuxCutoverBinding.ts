@@ -12,7 +12,7 @@ function refuse(): never { throw new AdmissionError('HANDOVER_UNVERIFIED'); }
 
 export function linuxCutoverPaths(appData: string, region: string) {
   if (region !== 'global' && region !== 'cn') return refuse();
-  const parent = join(appData, 'CindyHost');
+  const parent = join(appData, `${BRAND_IDENTITY.userDataDirName}Host`);
   return { source: join(appData, BRAND_IDENTITY.userDataDirNameByRegion[region]), target: join(parent, region),
     receipt: join(parent, '.profile-handover-' + region) };
 }

@@ -28,7 +28,7 @@ test('systemd unit runs as a regular user with an encrypted, edition-specific cr
     assert.ok(matchesBootJob(id, unit));
     assert.equal(matchesBootJob({ ...id, uid: user.uid + 1 }, unit), false);
     assert.equal(matchesBootJob(id, unit.replace('unattended serve', 'serve')), false);
-    const credential = 'cindy-host-' + region + '-' + user.uid + '-' + user.username + '.key';
+    const credential = 'cindy-meka-host-' + region + '-' + user.uid + '-' + user.username + '.key';
     assert.ok(unit.includes('\nUser=' + user.username + '\n'));
     assert.ok(unit.includes('LoadCredentialEncrypted=' + credential + ':/etc/credstore.encrypted/' + credential));
     assert.match(unit, /^UMask=0077$/m);
@@ -56,7 +56,7 @@ test('LaunchDaemon preview uses the caller, boots outside the GUI and refuses un
   assert.equal(matchesBootJob({ ...id, region: 'global' }, preview.toString()), false);
   assert.equal(matchesBootJob({ ...id, username: 'other-user' }, preview.toString()), false);
   assert.equal(job.UserName, user.username);
-  assert.equal(job.Label, 'app.cindy.host.boot.cn.' + user.uid);
+  assert.equal(job.Label, 'app.cindy-meka.host.boot.cn.' + user.uid);
   assert.equal(job.WorkingDirectory, user.homedir);
   assert.equal(job.RunAtLoad, true);
   assert.equal(job.KeepAlive.SuccessfulExit, false);

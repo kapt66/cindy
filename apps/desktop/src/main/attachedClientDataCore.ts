@@ -1,10 +1,10 @@
 import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
-import type { CindyRegion } from '@cindy/maker-shared/brand-identity';
+import { BRAND_IDENTITY, type CindyRegion } from '@cindy/maker-shared/brand-identity';
 import { recoveryFailure } from './handoverFailureCore.js';
 
-export const ATTACHED_CLIENT_DATA_PARENT = 'CindyClient';
+export const ATTACHED_CLIENT_DATA_PARENT = `${BRAND_IDENTITY.userDataDirName}Client`;
 
 export interface AttachedClientDataLayout {
   readonly unattendedService?: true;
