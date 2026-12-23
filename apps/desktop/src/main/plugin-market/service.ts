@@ -2210,7 +2210,7 @@ export class PluginMarketService {
           unavailableCustomSourceNames: [],
         };
       }
-      if (!this.ports.endpoint()) {
+      if (!serverConfigured) {
         return {
           items: [],
           unavailableReason: 'not-configured',
@@ -2286,7 +2286,7 @@ export class PluginMarketService {
       }
       return snapshot;
     };
-    const endpointConfigured = !!this.ports.endpoint();
+    const endpointConfigured = serverConfigured;
     if (!endpointConfigured || options.customSourcesOnly) {
       const customDiscovery = await customDiscoveryPromise;
       return customOnlySnapshot(

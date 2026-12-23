@@ -3330,6 +3330,48 @@ describe('PluginMarketService migration and defaultInstall', () => {
     expect(h.api.read).not.toHaveBeenCalled();
   });
 
+  it('uses api.isConfigured instead of Cindy pluginApiBaseUrl for Meka market snapshots with and without an owner', async () => {
+    runtime.pluginApiBaseUrl = 'https://cindy-market.example.test';
+    const mekaApi = {
+      read: vi.fn(async () => ({ plugins: [summary()], removals: [] })),
+      detail: vi.fn(),
+      download: vi.fn(),
+      isConfigured: vi.fn(async () => false),
+    };
+    const ledger = new PluginMarketLedger(path.join(runtime.userDataRoot, 'meka-ledger.json'));
+    const mekaService = new PluginMarketService(mekaApi as never, ledger, {
+      adoptLegacyInstallations: false,
+      applyDefaultInstalls: false,
+    });
+
+    runtime.session = {
+      mode: 'signed-out',
+      dataOwnerId: null,
+      generation: 3,
+    };
+    await expect(mekaService.snapshot()).resolves.toEqual({
+      items: [],
+      unavailableReason: 'not-configured',
+      customSourceNames: [],
+      unavailableCustomSourceNames: [],
+    });
+    expect(mekaApi.read).not.toHaveBeenCalled();
+
+    runtime.session = {
+      mode: 'cloud',
+      dataOwnerId: 'owner-1',
+      generation: 4,
+    };
+    await expect(mekaService.snapshot()).resolves.toEqual({
+      items: [],
+      unavailableReason: 'not-configured',
+      customSourceNames: [],
+      unavailableCustomSourceNames: [],
+    });
+    expect(mekaApi.read).not.toHaveBeenCalled();
+    expect(mekaApi.isConfigured).toHaveBeenCalledTimes(2);
+  });
+
   it('uses a switching reason while the account boundary is pending', async () => {
     runtime.boundaryPending = true;
     const h = harness([summary()]);

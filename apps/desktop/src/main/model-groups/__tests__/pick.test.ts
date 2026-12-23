@@ -29,6 +29,7 @@ import {
 import { buildModelGroupRouteNote, modelGroupWhyText } from '../../../shared/modelGroupRouteNoteText.js';
 import { modelGroupCandidateHasQuota, pickModelGroupCandidate, type ModelGroupCandidateFacts } from '../pick.js';
 import { createModelGroupResolver, MODEL_GROUP_REMOTE_WAIT_MS, modelGroupQuotaKey } from '../resolver.js';
+import { recordRouteSourceFailure, resetRouteSourceCooldownsForTests } from '../sourceCooldown.js';
 import { createMekaTunnelModelGroupFilter, createSshModelGroupSupport } from '../sshFilter.js';
 import { evaluateModelGroupBeforeSend } from '../turnRouting.js';
 
@@ -1247,6 +1248,115 @@ it.each([
   expect(sshCodexViews).not.toHaveBeenCalled();
   expect(readCodexEgress).toHaveBeenCalledTimes(egressReads);
 });
+
+it.each(['psb:ws-1', 'mcpr:inst-1'] as const)(
+  'isolates %s remote sessions from local cooldown, running counts, merged aliases, failover augmentation, and remoteInvocableOnly model gate',
+  async (remoteHostId) => {
+    const xdView = {
+      id: 'xd',
+      name: 'XD',
+      source: 'builtin',
+      connected: true,
+      subscriptionPoolAlias: true,
+      agents: ['codex'],
+      routing: { codex: { authStrategy: 'api-key-header', wireProtocol: 'openai-responses', upstream: 'http://localhost:8123/v1' } },
+      models: { codex: [{ id: 'gpt-5.5', name: 'gpt-5.5', mode: 'chat', efforts: [] }] },
+    } as unknown as ProviderView;
+    const backupView = {
+      id: 'backup',
+      name: 'Backup',
+      source: 'builtin',
+      connected: true,
+      auth: { method: 'apiKey' },
+      agents: ['pi'],
+      routing: { pi: { enabled: true } },
+      models: { pi: [{ id: 'gpt-5.5', name: 'gpt-5.5', mode: 'chat', efforts: [] }] },
+    } as unknown as ProviderView;
+    const runningSourceCounts = vi.fn(() => new Map([['local:xd', 99]]));
+    const augmentFailoverRoute = vi.fn((r: ModelGroupRoute) => ({ route: r, failoverCovers: new Map<string, readonly string[]>() }));
+    const localSubscriptionQuota = vi.fn(() => ({ available: false, credits: true, windows: [week(100, 1)] }));
+    const resolver = createModelGroupResolver({
+      config: () => ({
+        routes: [{
+          id: 'r-remote-guard',
+          name: 'Remote Guard',
+          strategy: 'expiring',
+          candidates: [
+            { agentKind: 'codex', providerId: 'xd', model: 'gpt-5.5' },
+            { agentKind: 'pi', providerId: 'backup', model: 'gpt-5.5' },
+          ],
+        }],
+      }),
+      views: async () => [xdView, backupView],
+      agents: () => [],
+      harnessInstalled: async () => false,
+      quotaWindows: async () => new Map(),
+      localAccount: () => ({ available: true, label: 'acct-1', running: 7, credits: true }),
+      localSubscriptionQuota,
+      scope: () => 'owner',
+      now: () => NOW,
+      runningSourceCounts,
+      augmentFailoverRoute,
+      remoteInvocable: (_providerId, model) => model === undefined,
+      mekaTunnelFilter: createMekaTunnelModelGroupFilter({
+        codexRouting: (provider) => provider.routing.codex ?? null,
+        hasCodexApiKey: () => true,
+        hasGatewayKey: () => true,
+        isProviderUpdating: () => false,
+        hasMekaLease: () => false,
+        readCodexEgress: async () => 'supported',
+        claudeByok: async () => false,
+        piByok: async () => true,
+      }),
+    });
+
+    recordRouteSourceFailure('owner', { agentKind: 'codex', providerId: 'xd', model: 'gpt-5.5' }, 'connection', { now: NOW });
+    try {
+      const result = await resolver.resolve({
+        selection: { type: 'route', id: 'r-remote-guard' },
+        remoteHostId,
+      });
+      expect(result).toMatchObject({
+        outcome: 'routed',
+        route: { agentKind: 'codex', providerId: 'xd', model: 'gpt-5.5' },
+      });
+      expect(runningSourceCounts).not.toHaveBeenCalled();
+      expect(augmentFailoverRoute).not.toHaveBeenCalled();
+      expect(localSubscriptionQuota).not.toHaveBeenCalled();
+      const [backupFact, accountFact] = await resolver.candidateFacts(
+        {
+          id: 'r-remote-guard',
+          name: 'Remote Guard',
+          strategy: 'expiring',
+          candidates: [
+            { agentKind: 'pi', providerId: 'backup', model: 'gpt-5.5' },
+            { agentKind: 'pi', providerId: 'backup', accountId: 'acct-1', model: 'gpt-5.5' },
+          ],
+        },
+        undefined,
+        { remoteHostId },
+      );
+      expect(backupFact).toMatchObject({ available: true });
+      expect(backupFact.running).toBeUndefined();
+      expect(backupFact.credits).toBeUndefined();
+      expect(accountFact.running).toBeUndefined();
+      expect(accountFact.credits).toBeUndefined();
+      expect(localSubscriptionQuota).not.toHaveBeenCalled();
+
+      const remoteOnlyResult = await resolver.resolve({
+        selection: { type: 'route', id: 'r-remote-guard' },
+        remoteHostId,
+        remoteInvocableOnly: true,
+      });
+      expect(remoteOnlyResult).toMatchObject({
+        outcome: 'routed',
+        route: { agentKind: 'codex', providerId: 'xd', model: 'gpt-5.5' },
+      });
+    } finally {
+      resetRouteSourceCooldownsForTests();
+    }
+  },
+);
 
 it('admits only credentials and execution devices supported by the PSB tunnel', async () => {
   let hasGatewayKey = false;

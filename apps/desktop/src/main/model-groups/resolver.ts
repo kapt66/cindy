@@ -484,7 +484,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         !candidate.off && !candidate.agentDeviceId && candidate.agentKind !== 'acp').map(candidate => candidate.providerId));
       for (const id of localProviders) if (deps.billingUnavailable(id)) heldProviders.add(id);
     }
-    const runningSourceCounts = usesStrategy(route, 'expiring') && !sshHostId ? deps.runningSourceCounts?.() : undefined;
+    const runningSourceCounts = usesStrategy(route, 'expiring') && !remoteHostId ? deps.runningSourceCounts?.() : undefined;
     const inspectBuiltinCandidate = async (
       candidate: ModelGroupCandidate,
       remoteSource: ReturnType<typeof remoteReads>,
@@ -492,12 +492,12 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
       coveredFailover: readonly string[] | undefined,
     ): Promise<ModelGroupCandidateFacts> => {
       const { agentDeviceId } = candidate;
-      const qualityPenalty = !sshHostId && (route.strategy === 'expiring' || candidate.via?.strategy === 'expiring')
+      const qualityPenalty = !remoteHostId && (route.strategy === 'expiring' || candidate.via?.strategy === 'expiring')
         ? routeQualityPenalty(qualityScope, candidate, now) : 0;
-      const coolingUntilMs = !sshHostId ? routeSourceCooldownUntil(qualityScope, candidate, now) : null;
+      const coolingUntilMs = !remoteHostId ? routeSourceCooldownUntil(qualityScope, candidate, now) : null;
       const needsPrice = route.strategy === 'cheapest' || candidate.via?.strategy === 'cheapest';
       const running = runningSourceCounts?.get(autoUsageSourceKey(agentDeviceId, candidate.providerId)) ?? 0;
-      const remoteAllowed = !remoteInvocableOnly || !!agentDeviceId || !!sshHostId
+      const remoteAllowed = !remoteInvocableOnly || !!agentDeviceId || !!remoteHostId
         || (deps.remoteInvocable
           ? deps.remoteInvocable(candidate.providerId, candidate.model)
           : views.some(view => view.id === candidate.providerId && view.remoteInvocationEnabled === true));
@@ -512,7 +512,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
           ? { views: sshCodex ?? [], agents: ['codex'] }
           : { views, agents: mekaTunnel ? [agent] : agents };
       const view = catalog.views.find((item) => item.id === candidate.providerId);
-      const mergedAlias = !agentDeviceId && !sshHostId && !remoteInvocableOnly
+      const mergedAlias = !agentDeviceId && !remoteHostId && !remoteInvocableOnly
         && view?.subscriptionPoolAlias === true && modelGroupCandidateKey(candidate) !== continuingSourceKey;
       const model = view?.models[agent]?.find((item) => item.id === candidate.model);
       const modelName = model?.name ?? candidate.model;
@@ -572,16 +572,16 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         accountPayAsYouGo: accountFact?.payAsYouGo ?? poolFact?.payAsYouGo,
       });
       const sourceRunning = candidate.accountId
-        ? (!sshHostId && (route.strategy === 'expiring' || candidate.via?.strategy === 'expiring') ? accountFact?.running ?? 0 : 0)
+        ? (!remoteHostId && (route.strategy === 'expiring' || candidate.via?.strategy === 'expiring') ? accountFact?.running ?? 0 : 0)
         : running;
-      const subscriptionQuota = structurallyAvailable && view && !payAsYouGo && !agentDeviceId && !sshHostId
+      const subscriptionQuota = structurallyAvailable && view && !payAsYouGo && !agentDeviceId && !remoteHostId
         ? await deps.localSubscriptionQuota?.(view, quotaAccountId, now, quota, candidate.model, reservePercent)
         : null;
       const available = structurallyAvailable && subscriptionQuota?.available !== false;
       const ownRemoteSubscription = isSameAccountRemoteOpenAiSubscription(agentDeviceId, view);
       const credits = !payAsYouGo && (ownRemoteSubscription
         ? (view?.subscriptionAccountKeys?.length ?? 0) < 2 && poolFact?.credits === true
-        : !agentDeviceId && !sshHostId && (subscriptionQuota?.credits === true || accountFact?.credits === true));
+        : !agentDeviceId && !remoteHostId && (subscriptionQuota?.credits === true || accountFact?.credits === true));
       const effectiveWindows = subscriptionQuota?.windows ?? (poolFact ? poolFact.windows : (windows && windows.length > 0 ? windows : null));
       return {
         available,
@@ -634,9 +634,9 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         };
       }
       const { agentDeviceId } = candidate;
-      const qualityPenalty = !sshHostId && (route.strategy === 'expiring' || candidate.via?.strategy === 'expiring')
+      const qualityPenalty = !remoteHostId && (route.strategy === 'expiring' || candidate.via?.strategy === 'expiring')
         ? routeQualityPenalty(qualityScope, candidate, now) : 0;
-      const coolingUntilMs = !sshHostId ? routeSourceCooldownUntil(qualityScope, candidate, now) : null;
+      const coolingUntilMs = !remoteHostId ? routeSourceCooldownUntil(qualityScope, candidate, now) : null;
       const needsPrice = route.strategy === 'cheapest' || candidate.via?.strategy === 'cheapest';
       const running = runningSourceCounts?.get(autoUsageSourceKey(agentDeviceId, candidate.providerId)) ?? 0;
       const remoteAllowed = !remoteInvocableOnly || !!agentDeviceId || !!remoteHostId
@@ -707,7 +707,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
             ? formatPluginEngineAccountLabel(engine ?? { name: baseSourceName, providerId: candidate.providerId }, effectiveAccountFact.label)
             : sourceName;
           const sourceRunning = candidate.accountId
-            ? (!sshHostId && (route.strategy === 'expiring' || candidate.via?.strategy === 'expiring') ? effectiveAccountFact?.running ?? 0 : 0)
+            ? (!remoteHostId && (route.strategy === 'expiring' || candidate.via?.strategy === 'expiring') ? effectiveAccountFact?.running ?? 0 : 0)
             : running;
           const effort = available
             ? resolveModelGroupCandidateEffort(route, candidate, supportedEfforts, context)
@@ -892,7 +892,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
     if (autoSwitchCandidate && !modelGroupAutoSwitchFor(config, request.selection)) {
       return { outcome: 'unavailable', groupName, trace: [] };
     }
-    const augmented = !request.sshHostId && !limits?.readOnlyLocal && !request.remoteInvocableOnly && deps.augmentFailoverRoute
+    const augmented = !remoteHostId && !limits?.readOnlyLocal && !request.remoteInvocableOnly && deps.augmentFailoverRoute
       ? deps.augmentFailoverRoute(target.route, config)
       : { route: target.route, failoverCovers: undefined };
     const route = location || acceptLocalModel || autoSwitchCandidate
