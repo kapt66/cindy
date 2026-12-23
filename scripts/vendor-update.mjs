@@ -1,11 +1,20 @@
 #!/usr/bin/env node
 import { spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
+
+import {
+  pinnedArchiveCachePath,
+  resolvePinnedArchiveCacheDir,
+  saveVerifiedCachedArchive,
+  verifyLocalFileDigest,
+} from '../tools/shared/pinned-archive-cache.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const platformKey = `${process.platform}-${process.arch}`;
@@ -153,27 +162,125 @@ export function recordedAssetMismatches(pinned = {}, recorded) {
 
 const shippedKinds = (platform) => (platform.startsWith('linux-') ? ['claude', 'codex-cli', 'ripgrep'] : ['claude', 'codex', 'pi', 'ripgrep']);
 
-async function sha256OfUrl(url) {
-  const res = await fetch(url, { headers: { 'user-agent': 'cindy-vendor-update' }, signal: AbortSignal.timeout(20 * 60_000) });
+async function downloadAndHashUrl(url, destPath, fetchImpl = fetch) {
+  const res = await fetchImpl(url, { headers: { 'user-agent': 'cindy-vendor-update' }, signal: AbortSignal.timeout(20 * 60_000) });
   if (!res.ok || !res.body) throw new Error(`${res.status} ${url}`);
+  fs.mkdirSync(path.dirname(destPath), { recursive: true });
   const hash = createHash('sha256');
   let size = 0;
-  for await (const chunk of res.body) { hash.update(chunk); size += chunk.length; }
+  const readable = Readable.fromWeb(res.body);
+  readable.on('data', (chunk) => {
+    hash.update(chunk);
+    size += chunk.length;
+  });
+  await pipeline(readable, fs.createWriteStream(destPath));
   return { sha256: hash.digest('hex'), size };
 }
 
-export async function verifyPinnedVendors({ platforms, log = defaultLog }) {
-  const sdk = JSON.parse(fs.readFileSync(path.join(root, 'node_modules', SDK, 'package.json'), 'utf8')).version;
+async function tryVerifyViaCdnManifest({ cdnBase, platform, kind, version, asset, manifestCache, fetchImpl }) {
+  if (!cdnBase) return null;
+  if (kind !== 'claude' && kind !== 'codex' && kind !== 'pi') return null;
+  if (!manifestCache.has(platform)) {
+    const loaded = [];
+    for (const suffix of ['-canary', '']) {
+      try {
+        const res = await fetchImpl(`${cdnBase}/manifest-${platform}${suffix}.json?t=${encodeURIComponent(version)}`, {
+          headers: { 'user-agent': 'cindy-vendor-update' },
+          signal: AbortSignal.timeout(10_000),
+        });
+        if (res.ok) loaded.push(await res.json());
+      } catch {
+      }
+    }
+    manifestCache.set(platform, loaded);
+  }
+  const manifests = manifestCache.get(platform) ?? [];
+  const field = kind === 'claude' ? 'claudeCode' : kind === 'codex' ? 'codexPackage' : 'pi';
+  for (const manifest of manifests) {
+    const entry = manifest?.[field];
+    if (!entry || entry.version !== version || typeof entry.file !== 'string') continue;
+    const url = `${cdnBase}/${entry.file.replace(/^\/+/, '')}`;
+    if (kind === 'claude') {
+      if (entry.binarySha256?.toLowerCase() !== asset.sha256) continue;
+      try {
+        const head = await fetchImpl(url, { method: 'HEAD', signal: AbortSignal.timeout(10_000) });
+        if (head.ok) return { size: asset.size ?? entry.size, source: 'cdn' };
+      } catch {
+      }
+    } else if (kind === 'codex') {
+      if (entry.sha256?.toLowerCase() !== asset.sha256) continue;
+      if (asset.size != null && entry.size !== asset.size) continue;
+      try {
+        const head = await fetchImpl(url, { method: 'HEAD', signal: AbortSignal.timeout(10_000) });
+        if (head.ok) return { size: entry.size ?? asset.size, source: 'cdn' };
+      } catch {
+      }
+    } else if (kind === 'pi') {
+      try {
+        const head = await fetchImpl(url, { method: 'HEAD', signal: AbortSignal.timeout(10_000) });
+        const pinnedMeta = head.headers.get('x-amz-meta-pinned-sha256')?.trim().toLowerCase();
+        if (head.ok && pinnedMeta === asset.sha256) return { size: asset.size ?? entry.size, source: 'cdn' };
+      } catch {
+      }
+    }
+  }
+  return null;
+}
+
+export async function verifyPinnedVendors({
+  platforms,
+  log = defaultLog,
+  fetchImpl = fetch,
+  cacheDir = resolvePinnedArchiveCacheDir(),
+  cdnBaseUrl = process.env.XDT_CDN_BASE_URL,
+  projectRoot = root,
+}) {
+  const sdk = JSON.parse(fs.readFileSync(path.join(projectRoot, 'node_modules', SDK, 'package.json'), 'utf8')).version;
   if (sdk !== pinnedVersion('claude-sdk')) throw new Error(`claude-sdk: node_modules has ${sdk}, pin is ${pinnedVersion('claude-sdk')}; run pnpm install`);
+  const cdnBase = cdnBaseUrl?.trim().replace(/\/+$/, '') || '';
+  const manifestCache = new Map();
   const checks = platforms.flatMap((platform) => shippedKinds(platform).map((kind) => ({ kind, platform })));
   const results = await Promise.all(checks.map(async ({ kind, platform }) => {
+    const version = pinnedVersion(kind);
     const asset = readJson(PIN[kind]).runtimeAssets?.[platform];
-    const name = `${kind} ${pinnedVersion(kind)} ${platform}`;
+    const name = `${kind} ${version} ${platform}`;
     if (!asset?.url || !/^[0-9a-f]{64}$/.test(asset.sha256 ?? '')) return { name, ok: false, detail: 'pin has no url/sha256 for this platform' };
     try {
-      const got = await sha256OfUrl(asset.url);
-      const ok = got.sha256 === asset.sha256 && (asset.size == null || got.size === asset.size);
-      return { name, ok, detail: ok ? `${got.size} bytes, sha256 ok` : `got sha256 ${got.sha256} (${got.size} bytes)` };
+      if (kind === 'claude') {
+        const localClaude = path.join(projectRoot, 'apps', 'claude-code-bin', platform, platform.startsWith('win32-') ? 'claude.exe' : 'claude');
+        const localHit = await verifyLocalFileDigest(localClaude, asset.sha256, asset.size ?? null);
+        if (localHit) return { name, ok: true, detail: `${localHit.size} bytes, sha256 ok (local)` };
+      }
+      const cachedPath = pinnedArchiveCachePath({ cacheDir, kind, version, platformKey: platform, sha256: asset.sha256 });
+      if (cachedPath) {
+        const cacheHit = await verifyLocalFileDigest(cachedPath, asset.sha256, asset.size ?? null);
+        if (cacheHit) return { name, ok: true, detail: `${cacheHit.size} bytes, sha256 ok (cache)` };
+        if (fs.existsSync(cachedPath)) {
+          try { fs.rmSync(cachedPath, { force: true }); } catch { }
+        }
+      }
+      const cdnHit = await tryVerifyViaCdnManifest({ cdnBase, platform, kind, version, asset, manifestCache, fetchImpl });
+      if (cdnHit) return { name, ok: true, detail: `${cdnHit.size} bytes, sha256 ok (cdn)` };
+
+      const tmpPath = path.join(os.tmpdir(), `cindy-vendor-verify-${kind}-${platform}-${process.pid}-${randomUUID()}.tmp`);
+      try {
+        const got = await downloadAndHashUrl(asset.url, tmpPath, fetchImpl);
+        const ok = got.sha256 === asset.sha256 && (asset.size == null || got.size === asset.size);
+        if (ok) {
+          saveVerifiedCachedArchive({
+            cacheDir,
+            kind,
+            version,
+            platformKey: platform,
+            expectedSha256: asset.sha256,
+            expectedSize: asset.size ?? null,
+            sourcePath: tmpPath,
+          });
+        }
+        return { name, ok, detail: ok ? `${got.size} bytes, sha256 ok` : `got sha256 ${got.sha256} (${got.size} bytes)` };
+      } finally {
+        try { fs.rmSync(tmpPath, { force: true }); } catch { }
+      }
     } catch (error) {
       return { name, ok: false, detail: `${error.message}${error.cause ? ` (${error.cause.code ?? error.cause.message})` : ''} ${asset.url}` };
     }

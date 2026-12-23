@@ -18,6 +18,11 @@ import {
 } from '../../../../tools/shared/fetch-with-timeout.mjs';
 import { pinnedAssetDescriptor } from '../../../../tools/shared/github-release-pin.mjs';
 import { normalizeExpectedSha256, verifyFileSha256OrRemove } from '../../../../tools/shared/verify-sha256.mjs';
+import {
+  resolvePinnedArchiveCacheDir,
+  saveVerifiedCachedArchive,
+  tryCopyVerifiedCachedArchive,
+} from '../../../../tools/shared/pinned-archive-cache.mjs';
 import { sha256File } from './release-lib.mjs';
 
 const PROJECT_ROOT = path.resolve(
@@ -607,14 +612,29 @@ export async function prepareRepackedDirDistArchive(
   const extractDir = path.join(workDir, 'extracted');
   const outputPath = path.join(workDir, `${definition.field}-${local.version}-${local.platformKey}.tar.gz`);
   try {
-    const progress = createDownloadProgressLogger(`${definition.field} ${local.platformKey}`);
-    try {
-      await download(local.url, archivePath, {}, {
-        onProgress: progress.onProgress,
-        minThroughputBytesPerSec: 0,
-      });
-    } finally {
-      progress.finish();
+    const cacheDir = resolvePinnedArchiveCacheDir();
+    const cacheKind = definition.field === 'codexPackage' ? 'codex' : definition.field;
+    const usedCache = download === downloadToFileWithTimeout && await tryCopyVerifiedCachedArchive({
+      cacheDir,
+      kind: cacheKind,
+      version: local.version,
+      platformKey: local.platformKey,
+      expectedSha256: local.sha256,
+      expectedSize: local.size,
+      destPath: archivePath,
+    });
+    if (usedCache) {
+      log(`  ${definition.field}: ${local.version} ${local.platformKey} 复用本地校验缓存`);
+    } else {
+      const progress = createDownloadProgressLogger(`${definition.field} ${local.platformKey}`);
+      try {
+        await download(local.url, archivePath, {}, {
+          onProgress: progress.onProgress,
+          minThroughputBytesPerSec: 0,
+        });
+      } finally {
+        progress.finish();
+      }
     }
     const size = fs.statSync(archivePath).size;
     if (size !== local.size) {
@@ -627,6 +647,17 @@ export async function prepareRepackedDirDistArchive(
       local.sha256,
       `${definition.field} ${local.platformKey}@${local.version}`,
     );
+    if (!usedCache && download === downloadToFileWithTimeout) {
+      saveVerifiedCachedArchive({
+        cacheDir,
+        kind: cacheKind,
+        version: local.version,
+        platformKey: local.platformKey,
+        expectedSha256: local.sha256,
+        expectedSize: local.size,
+        sourcePath: archivePath,
+      });
+    }
     fs.mkdirSync(extractDir, { recursive: true });
     await extractArchive(archivePath, extractDir);
     flattenExtractedDir(extractDir, local.binaryName);
@@ -680,11 +711,26 @@ async function publishForwardedDirDistAsset(
     `${definition.field}-${local.version}-${local.platformKey}.tar.gz`,
   );
   try {
-    const progress = createDownloadProgressLogger(`${definition.field} ${local.platformKey}`);
-    try {
-      await download(local.url, archivePath, {}, { onProgress: progress.onProgress, minThroughputBytesPerSec: 0 });
-    } finally {
-      progress.finish();
+    const cacheDir = resolvePinnedArchiveCacheDir();
+    const cacheKind = definition.field === 'codexPackage' ? 'codex' : definition.field;
+    const usedCache = download === downloadToFileWithTimeout && await tryCopyVerifiedCachedArchive({
+      cacheDir,
+      kind: cacheKind,
+      version: local.version,
+      platformKey: local.platformKey,
+      expectedSha256: local.sha256,
+      expectedSize: local.size,
+      destPath: archivePath,
+    });
+    if (usedCache) {
+      log(`  ${definition.field}: ${local.version} ${local.platformKey} 复用本地校验缓存`);
+    } else {
+      const progress = createDownloadProgressLogger(`${definition.field} ${local.platformKey}`);
+      try {
+        await download(local.url, archivePath, {}, { onProgress: progress.onProgress, minThroughputBytesPerSec: 0 });
+      } finally {
+        progress.finish();
+      }
     }
     const size = fs.statSync(archivePath).size;
     if (size !== local.size) {
@@ -693,6 +739,17 @@ async function publishForwardedDirDistAsset(
       );
     }
     verifyFileSha256OrRemove(archivePath, local.sha256, `${definition.field} ${local.platformKey}@${local.version}`);
+    if (!usedCache && download === downloadToFileWithTimeout) {
+      saveVerifiedCachedArchive({
+        cacheDir,
+        kind: cacheKind,
+        version: local.version,
+        platformKey: local.platformKey,
+        expectedSha256: local.sha256,
+        expectedSize: local.size,
+        sourcePath: archivePath,
+      });
+    }
     await storage.putFile(local.file, archivePath, {
       metadata: { sha256: local.sha256, 'pinned-version': local.version },
     });
