@@ -1,4 +1,4 @@
-import { BRAND_NAME } from './branding.js';
+import { BRAND_NAME } from '@cindy/maker-shared/branding';
 
 export type CindyRegion = 'cn' | 'global' | 'dev';
 

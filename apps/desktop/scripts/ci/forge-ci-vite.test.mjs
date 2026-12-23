@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { VitePlugin } from '@electron-forge/plugin-vite';
 import { getConfig as getForgePreloadConfig } from '@electron-forge/plugin-vite/dist/config/vite.preload.config.js';
-import { build } from 'vite';
+import { build, loadConfigFromFile } from 'vite';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { cindyRuntimeSourcePlugin } from '../../cindy-runtime-source';
 import {
@@ -682,5 +682,16 @@ describe('forge-ci-vite', () => {
     expect(cloned.url).not.toBe(input.url);
     expect(cloned.map.get('k')).toEqual({ nested: 1 });
     expect(cloned.map.get('k')).not.toBe(input.map.get('k'));
+  });
+
+  it('loads production vite.main.config.ts via Vite loadConfigFromFile', async () => {
+    const desktopRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+    const loaded = await loadConfigFromFile(
+      { command: 'build', mode: 'production' },
+      path.join(desktopRoot, 'vite.main.config.ts'),
+    );
+    expect(loaded?.config).toBeDefined();
+    expect(loaded?.config?.define).toHaveProperty('__CINDY_MANAGED_RELEASE__');
+    expect(loaded?.config?.define).toHaveProperty('import.meta.env.VITE_CINDY_AUTH_REGION');
   });
 });
