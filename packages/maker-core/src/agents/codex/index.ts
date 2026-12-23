@@ -16,6 +16,7 @@ import {
   withoutCodexSpawnModelOverrides,
 } from './device-hosted-guest.js';
 import { LIBRARY_READ_ROOT, withLibraryNativeReadContext } from '../shared/library-native-read.js';
+import { mekaCodexShellGuidance, mekaGitReviewRequired, mekaRemoteGitSyncRequired } from '../shared/meka-p4-shell.js';
 import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -8828,38 +8829,56 @@ assertRouteCurrent();
             });
         });
       });
-      if (decision === 'decline' && denialReason && requestThreadId && turnId && opts?.itemId) {
-        const tool = activeToolContexts.get(opts.itemId);
-        const liveItem = kind !== 'mcpServerElicitation' || (tool?.type === 'mcpToolCall' && tool.turnId === turnId);
-        const live = liveItem && !closed && isCurrentHost()
-          && (requestThreadId === threadId
-            ? isTurnInFlight && currentTurnId === turnId
-              && !completedTurnIds.has(turnId) && !terminalErroredTurnIds.has(turnId)
-              && turnInterruptOrigins.get(turnId)?.source !== 'user-stop'
-            : !terminalDescendantTurnIds.has(turnId));
-        if (live) {
-          const feedback = { threadId: requestThreadId, turnId, itemId: opts.itemId, reason: denialReason };
-          approvalDenials.set(approvalDenialKey(requestThreadId, turnId, opts.itemId), { turnId, reason: feedback.reason });
-          try {
-            await withCodexGenerationPaused(requestThreadId, turnId, `${timingPauseId}:feedback`, () =>
-              sendCodexApprovalFeedback(
-                (method, params, options) => {
-                  reviewEvent?.(requestThreadId, turnId, 'steer', params.input);
-                  const admission = subscriptionDispatch();
-                  return host.request(method, params, admission ? { ...options, beforeDispatch: admission.beforeDispatch } : options);
-                },
-                feedback,
-              ),
-            );
-          } catch {
-            log.warn('Codex approval feedback was not acknowledged', { turnId, itemId: opts.itemId });
-            if (!closed && isCurrentHost() && currentTurnId === turnId) {
-              emitAutoReviewRuntimeNotice(`Cindy could not confirm delivery of the permission feedback to Codex. ${denialReason}`);
-            }
-          }
-        }
+      if (decision === 'decline' && denialReason) {
+        await deliverApprovalDenialFeedback(
+          requestThreadId,
+          turnId,
+          opts?.itemId,
+          timingPauseId,
+          denialReason,
+          kind,
+        );
       }
       return { decision, ...(decision === 'decline' && denialReason ? { reason: denialReason } : {}) };
+    }
+
+    async function deliverApprovalDenialFeedback(
+      requestThreadId: string | null | undefined,
+      turnId: string | null,
+      itemId: string | undefined,
+      timingPauseId: string,
+      denialReason: string,
+      kind: 'commandExecution' | 'fileChange' | 'mcpServerElicitation',
+    ): Promise<void> {
+      if (!requestThreadId || !turnId || !itemId) return;
+      const tool = activeToolContexts.get(itemId);
+      const liveItem = kind !== 'mcpServerElicitation' || (tool?.type === 'mcpToolCall' && tool.turnId === turnId);
+      const live = liveItem && !closed && isCurrentHost()
+        && (requestThreadId === threadId
+          ? isTurnInFlight && currentTurnId === turnId
+            && !completedTurnIds.has(turnId) && !terminalErroredTurnIds.has(turnId)
+            && turnInterruptOrigins.get(turnId)?.source !== 'user-stop'
+          : !terminalDescendantTurnIds.has(turnId));
+      if (!live) return;
+      const feedback = { threadId: requestThreadId, turnId, itemId, reason: denialReason };
+      approvalDenials.set(approvalDenialKey(requestThreadId, turnId, itemId), { turnId, reason: feedback.reason });
+      try {
+        await withCodexGenerationPaused(requestThreadId, turnId, `${timingPauseId}:feedback`, () =>
+          sendCodexApprovalFeedback(
+            (method, params, options) => {
+              reviewEvent?.(requestThreadId, turnId, 'steer', params.input);
+              const admission = subscriptionDispatch();
+              return host.request(method, params, admission ? { ...options, beforeDispatch: admission.beforeDispatch } : options);
+            },
+            feedback,
+          ),
+        );
+      } catch {
+        log.warn('Codex approval feedback was not acknowledged', { turnId, itemId });
+        if (!closed && isCurrentHost() && currentTurnId === turnId) {
+          emitAutoReviewRuntimeNotice(`Cindy could not confirm delivery of the permission feedback to Codex. ${denialReason}`);
+        }
+      }
     }
 
     function dismissAllPending(reason: string, resolveAs: 'allow' | 'deny', preserveReviewing = false): void {
@@ -9800,6 +9819,16 @@ assertRouteCurrent();
       );
     }
 
+    const gitReviewRequired = mekaGitReviewRequired(opts.remoteHostId, vo);
+    const remoteGitSyncRequired = mekaRemoteGitSyncRequired(opts.remoteHostId, vo);
+    const hasMekaSubmitMcp = (): boolean => {
+      const mcpConfig = expectedRuntimeMcpConfig();
+      if (mcpConfig) {
+        return Object.keys(mcpConfig).some((key) => key.startsWith('mcp_servers.meka_submit.'));
+      }
+      return appliedSessionMcpFingerprints.has('meka_submit');
+    };
+
     const commandExecutionApproval = async (
       params: CommandExecutionRequestApprovalParams,
       rpc?: { requestId: string | number },
@@ -9810,13 +9839,34 @@ assertRouteCurrent();
       if (turnGate instanceof Promise && !(await turnGate)) return { decision: 'decline' };
       const requestId = rpc ? serverInteractionId(rpc.requestId) : params.approvalId ?? params.itemId;
       if (rpc && resolvedWhileBufferedRequestIds.delete(String(rpc.requestId))) return { decision: 'cancel' };
+      const displayInput = commandExecutionDisplayInput(params.command ?? '', params.cwd ?? '');
+      if (params.kind !== 'writeStdin') {
+        const reviewGuidance = mekaCodexShellGuidance(
+          params.command,
+          hasMekaSubmitMcp(),
+          gitReviewRequired,
+          displayInput.displayCommand,
+          remoteGitSyncRequired,
+        );
+        if (reviewGuidance) {
+          await deliverApprovalDenialFeedback(
+            params.threadId,
+            params.turnId,
+            params.itemId,
+            `approval:commandExecution:${requestId}`,
+            reviewGuidance,
+            'commandExecution',
+          );
+          return { decision: 'decline' };
+        }
+      }
       const decision = await awaitApprovalDecision(params.threadId, params.turnId, requestId, 'commandExecution', {
         kind: 'permission',
         requestId,
         toolUseId: params.itemId,
         toolName: params.kind === 'writeStdin' ? 'write_stdin' : 'exec',
         input: {
-          ...commandExecutionDisplayInput(params.command ?? '', params.cwd ?? ''),
+          ...displayInput,
           ...(params.kind ? { approvalKind: params.kind } : {}),
           ...(params.environmentId ? { environmentId: params.environmentId } : {}),
           ...(params.networkApprovalContext ? { networkApprovalContext: params.networkApprovalContext } : {}),

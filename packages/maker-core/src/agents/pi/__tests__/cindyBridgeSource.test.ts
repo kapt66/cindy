@@ -261,7 +261,11 @@ it('keeps text-only policy local and ordinary tools independent of host UI failu
   expect(await tool({ toolName: 'ask_user_question' }, ctx)).toBeUndefined();
 });
 
-it.each(['1', ''])('scopes the Pi Bash review guard to the host launch flag %j', async flag => {
+it.each([
+  { gitReview: '1', remoteGitSync: '1' },
+  { gitReview: '1', remoteGitSync: '' },
+  { gitReview: '', remoteGitSync: '' },
+])('scopes the Pi Bash review guard to launch flags %j', async ({ gitReview, remoteGitSync }) => {
   const source = CINDY_BRIDGE_EXTENSION_SOURCE;
   const guardStart = source.indexOf('const mekaReviewShellGuidance =');
   const guardEnd = source.indexOf('const PERMISSION_CONFIRMATION_TIMEOUT_GUIDANCE', guardStart);
@@ -271,7 +275,7 @@ it.each(['1', ''])('scopes the Pi Bash review guard to the host launch flag %j',
   const hooks = new Map<string, (event: { toolName: string; input: { command: string } }) => Promise<unknown>>();
   let submitConnected = false;
   runInNewContext(ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, {
-    process: { env: { CINDY_PI_MEKA_GIT_REVIEW: flag } },
+    process: { env: { CINDY_PI_MEKA_GIT_REVIEW: gitReview, CINDY_PI_MEKA_REMOTE_GIT_SYNC: remoteGitSync } },
     pi: { on: hooks.set.bind(hooks) },
     guestToolGate: null,
     toolsDisabledForTurn: () => false,
@@ -279,13 +283,21 @@ it.each(['1', ''])('scopes the Pi Bash review guard to the host launch flag %j',
   });
   const call = (command: string) => hooks.get('tool_call')!({ toolName: 'bash', input: { command } });
   for (const command of ['git -C /repo commit -m update', 'git push']) {
-    if (flag === '1') {
+    if (gitReview === '1') {
       const result = await call(command) as { block: boolean; reason: string };
       expect(result.block).toBe(true);
       expect(result.reason).toContain('MEKA_GIT_REVIEW_REQUIRED');
       expect(result.reason).toContain('meka_git_exec');
       expect(result.reason).toContain('meka_pick_review_info');
       expect(result.reason).toContain('meka_git_request_mr');
+    } else await expect(call(command)).resolves.toBeUndefined();
+  }
+  for (const command of ['git fetch origin', 'git pull --ff-only']) {
+    if (remoteGitSync === '1') {
+      const result = await call(command) as { block: boolean; reason: string };
+      expect(result.block).toBe(true);
+      expect(result.reason).toContain('MEKA_GIT_REVIEW_REQUIRED');
+      expect(result.reason).toContain('meka_git_exec');
     } else await expect(call(command)).resolves.toBeUndefined();
   }
   await expect(call('p4 opened')).resolves.toBeUndefined();
@@ -2258,6 +2270,7 @@ describe('cindy-bridge extension source', () => {
         resolvedCredentialEvidenceForHost: () => null,
         ownsPlanTool: () => true,
         gitReviewRequired: false,
+        remoteGitSyncRequired: false,
         mcpGateway: {
           isConnectedServer: () => false,
           resolveHookedCall: () => undefined,

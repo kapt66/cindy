@@ -42,7 +42,7 @@ function gatewayWithFetch(
     resolveFileWriteTargetPath: () => null, isCindyShellTool: () => false,
     resolvedCredentialEvidenceForHost: () => [],
     PERMISSION_TITLE: 'permission', PERMISSION_ALLOW: 'allow',
-    mekaReviewShellGuidance, gitReviewRequired: false,
+    mekaReviewShellGuidance, gitReviewRequired: false, remoteGitSyncRequired: false,
   };
   runInNewContext(compiled, context);
   const client = new context.Client({ name: serverName, url: 'https://example.test/mcp' }, 'fake-token');

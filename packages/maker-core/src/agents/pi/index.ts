@@ -1,6 +1,6 @@
 import { PROJECT_QUERY_TOOL, runProjectQuery } from '../shared/project-query.js';
 import { commonObservedThinking } from '@cindy/maker-shared/agent-task';
-import { mekaGitReviewRequired } from '../shared/meka-p4-shell.js';
+import { mekaGitReviewRequired, mekaRemoteGitSyncRequired } from '../shared/meka-p4-shell.js';
 import { piToolMarkupProjection } from './tool-markup-projection.js';
 import { estimatePiContext, type PiPromptSource } from './context-estimate.js';
 import { NATIVE_SUBSCRIPTION_ACCOUNT } from '../../interfaces/auth-adapter.js';
@@ -5390,6 +5390,7 @@ export class PiAgent extends BaseAgent {
           : {}),
         [PI_SESSION_ID_ENV]: opts.sessionId ?? '',
         CINDY_PI_MEKA_GIT_REVIEW: mekaGitReviewRequired(opts.remoteHostId, mutableVendorOptions) ? '1' : '',
+        CINDY_PI_MEKA_REMOTE_GIT_SYNC: mekaRemoteGitSyncRequired(opts.remoteHostId, mutableVendorOptions) ? '1' : '',
         ...(mutableVendorOptions.source === 'scheduler'
           && sessionHttpMcpServers.some((server) => isPsbAutoReportMcpServer(opts.remoteHostId, server))
           ? { CINDY_PI_AUTO_REVIEW_BASH_TIMEOUT_SECONDS: '45' }

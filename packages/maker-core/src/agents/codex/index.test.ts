@@ -41895,3 +41895,153 @@ describe('Codex local image original access and preview references (#17986)', ()
     }
   });
 });
+
+describe('Codex Meka VCS shell guard', () => {
+  it('enforces Meka P4 and Git shell guidance in Codex commandExecutionApproval and steers feedback to the model', async () => {
+    const interactionResolver = vi.fn(async () => ({ kind: 'permission' as const, behavior: 'allow' as const }));
+    const agent = new CodexAgent(createDeps());
+    const host = installFakeHost(
+      agent,
+      async (method) => {
+        if (method === Method.TurnStart) return { turn: { id: 'turn-1' } };
+        if (method === Method.TurnSteer) return {};
+        return undefined;
+      },
+      {
+        buildSessionMcpConfig: () => ({
+          'mcp_servers.meka_submit.url': 'http://127.0.0.1:47100/mcp/meka_submit',
+        }),
+      },
+    );
+    const psbHandle = await agent.startSession({
+      sessionId: 'session-codex-meka-shell-guard',
+      model: 'gpt-5',
+      workingDir: '/psb/ws',
+      remoteHostId: 'psb:ws-isolated-1',
+      permissionMode: 'bypassPermissions',
+    });
+    psbHandle.setInteractionResolver?.(interactionResolver);
+    try {
+      await psbHandle.send({ type: 'user', content: 'Sync and inspect VCS' });
+      const handlers = host.getThreadHandlers();
+      if (!handlers?.commandExecutionApproval) throw new Error('expected commandExecutionApproval');
+
+      for (const [itemId, command, expectedToken] of [
+        ['item-p4', 'p4 opened', 'meka_p4_exec'],
+        ['item-push', 'git push origin main', 'MEKA_GIT_REVIEW_REQUIRED'],
+        ['item-fetch', 'git fetch origin', 'meka_git_exec'],
+        ['item-pull', 'git -C /psb/ws pull --ff-only', 'meka_git_exec'],
+        ['item-pwsh', 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe -Command "git commit -m fix"', 'MEKA_GIT_REVIEW_REQUIRED'],
+      ] as const) {
+        const result = await handlers.commandExecutionApproval({
+          threadId: 'start-thread-id',
+          turnId: 'turn-1',
+          itemId,
+          command,
+          cwd: '/psb/ws',
+        });
+        expect(result).toEqual({ decision: 'decline' });
+        const steerCalls = host.request.mock.calls.filter(
+          ([method, params]) =>
+            method === Method.TurnSteer &&
+            JSON.stringify(params).includes(itemId),
+        );
+        expect(steerCalls).toHaveLength(1);
+        expect(JSON.stringify(steerCalls[0]?.[1])).toContain(expectedToken);
+      }
+
+      await expect(handlers.commandExecutionApproval({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        itemId: 'item-git-status',
+        command: 'git status',
+        cwd: '/psb/ws',
+      })).resolves.toEqual({ decision: 'accept' });
+
+      expect(interactionResolver).not.toHaveBeenCalled();
+    } finally {
+      await psbHandle.close();
+      await agent.dispose();
+    }
+
+    const plainAgent = new CodexAgent(createDeps());
+    const plainHost = installFakeHost(plainAgent);
+    const plainHandle = await plainAgent.startSession({
+      sessionId: 'session-codex-plain-shell',
+      model: 'gpt-5',
+      workingDir: '/local/repo',
+      permissionMode: 'bypassPermissions',
+    });
+    try {
+      const plainHandlers = plainHost.getThreadHandlers();
+      if (!plainHandlers?.commandExecutionApproval) throw new Error('expected commandExecutionApproval');
+      await expect(plainHandlers.commandExecutionApproval({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        itemId: 'plain-git-fetch',
+        command: 'git fetch origin',
+        cwd: '/local/repo',
+      })).resolves.toEqual({ decision: 'accept' });
+      await expect(plainHandlers.commandExecutionApproval({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        itemId: 'plain-p4',
+        command: 'p4 opened',
+        cwd: '/local/repo',
+      })).resolves.toEqual({ decision: 'accept' });
+    } finally {
+      await plainHandle.close();
+      await plainAgent.dispose();
+    }
+
+    const localBoundAgent = new CodexAgent(createDeps());
+    const localBoundHost = installFakeHost(localBoundAgent, async (method) => {
+      if (method === Method.TurnStart) return { turn: { id: 'turn-local-bound' } };
+      if (method === Method.TurnSteer) return {};
+      return undefined;
+    });
+    const localBoundHandle = await localBoundAgent.startSession({
+      sessionId: 'session-codex-local-mcpr-bound',
+      model: 'gpt-5',
+      workingDir: '/local/repo',
+      permissionMode: 'bypassPermissions',
+      vendorOptions: { source: 'meka', mekaMcprReviewBound: true },
+    });
+    try {
+      await localBoundHandle.send({ type: 'user', content: 'Fetch and commit locally' });
+      const localHandlers = localBoundHost.getThreadHandlers();
+      if (!localHandlers?.commandExecutionApproval) throw new Error('expected commandExecutionApproval');
+      await expect(localHandlers.commandExecutionApproval({
+        threadId: 'start-thread-id',
+        turnId: 'turn-local-bound',
+        itemId: 'local-bound-commit',
+        command: 'git commit -m update',
+        cwd: '/local/repo',
+      })).resolves.toEqual({ decision: 'decline' });
+      await expect(localHandlers.commandExecutionApproval({
+        threadId: 'start-thread-id',
+        turnId: 'turn-local-bound',
+        itemId: 'local-bound-push',
+        command: 'git push origin topic',
+        cwd: '/local/repo',
+      })).resolves.toEqual({ decision: 'decline' });
+      await expect(localHandlers.commandExecutionApproval({
+        threadId: 'start-thread-id',
+        turnId: 'turn-local-bound',
+        itemId: 'local-bound-fetch',
+        command: 'git fetch origin',
+        cwd: '/local/repo',
+      })).resolves.toEqual({ decision: 'accept' });
+      await expect(localHandlers.commandExecutionApproval({
+        threadId: 'start-thread-id',
+        turnId: 'turn-local-bound',
+        itemId: 'local-bound-pull',
+        command: 'git pull --ff-only',
+        cwd: '/local/repo',
+      })).resolves.toEqual({ decision: 'accept' });
+    } finally {
+      await localBoundHandle.close();
+      await localBoundAgent.dispose();
+    }
+  });
+});

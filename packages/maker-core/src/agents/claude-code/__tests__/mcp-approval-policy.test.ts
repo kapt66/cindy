@@ -1640,6 +1640,8 @@ describe('remote sessions share the same permission semantics', () => {
       const commit = await decisions('git -C /repo commit -m update');
       if (bound) expect(commit).toContainEqual(denied);
       else expect(commit).not.toContainEqual(denied);
+      expect(await decisions('git -C /repo fetch origin')).not.toContainEqual(denied);
+      expect(await decisions('git -C /repo pull --ff-only')).not.toContainEqual(denied);
       expect(await decisions('git -C /repo status')).not.toContainEqual(denied);
     } finally {
       await handle.close();
@@ -1676,7 +1678,12 @@ describe('remote sessions share the same permission semantics', () => {
         expect(result.status, result.stderr).toBe(0);
         return result.stdout.trim();
       };
-      for (const denied of ['git commit -m update', 'git -C "/repo with spaces" push origin branch']) {
+      for (const denied of [
+        'git commit -m update',
+        'git -C "/repo with spaces" push origin branch',
+        'git fetch origin',
+        'git -C /repo pull --ff-only',
+      ]) {
         expect(JSON.parse(invoke(denied))).toMatchObject({ hookSpecificOutput: {
           permissionDecision: 'deny', permissionDecisionReason: expect.stringContaining('MEKA_GIT_REVIEW_REQUIRED'),
         } });

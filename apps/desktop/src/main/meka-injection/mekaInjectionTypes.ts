@@ -49,7 +49,14 @@ export interface ApplyMekaRuntimeConfigDeps {
   ) => Promise<MekaSkillSnapshot | null>;
   readPersistedSession?: (sessionId: string) => Promise<PersistedMekaSessionBinding | null>;
   readSessionPrompts?: MekaSessionPromptReader;
-  readPsbWorkspaceContext?: (psbSessionId: string) => MekaPsbWorkspaceContext | undefined;
+  readPsbWorkspaceContext?: (
+    psbSessionId: string,
+  ) =>
+    | MekaPsbWorkspaceContext
+    | null
+    | undefined
+    | Promise<MekaPsbWorkspaceContext | null | undefined>;
+  psbWorkspaceContextTimeoutMs?: number;
 }
 
 export interface AppliedMekaRuntimeConfig {

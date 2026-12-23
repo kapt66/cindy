@@ -411,6 +411,196 @@ describe('executeIsolatedRemoteP4', () => {
     expect(res.succeededPaths).toHaveLength(34);
     expect(res.failedPaths).toEqual([{ path: 'src/f02.ts', code: 'STALE', errorZh: '已过期' }]);
   });
+
+  it('falls back for legacy workspaces on transient readFailed/unavailable and numbered changelists while isolated fails closed', async () => {
+    for (const kind of ['readFailed', 'unavailable'] as const) {
+      const legacyFallback = vi.fn(async () => ({ ok: true, via: `legacy-${kind}` }));
+      const legacyCatalogueCtx = makeContext({
+        isIsolated: false,
+        readCatalogue: vi.fn(async () => ({ kind })),
+        fallbackExec: legacyFallback,
+      });
+      await expect(executeIsolatedRemoteP4({ subcommand: 'status' }, legacyCatalogueCtx)).resolves.toEqual({
+        ok: true,
+        via: `legacy-${kind}`,
+      });
+      expect(legacyFallback).toHaveBeenCalledOnce();
+
+      const legacyRepoFallback = vi.fn(async () => ({ ok: true, via: `repo-${kind}` }));
+      const legacyRepoCtx = makeContext({
+        isIsolated: false,
+        readRepository: vi.fn(async () => ({ kind })),
+        fallbackExec: legacyRepoFallback,
+      });
+      await expect(executeIsolatedRemoteP4({ subcommand: 'opened' }, legacyRepoCtx)).resolves.toEqual({
+        ok: true,
+        via: `repo-${kind}`,
+      });
+      expect(legacyRepoFallback).toHaveBeenCalledOnce();
+
+      const legacyDiffFallback = vi.fn(async () => ({ ok: true, via: `diff-${kind}` }));
+      const legacyDiffCtx = makeContext({
+        isIsolated: false,
+        readAgentFileDiff: vi.fn(async () => ({ kind })),
+        fallbackExec: legacyDiffFallback,
+      });
+      await expect(executeIsolatedRemoteP4({ subcommand: 'diff' }, legacyDiffCtx)).resolves.toEqual({
+        ok: true,
+        via: `diff-${kind}`,
+      });
+      expect(legacyDiffFallback).toHaveBeenCalledOnce();
+
+      const isolatedFallback = vi.fn(async () => ({ ok: true }));
+      const isolatedCtx = makeContext({
+        isIsolated: true,
+        readCatalogue: vi.fn(async () => ({ kind })),
+        fallbackExec: isolatedFallback,
+      });
+      await expect(executeIsolatedRemoteP4({ subcommand: 'status' }, isolatedCtx)).rejects.toMatchObject({
+        code: 'MEKA_VCS_UNAVAILABLE',
+      });
+      expect(isolatedFallback).not.toHaveBeenCalled();
+
+      const isolatedRepoCtx = makeContext({
+        isIsolated: true,
+        readRepository: vi.fn(async () => ({ kind })),
+        fallbackExec: isolatedFallback,
+      });
+      await expect(executeIsolatedRemoteP4({ subcommand: 'opened' }, isolatedRepoCtx)).rejects.toMatchObject({
+        code: 'MEKA_VCS_UNAVAILABLE',
+      });
+      expect(isolatedFallback).not.toHaveBeenCalled();
+    }
+
+    const numberedClFallback = vi.fn(async () => ({ ok: true, via: 'numbered-cl' }));
+    const numberedClCtx = makeContext({
+      isIsolated: false,
+      fallbackExec: numberedClFallback,
+    });
+    await expect(
+      executeIsolatedRemoteP4({ subcommand: 'opened', changelist: '4242' }, numberedClCtx),
+    ).resolves.toEqual({ ok: true, via: 'numbered-cl' });
+    expect(numberedClFallback).toHaveBeenCalledOnce();
+    expect(numberedClCtx.readCatalogue).not.toHaveBeenCalled();
+
+    for (const failure of [
+      { ok: false as const, code: 'WORKSPACE_VCS_UNAVAILABLE', message: 'temporarily unavailable' },
+      { ok: false as const, code: 'PSB_UNREACHABLE', status: 503, message: 'upstream 503' },
+    ]) {
+      const legacyInfoFallback = vi.fn(async () => ({ ok: true, via: `p4query-${failure.code}` }));
+      const legacyInfoCtx = makeContext({
+        isIsolated: false,
+        p4Query: vi.fn(async () => failure),
+        fallbackExec: legacyInfoFallback,
+      });
+      await expect(executeIsolatedRemoteP4({ subcommand: 'info' }, legacyInfoCtx)).resolves.toEqual({
+        ok: true,
+        via: `p4query-${failure.code}`,
+      });
+      expect(legacyInfoFallback).toHaveBeenCalledOnce();
+
+      const legacyPreviewFallback = vi.fn(async () => ({ ok: true, via: `sync-preview-${failure.code}` }));
+      const legacyPreviewCtx = makeContext({
+        isIsolated: false,
+        p4Query: vi.fn(async (body) =>
+          body.action === 'info'
+            ? {
+                ok: true as const,
+                action: 'info' as const,
+                p4Port: 'p4:1666',
+                workspaceId: 'ws-1',
+                workspaceTitle: 'ws-1',
+                isolationMode: 'legacy' as const,
+                ephemeral: false,
+                depotRoot: '//depot',
+                pathInWorkspace: '.',
+                effectiveP4Revision: '@1',
+                lastSyncedAt: 1,
+                stdout: 'ok',
+              }
+            : failure,
+        ),
+        fallbackExec: legacyPreviewFallback,
+      });
+      await expect(
+        executeIsolatedRemoteP4({ subcommand: 'sync', preview: true }, legacyPreviewCtx),
+      ).resolves.toEqual({
+        ok: true,
+        via: `sync-preview-${failure.code}`,
+      });
+      expect(legacyPreviewFallback).toHaveBeenCalledOnce();
+
+      const isolatedQueryFallback = vi.fn(async () => ({ ok: true, via: 'should-not-run' }));
+      const isolatedQueryCtx = makeContext({
+        isIsolated: true,
+        p4Query: vi.fn(async () => failure),
+        fallbackExec: isolatedQueryFallback,
+      });
+      await expect(executeIsolatedRemoteP4({ subcommand: 'info' }, isolatedQueryCtx)).resolves.toMatchObject({
+        ok: false,
+        exitCode: 1,
+        code: failure.code,
+      });
+      await expect(
+        executeIsolatedRemoteP4({ subcommand: 'sync', preview: true }, isolatedQueryCtx),
+      ).resolves.toMatchObject({
+        ok: false,
+        exitCode: 1,
+        code: failure.code,
+      });
+      expect(isolatedQueryFallback).not.toHaveBeenCalled();
+    }
+  });
+
+  it('checks abort signal and assertCurrent before and after non-preview syncWorkspace', async () => {
+    const preAborted = new AbortController();
+    preAborted.abort(new Error('cancelled before sync'));
+    const preAbortCtx = makeContext({ signal: preAborted.signal });
+    await expect(executeIsolatedRemoteP4({ subcommand: 'sync' }, preAbortCtx)).rejects.toThrow('cancelled before sync');
+    expect(preAbortCtx.syncWorkspace).not.toHaveBeenCalled();
+
+    const preInvalidCtx = makeContext({
+      assertCurrent: vi.fn(() => {
+        throw Object.assign(new Error('session invalidated before sync'), { code: 'MEKA_REVIEW_AUTH_REQUIRED' });
+      }),
+    });
+    await expect(executeIsolatedRemoteP4({ subcommand: 'sync' }, preInvalidCtx)).rejects.toMatchObject({
+      code: 'MEKA_REVIEW_AUTH_REQUIRED',
+    });
+    expect(preInvalidCtx.syncWorkspace).not.toHaveBeenCalled();
+
+    const midAbort = new AbortController();
+    const postAbortCtx = makeContext({
+      signal: midAbort.signal,
+      syncWorkspace: vi.fn(async () => {
+        midAbort.abort(new Error('cancelled during sync'));
+        return {
+          ok: true as const,
+          inProgress: false as const,
+          operationId: 'op-post',
+          syncState: 'synced' as const,
+          summaryZh: '同步完成',
+        };
+      }),
+    });
+    await expect(executeIsolatedRemoteP4({ subcommand: 'sync' }, postAbortCtx)).rejects.toThrow('cancelled during sync');
+    expect(postAbortCtx.syncWorkspace).toHaveBeenCalledOnce();
+
+    let assertCount = 0;
+    const postInvalidCtx = makeContext({
+      assertCurrent: vi.fn(() => {
+        assertCount += 1;
+        if (assertCount === 2) {
+          throw Object.assign(new Error('session invalidated after sync'), { code: 'MEKA_REVIEW_AUTH_REQUIRED' });
+        }
+      }),
+    });
+    await expect(executeIsolatedRemoteP4({ subcommand: 'sync' }, postInvalidCtx)).rejects.toMatchObject({
+      code: 'MEKA_REVIEW_AUTH_REQUIRED',
+    });
+    expect(postInvalidCtx.syncWorkspace).toHaveBeenCalledOnce();
+    expect(assertCount).toBe(2);
+  });
 });
 
 describe('Git pull and push guards', () => {

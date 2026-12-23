@@ -2132,6 +2132,101 @@ it('keeps legacy remote P4 read-only ops on control plane and routes write/manag
   expect(p4Cmds).toEqual(['add', 'edit', 'reconcile', 'reopen', 'sync', 'revert', 'delete', 'shelve', 'unshelve']);
 });
 
+it('fails closed when resolvePsbWorkspaceContext returns null and never falls back to raw shell', async () => {
+  const sessionId = 'null-ws-ctx-session';
+  const remoteHostId = 'psb:ws-null-ctx';
+  const originScope = { kind: 'remote_workspace', workspaceId: 'ws-null-ctx', psbSessionId: 'psb-null-ctx' };
+  const mekaWorkspaceSync = vi.fn();
+  mocks.auth.mockReturnValue({ isAuthenticated: true, dataOwnerId: 'owner', user: { id: 'member', membershipKind: 'org', orgSlug: 'test-org' } });
+  mocks.readOrigin.mockResolvedValue({ status: 'active', remoteHostId, workingDir: '/psb/ws', originScope });
+  mocks.workspaces.mockResolvedValue({
+    originSessionId: sessionId, originScope, localCandidates: [],
+    linkedRemoteWorkspaces: [{ sessionId, sourceSessionIds: [sessionId], sourceKind: 'main_session', workspaceId: 'ws-null-ctx', psbSessionId: 'psb-null-ctx' }],
+  });
+  mocks.remoteService.mockReturnValue({
+    resolvePsbWorkspaceContext: vi.fn().mockResolvedValue(null),
+    mekaWorkspaceVcs: vi.fn(),
+    mekaWorkspaceAgentFileDiff: vi.fn(),
+    mekaWorkspaceP4Query: vi.fn(),
+    mekaWorkspaceSync,
+    mekaWorkspaceP4FileAction: vi.fn(),
+  });
+  mocks.tunnelExec.mockClear();
+
+  const ports = await mocks.setNativePorts.mock.lastCall![0]!.open({ sessionId, remoteHostId, workingDir: '/psb/ws' }, new AbortController().signal);
+  await expect(ports.p4Exec({ subcommand: 'edit', files: ['a.ts'] })).rejects.toMatchObject({ code: 'MEKA_VCS_UNAVAILABLE' });
+  await expect(ports.p4Exec({ subcommand: 'status' })).rejects.toMatchObject({ code: 'MEKA_VCS_UNAVAILABLE' });
+  await expect(ports.gitExec({ instanceId: remoteHostId, action: 'fetch' })).rejects.toMatchObject({ code: 'MEKA_VCS_UNAVAILABLE' });
+  await expect(ports.gitExec({ instanceId: remoteHostId, action: 'pull' })).rejects.toMatchObject({ code: 'MEKA_VCS_UNAVAILABLE' });
+  await expect(ports.prepareReviewTarget({ vcsKind: 'p4_review', scope: { files: ['a.ts'] } })).rejects.toMatchObject({ code: 'MEKA_VCS_UNAVAILABLE' });
+  expect(mocks.tunnelExec).not.toHaveBeenCalled();
+  expect(mekaWorkspaceSync).not.toHaveBeenCalled();
+});
+
+it('routes legacy numbered changelist P4 queries to executeRemoteP4 and enforces isolated gitExec boundaries', async () => {
+  const sessionId = 'legacy-cl-and-git-boundary';
+  const remoteHostId = 'psb:ws-boundary';
+  const originScope = { kind: 'remote_workspace', workspaceId: 'ws-boundary', psbSessionId: 'psb-boundary' };
+  let isolationMode: 'legacy' | 'isolated' = 'legacy';
+  const mekaWorkspaceVcs = vi.fn(async () => ({ kind: 'readFailed' as const }));
+  let abortOnSync = false;
+  const controller = new AbortController();
+  const mekaWorkspaceSync = vi.fn(async () => {
+    if (abortOnSync) controller.abort(new Error('aborted during git sync'));
+    return { ok: true, inProgress: false, operationId: 'op-gb', syncState: 'synced', summaryZh: '同步完成' };
+  });
+  mocks.auth.mockReturnValue({ isAuthenticated: true, dataOwnerId: 'owner', user: { id: 'member', membershipKind: 'org', orgSlug: 'test-org' } });
+  mocks.readOrigin.mockResolvedValue({ status: 'active', remoteHostId, workingDir: '/psb/ws', originScope });
+  mocks.workspaces.mockResolvedValue({
+    originSessionId: sessionId, originScope, localCandidates: [],
+    linkedRemoteWorkspaces: [{ sessionId, sourceSessionIds: [sessionId], sourceKind: 'main_session', workspaceId: 'ws-boundary', psbSessionId: 'psb-boundary' }],
+  });
+  mocks.remoteService.mockReturnValue({
+    resolvePsbWorkspaceContext: vi.fn(async () => ({ workspaceId: 'ws-boundary', isolationMode, ephemeral: false })),
+    mekaWorkspaceVcs,
+    mekaWorkspaceAgentFileDiff: vi.fn(),
+    mekaWorkspaceP4Query: vi.fn(),
+    mekaWorkspaceSync,
+    mekaWorkspaceP4FileAction: vi.fn(),
+  });
+  mocks.tunnelExec.mockClear();
+  mocks.tunnelExec.mockImplementation(async (_host, request: { cmd: string; args?: readonly string[] }) => ({
+    exitCode: 0,
+    signal: null,
+    stdout: request.cmd === 'pwd' ? '/psb/ws\n' : `tunnel-${(request.args ?? []).join(' ')}`,
+    stderr: '',
+  }));
+
+  const ports = await mocks.setNativePorts.mock.lastCall![0]!.open({ sessionId, remoteHostId, workingDir: '/psb/ws' }, controller.signal);
+  await expect(ports.p4Exec({ subcommand: 'opened', changelist: '9876' })).resolves.toMatchObject({
+    ok: true,
+    stdout: 'tunnel-opened -c 9876 ./...',
+  });
+  expect(mekaWorkspaceVcs).not.toHaveBeenCalled();
+
+  await expect(ports.p4Exec({ subcommand: 'status' })).resolves.toMatchObject({
+    ok: true,
+    stdout: 'tunnel-opened ./...',
+  });
+  expect(mekaWorkspaceVcs).toHaveBeenCalledWith({ action: 'readCatalogue', workspaceId: 'ws-boundary' });
+
+  isolationMode = 'isolated';
+  await expect(
+    ports.gitExec({ instanceId: remoteHostId, action: 'write', subcommand: 'fetch', args: ['--all'] }),
+  ).rejects.toMatchObject({ code: 'MEKA_VCS_INVALID_INPUT' });
+  await expect(
+    ports.gitExec({ instanceId: remoteHostId, action: 'fetch', submodulePath: 'sub/a' }),
+  ).rejects.toMatchObject({ code: 'MEKA_VCS_INVALID_INPUT' });
+  await expect(
+    ports.gitExec({ instanceId: remoteHostId, action: 'pull', submodulePath: 'sub/a' }),
+  ).rejects.toMatchObject({ code: 'MEKA_VCS_INVALID_INPUT' });
+  expect(mekaWorkspaceSync).not.toHaveBeenCalled();
+
+  abortOnSync = true;
+  await expect(ports.gitExec({ instanceId: remoteHostId, action: 'fetch' })).rejects.toThrow('aborted during git sync');
+  expect(mekaWorkspaceSync).toHaveBeenCalledOnce();
+});
+
 it('refreshes listP4Workspaces once when the cached candidate list is empty', async () => {
   const sessionId = 'empty-p4-cache-refresh';
   const remoteHostId = 'psb:ws-refresh';

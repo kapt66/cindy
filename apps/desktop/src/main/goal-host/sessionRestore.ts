@@ -8,6 +8,8 @@ import {
 } from '../meka-injection/index.js';
 import { ensurePersistedMekaSessionBinding } from '../meka-injection/persistedBinding.js';
 import { isMekaAssistantSession } from '../../shared/mekaAssistantSession.js';
+import { parsePsbRemoteHostId } from '../../shared/psb-remote-workspace.js';
+import { readOrResolvePsbWorkspaceContext } from '../remote-workspace/index.js';
 import { getSessionRowSnapshot } from '../localDb/ipc/sessions.js';
 import { markOrcaMcpHydratedIfNeeded } from '../maker-ipc/orcaMcpHydrationCache.js';
 import { preparePersistedOrcaSessionStart } from '../maker-ipc/orcaSessionStartOptions.js';
@@ -38,6 +40,7 @@ export interface RestoreGoalSessionDeps {
   markOrcaHydrated?: (sessionId: string, opts: MakerSessionCreateOpts) => void;
   wireSession?: (session: Session) => void;
   ensureMekaBinding?: (sessionId: string) => Promise<PersistedMekaSessionBinding | null>;
+  readPsbWorkspaceContext?: ApplyMekaRuntimeConfigDeps['readPsbWorkspaceContext'];
   applyMekaRuntime?: (
     opts: MakerSessionCreateOpts,
     deps: ApplyMekaRuntimeConfigDeps,
@@ -80,9 +83,13 @@ export async function restoreSessionForGoal(
 
     const ensureMekaBinding = deps.ensureMekaBinding ?? ensurePersistedMekaSessionBinding;
     const persistedBinding = await ensureMekaBinding(sessionId);
-    if (isMekaAssistantSession(persistedBinding)) {
+    const hasPsbRemoteHost =
+      parsePsbRemoteHostId(opts.remoteHostId) !== null ||
+      parsePsbRemoteHostId(persistedBinding?.remoteHostId) !== null;
+    if (isMekaAssistantSession(persistedBinding) || hasPsbRemoteHost) {
       await (deps.applyMekaRuntime ?? applyMekaRuntimeConfig)(opts, {
         readPersistedSession: ensureMekaBinding,
+        readPsbWorkspaceContext: deps.readPsbWorkspaceContext ?? readOrResolvePsbWorkspaceContext,
       });
     }
 

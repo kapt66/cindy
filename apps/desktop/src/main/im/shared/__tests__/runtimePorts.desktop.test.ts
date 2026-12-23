@@ -3,6 +3,15 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   bootstrapImSession: vi.fn(async () => ({ id: 'bootstrapped-session' })),
   rawCreateSession: vi.fn(async () => ({ id: 'raw-session' })),
+  applyMekaRuntimeConfig: vi.fn(async () => ({
+    didApply: false,
+    mcpProviderIds: [],
+    inlineMcpCount: 0,
+    skillsCount: 0,
+    platformSkillsCount: 0,
+    skillSnapshot: null,
+  })),
+  readOrResolvePsbWorkspaceContext: vi.fn(),
 }));
 
 vi.mock('../../../i18n.desktop.js', () => ({ t: (key: string) => key }));
@@ -57,6 +66,12 @@ vi.mock('../../../maker-host/model-visibility-mirror.js', () => ({
 }));
 vi.mock('../../../localDb/client/current.js', () => ({ tryGetDbClient: () => null }));
 vi.mock('../../../localDb/ipc/messages.js', () => ({ readAutoReviewHistoryPage: vi.fn(async () => []) }));
+vi.mock('../../../meka-injection/index.js', () => ({
+  applyMekaRuntimeConfig: mocks.applyMekaRuntimeConfig,
+}));
+vi.mock('../../../remote-workspace/index.js', () => ({
+  readOrResolvePsbWorkspaceContext: mocks.readOrResolvePsbWorkspaceContext,
+}));
 
 import { bindDesktopImRuntime } from '../runtimePorts.desktop.js';
 import { readImRuntimePorts } from '../runtimePorts.js';
@@ -83,5 +98,23 @@ describe('bindDesktopImRuntime', () => {
     expect(session).toEqual({ id: 'bootstrapped-session' });
     expect(mocks.bootstrapImSession).toHaveBeenCalledWith(opts);
     expect(mocks.rawCreateSession).not.toHaveBeenCalled();
+  });
+
+  it('wires readOrResolvePsbWorkspaceContext into IM mekaSessionStart.applyRuntimeConfig', async () => {
+    bindDesktopImRuntime();
+    const opts = {
+      id: 'im-psb-session',
+      agentKind: 'codex' as const,
+      workingDir: '/psb/ws',
+      model: 'gpt-5',
+      remoteHostId: 'psb:im-ws-1',
+    };
+
+    await readImRuntimePorts().mekaSessionStart?.applyRuntimeConfig(opts);
+
+    expect(mocks.applyMekaRuntimeConfig).toHaveBeenCalledWith(opts, {
+      readPersistedSession: expect.any(Function),
+      readPsbWorkspaceContext: mocks.readOrResolvePsbWorkspaceContext,
+    });
   });
 });

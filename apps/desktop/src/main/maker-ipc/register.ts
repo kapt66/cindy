@@ -1355,7 +1355,7 @@ import {
   createPsbSessionRebindCoordinator,
   type PsbSessionRebindDeps,
 } from '../remote-workspace/sessionRebind.js';
-import { getPsbRemoteService } from '../remote-workspace/index.js';
+import { getPsbRemoteService, readOrResolvePsbWorkspaceContext } from '../remote-workspace/index.js';
 import { getPsbAdminRecentWorkspaceStore } from '../remote-workspace/adminRecentRuntime.js';
 import { broadcastPsbSessionsRebound } from '../remote-workspace/push.js';
 import { toPsbRemoteFailure } from '../remote-workspace/psbClient.js';
@@ -11856,8 +11856,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     }
     const mekaRuntime = await applyMekaRuntimeConfig(o, {
       readPersistedSession: ensurePersistedMekaSessionBinding,
-      readPsbWorkspaceContext: (psbSessionId) =>
-        getPsbRemoteService().readPsbWorkspaceContext(psbSessionId) ?? undefined,
+      readPsbWorkspaceContext: readOrResolvePsbWorkspaceContext,
     });
     if (mekaRuntime.didApply) {
       log.info('Meka runtime config applied before session start', {
@@ -12471,8 +12470,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             });
             await applyMekaRuntimeConfig(opts as MakerSessionCreateOpts, {
               readPersistedSession: ensurePersistedMekaSessionBinding,
-              readPsbWorkspaceContext: (psbSessionId) =>
-                getPsbRemoteService().readPsbWorkspaceContext(psbSessionId) ?? undefined,
+              readPsbWorkspaceContext: readOrResolvePsbWorkspaceContext,
+            });
+          } else if (
+            parsePsbRemoteHostId(opts.remoteHostId) !== null ||
+            parsePsbRemoteHostId(mekaBinding?.remoteHostId) !== null
+          ) {
+            await applyMekaRuntimeConfig(opts as MakerSessionCreateOpts, {
+              readPersistedSession: ensurePersistedMekaSessionBinding,
+              readPsbWorkspaceContext: readOrResolvePsbWorkspaceContext,
             });
           }
           const session = await localMaker.createSession(opts);

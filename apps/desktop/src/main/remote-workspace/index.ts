@@ -716,6 +716,15 @@ export function getPsbRemoteService(): PsbRemoteService {
   return serviceSingleton;
 }
 
+export function readOrResolvePsbWorkspaceContext(
+  psbSessionId: string,
+): PsbWorkspaceContext | Promise<PsbWorkspaceContext | null> | null {
+  const id = psbSessionId.trim();
+  if (!id) return null;
+  const service = getPsbRemoteService();
+  return service.readPsbWorkspaceContext(id) ?? service.resolvePsbWorkspaceContext(id);
+}
+
 export function disposePsbRemoteService(): void {
   const current = serviceSingleton;
   serviceSingleton = null;

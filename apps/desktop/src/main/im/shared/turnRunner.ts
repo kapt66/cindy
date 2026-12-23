@@ -1,4 +1,5 @@
 import { isMekaAssistantSession } from '../../../shared/mekaAssistantSession.js';
+import { parsePsbRemoteHostId } from '../../../shared/psb-remote-workspace.js';
 import { ACP_ACTION_REQUIRED_REASON } from '@cindy/maker-shared/error-redaction';
 import { AcpActionRequiredError, AgentStartupStoppedError, AgentStartupCleanupPendingError } from '@cindy/maker-core';
 import { readTopicBindingCreatedAt } from '../feishu/topicBinding.js';
@@ -2923,6 +2924,8 @@ export function createTurnRunner(
           mekaRole: row.mekaRole,
         });
         await runtime.mekaSessionStart?.applyRuntimeConfig(createOpts);
+      } else if (parsePsbRemoteHostId(createOpts.remoteHostId) !== null) {
+        await runtime.mekaSessionStart?.applyRuntimeConfig(createOpts);
       }
       current = await runtime.createSession(createOpts);
       const [latest] = await getDbClient().drizzle.select().from(sessionsTable)
@@ -3339,6 +3342,12 @@ export function createTurnRunner(
         mekaRoleId: mekaBinding.mekaRoleId,
         mekaRole: mekaBinding.mekaRole,
       });
+      await runtime.mekaSessionStart?.applyRuntimeConfig(createOpts);
+    } else if (
+      coldStart &&
+      (parsePsbRemoteHostId(createOpts.remoteHostId) !== null ||
+        parsePsbRemoteHostId(mekaBinding?.remoteHostId) !== null)
+    ) {
       await runtime.mekaSessionStart?.applyRuntimeConfig(createOpts);
     }
     const makerSession = await runtime.createSession(createOpts);

@@ -1,5 +1,16 @@
 import { describe, expect, it, vi } from 'vitest';
 
+const loggerMocks = vi.hoisted(() => ({
+  warn: vi.fn(),
+  info: vi.fn(),
+  debug: vi.fn(),
+  error: vi.fn(),
+}));
+
+vi.mock('../../logger.js', () => ({
+  createLogger: () => loggerMocks,
+}));
+
 vi.mock('../../meka-settings/ipc.js', () => ({
   getMekaRouterService: () => ({ listProjectBindings: vi.fn(async () => []) }),
 }));
@@ -225,5 +236,74 @@ describe('PSB isolated workspace VCS segment (order 80)', () => {
 
     expect(readPsbWorkspaceContext).toHaveBeenCalledWith('persisted-psb-9');
     expectUnifiedGuidance(opts.userPrompt ?? '');
+  });
+
+  it('awaits async PSB workspace context resolution on cold restart and logs timeout or failure without hanging', async () => {
+    loggerMocks.warn.mockClear();
+    const coldOpts = psbOpts({ remoteHostId: 'psb:cold-psb-1' });
+    await applyMekaRuntimeConfig(coldOpts, {
+      readPsbWorkspaceContext: vi.fn(async () => ({
+        workspaceId: 'ws-cold',
+        isolationMode: 'isolated' as const,
+      })),
+    });
+    expectUnifiedGuidance(coldOpts.userPrompt ?? '');
+
+    const frozenColdOpts = psbOpts({
+      remoteHostId: 'psb:cold-frozen-1',
+      vendorOptions: { source: 'meka', mekaRuntimeResolved: true },
+    });
+    await applyMekaRuntimeConfig(frozenColdOpts, {
+      materializeSkillSnapshot: vi.fn(async () => null),
+      readPsbWorkspaceContext: vi.fn(async () => ({
+        workspaceId: 'ws-cold-frozen',
+        isolationMode: 'isolated' as const,
+      })),
+    });
+    expectUnifiedGuidance(frozenColdOpts.userPrompt ?? '');
+
+    const failedOpts = psbOpts({ remoteHostId: 'psb:fail-1' });
+    await applyMekaRuntimeConfig(failedOpts, {
+      readPsbWorkspaceContext: vi.fn(async () => {
+        throw new Error('PSB backend down');
+      }),
+    });
+    expect(failedOpts.userPrompt).toBe('USER REQUEST');
+    expect(loggerMocks.warn).toHaveBeenCalledWith(
+      'psb workspace context resolution failed for VCS prompt injection',
+      expect.objectContaining({ psbSessionId: 'fail-1', error: 'PSB backend down' }),
+    );
+
+    const nullOpts = psbOpts({ remoteHostId: 'psb:null-1' });
+    await applyMekaRuntimeConfig(nullOpts, {
+      readPsbWorkspaceContext: vi.fn(async () => null),
+    });
+    expect(nullOpts.userPrompt).toBe('USER REQUEST');
+    expect(loggerMocks.warn).toHaveBeenCalledWith(
+      'psb workspace context unavailable for VCS prompt injection',
+      expect.objectContaining({ psbSessionId: 'null-1' }),
+    );
+
+    let rejectHung: ((err: Error) => void) | undefined;
+    const timeoutOpts = psbOpts({ remoteHostId: 'psb:slow-1' });
+    await applyMekaRuntimeConfig(timeoutOpts, {
+      psbWorkspaceContextTimeoutMs: 15,
+      readPsbWorkspaceContext: vi.fn(
+        () =>
+          new Promise<MekaPsbWorkspaceContext | null>((_resolve, reject) => {
+            rejectHung = reject;
+          }),
+      ),
+    });
+    rejectHung?.(new Error('late rejection after timeout'));
+    await Promise.resolve();
+    expect(timeoutOpts.userPrompt).toBe('USER REQUEST');
+    expect(loggerMocks.warn).toHaveBeenCalledWith(
+      'psb workspace context resolution failed for VCS prompt injection',
+      expect.objectContaining({
+        psbSessionId: 'slow-1',
+        error: expect.stringContaining('timed out'),
+      }),
+    );
   });
 });

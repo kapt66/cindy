@@ -21,6 +21,39 @@ const REMOTE_P4_FILE_ACTION_BATCH_SIZE = 32;
 const REMOTE_P4_DIFF_DEFAULT_LIMIT = 20;
 const REMOTE_P4_DIFF_MAX_BYTES = 256 * 1024;
 const REMOTE_P4_CHANGES_MAX_PATHS = 20;
+const LEGACY_P4_QUERY_TRANSIENT_CODES = new Set([
+  'UNSUPPORTED',
+  'UNAVAILABLE',
+  'SERVICE_UNAVAILABLE',
+  'WORKSPACE_VCS_UNAVAILABLE',
+  'PSB_WORKSPACE_VCS_UNAVAILABLE',
+  'WORKSPACE_VCS_UNSUPPORTED',
+  'PSB_WORKSPACE_VCS_UNSUPPORTED',
+  'PSB_UNREACHABLE',
+  'MEKA_VCS_UNAVAILABLE',
+  'TIMEOUT',
+  'UPSTREAM_TIMEOUT',
+  'BAD_GATEWAY',
+  'GATEWAY_TIMEOUT',
+  'NETWORK_ERROR',
+  'READ_FAILED',
+  'CLIENT_OFFLINE',
+  'INTERNAL_ERROR',
+  'UNKNOWN',
+]);
+
+function canFallbackLegacyP4QueryFailure(
+  response: Extract<PsbWorkspaceP4QueryResult, { readonly ok: false }>,
+): boolean {
+  if (response.unsupported) return true;
+  if (
+    typeof response.status === 'number' &&
+    (response.status === 408 || response.status === 429 || response.status >= 500)
+  ) {
+    return true;
+  }
+  return LEGACY_P4_QUERY_TRANSIENT_CODES.has(response.code.trim().toUpperCase());
+}
 
 function p4FileSpec(file: string): string {
   if (['.', '...', './...'].includes(file)) return './...';
@@ -318,6 +351,14 @@ export async function executeIsolatedRemoteP4(
 
   const subDir = resolveRemoteP4SubDir(context.workspaceRoot, input.workspacePath);
   const canFallback = !context.isIsolated && context.fallbackExec !== undefined;
+  const hasNumberedChangelist = Boolean(
+    changelist && changelist.trim().toLowerCase() !== 'default',
+  );
+  if (canFallback && hasNumberedChangelist && subcommand !== 'describe') {
+    return context.fallbackExec!();
+  }
+  const isLegacyFallbackReadKind = (kind: MekaVcsResult['kind']): boolean =>
+    kind === 'mekaReadUnsupported' || kind === 'readFailed' || kind === 'unavailable';
 
   const ensureCatalogue = async (): Promise<
     { readonly kind: 'fallback'; readonly value: unknown } | { readonly kind: 'ready'; readonly repo: MekaVcsRepository; readonly repoSubDir: string }
@@ -330,6 +371,9 @@ export async function executeIsolatedRemoteP4(
     if (catalogue.kind === 'mekaReadUnsupported') {
       if (canFallback) return { kind: 'fallback', value: await context.fallbackExec!() };
       execFailure('MEKA_VCS_UNAVAILABLE', '当前 PSB 服务端暂不支持隔离工作区 P4 控制面接口，请先升级 PSB 服务端。');
+    }
+    if (canFallback && isLegacyFallbackReadKind(catalogue.kind)) {
+      return { kind: 'fallback', value: await context.fallbackExec!() };
     }
     if (catalogue.kind !== 'catalogue') {
       execFailure('MEKA_VCS_UNAVAILABLE', `无法读取远程工作区仓库目录（${catalogue.kind}）。`);
@@ -361,6 +405,9 @@ export async function executeIsolatedRemoteP4(
     if (repoResult.kind === 'mekaReadUnsupported') {
       if (canFallback) return { kind: 'fallback', value: await context.fallbackExec!() };
       execFailure('MEKA_VCS_UNAVAILABLE', '当前 PSB 服务端暂不支持隔离工作区 P4 状态读取接口，请先升级 PSB 服务端。');
+    }
+    if (canFallback && isLegacyFallbackReadKind(repoResult.kind)) {
+      return { kind: 'fallback', value: await context.fallbackExec!() };
     }
     if (repoResult.kind !== 'repository') {
       execFailure('MEKA_VCS_UNAVAILABLE', `无法读取远程 P4 仓库状态（${repoResult.kind}）。`);
@@ -505,8 +552,10 @@ export async function executeIsolatedRemoteP4(
       const scopedFiles = normalizeRemoteP4PathList(input.files, repoSubDir, true);
       const changesPaths = toChangesQueryPaths(repoSubDir, scopedFiles);
       const info = await context.p4Query({ action: 'info', ...(checkoutPath ? { checkoutPath } : {}) });
+      context.signal.throwIfAborted();
+      context.assertCurrent();
       if (!info.ok) {
-        if (info.unsupported && canFallback) return context.fallbackExec!();
+        if (canFallback && canFallbackLegacyP4QueryFailure(info)) return context.fallbackExec!();
         const message = redactToolOutput(info.message);
         return { ok: false, exitCode: 1, code: info.code, message, stdout: '', stderr: message };
       }
@@ -516,8 +565,10 @@ export async function executeIsolatedRemoteP4(
         ...(changesPaths.length ? { paths: changesPaths } : {}),
         limit: 10,
       });
+      context.signal.throwIfAborted();
+      context.assertCurrent();
       if (!changes.ok) {
-        if (changes.unsupported && canFallback) return context.fallbackExec!();
+        if (canFallback && canFallbackLegacyP4QueryFailure(changes)) return context.fallbackExec!();
         const message = redactToolOutput(changes.message);
         return { ok: false, exitCode: 1, code: changes.code, message, stdout: '', stderr: message };
       }
@@ -528,11 +579,15 @@ export async function executeIsolatedRemoteP4(
     const note = narrowFiles
       ? '（隔离远程工作区已按安全增量同步执行，本地已修改文件受保护。）'
       : undefined;
+    context.signal.throwIfAborted();
+    context.assertCurrent();
     const syncResult = await context.syncWorkspace({
       scope: 'p4',
       allowWhileDesktopOpen: true,
       callerAgentSessionId: context.psbSessionId,
     });
+    context.signal.throwIfAborted();
+    context.assertCurrent();
     if (!syncResult.ok && syncResult.unsupported && canFallback) {
       return context.fallbackExec!();
     }
@@ -578,7 +633,7 @@ export async function executeIsolatedRemoteP4(
     context.signal.throwIfAborted();
     context.assertCurrent();
     if (!response.ok) {
-      if (response.unsupported && canFallback) return context.fallbackExec!();
+      if (canFallback && canFallbackLegacyP4QueryFailure(response)) return context.fallbackExec!();
       const message = redactToolOutput(response.message);
       return { ok: false, exitCode: 1, code: response.code, message, stdout: '', stderr: message };
     }
@@ -634,6 +689,9 @@ export async function executeIsolatedRemoteP4(
     if (diffResult.kind === 'mekaReadUnsupported') {
       if (canFallback) return context.fallbackExec!();
       execFailure('MEKA_VCS_UNAVAILABLE', '当前 PSB 服务端暂不支持隔离工作区 P4 diff 接口，请先升级 PSB 服务端。');
+    }
+    if (canFallback && isLegacyFallbackReadKind(diffResult.kind)) {
+      return context.fallbackExec!();
     }
     if (diffResult.kind !== 'fileDiff') {
       skippedDiffs.push({ path: redactToolOutput(change.path), reason: diffResult.kind });

@@ -1,6 +1,12 @@
 import { spawnSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
-import { claudeRemoteMekaGitReviewHook, mekaGitReviewRequired, mekaReviewShellGuidance } from '../meka-p4-shell.js';
+import {
+  claudeRemoteMekaGitReviewHook,
+  mekaCodexShellGuidance,
+  mekaGitReviewRequired,
+  mekaRemoteGitSyncRequired,
+  mekaReviewShellGuidance,
+} from '../meka-p4-shell.js';
 
 const mekaP4ShellGuidance = (tool: string, input: unknown) => mekaReviewShellGuidance(tool, input, true, false);
 
@@ -122,6 +128,83 @@ describe('Meka Git review shell guidance', () => {
     expect(gitOutput.hookSpecificOutput.permissionDecisionReason).toContain('meka_git_exec');
     expect(gitOutput.hookSpecificOutput.permissionDecisionReason).toContain('meka_pick_review_info');
     expect(gitOutput.hookSpecificOutput.permissionDecisionReason).toContain('meka_git_request_mr');
+    for (const syncCommand of ['git fetch origin', 'git -C /repo pull --ff-only']) {
+      const syncOutput = JSON.parse(run(syncCommand));
+      expect(syncOutput).toMatchObject({
+        hookSpecificOutput: {
+          permissionDecision: 'deny',
+          permissionDecisionReason: expect.stringContaining('meka_git_exec'),
+        },
+      });
+    }
     expect(run('git status')).toBe('');
+  });
+
+  it.each([
+    ['Bash', 'git fetch origin'],
+    ['Bash', 'git -C /repo fetch --all'],
+    ['Bash', 'git pull --ff-only'],
+    ['Bash', 'cd repo && env GIT_TERMINAL_PROMPT=0 /usr/bin/git pull origin main'],
+    ['Bash', "bash -lc 'git fetch origin'"],
+    ['Bash', "zsh -lc 'git -C /repo pull'"],
+    ['PowerShell', '& "C:\\Program Files\\Git\\bin\\git.exe" fetch origin'],
+    ['PowerShell', 'cmd /c git pull --ff-only'],
+    ['PowerShell', "pwsh -Command 'git fetch'"],
+  ])('redirects %s git fetch/pull only in remote PSB/MCPR workspaces (%s)', (tool, command) => {
+    const psbReason = mekaReviewShellGuidance(
+      tool,
+      { command },
+      false,
+      mekaGitReviewRequired('psb:ws-1'),
+      mekaRemoteGitSyncRequired('psb:ws-1'),
+    );
+    expect(psbReason).toContain('[MEKA_GIT_REVIEW_REQUIRED]');
+    expect(psbReason).toContain('meka_git_exec');
+    const mcprReason = mekaReviewShellGuidance(
+      tool,
+      { command },
+      false,
+      mekaGitReviewRequired('mcpr:game-1'),
+      mekaRemoteGitSyncRequired('mcpr:game-1'),
+    );
+    expect(mcprReason).toContain('[MEKA_GIT_REVIEW_REQUIRED]');
+    expect(mcprReason).toContain('meka_git_exec');
+    const localBoundVendor = { source: 'meka', mekaMcprReviewBound: true };
+    expect(mekaGitReviewRequired(undefined, localBoundVendor)).toBe(true);
+    expect(mekaRemoteGitSyncRequired(undefined, localBoundVendor)).toBe(false);
+    expect(
+      mekaReviewShellGuidance(
+        tool,
+        { command },
+        false,
+        mekaGitReviewRequired(undefined, localBoundVendor),
+        mekaRemoteGitSyncRequired(undefined, localBoundVendor),
+      ),
+    ).toBeUndefined();
+    expect(mekaRemoteGitSyncRequired('psb:ws-1', { source: 'scheduler' })).toBe(false);
+    expect(mekaRemoteGitSyncRequired('mcpr:game-1', { source: 'scheduler' })).toBe(false);
+  });
+
+  it('keeps git fetch/pull --help allowed and supports Codex POSIX and PowerShell command shapes', () => {
+    expect(mekaReviewShellGuidance('Bash', { command: 'git fetch --help' }, true, true, true)).toBeUndefined();
+    expect(mekaReviewShellGuidance('Bash', { command: 'git pull -h' }, true, true, true)).toBeUndefined();
+    expect(mekaCodexShellGuidance('p4 opened', true, false)).toContain('meka_p4_exec');
+    expect(mekaCodexShellGuidance('git fetch origin', false, true, undefined, true)).toContain('meka_git_exec');
+    expect(mekaCodexShellGuidance('git pull', false, true, undefined, true)).toContain('meka_git_exec');
+    expect(mekaCodexShellGuidance('git fetch origin', false, true, undefined, false)).toBeUndefined();
+    expect(mekaCodexShellGuidance('git pull', false, true, undefined, false)).toBeUndefined();
+    expect(mekaCodexShellGuidance('git commit -m fix', false, true, undefined, false)).toContain('[MEKA_GIT_REVIEW_REQUIRED]');
+    expect(
+      mekaCodexShellGuidance(
+        'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe -Command "git push origin topic"',
+        false,
+        true,
+        'git push origin topic',
+        false,
+      ),
+    ).toContain('[MEKA_GIT_REVIEW_REQUIRED]');
+    expect(mekaCodexShellGuidance('& "C:\\Program Files\\Perforce\\p4.exe" status', true, false)).toContain('meka_p4_exec');
+    expect(mekaCodexShellGuidance('echo "foo\\"; p4 info"', true, true, undefined, true)).toBeUndefined();
+    expect(mekaCodexShellGuidance('git status', true, true, undefined, true)).toBeUndefined();
   });
 });

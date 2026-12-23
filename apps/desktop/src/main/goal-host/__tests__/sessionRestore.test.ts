@@ -257,7 +257,10 @@ describe('Goal dormant session restore', () => {
     expect(ensureMekaBinding).toHaveBeenCalledWith('session-1');
     expect(applyMekaRuntime).toHaveBeenCalledWith(
       expect.objectContaining({ id: 'session-1' }),
-      { readPersistedSession: ensureMekaBinding },
+      {
+        readPersistedSession: ensureMekaBinding,
+        readPsbWorkspaceContext: expect.any(Function),
+      },
     );
     expect(applyMekaRuntime.mock.invocationCallOrder[0]!).toBeLessThan(
       vi.mocked(deps.maker.createSession).mock.invocationCallOrder[0]!,
@@ -333,5 +336,33 @@ describe('Goal dormant session restore', () => {
     }));
     expect(deps.hydrateProvider).toHaveBeenCalledWith('session-1', 'acp-plugin:agy:agy');
     expect(deps.warn).not.toHaveBeenCalled();
+  });
+
+  it('injects PSB workspace VCS context when restoring a PSB remote session without a Meka project binding', async () => {
+    const readPsbWorkspaceContext = vi.fn(async () => ({
+      workspaceId: 'ws-goal-1',
+      isolationMode: 'isolated' as const,
+    }));
+    const applyMekaRuntime = vi.fn().mockResolvedValue(EMPTY_MEKA_RESULT);
+    const deps = baseDeps({
+      maker: {
+        getSession: vi.fn(),
+        getSessionMeta: vi.fn().mockResolvedValue({ ...META, remoteHostId: 'psb:psb-goal-1' }),
+        createSession: vi.fn().mockResolvedValue(fakeSession()),
+      },
+      ensureMekaBinding: vi.fn().mockResolvedValue(ORDINARY_BINDING),
+      readPsbWorkspaceContext,
+      applyMekaRuntime,
+    });
+
+    await expect(restoreSessionForGoal('session-1', deps)).resolves.toBeDefined();
+
+    expect(applyMekaRuntime).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'session-1', remoteHostId: 'psb:psb-goal-1' }),
+      {
+        readPersistedSession: deps.ensureMekaBinding,
+        readPsbWorkspaceContext,
+      },
+    );
   });
 });

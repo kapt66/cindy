@@ -30,6 +30,7 @@ import { tryGetDbClient } from '../../localDb/client/current.js';
 import { readAutoReviewHistoryPage } from '../../localDb/ipc/messages.js';
 import { applyMekaRuntimeConfig } from '../../meka-injection/index.js';
 import { ensurePersistedMekaSessionBinding } from '../../meka-injection/persistedBinding.js';
+import { readOrResolvePsbWorkspaceContext } from '../../remote-workspace/index.js';
 
 export function bindDesktopImRuntime(): void {
   bindImRuntimePorts({
@@ -41,7 +42,10 @@ export function bindDesktopImRuntime(): void {
     mekaSessionStart: {
       readPersistedSession: sessionId => ensurePersistedMekaSessionBinding(sessionId),
       async applyRuntimeConfig(options) {
-        await applyMekaRuntimeConfig(options, { readPersistedSession: ensurePersistedMekaSessionBinding });
+        await applyMekaRuntimeConfig(options, {
+          readPersistedSession: ensurePersistedMekaSessionBinding,
+          readPsbWorkspaceContext: readOrResolvePsbWorkspaceContext,
+        });
       },
     },
     listProviders: allowSideEffects => getDesktopProviderService().listProviders({ allowSideEffects }),

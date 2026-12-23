@@ -14,6 +14,7 @@ import {
   type MekaSkillSnapshot,
 } from '../meka-projects/skillSnapshot.js';
 import { prepareMekaRuntimeMcp } from '../mcp-integrations/meka-runtime-mcp.js';
+import { createLogger } from '../logger.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { emptyMekaRuntimeResult } from './mekaApplyPlan.js';
 import {
@@ -33,6 +34,7 @@ import {
   type MekaNativeSkillMount,
   type MekaPromptSegment,
   type MekaPromptSegmentId,
+  type MekaPsbWorkspaceContext,
   type MekaSessionBindingPatch,
   type MekaSessionWorkspaceType,
   type PersistedMekaSessionBinding,
@@ -153,6 +155,8 @@ function mergePlatformMcp(current: readonly MekaRoleMcpEntry[]): MekaRoleMcpEntr
 }
 
 export const MEKA_PSB_WORKSPACE_VCS_MARKER = '[MEKA_PSB_WORKSPACE_VCS]';
+const PSB_WORKSPACE_CONTEXT_RESOLVE_TIMEOUT_MS = 5_000;
+const log = createLogger('meka-injection');
 
 function mekaPsbWorkspaceVcsPrompt(): string {
   return [
@@ -166,16 +170,57 @@ function mekaPsbWorkspaceVcsPrompt(): string {
   ].join('\n');
 }
 
-function resolvePsbWorkspaceVcsPrompt(input: {
+async function resolvePsbWorkspaceVcsPrompt(input: {
   psbSessionId: string;
   deps: ApplyMekaRuntimeConfigDeps;
   builder: MekaPlanBuilder;
-}): string | null {
+}): Promise<string | null> {
   const { psbSessionId, deps, builder } = input;
   if (!deps.readPsbWorkspaceContext) return null;
   if (builder.hasMarker(MEKA_PSB_WORKSPACE_VCS_MARKER)) return null;
-  const context = deps.readPsbWorkspaceContext(psbSessionId);
-  if (!context) return null;
+  let context: MekaPsbWorkspaceContext | null | undefined;
+  let awaitedAsync = false;
+  try {
+    const raw = deps.readPsbWorkspaceContext(psbSessionId);
+    if (raw && typeof (raw as PromiseLike<unknown>).then === 'function') {
+      awaitedAsync = true;
+      const timeoutMs = Math.max(
+        1,
+        deps.psbWorkspaceContextTimeoutMs ?? PSB_WORKSPACE_CONTEXT_RESOLVE_TIMEOUT_MS,
+      );
+      const lookup = Promise.resolve(raw);
+      lookup.catch(() => {});
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        context = await Promise.race([
+          lookup,
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => {
+              reject(
+                new Error(`PSB workspace context lookup timed out after ${String(timeoutMs)}ms`),
+              );
+            }, timeoutMs);
+          }),
+        ]);
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+      }
+    } else {
+      context = raw as MekaPsbWorkspaceContext | null | undefined;
+    }
+  } catch (error) {
+    log.warn('psb workspace context resolution failed for VCS prompt injection', {
+      psbSessionId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return null;
+  }
+  if (!context) {
+    if (awaitedAsync) {
+      log.warn('psb workspace context unavailable for VCS prompt injection', { psbSessionId });
+    }
+    return null;
+  }
   if (context.isolationMode !== 'isolated' && context.ephemeral !== true) return null;
   return mekaPsbWorkspaceVcsPrompt();
 }
@@ -192,7 +237,11 @@ async function resolveFrozenInjection(input: {
   const builder = createPlanBuilder(currentUserPrompt);
   const psbSessionId = parsePsbRemoteHostId(opts.remoteHostId);
   if (psbSessionId) {
-    const psbWorkspaceVcsPrompt = resolvePsbWorkspaceVcsPrompt({ psbSessionId, deps, builder });
+    const psbWorkspaceVcsPrompt = await resolvePsbWorkspaceVcsPrompt({
+      psbSessionId,
+      deps,
+      builder,
+    });
     if (psbWorkspaceVcsPrompt) builder.pushSegment('meka.psb-workspace-vcs', psbWorkspaceVcsPrompt);
   }
 
@@ -311,7 +360,11 @@ async function resolveBootstrapInjection(input: {
   if (psbSessionId) {
     assertMekaUserPromptType(opts.userPrompt);
     const sessionPromptText = await resolveSessionPromptText({ opts, deps, persisted, builder });
-    const psbWorkspaceVcsPrompt = resolvePsbWorkspaceVcsPrompt({ psbSessionId, deps, builder });
+    const psbWorkspaceVcsPrompt = await resolvePsbWorkspaceVcsPrompt({
+      psbSessionId,
+      deps,
+      builder,
+    });
     if (!sessionPromptText && !psbWorkspaceVcsPrompt) return null;
     builder.sessionBindingPatch = null;
     if (sessionPromptText) builder.pushSegment('meka.session-prompt', sessionPromptText);

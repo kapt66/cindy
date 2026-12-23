@@ -6270,6 +6270,7 @@ export default async function cindyBridge(piApi: any) {
   }
   // ── 权限门 ────────────────────────────────────────────────────────────────
   const gitReviewRequired = process.env.CINDY_PI_MEKA_GIT_REVIEW === '1';
+  const remoteGitSyncRequired = process.env.CINDY_PI_MEKA_REMOTE_GIT_SYNC === '1';
   pi.on('tool_call', async (event: any, ctx: any) => {
     if (guestToolGate && guestToolGate.blocks(event.toolName)) {
       return { block: true, reason: 'This tool is not available in a task that uses a shared provider.' };
@@ -6277,7 +6278,13 @@ export default async function cindyBridge(piApi: any) {
     if (toolsDisabledForTurn()) {
       return { block: true, reason: 'Tools are disabled for this host-owned text-only turn.' };
     }
-    const reviewGuidance = mekaReviewShellGuidance(event.toolName, event.input, mcpGateway.isConnectedServer('meka_submit'), gitReviewRequired);
+    const reviewGuidance = mekaReviewShellGuidance(
+      event.toolName,
+      event.input,
+      mcpGateway.isConnectedServer('meka_submit'),
+      gitReviewRequired,
+      remoteGitSyncRequired,
+    );
     if (reviewGuidance) return { block: true, reason: reviewGuidance };
     const permission = currentPermissionState();
     if (permission.reviewOnly) {

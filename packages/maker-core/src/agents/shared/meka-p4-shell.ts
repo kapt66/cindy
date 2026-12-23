@@ -1,11 +1,23 @@
+export function mekaRemoteGitSyncRequired(remoteHostId: string | null | undefined, vendorOptions?: Record<string, unknown>) {
+  if (vendorOptions?.source === 'scheduler') return false;
+  return /^(?:mcpr:[A-Za-z0-9._-]+|psb:[^\s\u0000-\u001f\u007f]+)$/u.test(remoteHostId ?? '');
+}
+
 export function mekaGitReviewRequired(remoteHostId: string | null | undefined, vendorOptions?: Record<string, unknown>) {
   if (vendorOptions?.source === 'scheduler') return false;
-  return /^(?:mcpr:[A-Za-z0-9._-]+|psb:[^\s\u0000-\u001f\u007f]+)$/u.test(remoteHostId ?? '') ||
+  return mekaRemoteGitSyncRequired(remoteHostId, vendorOptions) ||
     (!remoteHostId && vendorOptions?.source === 'meka' && vendorOptions.mekaMcprReviewBound === true);
 }
 
-export function mekaReviewShellGuidance(tool: string, input: unknown, p4Guard: boolean, gitGuard: boolean, depth = 0): string | undefined {
-  if ((!p4Guard && !gitGuard) || depth > 8) return;
+export function mekaReviewShellGuidance(
+  tool: string,
+  input: unknown,
+  p4Guard: boolean,
+  gitGuard: boolean,
+  remoteGitSyncGuard = false,
+  depth = 0,
+): string | undefined {
+  if ((!p4Guard && !gitGuard && !remoteGitSyncGuard) || depth > 8) return;
   if (!/^(?:bash|sh|zsh|cmd|powershell|pwsh)$/iu.test(tool) || !input || typeof input !== 'object') return;
   const command = (input as { command?: unknown }).command;
   if (typeof command !== 'string') return;
@@ -24,9 +36,9 @@ export function mekaReviewShellGuidance(tool: string, input: unknown, p4Guard: b
       if (!wrapped) return;
       const quoted = /^(['"])([\s\S]*)\1$/u.exec(wrapped.trim());
       const nested = quoted ? quoted[2] : wrapped.trim().replace(/^\{([\s\S]*)\}$/u, '$1');
-      return mekaReviewShellGuidance(program, { command: nested }, p4Guard, gitGuard, depth + 1);
+      return mekaReviewShellGuidance(program, { command: nested }, p4Guard, gitGuard, remoteGitSyncGuard, depth + 1);
     }
-    if (!gitGuard || program !== 'git') return;
+    if ((!gitGuard && !remoteGitSyncGuard) || program !== 'git') return;
     const args = tail.match(/(?:[^\s"';|&]+|"[^"\r\n]*"|'[^'\r\n]*')+/gu) ?? [];
     for (let index = 0; index < args.length; index++) {
       const arg = args[index].replace(/['"]/gu, '');
@@ -35,8 +47,11 @@ export function mekaReviewShellGuidance(tool: string, input: unknown, p4Guard: b
       } else if (/^(?:--help|-h|--version|-v|--list-cmds=)/u.test(arg)) {
         return;
       } else if (!arg.startsWith('-')) {
-        if (/^(?:commit|push)$/u.test(arg) && !/^['"]?--?h(?:elp)?['"]?$/u.test(args[index + 1] ?? '')) {
+        if (gitGuard && /^(?:commit|push)$/u.test(arg) && !/^['"]?--?h(?:elp)?['"]?$/u.test(args[index + 1] ?? '')) {
           return '[MEKA_GIT_REVIEW_REQUIRED] Inspect or sync changes with meka_git_exec, and publish with meka_pick_review_info + meka_git_request_mr. Confirm the Jira key and reviewers with the user before requesting review.';
+        }
+        if (remoteGitSyncGuard && /^(?:fetch|pull)$/u.test(arg) && !/^['"]?--?h(?:elp)?['"]?$/u.test(args[index + 1] ?? '')) {
+          return '[MEKA_GIT_REVIEW_REQUIRED] Sync remote Git changes with meka_git_exec instead of running git fetch or git pull directly in the shell.';
         }
         return;
       }
@@ -61,12 +76,32 @@ export function mekaReviewShellGuidance(tool: string, input: unknown, p4Guard: b
   return check(command.slice(start));
 }
 
-export function claudeRemoteMekaGitReviewHook(p4Guard = false) {
+export function mekaCodexShellGuidance(
+  command: string | null | undefined,
+  p4Guard: boolean,
+  gitGuard: boolean,
+  displayCommand?: string,
+  remoteGitSyncGuard = false,
+): string | undefined {
+  if ((!p4Guard && !gitGuard && !remoteGitSyncGuard) || typeof command !== 'string' || !command.trim()) return;
+  if (displayCommand && displayCommand !== command) {
+    return mekaReviewShellGuidance('powershell', { command: displayCommand }, p4Guard, gitGuard, remoteGitSyncGuard)
+      ?? mekaReviewShellGuidance('powershell', { command }, p4Guard, gitGuard, remoteGitSyncGuard);
+  }
+  const prefersPowerShell = /(?:^|[\\/])(?:pwsh|powershell|cmd)(?:\.exe)?(?=\s|$)|^[ \t]*&[ \t]*['"]|`/iu.test(command);
+  if (prefersPowerShell) {
+    return mekaReviewShellGuidance('powershell', { command }, p4Guard, gitGuard, remoteGitSyncGuard)
+      ?? mekaReviewShellGuidance('bash', { command }, p4Guard, gitGuard, remoteGitSyncGuard);
+  }
+  return mekaReviewShellGuidance('bash', { command }, p4Guard, gitGuard, remoteGitSyncGuard);
+}
+
+export function claudeRemoteMekaGitReviewHook(p4Guard = false, remoteGitSyncGuard = true) {
   const source = [
     "import { readFileSync } from 'node:fs';",
     "const input = JSON.parse(readFileSync(0, 'utf8'));",
     "const guide = (" + mekaReviewShellGuidance.toString() + ");",
-    `const reason = guide(input.tool_name, input.tool_input, ${p4Guard ? 'true' : 'false'}, true);`,
+    `const reason = guide(input.tool_name, input.tool_input, ${p4Guard ? 'true' : 'false'}, true, ${remoteGitSyncGuard ? 'true' : 'false'});`,
     "if (reason) console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } }));",
   ].join('\n');
   const payload = Buffer.from(source).toString('base64');

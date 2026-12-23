@@ -839,7 +839,13 @@ function createNativeVcsRuntime() {
         const service = getPsbRemoteService();
         const wsCtx = await service.resolvePsbWorkspaceContext(psbSessionId);
         beforeDispatch();
-        const isIsolated = wsCtx?.isolationMode === 'isolated' || wsCtx?.ephemeral === true;
+        if (!wsCtx) {
+          execFailure(
+            'MEKA_VCS_UNAVAILABLE',
+            '无法确认当前 PSB 远程工作区的隔离模式，已拒绝降级到原生 VCS 执行；请稍后重试或重新连接工作区。',
+          );
+        }
+        const isIsolated = wsCtx.isolationMode === 'isolated' || wsCtx.ephemeral === true;
         return { service, workspaceId, psbSessionId, isIsolated };
       };
       const assertIsolatedP4NoNumberedCl = (isIsolated: boolean, changelist?: string) => {
@@ -936,7 +942,15 @@ function createNativeVcsRuntime() {
         async p4Exec(input) {
           if (!automation && psb && origin?.originScope?.kind === 'remote_workspace') {
             const ws = await resolveRemoteWorkspaceCtx();
-            if (ws && (ws.isIsolated || new Set(['status', 'opened', 'diff', 'info', 'client', 'changes', 'describe']).has(input.subcommand))) {
+            const hasNumberedChangelist = Boolean(
+              input.changelist && input.changelist.trim().toLowerCase() !== 'default',
+            );
+            const isLegacyControlPlaneRead =
+              Boolean(ws) &&
+              !ws!.isIsolated &&
+              new Set(['status', 'opened', 'diff', 'info', 'client', 'changes', 'describe']).has(input.subcommand) &&
+              !(hasNumberedChangelist && input.subcommand !== 'describe');
+            if (ws && (ws.isIsolated || isLegacyControlPlaneRead)) {
               return executeIsolatedRemoteP4(input, {
                 workspaceId: ws.workspaceId,
                 psbSessionId: ws.psbSessionId,
@@ -1092,6 +1106,18 @@ function createNativeVcsRuntime() {
               }
               const ws = await resolveRemoteWorkspaceCtx();
               if (ws?.isIsolated) {
+                if (input.submodulePath) {
+                  execFailure(
+                    'MEKA_VCS_INVALID_INPUT',
+                    '隔离远程工作区的 Git fetch/pull 由控制面整仓同步，暂不支持指定 submodulePath。',
+                  );
+                }
+                if (isGitFetch && input.action === 'write' && input.args && input.args.length > 0) {
+                  execFailure(
+                    'MEKA_VCS_INVALID_INPUT',
+                    '隔离远程工作区的 Git fetch 由控制面托管，暂不支持自定义 args 参数。',
+                  );
+                }
                 const syncResult = await ws.service.mekaWorkspaceSync(
                   ws.workspaceId,
                   isGitFetch
@@ -1099,6 +1125,7 @@ function createNativeVcsRuntime() {
                     : { scope: 'git', gitMode: 'sync', allowWhileDesktopOpen: true, callerAgentSessionId: ws.psbSessionId },
                   executionSignal,
                 );
+                beforeDispatch();
                 return formatRemoteGitSyncResult(syncResult);
               }
             }
