@@ -5660,7 +5660,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         );
         return;
       }
-      if (effectiveRemoteHostId && !catalogDeviceId && selection.vendor === 'codex') {
+      if (sshRemoteHostId && !catalogDeviceId && selection.vendor === 'codex') {
         if (!selection.fromRecent) rememberLocalWorkdirModelChoice(null);
         patchSshDraftSelection({
           model: selection.modelId,

@@ -8,6 +8,7 @@ import { recycleRolledBackBlob } from '../cindy-media/recycler.js';
 import { ingestMedia } from '../cindy-media/ingest.js';
 import { isRemoteAttachmentRef, parseRemoteAttachmentRef, materializeRemoteAttachment } from '../device-link/remoteAttachment.js';
 import { removeRemote } from '../device-link/mediaTransfer.desktop.js';
+import { classifyRemoteSessionTransport } from '../maker-host/remote-session-routing.js';
 import { createAttachmentNormalizer } from './normalizeAttachments.js';
 export type { MaterializedAttachmentPart } from './normalizeAttachments.js';
 
@@ -20,7 +21,7 @@ export const {
   getTempDir: () => app.getPath('temp'),
   getTaskLocation: async id => {
     const row = await getSessionRowSnapshotStrict(id);
-    if (row?.remoteHostId) return 'ssh';
+    if (row?.remoteHostId) return classifyRemoteSessionTransport(row.remoteHostId);
     return row?.remoteHostId === null && row.agentDeviceId === null && !!row.workingDir &&
       row.source !== 'side-chat' && row.source !== 'review' ? 'local' : 'unknown';
   },

@@ -118,22 +118,6 @@ export const aboutSettings = defineSettings({
     titleKey: 'settings.about.logsDirLabel',
     sectionKey: 'settings.tabs.about',
   },
-  logUploadCrashAutoLabel: {
-    id: 'settings.about.logUpload.crashAutoLabel',
-    fallbackTargetId: 'settings-panel-about',
-    tab: 'about',
-    targetId: 'settings-search-settings-about-logUpload-crashAutoLabel',
-    titleKey: 'settings.about.logUpload.crashAutoLabel',
-    sectionKey: 'settings.tabs.about',
-  },
-  logUploadUploadLabel: {
-    id: 'settings.about.logUpload.uploadLabel',
-    fallbackTargetId: 'settings-panel-about',
-    tab: 'about',
-    targetId: 'settings-search-settings-about-logUpload-uploadLabel',
-    titleKey: 'settings.about.logUpload.uploadLabel',
-    sectionKey: 'settings.tabs.about',
-  },
   officialGroup: {
     id: 'settings.about.social.officialGroupLabel',
     fallbackTargetId: 'settings-panel-about',
@@ -149,9 +133,5 @@ export const aboutSettings = defineSettings({
 export default {
   id: 'about',
   order: 16,
-  entries: Object.values(aboutSettings).filter(
-    (entry) =>
-      entry.id !== 'settings.about.logUpload.crashAutoLabel' &&
-      entry.id !== 'settings.about.logUpload.uploadLabel',
-  ),
+  entries: Object.values(aboutSettings),
 } satisfies SettingsSearchModule;

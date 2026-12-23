@@ -32,9 +32,6 @@ vi.mock('../../localDb/client/current.js', () => ({
 vi.mock('../../git-context/prRefsStore.js', () => ({
   recordPrRefsForImportedMessages: async () => {},
 }));
-vi.mock('../../localDb/ipc/sessionCreatedBroadcast.js', () => ({
-  emitSessionCreated: () => {},
-}));
 vi.mock('../../logger.js', () => ({
   createLogger: () => ({ info: vi.fn(), warn: vi.fn(), debug: vi.fn(), error: vi.fn() }),
 }));

@@ -271,6 +271,32 @@ describe('inline attachment temporary files', () => {
     await expect(queue(directory)).resolves.toMatchObject({ item: { files: [directory] } });
   });
 
+  it.each(['psb:ws-1', 'mcpr:inst-1'] as const)(
+    'skips local disk reads for absolute image paths on %s remote sessions',
+    async (remoteHostId) => {
+      vi.mocked(cindyMediaBlobStore.mimeForExt).mockReturnValue('image/png');
+      const localImage = path.join(tempRoot.value, `remote-skip-${remoteHostId.replace(':', '-')}.png`);
+      await fs.writeFile(localImage, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+      sessionRow.mockResolvedValue({ ...local, remoteHostId });
+      const disk = (await import('node:fs/promises')).default;
+      const readFileSpy = vi.spyOn(disk, 'readFile');
+      const block = { type: 'image', path: localImage, ext: '.png', category: 'image', mimeType: 'image/png' };
+      try {
+        await expect(normalizeUserMessage('remote-task', { type: 'user', content: [block] })).resolves.toEqual({
+          type: 'user',
+          content: [block],
+        });
+        await expect(materializeQueuedOssAttachmentsDeferred('remote-task', { files: [block] })).resolves.toMatchObject({
+          item: { files: [block] },
+        });
+        expect(readFileSpy).not.toHaveBeenCalledWith(localImage);
+        expect(ingestMedia).not.toHaveBeenCalled();
+      } finally {
+        readFileSpy.mockRestore();
+      }
+    },
+  );
+
   it.each(['EACCES', 'EPERM'])('preserves the source access guidance on send and enqueue for %s', async (code) => {
     sessionRow.mockResolvedValue(local);
     const source = path.join(tempRoot.value, 'private.txt');

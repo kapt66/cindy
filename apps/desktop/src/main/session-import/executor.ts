@@ -10,7 +10,6 @@ import { isAntigravityEngine } from '@cindy/maker-shared/branding';
 import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../appSessionState.js';
 import { recordPrRefsForImportedMessages } from '../git-context/prRefsStore.js';
 import { getCurrentDbClientSnapshot, getDbClient } from '../localDb/client/current.js';
-import { emitSessionCreated } from '../localDb/ipc/sessionCreatedBroadcast.js';
 import { resolveSessionIdentityForCreate } from '../localDb/sessionIdentity.js';
 import { createLogger } from '../logger.js';
 import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile.js';

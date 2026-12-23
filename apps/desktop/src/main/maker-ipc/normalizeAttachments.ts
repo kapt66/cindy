@@ -36,7 +36,11 @@ export interface AttachmentNormalizerIO {
   removeRemote: ReturnType<typeof import('../device-link/mediaTransfer.js').createMediaTransfer>['removeRemote'];
 }
 
-type TaskLocation = 'local' | 'ssh' | 'unknown';
+type TaskLocation = 'local' | 'ssh' | 'mcpr' | 'psb' | 'unknown';
+
+function isRemoteTaskLocation(location: TaskLocation): boolean {
+  return location === 'ssh' || location === 'mcpr' || location === 'psb';
+}
 
 export interface AttachmentNormalizerPorts extends AttachmentNormalizerIO {
   getTempDir(): string;
@@ -727,7 +731,7 @@ async function materializeQueuedOssAttachmentsInternal(
     if (cached) return cached;
     if (isLocalImagePathField(refStr)) {
       const taskLocation = await getLocation();
-      if (taskLocation === 'ssh') return null;
+      if (isRemoteTaskLocation(taskLocation)) return null;
       const firstPart = localParts.length;
       try {
         const ext = path.extname(refStr).toLowerCase();

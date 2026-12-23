@@ -2905,9 +2905,11 @@ export function ChatInput({
     return run === `${typedSigil}${query}`;
   };
   const pluginMenuOpen =
-    syntheticAtAnchor !== null ||
-    trigger.kind === 'at' ||
-    (trigger.kind === 'slash' && trigger.sigil === '$');
+    !isDiscussionGroup && (
+      syntheticAtAnchor !== null ||
+      trigger.kind === 'at' ||
+      (trigger.kind === 'slash' && trigger.sigil === '$')
+    );
   const remoteComposerGhosts = useRemoteComposerGhosts(
     deviceLinkDeviceId,
     workingDir,

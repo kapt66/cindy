@@ -4131,9 +4131,10 @@ describe('homepage submission to Main admission and first-message handoff', () =
     const patchSshDraftSelection = vi.fn();
     runInNewContext(executable('handleUnifiedDraftSelect'), {
       normalizeDbAgentKind, isDeviceLinkDraft: false, usesDeviceCatalog: false,
-      effectiveRemoteHostId: 'fixture-host', catalogDeviceId: undefined, localAlternate: null,
-      localModelIssue: null, setAlternateModel: vi.fn(), forgetRemoteAlternateDraftModel: vi.fn(),
-      setRemoteDraftPluginEngine: vi.fn(), setDraftFavoriteAnchor: vi.fn(), patchDraft: vi.fn(),
+      sshRemoteHostId: 'fixture-host', effectiveRemoteHostId: 'fixture-host', catalogDeviceId: undefined,
+      localAlternate: null, localModelIssue: null, setAlternateModel: vi.fn(),
+      forgetRemoteAlternateDraftModel: vi.fn(), setRemoteDraftPluginEngine: vi.fn(),
+      setDraftFavoriteAnchor: vi.fn(), patchDraft: vi.fn(),
       clearPendingLocalWorkdirModelRestore: vi.fn(), rememberLocalWorkdirModelChoice,
       switchVendor: vi.fn(), patchSshDraftSelection,
     })({ vendor: 'codex', modelId: 'native-codex', providerId: 'openai', effort: 'medium', fast: false, favoriteUid: null });
@@ -4141,6 +4142,26 @@ describe('homepage submission to Main admission and first-message handoff', () =
       model: 'native-codex', effort: 'medium', fastMode: false,
     });
     expect(rememberLocalWorkdirModelChoice).toHaveBeenCalledExactlyOnceWith(null);
+  });
+  it.each(['psb:ws-1', 'mcpr:inst-1'])('calls patchVendorPrefs for Codex selection on %s instead of SSH draft patch', (remoteHostId) => {
+    const patchSshDraftSelection = vi.fn();
+    const patchVendorPrefs = vi.fn();
+    const markDefaultTupleCustomized = vi.fn();
+    const rememberLocalWorkdirModelChoice = vi.fn();
+    runInNewContext(executable('handleUnifiedDraftSelect'), {
+      normalizeDbAgentKind, isDeviceLinkDraft: false, usesDeviceCatalog: false,
+      sshRemoteHostId: null, effectiveRemoteHostId: remoteHostId, catalogDeviceId: undefined,
+      localAlternate: null, localModelIssue: null, setAlternateModel: vi.fn(),
+      forgetRemoteAlternateDraftModel: vi.fn(), setRemoteDraftPluginEngine: vi.fn(),
+      setDraftFavoriteAnchor: vi.fn(), patchDraft: vi.fn(),
+      clearPendingLocalWorkdirModelRestore: vi.fn(), rememberLocalWorkdirModelChoice,
+      switchVendor: vi.fn(), patchSshDraftSelection, patchVendorPrefs,
+      markDefaultTupleCustomized, buildBuiltinWorkdirModelChoice: (input: unknown) => input,
+    })({ vendor: 'codex', modelId: 'gpt-5', providerId: 'xd', effort: 'high', fast: false, favoriteUid: null });
+    expect(patchSshDraftSelection).not.toHaveBeenCalled();
+    expect(patchVendorPrefs).toHaveBeenCalledExactlyOnceWith('codex', {
+      model: 'gpt-5', providerId: 'xd', effort: 'high',
+    });
   });
   it('blocks a late non-native Codex route before creating an SSH task', async () => {
     const result = await submit({
@@ -5763,7 +5784,7 @@ describe('per-workdir model memory end-to-end linkage', () => {
       rememberLocalWorkdirModelChoice(null);
       expect(workdirModelMemory.getWorkdirModelChoice(workingDir)).toEqual(previous);
       const select = runInNewContext(executable('handleUnifiedDraftSelect'), {
-        ...scope, ...draftStore, normalizeDbAgentKind, usesDeviceCatalog: true, catalogDeviceId: 'remote',
+        ...scope, ...draftStore, normalizeDbAgentKind, usesDeviceCatalog: true, catalogDeviceId: 'remote', sshRemoteHostId: null,
         localAlternate: null, localModelIssue: null, setAlternateModel: vi.fn(), setDraftFavoriteAnchor: vi.fn(),
         forgetRemoteAlternateDraftModel: vi.fn(), setRemoteDraftPluginEngine: vi.fn(), setDlSel: vi.fn(),
         dlSeedKeyRef: { current: 'remote' }, dlSeedCapabilitiesRef: { current: null },

@@ -2,13 +2,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-
-import { handleIncomingCindyFile, takePendingCindyInstall } from '../openFileInstall';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import {
   attachStartupCindyInstallWindow,
   claimPendingCindyInstall,
+  claimSelection,
   notifyPendingCindyInstall,
   peekPendingCindyInstall,
   queueOsCindyInstall,
@@ -306,38 +305,28 @@ describe('OS Cindy file install', () => {
   });
 });
 
-const cleanupDirs: string[] = [];
+describe('openFileInstall channel attribution', () => {
+  it('carries an explicit Meka channel through peek and claimSelection once and clears it atomically', () => {
+    const mainWindow = makeWindow(10);
+    expect(queuePendingCindyInstall(packagePath, mainWindow as never, ownerA, () => ownerA, 'meka')).toBe(true);
 
-afterEach(async () => {
-  takePendingCindyInstall();
-  await Promise.all(
-    cleanupDirs.splice(0).map((dir) => fs.promises.rm(dir, { recursive: true, force: true })),
-  );
-});
-
-async function createCindyFile(): Promise<string> {
-  const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'cindy-open-file-test-'));
-  cleanupDirs.push(dir);
-  const filePath = path.join(dir, 'plugin.cindy');
-  await fs.promises.writeFile(filePath, 'test');
-  return filePath;
-}
-
-describe('openFileInstall pending request', () => {
-  it('carries an explicit Meka channel once and clears it atomically', async () => {
-    const filePath = await createCindyFile();
-
-    await handleIncomingCindyFile(filePath, 'ghost-forge', { channel: 'meka' });
-
-    expect(takePendingCindyInstall()).toEqual({ filePath, channel: 'meka' });
-    expect(takePendingCindyInstall()).toBeNull();
+    const pending = peekPendingCindyInstall(10);
+    expect(pending).toMatchObject({ filePath: packagePath, owner: ownerA, channel: 'meka' });
+    const claimed = claimSelection(10, pending!.id);
+    expect(claimed).toMatchObject({ id: pending!.id, filePath: packagePath, owner: ownerA, channel: 'meka' });
+    expect(peekPendingCindyInstall(10)).toBeNull();
+    expect(claimSelection(10, pending!.id)).toBeNull();
   });
 
-  it('keeps ordinary file opens unattributed', async () => {
-    const filePath = await createCindyFile();
+  it('keeps ordinary installs unattributed', () => {
+    const mainWindow = makeWindow(10);
+    expect(queuePendingCindyInstall(packagePath, mainWindow as never, ownerA, () => ownerA)).toBe(true);
 
-    await handleIncomingCindyFile(filePath, 'open-file');
-
-    expect(takePendingCindyInstall()).toEqual({ filePath });
+    const pending = peekPendingCindyInstall(10);
+    expect(pending).toMatchObject({ filePath: packagePath, owner: ownerA });
+    expect(pending).not.toHaveProperty('channel');
+    const claimed = claimSelection(10, pending!.id);
+    expect(claimed).toMatchObject({ id: pending!.id, filePath: packagePath, owner: ownerA });
+    expect(claimed).not.toHaveProperty('channel');
   });
 });
