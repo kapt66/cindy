@@ -4,12 +4,15 @@ import path from 'node:path';
 import type { CreateSessionOptions } from '@cindy/maker-core';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { invokeProjectQuery } from '../hook-control/projectQueryToolsCore.js';
+import { createLogger } from '../logger.js';
 import { isSharedGuestTurnActive } from '../maker-host/sharedGuestTurnRegistry.js';
 import { getManagedWorktreeBasePath } from '../../shared/managedWorktreePaths.js';
 import { readProjectSnapshot } from './projectSnapshotCore.js';
 import { getForRead, captureOwnerStamp } from './worktreeStore.js';
 import { checkReservation } from './checkoutReservationCore.js';
 import { createWorktree, restoreReservation } from './WorktreeManager.js';
+
+const log = createLogger('projectCheckoutCore');
 
 export async function prepareProjectCheckout(id: string, opts: CreateSessionOptions, assertWritable: () => void): Promise<void> {
   if (!opts.workingDir || opts.remoteHostId || !getManagedWorktreeBasePath(path.resolve(opts.workingDir))) return;
@@ -45,7 +48,13 @@ export async function prepareProjectCheckout(id: string, opts: CreateSessionOpti
         throw new Error(result.ok ? 'Unexpected checkout location' : result.error.message);
       }
     } catch (error) {
-      await restoreReservation(meta, guard).catch(() => {
+      await restoreReservation(meta, guard).catch((restoreError) => {
+        log.warn('failed to restore checkout reservation after activation failure', {
+          sessionId: id,
+          worktreePath: meta.path,
+          activationError: error instanceof Error ? error.message : String(error),
+          restoreError: restoreError instanceof Error ? restoreError.message : String(restoreError),
+        });
         if (error instanceof ReservationConflictError) throw new Error('The project snapshot reservation changed');
       });
       throw error;

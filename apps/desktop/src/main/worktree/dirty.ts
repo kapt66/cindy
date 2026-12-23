@@ -145,18 +145,43 @@ async function hasInitializedSubmodule(
   return false;
 }
 
-export async function isIncompleteCheckoutWorktreeDirty(
+export type IncompleteCheckoutDirtyInspection =
+  | { status: 'clean' }
+  | { status: 'dirty'; reason: 'staged' | 'submodule' | 'working-tree'; samplePaths?: string[] }
+  | { status: 'error'; code?: string; detail: string; cause: unknown };
+
+function incompleteCheckoutErrorCode(error: unknown): string | undefined {
+  if (error instanceof GitExecError) {
+    if (error.timedOut) return 'ETIMEDOUT';
+    if (error.aborted) return 'ABORT_ERR';
+    if (typeof error.cause?.code === 'string' && error.cause.code) return error.cause.code;
+    if (error.exitCode !== null) return `GIT_EXIT_${error.exitCode}`;
+  }
+  if (error && typeof error === 'object') {
+    const candidate = error as { code?: unknown; name?: unknown };
+    if (typeof candidate.code === 'string' && candidate.code) return candidate.code;
+    if (typeof candidate.name === 'string' && candidate.name && candidate.name !== 'Error') {
+      return candidate.name;
+    }
+  }
+  return undefined;
+}
+
+export async function inspectIncompleteCheckoutWorktreeDirty(
   worktreePath: string,
   assertWriteAllowed?: () => void,
-): Promise<boolean> {
+): Promise<IncompleteCheckoutDirtyInspection> {
   let tmpDir: string | null = null;
   try {
     const cached = await gitExec(
-      ['diff', '--cached', '--no-ext-diff', '--no-textconv', '--diff-filter=AMCRTU', '--name-only'],
+      ['diff', '--cached', '--no-ext-diff', '--no-textconv', '--diff-filter=AMCRTU', '--name-only', '-z'],
       worktreePath,
       { extraEnv: { LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0' }, disableFsMonitor: true },
     );
-    if (cached.stdout.trim().length > 0) return true;
+    const stagedPaths = cached.stdout.split('\0').filter(Boolean);
+    if (stagedPaths.length > 0) {
+      return { status: 'dirty', reason: 'staged', samplePaths: stagedPaths.slice(0, 5) };
+    }
 
     const budget = assertWriteAllowed ? createReadOnlyGitBudget() : undefined;
     const statusArgs = budget ? await readOnlyStatusArgs(worktreePath, budget) : undefined;
@@ -169,19 +194,38 @@ export async function isIncompleteCheckoutWorktreeDirty(
       GIT_INDEX_FILE: tmpIndex,
     };
     await gitExec(['read-tree', 'HEAD'], worktreePath, { extraEnv: indexEnv, disableFsMonitor: true });
-    if (await hasInitializedSubmodule(worktreePath, indexEnv)) return true;
+    if (await hasInitializedSubmodule(worktreePath, indexEnv)) {
+      return { status: 'dirty', reason: 'submodule' };
+    }
     const args = statusArgs ? [...statusArgs, '--porcelain=v1', '-z', '--untracked-files=all']
       : ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=none'];
     const listing = { extraEnv: indexEnv, maxBuffer: GIT_LISTING_MAX_BUFFER, disableFsMonitor: true };
     const { stdout } = budget ? await readOnlyGitExec(args, worktreePath, budget, listing)
       : await gitExec(args, worktreePath, listing);
-    for (const entry of stdout.split('\0')) {
+    const dirtyPaths: string[] = [];
+    const parts = stdout.split('\0');
+    for (let i = 0; i < parts.length; i += 1) {
+      const entry = parts[i];
       if (!entry) continue;
-      if (!entry.startsWith(' D ')) return true;
+      if (!entry.startsWith(' D ')) {
+        const relpath = entry.length > 3 ? entry.slice(3) : entry;
+        if (dirtyPaths.length < 5) dirtyPaths.push(relpath);
+      }
+      if (entry[0] === 'R' || entry[0] === 'C') i += 1;
     }
-    return false;
-  } catch {
-    return true;
+    if (dirtyPaths.length > 0) {
+      return { status: 'dirty', reason: 'working-tree', samplePaths: dirtyPaths };
+    }
+    return { status: 'clean' };
+  } catch (cause) {
+    const code = incompleteCheckoutErrorCode(cause);
+    const detail = cause instanceof Error ? cause.message : String(cause);
+    log.warn('[worktree:dirty] incomplete checkout dirty check failed', {
+      worktreePath,
+      ...(code ? { code } : {}),
+      error: detail,
+    });
+    return { status: 'error', ...(code ? { code } : {}), detail, cause };
   } finally {
     if (tmpDir) {
       await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
@@ -189,7 +233,14 @@ export async function isIncompleteCheckoutWorktreeDirty(
   }
 }
 
-async function hasEquivalentFileAtBase(
+export async function isIncompleteCheckoutWorktreeDirty(
+  worktreePath: string,
+  assertWriteAllowed?: () => void,
+): Promise<boolean> {
+  return (await inspectIncompleteCheckoutWorktreeDirty(worktreePath, assertWriteAllowed)).status !== 'clean';
+}
+
+export async function hasEquivalentFileAtBase(
   baseRepo: string,
   worktreePath: string,
   relpath: string,

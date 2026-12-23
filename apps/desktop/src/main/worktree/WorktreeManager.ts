@@ -52,7 +52,10 @@ import { maybeTriggerMultiboxAutoUpdate } from './multiboxAutoUpdate';
 import { withCrossProcessLock } from '../device-link/crossProcessLock';
 import { applyWorktreeIncludeFile, listChangedWorktreeIncludeFiles } from './includePatternsEngine';
 import { hasKeepSentinel } from './safety';
+import { removeDirectoryWithBoundedRetries } from './removeDirectory';
 import {
+  hasEquivalentFileAtBase,
+  inspectIncompleteCheckoutWorktreeDirty,
   inspectWorktreeStatus,
   isIncompleteCheckoutWorktreeDirty,
   isWorktreeDirty,
@@ -797,6 +800,7 @@ interface CreatedSnapshot {
   checkoutIncomplete?: boolean;
   worktreeAddIncomplete?: boolean;
   checkoutCleanupUnconfirmed?: boolean;
+  copiedBootstrapFiles?: Set<string>;
   pendingReceipt?: { sessionId: string; generation: string; path: string; branch: CreatedBranchOrigin };
 }
 
@@ -847,6 +851,34 @@ async function isRegisteredWorktreePath(baseRepo: string, worktreePath: string):
   return false;
 }
 
+async function removeUnmodifiedCopiedBootstrapFiles(
+  baseRepo: string,
+  worktreePath: string,
+  copiedRelPaths: ReadonlySet<string> | undefined,
+): Promise<void> {
+  if (!copiedRelPaths || copiedRelPaths.size === 0) return;
+  const worktreeRoot = path.resolve(worktreePath);
+  const touchedDirs = new Set<string>();
+  for (const relpath of copiedRelPaths) {
+    if (!(await hasEquivalentFileAtBase(baseRepo, worktreeRoot, relpath))) continue;
+    const target = path.resolve(worktreeRoot, relpath);
+    if (!target.startsWith(`${worktreeRoot}${path.sep}`)) continue;
+    try {
+      await fs.unlink(target);
+      let dir = path.dirname(target);
+      while (dir !== worktreeRoot && dir.startsWith(`${worktreeRoot}${path.sep}`)) {
+        touchedDirs.add(dir);
+        dir = path.dirname(dir);
+      }
+    } catch {
+    }
+  }
+  const sortedDirs = [...touchedDirs].sort((a, b) => b.length - a.length);
+  for (const dir of sortedDirs) {
+    await fs.rmdir(dir).catch(() => undefined);
+  }
+}
+
 async function rollbackPartialCreate(snap: CreatedSnapshot, assertWriteAllowed?: () => void): Promise<boolean> {
   snap.backgroundCheckoutAbort?.abort();
   await snap.backgroundCheckout?.catch(() => undefined);
@@ -886,7 +918,16 @@ async function rollbackPartialCreate(snap: CreatedSnapshot, assertWriteAllowed?:
         }
         if (!multibox && snap.checkoutIncomplete) {
           if (snap.worktreeAddIncomplete) {
-            return await cleanupIncompleteWorktreeTarget(baseRepo, wp, assertWriteAllowed);
+            const cleanup = await cleanupIncompleteWorktreeTarget(baseRepo, wp, assertWriteAllowed);
+            if (!cleanup.ok) {
+              log.warn('[worktree] rollback incomplete worktree target blocked', {
+                reason: cleanup.reason,
+                path: cleanup.path,
+                ...(cleanup.samplePaths?.length ? { samplePaths: cleanup.samplePaths } : {}),
+                ...(cleanup.detail ? { detail: cleanup.detail } : {}),
+              });
+            }
+            return cleanup.ok;
           }
           if ((await listNonReproducibleIgnoredFiles(baseRepo, wp)).length > 0) return false;
           if (await isIncompleteCheckoutWorktreeDirty(wp, assertWriteAllowed)) return false;
@@ -924,11 +965,26 @@ async function rollbackPartialCreate(snap: CreatedSnapshot, assertWriteAllowed?:
             return false;
           }
         }
+        await removeUnmodifiedCopiedBootstrapFiles(baseRepo, wp, snap.copiedBootstrapFiles);
         if (multibox) {
           await reapAbandonedWorktreeRuntimeLeases(wp, assertWriteAllowed);
           await gitExec(buildMultiboxRemoveArgs(wp), baseRepo, { extraEnv: buildMultiboxGitEnv() });
         } else {
-          await gitExec(['worktree', 'remove', wp], baseRepo);
+          try {
+            await gitExec(['worktree', 'remove', wp], baseRepo);
+          } catch (removeErr) {
+            if (!snap.releasedReservation && !snap.pendingReceipt) throw removeErr;
+            const cleanup = await cleanupIncompleteWorktreeTarget(baseRepo, wp, assertWriteAllowed);
+            if (!cleanup.ok) {
+              log.warn('[worktree] rollback unpublished worktree remove blocked', {
+                reason: cleanup.reason,
+                path: cleanup.path,
+                ...(cleanup.samplePaths?.length ? { samplePaths: cleanup.samplePaths } : {}),
+                ...(cleanup.detail ? { detail: cleanup.detail } : {}),
+              });
+              return false;
+            }
+          }
         }
         return true;
       }, undefined, assertWriteAllowed);
@@ -1095,6 +1151,7 @@ const CLAUDE_COPY_EXCLUDED_TOP_LEVEL_DIRS = new Set(['worktrees']);
 export interface CopyClaudeSiviDirsOptions {
   overwriteExisting?: boolean;
   assertWriteAllowed?: () => void;
+  onCopiedFile?: (destPath: string) => void;
 }
 
 interface CopyDirOptions extends CopyClaudeSiviDirsOptions {
@@ -1217,7 +1274,7 @@ export async function copyDirIfExists(
           if (!srcStat.isDirectory()) return false;
         }
       }
-      if (!opts?.repoRoot && opts?.overwriteExisting !== false) return true;
+      if (!opts?.repoRoot && opts?.overwriteExisting !== false && !opts?.onCopiedFile) return true;
       srcStat ??= await fs.lstat(srcPath);
       if (srcStat.isDirectory()) return true;
       if (opts?.overwriteExisting === false) {
@@ -1225,8 +1282,11 @@ export async function copyDirIfExists(
         if (exists) return false;
       }
       if (opts?.repoRoot && srcStat.isSymbolicLink()) {
-        return !(await copyRelocatedSymlink(srcPath, destPath, opts.repoRoot, opts.assertWriteAllowed));
+        const copied = await copyRelocatedSymlink(srcPath, destPath, opts.repoRoot, opts.assertWriteAllowed);
+        if (copied) opts?.onCopiedFile?.(destPath);
+        return !copied;
       }
+      if (!opts?.assertWriteAllowed) opts?.onCopiedFile?.(destPath);
       return true;
   };
   const assertWrite = opts?.assertWriteAllowed;
@@ -1264,6 +1324,7 @@ export async function copyDirIfExists(
         assertWrite();
         await fs.copyFile(source, target);
       }
+      opts?.onCopiedFile?.(target);
     }
   };
   await copy(src, dest);
@@ -1320,12 +1381,14 @@ export async function copyClaudeSiviDirs(
     excludeTopLevelDirs: CLAUDE_COPY_EXCLUDED_TOP_LEVEL_DIRS,
     overwriteExisting: options.overwriteExisting,
     assertWriteAllowed: options.assertWriteAllowed,
+    onCopiedFile: options.onCopiedFile,
     skipRepoRelPaths: tracked,
     repoRoot: baseRepo,
   });
   await copyDirIfExists(path.join(baseRepo, '.sivi'), path.join(worktreePath, '.sivi'), {
     overwriteExisting: options.overwriteExisting,
     assertWriteAllowed: options.assertWriteAllowed,
+    onCopiedFile: options.onCopiedFile,
     skipRepoRelPaths: tracked,
     repoRoot: baseRepo,
   });
@@ -2044,9 +2107,21 @@ async function createWorktreeInner(
       }
       bgPromise?.catch(() => {});
 
+      const copiedBootstrapFiles = new Set<string>();
+      snap.copiedBootstrapFiles = copiedBootstrapFiles;
+      const recordCopiedBootstrapFile = (destPath: string): void => {
+        const rel = path.relative(worktreePath, destPath).split(path.sep).join('/');
+        if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
+          copiedBootstrapFiles.add(rel);
+        }
+      };
+
       throwIfCreateAborted(signal);
       try {
-        await timed('copy .claude/.sivi', () => copyClaudeSiviDirs(baseRepo, worktreePath, { assertWriteAllowed }));
+        await timed('copy .claude/.sivi', () => copyClaudeSiviDirs(baseRepo, worktreePath, {
+          assertWriteAllowed,
+          onCopiedFile: recordCopiedBootstrapFile,
+        }));
       } catch (err) {
         log.warn(
           `[worktree] copy .claude/.sivi failed for ${worktreePath}:`,
@@ -2060,6 +2135,9 @@ async function createWorktreeInner(
           ...(useMultibox ? { overwriteExisting: false } : {}),
           assertWriteAllowed,
         }));
+        for (const entry of results) {
+          if (entry.status === 'copied') copiedBootstrapFiles.add(entry.relpath);
+        }
         const failed = results.filter((r) => r.status === 'failed');
         if (failed.length > 0) {
           log.warn(
@@ -2157,38 +2235,241 @@ async function isValidReservation(meta: WorktreeMeta): Promise<boolean> {
   return await checkReservation(meta).then(() => true, () => false);
 }
 
-async function cleanupIncompleteWorktreeTarget(
+export type IncompleteWorktreeCleanupReason =
+  | 'ignored-files'
+  | 'dirty-worktree'
+  | 'dirty-check-error'
+  | 'non-empty-dir'
+  | 'remove-incomplete';
+
+export type IncompleteWorktreeCleanupResult =
+  | { ok: true }
+  | {
+      ok: false;
+      reason: IncompleteWorktreeCleanupReason;
+      path: string;
+      detail?: string;
+      samplePaths?: string[];
+      cause?: unknown;
+    };
+
+function actionableIncompleteCleanupHint(reason: IncompleteWorktreeCleanupReason): string {
+  switch (reason) {
+    case 'ignored-files':
+      return 'Inspect the directory and move or remove any kept ignored files before retrying.';
+    case 'dirty-worktree':
+      return 'Inspect the directory and commit, back up, or remove local changes before retrying.';
+    case 'non-empty-dir':
+      return 'Inspect the directory and move or remove unexpected leftover files before retrying.';
+    case 'dirty-check-error':
+      return 'Verify Git access and directory permissions for this path, then retry.';
+    case 'remove-incomplete':
+      return 'Close programs holding files open in this directory and retry.';
+  }
+}
+
+function buildIncompleteCheckoutCleanupError(
+  failure: Extract<IncompleteWorktreeCleanupResult, { ok: false }>,
+  context: string,
+): Error {
+  log.warn(`[worktree:${context}] incomplete checkout reservation cleanup blocked`, {
+    reason: failure.reason,
+    path: failure.path,
+    ...(failure.samplePaths?.length ? { samplePaths: failure.samplePaths } : {}),
+    ...(failure.detail ? { detail: failure.detail } : {}),
+  });
+  const parts = [`reason=${failure.reason}`, `path=${failure.path}`];
+  if (failure.samplePaths?.length) {
+    parts.push(`files=${failure.samplePaths.join(', ')}`);
+  }
+  if (failure.detail) {
+    parts.push(`detail=${failure.detail}`);
+  }
+  parts.push(`action=${actionableIncompleteCleanupHint(failure.reason)}`);
+  return new Error(
+    `Failed to clean up incomplete checkout reservation (${parts.join('; ')})`,
+    failure.cause !== undefined ? { cause: failure.cause } : undefined,
+  );
+}
+
+async function removeIncompleteDirectory(wp: string): Promise<IncompleteWorktreeCleanupResult> {
+  try {
+    await removeDirectoryWithBoundedRetries(
+      (target, options) => fs.rm(target, options),
+      wp,
+      process.platform === 'win32' ? 5 : 3,
+      100,
+    );
+  } catch (cause) {
+    return {
+      ok: false,
+      reason: 'remove-incomplete',
+      path: wp,
+      detail: cause instanceof Error ? cause.message : String(cause),
+      cause,
+    };
+  }
+  if (await pathExists(wp)) {
+    return { ok: false, reason: 'remove-incomplete', path: wp, detail: 'directory still exists on disk' };
+  }
+  return { ok: true };
+}
+
+async function forceRemoveRegisteredWorktree(
+  baseRepo: string,
+  wp: string,
+): Promise<IncompleteWorktreeCleanupResult> {
+  try {
+    await gitExec(['-c', 'core.longpaths=true', 'worktree', 'remove', '--force', wp], baseRepo);
+  } catch (cause) {
+    const dirStillExists = await pathExists(wp);
+    if (!dirStillExists) {
+      await gitExec(['worktree', 'prune'], baseRepo).catch(() => undefined);
+    }
+    const stillExists = await pathExists(wp);
+    const stillRegistered = await isRegisteredWorktreePath(baseRepo, wp);
+    if (!stillExists && !stillRegistered) return { ok: true };
+    return {
+      ok: false,
+      reason: 'remove-incomplete',
+      path: wp,
+      detail: cause instanceof Error ? cause.message : String(cause),
+      cause,
+    };
+  }
+  const dirStillExists = await pathExists(wp);
+  let stillRegistered = await isRegisteredWorktreePath(baseRepo, wp);
+  if (!dirStillExists && stillRegistered) {
+    await gitExec(['worktree', 'prune'], baseRepo).catch(() => undefined);
+    stillRegistered = await isRegisteredWorktreePath(baseRepo, wp);
+  }
+  if (!dirStillExists && !stillRegistered) return { ok: true };
+  const remaining = [
+    ...(dirStillExists ? ['directory still exists on disk'] : []),
+    ...(stillRegistered ? ['worktree remains registered in git'] : []),
+  ].join('; ');
+  return { ok: false, reason: 'remove-incomplete', path: wp, detail: remaining };
+}
+
+async function isUnregisteredOnlyBrokenGitFile(wp: string): Promise<boolean> {
+  let entries: string[];
+  try {
+    entries = await fs.readdir(wp);
+  } catch {
+    return false;
+  }
+  if (entries.length !== 1 || entries[0] !== '.git') return false;
+  let stat: Awaited<ReturnType<typeof fs.lstat>>;
+  try {
+    stat = await fs.lstat(path.join(wp, '.git'));
+  } catch {
+    return false;
+  }
+  if (!stat.isFile()) return false;
+  try {
+    const raw = await fs.readFile(path.join(wp, '.git'), 'utf8');
+    const match = /^gitdir:\s*(.+)$/m.exec(raw.trim());
+    if (!match?.[1]?.trim()) return true;
+    const target = path.resolve(wp, match[1].trim());
+    return !(await pathExists(target));
+  } catch {
+    return false;
+  }
+}
+
+export async function cleanupIncompleteWorktreeTarget(
   baseRepo: string,
   wp: string,
   assertWriteAllowed?: () => void,
-): Promise<boolean> {
+): Promise<IncompleteWorktreeCleanupResult> {
   const dirExists = await pathExists(wp);
   const registered = await isRegisteredWorktreePath(baseRepo, wp);
-  if (!dirExists && !registered) return true;
+  if (!dirExists && !registered) return { ok: true };
+
+  const inspectGitClean = async (): Promise<IncompleteWorktreeCleanupResult> => {
+    try {
+      const ignored = await listNonReproducibleIgnoredFiles(baseRepo, wp);
+      if (ignored.length > 0) {
+        return {
+          ok: false,
+          reason: 'ignored-files',
+          path: wp,
+          samplePaths: ignored.slice(0, 5),
+          detail: `${ignored.length} non-reproducible ignored file(s)`,
+        };
+      }
+    } catch (cause) {
+      return {
+        ok: false,
+        reason: 'dirty-check-error',
+        path: wp,
+        detail: cause instanceof Error ? cause.message : String(cause),
+        cause,
+      };
+    }
+    const dirty = await inspectIncompleteCheckoutWorktreeDirty(wp, assertWriteAllowed);
+    if (dirty.status === 'dirty') {
+      return {
+        ok: false,
+        reason: 'dirty-worktree',
+        path: wp,
+        detail: dirty.reason,
+        ...(dirty.samplePaths ? { samplePaths: dirty.samplePaths } : {}),
+      };
+    }
+    if (dirty.status === 'error') {
+      return {
+        ok: false,
+        reason: 'dirty-check-error',
+        path: wp,
+        detail: dirty.code ? `${dirty.code}: ${dirty.detail}` : dirty.detail,
+        cause: dirty.cause,
+      };
+    }
+    return { ok: true };
+  };
+
   if (registered && dirExists) {
     if (await pathExists(path.join(wp, '.git'))) {
-      if ((await listNonReproducibleIgnoredFiles(baseRepo, wp)).length > 0) return false;
-      if (await isIncompleteCheckoutWorktreeDirty(wp, assertWriteAllowed)) return false;
-      await gitExec(['-c', 'core.longpaths=true', 'worktree', 'remove', '--force', wp], baseRepo);
-      return !(await pathExists(wp)) && !(await isRegisteredWorktreePath(baseRepo, wp));
+      const clean = await inspectGitClean();
+      if (!clean.ok) return clean;
+      return await forceRemoveRegisteredWorktree(baseRepo, wp);
     }
-    if ((await fs.readdir(wp)).length > 0) return false;
-    await fs.rm(wp, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
-    await gitExec(['-c', 'core.longpaths=true', 'worktree', 'remove', '--force', wp], baseRepo);
-    return !(await pathExists(wp)) && !(await isRegisteredWorktreePath(baseRepo, wp));
+    const entries = await fs.readdir(wp);
+    if (entries.length > 0) {
+      return {
+        ok: false,
+        reason: 'non-empty-dir',
+        path: wp,
+        samplePaths: entries.slice(0, 5),
+        detail: `${entries.length} unexpected entry(s) without .git`,
+      };
+    }
+    const removedDir = await removeIncompleteDirectory(wp);
+    if (!removedDir.ok) return removedDir;
+    return await forceRemoveRegisteredWorktree(baseRepo, wp);
   }
   if (!registered && dirExists) {
     if (await pathExists(path.join(wp, '.git'))) {
-      if ((await listNonReproducibleIgnoredFiles(baseRepo, wp)).length > 0) return false;
-      if (await isIncompleteCheckoutWorktreeDirty(wp, assertWriteAllowed)) return false;
-    } else if ((await fs.readdir(wp)).length > 0) {
-      return false;
+      if (!(await isUnregisteredOnlyBrokenGitFile(wp))) {
+        const clean = await inspectGitClean();
+        if (!clean.ok) return clean;
+      }
+    } else {
+      const entries = await fs.readdir(wp);
+      if (entries.length > 0) {
+        return {
+          ok: false,
+          reason: 'non-empty-dir',
+          path: wp,
+          samplePaths: entries.slice(0, 5),
+          detail: `${entries.length} unexpected entry(s) without .git`,
+        };
+      }
     }
-    await fs.rm(wp, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
-    return !(await pathExists(wp));
+    return await removeIncompleteDirectory(wp);
   }
-  await gitExec(['-c', 'core.longpaths=true', 'worktree', 'remove', '--force', wp], baseRepo);
-  return !(await isRegisteredWorktreePath(baseRepo, wp));
+  return await forceRemoveRegisteredWorktree(baseRepo, wp);
 }
 
 async function prepareFailedActivationForRecovery(current: WorktreeMeta, guard: () => void): Promise<void> {
@@ -2196,8 +2477,8 @@ async function prepareFailedActivationForRecovery(current: WorktreeMeta, guard: 
   await assertActivationBranchRecoverable(current);
   if (!(await isValidReservation(current))) {
     const cleaned = await cleanupIncompleteWorktreeTarget(current.baseRepo, current.path, guard);
-    if (!cleaned) {
-      throw new Error('Failed to clean up incomplete checkout reservation');
+    if (!cleaned.ok) {
+      throw buildIncompleteCheckoutCleanupError(cleaned, 'restore-reservation');
     }
   }
   await withdrawActivationBranchIfRecoverable(current);
@@ -2526,8 +2807,9 @@ async function removeWorktreeForSessionInner(
       if ((await pathExists(meta.path)) || (await isRegisteredWorktreePath(meta.baseRepo, meta.path))) {
         await assertActivationBranchRecoverable(meta);
       }
-      if (!(await cleanupIncompleteWorktreeTarget(meta.baseRepo, meta.path, () => assertWrite?.()))) {
-        throw new Error('Failed to clean up incomplete checkout reservation');
+      const cleaned = await cleanupIncompleteWorktreeTarget(meta.baseRepo, meta.path, () => assertWrite?.());
+      if (!cleaned.ok) {
+        throw buildIncompleteCheckoutCleanupError(cleaned, 'remove-session');
       }
     } else if (await pathExists(meta.path)) {
       await releaseCheckout(meta, () => assertWrite?.());
