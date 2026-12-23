@@ -34,7 +34,7 @@ async function buildMacLauncherBinary(destBinary) {
     fs.writeFileSync(config, JSON.stringify({
       main, output, disableExperimentalSEAWarning: true, execArgvExtension: 'none',
     }));
-    execFileSync(runtimeNode, ['--experimental-sea-config', config], { stdio: 'inherit' });
+    execFileSync(process.execPath, ['--experimental-sea-config', config], { stdio: 'inherit' });
     fs.copyFileSync(runtimeNode, destBinary);
     fs.chmodSync(destBinary, 0o755);
     execFileSync('/usr/bin/codesign', ['--remove-signature', destBinary]);

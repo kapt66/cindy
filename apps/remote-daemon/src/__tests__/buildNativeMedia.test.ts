@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { desktopDaemonTarget, macDaemonNode } from '../../scripts/desktop-target.mjs';
+import { desktopDaemonTarget, macDaemonNode, NODE_SEA_FUSE_SENTINEL } from '../../scripts/desktop-target.mjs';
 import {
   buildNativeMediaCargoEnv,
   buildNativeMediaCargoPlan,
@@ -84,6 +84,21 @@ describe('build-native-media cargo targeting', () => {
     expect(() => macDaemonNode(arch, env, () => `darwin:${arch}:v0`)).toThrow('Wrong');
     expect(macDaemonNode(arch, env, () => `darwin:${arch}:${process.version}`)).toBe(node);
     expect(() => desktopDaemonTarget('.', 'win32', arch, 'app')).toThrow('Cross builds');
+
+    const lipoCalls: string[][] = [];
+    const ebadarchRun = (file: string, args: string[]) => {
+      if (file === node) {
+        const err = Object.assign(new Error('spawnSync EBADARCH'), { code: 'EBADARCH' });
+        throw err;
+      }
+      lipoCalls.push([file, ...args]);
+      return '';
+    };
+    const validBytes = Buffer.from(`header ${NODE_SEA_FUSE_SENTINEL} ${process.version} footer`);
+    expect(macDaemonNode(arch, env, ebadarchRun as never, () => validBytes)).toBe(node);
+    expect(lipoCalls).toEqual([['xcrun', 'lipo', node, '-verify_arch', arch === 'x64' ? 'x86_64' : 'arm64']]);
+    expect(() => macDaemonNode(arch, env, ebadarchRun as never, () => Buffer.from(process.version))).toThrow('SEA fuse');
+    expect(() => macDaemonNode(arch, env, ebadarchRun as never, () => Buffer.from(NODE_SEA_FUSE_SENTINEL))).toThrow('version');
   });
 
   it('resolves explicit Windows and macOS targets and leaves Linux native', () => {
