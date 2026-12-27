@@ -58,7 +58,7 @@ const consentPermissionGroupByKind = {
   workspace: 'deviceAndFiles', 'session-context': 'deviceAndFiles', 'file-opener': 'deviceAndFiles',
   'live-screen': 'deviceAndFiles', 'browser-extension': 'deviceAndFiles', 'meka-p4': 'deviceAndFiles',
   code: 'codeAndBackground', node: 'codeAndBackground', executor: 'codeAndBackground',
-  reveal: 'deviceAndFiles', mcpr: 'accountsAndNetwork',
+  reveal: 'deviceAndFiles', mcpr: 'accountsAndNetwork', 'meka-provider-hub': 'accountsAndNetwork',
   tool: 'interfaceAndNotifications', command: 'interfaceAndNotifications', panel: 'interfaceAndNotifications',
   'main-view': 'interfaceAndNotifications', 'task-view': 'interfaceAndNotifications', card: 'interfaceAndNotifications',
   notify: 'interfaceAndNotifications', confirm: 'interfaceAndNotifications',

@@ -842,6 +842,20 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     body: () => ({}),
     trustedRenderer: true,
   },
+  {
+    desktopChannel: 'meka-provider-hub:get-catalog',
+    webPath: 'mekaProviderHub.getCatalog',
+    hostPath: '/api/meka-provider-hub/catalog',
+    body: () => ({}),
+    trustedRenderer: true,
+  },
+  {
+    desktopChannel: 'meka-provider-hub:refresh-catalog',
+    webPath: 'mekaProviderHub.refreshCatalog',
+    hostPath: '/api/meka-provider-hub/refresh-catalog',
+    body: () => ({}),
+    trustedRenderer: true,
+  },
 ];
 
 export const HOST_PROJECT_SEARCH = {

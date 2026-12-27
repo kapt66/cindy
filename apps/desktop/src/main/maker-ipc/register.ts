@@ -1841,6 +1841,13 @@ import {
   sshCodexWorkerRoutingContext,
 } from './orcaProviderRoutingContext.js';
 import {
+  filterAvailableModelsForDeviceByMekaHub,
+  filterLocalAvailableModelsByMekaHub,
+  filterPluginEnginesForDeviceByMekaHub,
+  filterWorkerAgentLocationsByMekaHub,
+} from '../meka-provider-hub/availableModelsFilter.js';
+import { getMekaProviderHubService } from '../meka-provider-hub/service.desktop.js';
+import {
   getSessionProvider,
   hasSessionProvider,
   hydrateSessionProvider,
@@ -11229,12 +11236,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   ): Promise<number | null> {
     const catalog = await readUsableAgentDeviceCatalog(deviceId, agent, model, providerId, undefined, options);
     return resolveDeviceHandoffWindow(catalog, deviceId, agent, model, providerId);
-  }
-
-  async function readDispatchedPluginEngines(deviceId: string | null) {
-    if (!deviceId) return listPluginEngineViews();
-    if (isProviderShareAgentDeviceId(deviceId) || deviceId.length > 128) throw new Error('Select a same-account computer for the plugin engine');
-    return readOfferedRemotePluginEngines(deviceId);
   }
 
   async function resolveDispatchedPluginEngine(target: {
@@ -24828,7 +24829,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           : requestedAgentDeviceId && requestedAgentDeviceId !== getSelfDeviceId()
             ? requestedAgentDeviceId
             : null;
-        const locations = sshLead || omitLocations ? undefined : await listWorkerAgentLocations();
+        const mekaHubCatalog = getMekaProviderHubService().getCatalog();
+        const rawLocations = sshLead || omitLocations ? undefined : await listWorkerAgentLocations();
+        const locations = rawLocations
+          ? filterWorkerAgentLocationsByMekaHub(rawLocations, mekaHubCatalog)
+          : undefined;
         if (agentDeviceId) {
           let views: ProviderView[] = [];
           if (agents.length > 0) {
@@ -24841,7 +24846,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           let pluginEngines: ReturnType<typeof pluginEngineDescriptors> | null = [];
           if (wantPluginEngines && !sshLead) {
             try {
-              pluginEngines = pluginEngineDescriptors(await readOfferedRemotePluginEngines(agentDeviceId));
+              pluginEngines = filterPluginEnginesForDeviceByMekaHub(
+                pluginEngineDescriptors(await readOfferedRemotePluginEngines(agentDeviceId)),
+                agentDeviceId,
+                mekaHubCatalog,
+              );
             } catch (err) {
               if (agent === 'acp') return agentDeviceCatalogFailure(err);
               pluginEngines = null;
@@ -24860,7 +24869,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             ...(localRoutes.mergedProviderRoutes.length ? { mergedProviderRoutes: localRoutes.mergedProviderRoutes } : {}),
             ...Object.fromEntries(agents.map((a) => [
               a === 'codex' ? 'codex' : a === 'pi' ? 'pi' : 'claude_code',
-              deviceAvailableModels(views, a),
+              filterAvailableModelsForDeviceByMekaHub(
+                deviceAvailableModels(views, a),
+                a,
+                agentDeviceId,
+                mekaHubCatalog,
+              ),
             ])),
           };
         }
@@ -24889,11 +24903,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         for (const a of agents) {
           const caps = maker.getCapabilities(a);
           const key = a === 'codex' ? 'codex' : a === 'pi' ? 'pi' : 'claude_code';
-          result[key] = localAvailableModels(
-            caps.availableModels,
-            providerRouting.availability[a] ?? [],
-            providerRouting.resolveDefaultProviderIdForModel,
+          result[key] = filterLocalAvailableModelsByMekaHub(
+            localAvailableModels(
+              caps.availableModels,
+              providerRouting.availability[a] ?? [],
+              providerRouting.resolveDefaultProviderIdForModel,
+              a,
+            ),
             a,
+            mekaHubCatalog,
           );
         }
         const pluginEngines = wantPluginEngines && !sshLead ? pluginEngineDescriptors() : [];

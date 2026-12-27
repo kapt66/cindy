@@ -123,7 +123,7 @@ export function readMekaPsbModelScope(deps: MekaPsbModelAccessDeps): MekaPsbMode
 export const createMekaTraceId = () => 'mk-' + randomBytes(8).toString('hex');
 
 export function requestMekaBearerJson(
-  fetcher: typeof fetch, url: URL, method: 'GET' | 'POST' | 'PUT', key: string, signal: AbortSignal, body?: string, traceId?: string,
+  fetcher: typeof fetch, url: URL, method: 'GET' | 'POST' | 'PUT' | 'DELETE', key: string, signal: AbortSignal, body?: string, traceId?: string,
   extraHeaders?: Readonly<Record<string, string>>,
 ): Promise<Response> {
   return fetcher(url, {
@@ -156,7 +156,7 @@ export function invalidateMekaPsbModelToken(
 
 export async function requestMekaPsbWithRefresh(deps: MekaPsbModelAccessDeps, scope: MekaPsbModelScope, url: URL,
   signal: AbortSignal, beforeDispatch: () => void, body?: string, traceId = createMekaTraceId(),
-  method: 'GET' | 'POST' | 'PUT' = body === undefined ? 'GET' : 'POST',
+  method: 'GET' | 'POST' | 'PUT' | 'DELETE' = body === undefined ? 'GET' : 'POST',
   extraHeaders?: Readonly<Record<string, string>>) {
   if (url.origin !== scope.origin) throw new Error('PSB origin changed');
   const requestTraceId = isMekaTraceId(traceId) ? traceId : createMekaTraceId();

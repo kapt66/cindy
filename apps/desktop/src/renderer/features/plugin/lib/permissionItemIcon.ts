@@ -29,6 +29,7 @@ const PERMISSION_ICON: Record<GhostPermissionItem['kind'], LucideIcon> = {
   reveal: FolderOpen,
   workspace: FolderPlus,
   'meka-p4': GitBranch,
+  'meka-provider-hub': Network,
   mcpr: Network,
   'live-screen': Smartphone,
   'file-opener': FileInput,

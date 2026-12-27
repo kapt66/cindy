@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "meka-provider-hub:get-catalog",
+  "row": "| `meka-provider-hub:get-catalog` | invoke | contract | — | 0 | `meka-provider-hub/ipc.ts` |",
+  "retiredDebt": false
+}

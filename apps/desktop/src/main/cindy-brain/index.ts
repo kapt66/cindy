@@ -849,6 +849,8 @@ import { GhostScheduleSlot, isMainShellWindowUrl } from './scheduleSlot.js';
 import { GhostWorkspaceSlot, type WorkspaceSessionService } from './workspaceSlot.js';
 import { createMcprReviewProvider } from '../meka-psb/mcprReviewProvider.js';
 import { dispatchMekaP4HostRequest, handleMekaP4ElectronRequest, isMekaNativeReviewOrigin, mekaReviewStartSession, readApprovedMekaP4Plugin, resolveMekaReviewOriginScope, type MekaP4HostRouteDeps, type MekaP4Run } from './mekaP4HostRoute.js';
+import { dispatchMekaProviderHubHostRequest, handleMekaProviderHubElectronRequest, readApprovedMekaProviderHubPlugin } from './mekaProviderHubHostRoute.js';
+import { getMekaProviderHubService } from '../meka-provider-hub/service.desktop.js';
 import type { MekaReviewOriginScope, MekaReviewPluginSnapshot } from './mekaP4Slot.js';
 import { MekaPersonPickerBridge } from './mekaPersonPickerBridge.js';
 import { MekaReviewActionConfirmBridge } from './mekaReviewActionConfirmBridge.js';
@@ -3558,6 +3560,93 @@ function readMekaP4InstalledApproval(instance: string) {
     development: key => mekaDevPluginsSingleton?.logicalPluginIdForRuntime(key),
     resolveConnectionPlugin: key => resolveConnectionAudienceForGhost(key)?.audience.split(':').at(-1) ?? null,
   });
+}
+
+function readMekaProviderHubInstalledApproval(instance: string) {
+  return readApprovedMekaProviderHubPlugin(instance, {
+    target: key => getGhostManager().readInstalledInstanceTarget(key),
+    receipt: (key, revision) => getGhostManager().readApprovedInstallReceipt(key, revision),
+    installed: directory => {
+      const read = readInstalledGhostManifestSnapshot(directory, GHOST_INSTALL_MANIFEST_MAX_BYTES);
+      return read.ok ? installedMarketManifestIdentity(read.snapshot) : null;
+    },
+    market: key => readMekaMarketInstallation(key, null),
+    developmentPackageIdentity: key => mekaDevPluginsSingleton?.developmentPackageIdentity(key) ?? null,
+  });
+}
+
+let stopMekaProviderHubPush: (() => void) | null = null;
+
+function broadcastMekaProviderHubStateToPlugins(state: {
+  hubEnabled: boolean;
+  syncing: boolean;
+  lastSyncAt: number | null;
+  lastSyncError: string | null;
+}): void {
+  if (isAppSessionBoundaryPending()) return;
+  const payload = {
+    type: 'meka-provider-hub-updated',
+    data: {
+      hubEnabled: state.hubEnabled,
+      syncing: state.syncing,
+      lastSyncAt: state.lastSyncAt,
+      lastSyncError: state.lastSyncError,
+    },
+  };
+  for (const ghost of getGhostManager().list()) {
+    if (ghost.manifest?.mekaProviderHub !== true) continue;
+    const instance = installedGhostStoragePart(ghost);
+    if (!isGhostAvailableForActiveSession(instance)) continue;
+    if (!readMekaProviderHubInstalledApproval(instance)) continue;
+    sendToGhostLogic(instance, payload);
+  }
+}
+
+export function stopMekaProviderHubPluginPush(): void {
+  stopMekaProviderHubPush?.();
+  stopMekaProviderHubPush = null;
+}
+
+function routeMekaProviderHubPluginRequest(instance: string, payload: unknown, senderCurrent: () => boolean) {
+  const owner = ghostOwnerScope.capture();
+  const current = () =>
+    senderCurrent()
+    && ghostOwnerScope.isCurrent(owner)
+    && ghostOwnerScope.isStable(owner);
+  const service = getMekaProviderHubService();
+  return dispatchMekaProviderHubHostRequest({
+    approvedPlugin: key => readMekaProviderHubInstalledApproval(key),
+    current,
+    getCapabilities: () => service.getCapabilities(),
+    listDevicesAndProviders: options => service.listDevicesAndProviders(options),
+    getHubState: () => service.getHubState(),
+    setHubEnabled: enabled => service.setHubEnabled(enabled),
+    setProviderShare: input => service.setProviderShare(input),
+    removeSource: sourceId => service.removeSource(sourceId),
+    syncNow: () => service.syncNow(),
+    openPsbConsole: async () => {
+      const url = service.getPsbConsoleUrl();
+      if (!url || !/^https:\/\//i.test(url)) {
+        throw Object.assign(new Error('PSB console URL is unavailable'), { code: 'PSB_UNAVAILABLE' });
+      }
+      await shell.openExternal(url);
+      return { opened: true, url };
+    },
+    openDeviceLinkSettings: () => {
+      const opened = sendWindowDeepLink(getDeepLinkMainWindow(), { type: 'settings', tab: 'remote-control' });
+      if (opened) focusMainWindow();
+      return { opened: true };
+    },
+    openOrgSignIn: () => {
+      const deviceId = getDeviceId();
+      const window = getDeepLinkMainWindow();
+      const opened = deviceId
+        ? sendWindowDeepLink(window, { type: 'settings-navigation', target: { tab: 'general', deviceId } })
+        : sendWindowDeepLink(window, { type: 'focus' });
+      if (opened) focusMainWindow();
+      return { opened: true };
+    },
+  }, instance, payload);
 }
 
 const mekaPersonPicker = new MekaPersonPickerBridge();
@@ -11088,6 +11177,10 @@ export function registerGhostIpc(
   }, readTaskArchiveStatus);
   if (ipcRegistered) return;
   ipcRegistered = true;
+  stopMekaProviderHubPush?.();
+  stopMekaProviderHubPush = getMekaProviderHubService().onHubStateChanged((state) => {
+    broadcastMekaProviderHubStateToPlugins(state);
+  });
   desktopPluginHostToolReaders = hostToolReaders;
   registerGhostPanelGuestRegistryIpc({
     ipcMain,
@@ -12478,6 +12571,13 @@ export function registerGhostIpc(
           catch { return { ok: false, errorCode: 'PERMISSION_DENIED' }; }
           return routeMekaP4PluginRequest(instance, input, () => senderCurrent() && grant.sharedReview.isCurrent(), grant.sessionId);
         });
+      if (kind === 'meka-provider-hub') return handleMekaProviderHubElectronRequest(
+        event.sender,
+        id,
+        payload,
+        ghostIdForLogicWebContents,
+        (instance, input, senderCurrent) => routeMekaProviderHubPluginRequest(instance, input, senderCurrent),
+      );
       if (kind === 'app-context') return currentGhostAppContext();
       if (kind === 'capabilities') {
         const ghost = findGhostForInstanceId(id);

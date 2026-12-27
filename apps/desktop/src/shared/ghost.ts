@@ -112,6 +112,7 @@ const LEGACY_GHOST_SLOTS = [
   'device-sync',
   'session-context',
   'meka-p4',
+  'meka-provider-hub',
   'pick',
   'preview',
   'skill',
@@ -1042,6 +1043,7 @@ export interface GhostManifest {
   pick?: true;
   workspace?: true;
   mekaP4?: true;
+  mekaProviderHub?: true;
   iosSimulator?: true;
   reveal?: true;
   liveScreen?: true;
@@ -1212,6 +1214,7 @@ export function ghostContentKeys(manifest: GhostManifest): string[] {
   if (manifest.skill) keys.push('slotSkill');
   if (manifest.workspace === true) keys.push('slotWorkspace');
   if (manifest.mekaP4 === true) keys.push('slotMekaP4');
+  if (manifest.mekaProviderHub === true) keys.push('slotMekaProviderHub');
   if (manifest.mcpr) keys.push('slotMcpr');
   if (manifest.reveal === true) keys.push('slotReveal');
   return keys;
@@ -1272,6 +1275,7 @@ export interface GhostPermissionItem {
     | 'reveal'
     | 'workspace'
     | 'meka-p4'
+    | 'meka-provider-hub'
     | 'mcpr'
     | 'live-screen'
     | 'executor'
@@ -1785,6 +1789,14 @@ export function ghostPermissionItems(manifest: GhostManifest): GhostPermissionIt
       kind: 'meka-p4',
       labelKey: 'mekaP4',
       detailKey: 'mekaP4Detail',
+    });
+  }
+  if (manifest.mekaProviderHub === true) {
+    items.push({
+      key: 'meka-provider-hub',
+      kind: 'meka-provider-hub',
+      labelKey: 'mekaProviderHub',
+      detailKey: 'mekaProviderHubDetail',
     });
   }
   if (manifest.liveScreen === true && manifest.node) {
@@ -2722,6 +2734,7 @@ const GHOST_MANIFEST_KNOWN_TOP_LEVEL_FIELDS = new Set([
   'deviceSync',
   'sessionContext',
   'mekaP4',
+  'mekaProviderHub',
   'pick',
   'workspace',
   'iosSimulator',
@@ -2733,6 +2746,7 @@ const GHOST_MANIFEST_KNOWN_TOP_LEVEL_FIELDS = new Set([
 
 const V3_BOOLEAN_CAPABILITY_FIELDS = [
   'mekaP4',
+  'mekaProviderHub',
   'notify',
   'badge',
   'confirm',
@@ -2766,6 +2780,7 @@ const V3_DECLARATION_TO_LEGACY_SLOT = [
 
 const V3_BOOLEAN_TO_LEGACY_SLOT: Record<(typeof V3_BOOLEAN_CAPABILITY_FIELDS)[number], string> = {
   mekaP4: 'meka-p4',
+  mekaProviderHub: 'meka-provider-hub',
   notify: 'notify',
   badge: 'badge',
   confirm: 'confirm',
@@ -6162,6 +6177,7 @@ function validateGhostManifestInput(
       ...(slots.includes('pick') ? { pick: true as const } : {}),
       ...(slots.includes('workspace') ? { workspace: true as const } : {}),
       ...(slots.includes('meka-p4') ? { mekaP4: true as const } : {}),
+      ...(slots.includes('meka-provider-hub') ? { mekaProviderHub: true as const } : {}),
       ...(slots.includes('ios-simulator') ? { iosSimulator: true as const } : {}),
       ...(slots.includes('live-screen') ? { liveScreen: true as const } : {}),
       ...(setup !== undefined ? { setup } : {}),
@@ -6339,6 +6355,12 @@ export type GhostPipeHostRequest =
       kind: 'open-org-im-settings';
       provider: GhostOrgImProvider;
       intent?: 'connect';
+    }
+  | {
+      type: 'host-request';
+      kind: 'meka-provider-hub';
+      action: string;
+      payload?: unknown;
     };
 
 export const GHOST_ORG_IM_PROVIDERS = ['wecom', 'dingtalk'] as const;

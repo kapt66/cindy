@@ -63,6 +63,7 @@ const KIND_ICON: Record<GhostPermissionItem['kind'], LucideIcon> = {
   reveal: FolderOpen,
   workspace: FolderPlus,
   'meka-p4': GitBranch,
+  'meka-provider-hub': Network,
   mcpr: Network,
   'task-view': PanelRight,
   'live-screen': Smartphone,

@@ -5061,6 +5061,7 @@ interface ElectronAPI {
     getAvailability(): Promise<boolean>;
     onAvailabilityChanged(listener: (available: boolean) => void): () => void;
   };
+  mekaProviderHub: import('../shared/mekaProviderHub').MekaProviderHubBridge;
   sessionDiscussion: {
     getMode(sessionId: string): Promise<import('../shared/sessionDiscussionMode').SessionDiscussionState>;
     setMode(sessionId: string, mode: import('../shared/sessionDiscussionMode').SessionDiscussionMode, expectedOwnerGeneration?: number): Promise<import('../shared/sessionDiscussionMode').SessionDiscussionState>;

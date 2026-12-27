@@ -1910,7 +1910,7 @@ describe('Ghost plugin detail sections', () => {
       'main-view': true, 'task-view': true, code: true, subscribe: true, card: true,
       network: true, notify: true, confirm: true, fs: true, library: true, deviceSync: true,
       'session-context': true, pick: true, preview: true, 'browser-extension': true, skill: true,
-      reveal: true, workspace: true, 'meka-p4': true, mcpr: true, 'live-screen': true, executor: true,
+      reveal: true, workspace: true, 'meka-p4': true, 'meka-provider-hub': true, mcpr: true, 'live-screen': true, executor: true,
       'file-opener': true,
     } satisfies Record<GhostPermissionItem['kind'], true>;
     const items = (Object.keys(kinds) as Array<keyof typeof kinds>).map(kind => ({

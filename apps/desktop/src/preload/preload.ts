@@ -11,6 +11,7 @@ import { parseSettingsNavigationTarget, type SettingsNavigationTarget } from '@c
 import type { HostConnectionState } from '@cindy/maker-shared/host-event-stream';
 import { MEKA_MODEL_FILTER_READ_IPC, type MekaModelFilterSelection } from '../shared/meka-model-filter.js';
 import { MEKA_MODEL_SUPPLY_ACTIVATE_IPC, type MekaModelSupplyActivation } from '../shared/meka-model-supply-action.js';
+import { MEKA_PROVIDER_HUB_IPC, type MekaProviderHubCatalogSnapshot } from '../shared/mekaProviderHub.js';
 import type { InterruptedAwaitingAnswer } from '../shared/interruptedTurn';
 import { APP_PREFERENCE_REQUEST, APP_PREFERENCE_REPLY, APP_SETTINGS_CHANGED, type AppPreferenceControlBridge } from '../shared/appPreferenceControl.js';
 import { cloudWindowBridges } from './cloudBridges';
@@ -980,6 +981,7 @@ const fanOutDiscussionModeChanged = createIpcFanOut(SESSION_DISCUSSION_IPC.modeC
 const fanOutMekaPendingInvites = createIpcFanOut(MEKA_COLLAB_IPC.pendingInvitesUpdated);
 const fanOutMekaSessionUpdated = createIpcFanOut(MEKA_COLLAB_IPC.sessionUpdated);
 const fanOutMekaCollabAvailability = createIpcFanOut('meka-collab:availability-changed');
+const fanOutMekaProviderHubCatalogChanged = createIpcFanOut(MEKA_PROVIDER_HUB_IPC.CATALOG_CHANGED);
 const fanOutDeviceLinkControlledState = createIpcFanOut('device-link:controlled-state');
 const fanOutDeviceLinkAccessRevoked = createIpcFanOut('device-link:access-revoked');
 const fanOutDeviceLinkControlTargetChanged = createIpcFanOut('device-link:control-target-changed');
@@ -4492,6 +4494,18 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   mekaModelSupply: {
     activate: (): Promise<MekaModelSupplyActivation> => ipcRenderer.invoke(MEKA_MODEL_SUPPLY_ACTIVATE_IPC),
+  },
+  mekaProviderHub: {
+    getCatalog: (): Promise<MekaProviderHubCatalogSnapshot> =>
+      ipcRenderer.invoke(MEKA_PROVIDER_HUB_IPC.GET_CATALOG),
+    refreshCatalog: (): Promise<MekaProviderHubCatalogSnapshot> =>
+      ipcRenderer.invoke(MEKA_PROVIDER_HUB_IPC.REFRESH_CATALOG),
+    onCatalogChanged: (callback: (snapshot: MekaProviderHubCatalogSnapshot) => void) =>
+      fanOutMekaProviderHubCatalogChanged((snapshot) => {
+        if (snapshot && typeof snapshot === 'object') {
+          callback(snapshot as MekaProviderHubCatalogSnapshot);
+        }
+      }),
   },
 
   openExternal: (url: string): Promise<{ success: boolean }> =>

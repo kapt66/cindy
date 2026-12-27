@@ -1083,6 +1083,13 @@ import { registerMekaWorkspaceServerStartIpc } from './remote-workspace/mekaWork
 import { registerMekaModelFilterIpc } from './maker-host/meka-model-filter-ipc.js';
 import { stopMekaModelFilters } from './maker-host/meka-model-filter.desktop.js';
 import { registerMekaModelSupplyIpc } from './maker-host/meka-model-supply-ipc.js';
+import { registerMekaProviderHubIpc } from './meka-provider-hub/ipc.js';
+import {
+  reconcileMekaProviderHubOnFocus,
+  reconcileMekaProviderHubOnNetworkRestored,
+  startMekaProviderHubLifecycle,
+  stopMekaProviderHubLifecycle,
+} from './meka-provider-hub/service.desktop.js';
 import {
   reconcileMekaSupplyAfterResume,
   reconcileMekaSupplyOnFocus,
@@ -1680,6 +1687,7 @@ import {
   runStableOwnerPostCommitTask,
   setGhostNodeRuntimeStartAttemptContextReader,
   suspendAllGhosts,
+  stopMekaProviderHubPluginPush,
   waitForGhostMutations,
   getGhostBrowserExtensionSlot,
   getConnectionTokenProvider,
@@ -6033,6 +6041,7 @@ app.on('browser-window-focus', (_event, win) => {
   syncAppFocusState();
   if (focusedAppContent) {
     reconcileMekaSupplyOnFocus();
+    reconcileMekaProviderHubOnFocus();
     syncPluginMarketForActiveOwner(30_000, 'foreground');
     const pendingGhostIds = new Set(
       (getGhostSetupInteractionBridge()?.pendingSnapshots() ?? []).map(
@@ -8732,6 +8741,7 @@ const registerIpcHandlers = () => {
     await ensureActiveCatalogLoaded();
     if (!authManager.isPassiveSharedUserDataInstance() && process.env.XDT_UI_MOCK !== '1') {
       startMekaSupplyLifecycle();
+      startMekaProviderHubLifecycle();
     }
     if (!authManager.isPassiveSharedUserDataInstance() && process.env.XDT_UI_MOCK !== '1') {
       startMekaSessionPromptSource();
@@ -12466,6 +12476,7 @@ async function initializeReadyDesktop(): Promise<void> {
   registerMekaWorkspaceGitReviewIpc();
   registerMekaModelFilterIpc();
   registerMekaModelSupplyIpc();
+  registerMekaProviderHubIpc();
   registerCindyFileIpc();
   registerVoiceInputIpc();
   registerGlobalVoiceInputIpc({
@@ -12760,6 +12771,7 @@ async function initializeReadyDesktop(): Promise<void> {
     authCredentialRecovery.request();
     authManager.handleResume();
     reconcileMekaSupplyAfterResume();
+    reconcileMekaProviderHubOnNetworkRestored();
     handleProviderModelSystemResume();
     notifyPluginIdleSystemResume();
     syncPluginMarketForActiveOwner(30_000, 'resume');
@@ -12772,18 +12784,21 @@ async function initializeReadyDesktop(): Promise<void> {
   const stopConnectivitySignals = onDeviceLinkConnectivitySignal((signal) => {
     if (signal.kind === 'network-changed') {
       reconcileMekaSupplyOnNetworkRestored();
+      reconcileMekaProviderHubOnNetworkRestored();
       recoverReceivedShares();
       notifyNetworkRecoveryConnectivityChange('network-change');
       notifyGoalConnectivityRecovered();
       retryOrcaRemoteWorkerReleases();
       observeSendDiagnostic(() => sendDiagnosticPowerContext.noteConnectivity(signal.kind));
     } else if (signal.kind === 'relay-online') {
+      reconcileMekaProviderHubOnNetworkRestored();
       recoverReceivedShares();
       notifyNetworkRecoveryConnectivityChange('device-link-connected');
       notifyGoalConnectivityRecovered();
       retryOrcaRemoteWorkerReleases();
       observeSendDiagnostic(() => sendDiagnosticPowerContext.noteConnectivity(signal.kind));
     } else if (signal.kind === 'peer-online') {
+      reconcileMekaProviderHubOnNetworkRestored();
       notifyNetworkRecoveryRemoteDeviceOnline(signal.deviceId);
       notifyGoalConnectivityRecovered();
       retryOrcaRemoteWorkerReleases(signal.deviceId);
@@ -12936,6 +12951,10 @@ onQuit(
 );
 onQuit('meka-model-filter', stopMekaModelFilters, 'sync');
 onQuit('meka-model-supply', stopMekaSupplyLifecycle, 'sync');
+onQuit('meka-provider-hub', () => {
+  stopMekaProviderHubPluginPush();
+  stopMekaProviderHubLifecycle();
+}, 'sync');
 onQuit(
   'provider-access-auth-listener',
   () => {
