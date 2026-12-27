@@ -455,6 +455,11 @@ function notifyAccessChange(): void {
   }
 }
 
+export function bumpProviderShareAccessRevision(): void {
+  accessRevision++;
+  notifyAccessChange();
+}
+
 export function markProviderShareHostActive(durationMs = OWNED_SHARE_HOT_AFTER_LINK_MS): void {
   const rt = runtime;
   if (!rt) return;

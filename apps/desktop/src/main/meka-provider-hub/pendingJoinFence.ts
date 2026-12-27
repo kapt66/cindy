@@ -1,0 +1,446 @@
+import type { ProviderShareOwned } from '@cindy/device-link';
+
+export type MekaHubPendingInviteState = 'active' | 'link_used_unclaimed';
+
+export interface MekaHubPendingInvite {
+  jobId: string;
+  sourceId: string;
+  hostDeviceId: string;
+  localProviderId: string;
+  shareId: string;
+  linkId: string;
+  targetPersonId: number;
+  expiresAt: number;
+  createdAt: number;
+  state: MekaHubPendingInviteState;
+  knownManualKeysAtIssue: string[];
+}
+
+export interface MekaHubPsbMemberPolicy {
+  shareId: string;
+  memberId: string;
+  joinedAt: string;
+  sourceId: string;
+  personId: number;
+  ready: boolean;
+  openModelKeys: string[];
+  syncedWireModels: string[];
+  updatedAt: number;
+}
+
+export interface MekaProviderHubPersistedState {
+  version: 1;
+  hubEnabled: boolean;
+  selectedSources: Record<string, boolean>;
+  manualMemberGenerations: string[];
+  pendingInvites: Record<string, MekaHubPendingInvite>;
+  psbMemberPolicies: Record<string, MekaHubPsbMemberPolicy>;
+}
+
+export interface MekaProviderHubStatePort {
+  read(): MekaProviderHubPersistedState | null;
+  update(updater: (current: MekaProviderHubPersistedState) => MekaProviderHubPersistedState): Promise<MekaProviderHubPersistedState>;
+}
+
+export function createDefaultMekaProviderHubState(): MekaProviderHubPersistedState {
+  return {
+    version: 1,
+    hubEnabled: false,
+    selectedSources: {},
+    manualMemberGenerations: [],
+    pendingInvites: {},
+    psbMemberPolicies: {},
+  };
+}
+
+export function memberGenerationKey(shareId: string, memberId: string, joinedAt: string): string {
+  return `${shareId}:${memberId}:${joinedAt}`;
+}
+
+export function sourceSelectionKey(hostDeviceId: string, localProviderId: string): string {
+  return `${hostDeviceId}::${localProviderId}`;
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+export function normalizePersistedMekaProviderHubState(raw: unknown): MekaProviderHubPersistedState | null {
+  if (!isObject(raw)) return null;
+  const hubEnabled = typeof raw.hubEnabled === 'boolean' ? raw.hubEnabled : false;
+  const selectedSources: Record<string, boolean> = {};
+  if (isObject(raw.selectedSources)) {
+    for (const [key, value] of Object.entries(raw.selectedSources)) {
+      if (typeof value === 'boolean') selectedSources[key] = value;
+    }
+  }
+  const manualMemberGenerations = Array.isArray(raw.manualMemberGenerations)
+    ? [...new Set(raw.manualMemberGenerations.filter((item): item is string => typeof item === 'string' && item.length > 0))]
+    : [];
+  const pendingInvites: Record<string, MekaHubPendingInvite> = {};
+  if (isObject(raw.pendingInvites)) {
+    for (const [key, value] of Object.entries(raw.pendingInvites)) {
+      if (
+        isObject(value)
+        && typeof value.jobId === 'string'
+        && typeof value.sourceId === 'string'
+        && typeof value.hostDeviceId === 'string'
+        && typeof value.localProviderId === 'string'
+        && typeof value.shareId === 'string'
+        && typeof value.linkId === 'string'
+        && typeof value.targetPersonId === 'number'
+        && typeof value.expiresAt === 'number'
+        && typeof value.createdAt === 'number'
+        && (value.state === 'active' || value.state === 'link_used_unclaimed')
+      ) {
+        pendingInvites[key] = {
+          jobId: value.jobId,
+          sourceId: value.sourceId,
+          hostDeviceId: value.hostDeviceId,
+          localProviderId: value.localProviderId,
+          shareId: value.shareId,
+          linkId: value.linkId,
+          targetPersonId: value.targetPersonId,
+          expiresAt: value.expiresAt,
+          createdAt: value.createdAt,
+          state: value.state,
+          knownManualKeysAtIssue: Array.isArray(value.knownManualKeysAtIssue)
+            ? value.knownManualKeysAtIssue.filter((item): item is string => typeof item === 'string')
+            : [],
+        };
+      }
+    }
+  }
+  const psbMemberPolicies: Record<string, MekaHubPsbMemberPolicy> = {};
+  if (isObject(raw.psbMemberPolicies)) {
+    for (const [key, value] of Object.entries(raw.psbMemberPolicies)) {
+      if (
+        isObject(value)
+        && typeof value.shareId === 'string'
+        && typeof value.memberId === 'string'
+        && typeof value.joinedAt === 'string'
+        && typeof value.sourceId === 'string'
+        && typeof value.personId === 'number'
+        && typeof value.ready === 'boolean'
+        && typeof value.updatedAt === 'number'
+      ) {
+        psbMemberPolicies[key] = {
+          shareId: value.shareId,
+          memberId: value.memberId,
+          joinedAt: value.joinedAt,
+          sourceId: value.sourceId,
+          personId: value.personId,
+          ready: value.ready,
+          openModelKeys: Array.isArray(value.openModelKeys)
+            ? value.openModelKeys.filter((item): item is string => typeof item === 'string')
+            : [],
+          syncedWireModels: Array.isArray(value.syncedWireModels)
+            ? value.syncedWireModels.filter((item): item is string => typeof item === 'string')
+            : [],
+          updatedAt: value.updatedAt,
+        };
+      }
+    }
+  }
+  return {
+    version: 1,
+    hubEnabled,
+    selectedSources,
+    manualMemberGenerations,
+    pendingInvites,
+    psbMemberPolicies,
+  };
+}
+
+export type UsedInviteCleanupPlan =
+  | { action: 'clear' }
+  | { action: 'remove_single'; member: { memberId: string; joinedAt: string } }
+  | { action: 'fence_conflict'; members: Array<{ memberId: string; joinedAt: string }> };
+
+export function evaluatePendingJoinFence(
+  state: MekaProviderHubPersistedState | null,
+  shareId: string,
+  memberId: string,
+  joinedAt: string,
+): boolean {
+  if (!state) return false;
+  const genKey = memberGenerationKey(shareId, memberId, joinedAt);
+  const policy = Object.hasOwn(state.psbMemberPolicies, genKey)
+    ? state.psbMemberPolicies[genKey]
+    : undefined;
+  if (policy) {
+    return policy.ready === true;
+  }
+  const shareHasPendingOrUnclaimed = Object.values(state.pendingInvites).some(
+    (invite) => invite.shareId === shareId,
+  );
+  if (!shareHasPendingOrUnclaimed) {
+    return true;
+  }
+  return state.manualMemberGenerations.includes(genKey);
+}
+
+export function createPendingJoinFenceEngine(port: MekaProviderHubStatePort) {
+  function isMemberAllowedByFence(shareId: string, memberId: string, joinedAt: string): boolean {
+    try {
+      const state = port.read();
+      return evaluatePendingJoinFence(state, shareId, memberId, joinedAt) === true;
+    } catch {
+      return false;
+    }
+  }
+
+  async function recordInviteIssued(
+    invite: Omit<MekaHubPendingInvite, 'state' | 'knownManualKeysAtIssue'>,
+    existingShareMembers: ReadonlyArray<{ memberId: string; joinedAt: string; status: string }> = [],
+  ): Promise<void> {
+    await port.update((current) => {
+      const manualSet = new Set(current.manualMemberGenerations);
+      const knownManualKeysAtIssue: string[] = [];
+      const shareHasExistingPending = Object.values(current.pendingInvites).some(
+        (entry) => entry.shareId === invite.shareId,
+      );
+      for (const member of existingShareMembers) {
+        if (member.status !== 'active') continue;
+        const genKey = memberGenerationKey(invite.shareId, member.memberId, member.joinedAt);
+        if (Object.hasOwn(current.psbMemberPolicies, genKey)) continue;
+        if (!shareHasExistingPending || manualSet.has(genKey)) {
+          manualSet.add(genKey);
+          knownManualKeysAtIssue.push(genKey);
+        }
+      }
+      return {
+        ...current,
+        manualMemberGenerations: [...manualSet],
+        pendingInvites: {
+          ...current.pendingInvites,
+          [invite.jobId]: {
+            ...invite,
+            state: 'active',
+            knownManualKeysAtIssue,
+          },
+        },
+      };
+    });
+  }
+
+  async function observeOwnedShares(shares: readonly ProviderShareOwned[]): Promise<void> {
+    const snapshot = port.read();
+    if (!snapshot) return;
+    const additions: string[] = [];
+    const manualSet = new Set(snapshot.manualMemberGenerations);
+
+    for (const share of shares) {
+      const shareInvites = Object.values(snapshot.pendingInvites).filter(
+        (invite) => invite.shareId === share.shareId,
+      );
+      if (shareInvites.length === 0) {
+        for (const member of share.members) {
+          if (member.status !== 'active') continue;
+          const genKey = memberGenerationKey(share.shareId, member.memberId, member.joinedAt);
+          if (!Object.hasOwn(snapshot.psbMemberPolicies, genKey) && !manualSet.has(genKey)) {
+            manualSet.add(genKey);
+            additions.push(genKey);
+          }
+        }
+        continue;
+      }
+
+      if (share.links === undefined) continue;
+      const allActiveStillUnused = shareInvites.every(
+        (invite) =>
+          invite.state === 'active'
+          && share.links!.some((link) => link.linkId === invite.linkId),
+      );
+      if (!allActiveStillUnused) continue;
+
+      for (const member of share.members) {
+        if (member.status !== 'active') continue;
+        const genKey = memberGenerationKey(share.shareId, member.memberId, member.joinedAt);
+        if (!Object.hasOwn(snapshot.psbMemberPolicies, genKey) && !manualSet.has(genKey)) {
+          manualSet.add(genKey);
+          additions.push(genKey);
+        }
+      }
+    }
+
+    if (additions.length === 0) return;
+    await port.update((current) => ({
+      ...current,
+      manualMemberGenerations: [...new Set([...current.manualMemberGenerations, ...additions])],
+    }));
+  }
+
+  async function markPsbMemberConfigured(input: {
+    shareId: string;
+    memberId: string;
+    joinedAt: string;
+    sourceId: string;
+    personId: number;
+    openModelKeys: string[];
+    syncedWireModels: string[];
+    now?: number;
+  }): Promise<void> {
+    const genKey = memberGenerationKey(input.shareId, input.memberId, input.joinedAt);
+    await port.update((current) => {
+      const nextInvites: Record<string, MekaHubPendingInvite> = {};
+      for (const [jobId, invite] of Object.entries(current.pendingInvites)) {
+        if (invite.shareId === input.shareId && invite.targetPersonId === input.personId) {
+          continue;
+        }
+        nextInvites[jobId] = invite;
+      }
+      const nextManual = current.manualMemberGenerations.filter((key) => key !== genKey);
+      return {
+        ...current,
+        manualMemberGenerations: nextManual,
+        pendingInvites: nextInvites,
+        psbMemberPolicies: {
+          ...current.psbMemberPolicies,
+          [genKey]: {
+            shareId: input.shareId,
+            memberId: input.memberId,
+            joinedAt: input.joinedAt,
+            sourceId: input.sourceId,
+            personId: input.personId,
+            ready: true,
+            openModelKeys: [...input.openModelKeys],
+            syncedWireModels: [...input.syncedWireModels],
+            updatedAt: input.now ?? Date.now(),
+          },
+        },
+      };
+    });
+  }
+
+  async function markPsbMemberNotReady(input: {
+    shareId: string;
+    memberId: string;
+    joinedAt: string;
+    sourceId: string;
+    personId: number;
+    now?: number;
+  }): Promise<void> {
+    const genKey = memberGenerationKey(input.shareId, input.memberId, input.joinedAt);
+    await port.update((current) => ({
+      ...current,
+      psbMemberPolicies: {
+        ...current.psbMemberPolicies,
+        [genKey]: {
+          shareId: input.shareId,
+          memberId: input.memberId,
+          joinedAt: input.joinedAt,
+          sourceId: input.sourceId,
+          personId: input.personId,
+          ready: false,
+          openModelKeys: [],
+          syncedWireModels: [],
+          updatedAt: input.now ?? Date.now(),
+        },
+      },
+    }));
+  }
+
+  async function removePsbMemberPolicy(
+    shareId: string,
+    memberId: string,
+    joinedAt?: string,
+  ): Promise<void> {
+    await port.update((current) => {
+      const nextPolicies: Record<string, MekaHubPsbMemberPolicy> = {};
+      for (const [key, policy] of Object.entries(current.psbMemberPolicies)) {
+        if (
+          policy.shareId === shareId
+          && policy.memberId === memberId
+          && (joinedAt === undefined || policy.joinedAt === joinedAt)
+        ) {
+          continue;
+        }
+        nextPolicies[key] = policy;
+      }
+      return {
+        ...current,
+        psbMemberPolicies: nextPolicies,
+      };
+    });
+  }
+
+  async function handleInviteRevokeResult(
+    jobId: string,
+    outcome: 'withdrawn' | 'expired' | 'used' | 'error',
+  ): Promise<void> {
+    if (outcome === 'error') return;
+    await port.update((current) => {
+      const existing = Object.hasOwn(current.pendingInvites, jobId)
+        ? current.pendingInvites[jobId]
+        : undefined;
+      if (!existing) return current;
+      if (outcome === 'withdrawn' || outcome === 'expired') {
+        const nextInvites = { ...current.pendingInvites };
+        delete nextInvites[jobId];
+        return { ...current, pendingInvites: nextInvites };
+      }
+      return {
+        ...current,
+        pendingInvites: {
+          ...current.pendingInvites,
+          [jobId]: {
+            ...existing,
+            state: 'link_used_unclaimed',
+          },
+        },
+      };
+    });
+  }
+
+  function planUsedInviteCleanup(
+    shareId: string,
+    share: Pick<ProviderShareOwned, 'shareId' | 'members'> | undefined,
+  ): UsedInviteCleanupPlan {
+    const state = port.read();
+    if (!state) return { action: 'fence_conflict', members: [] };
+    if (!share) return { action: 'clear' };
+    const manualSet = new Set(state.manualMemberGenerations);
+    const unknownMembers: Array<{ memberId: string; joinedAt: string }> = [];
+    for (const member of share.members) {
+      if (member.status !== 'active') continue;
+      const genKey = memberGenerationKey(shareId, member.memberId, member.joinedAt);
+      if (manualSet.has(genKey)) continue;
+      if (Object.hasOwn(state.psbMemberPolicies, genKey)) continue;
+      unknownMembers.push({ memberId: member.memberId, joinedAt: member.joinedAt });
+    }
+    if (unknownMembers.length === 0) {
+      return { action: 'clear' };
+    }
+    const unclaimedForShare = Object.values(state.pendingInvites).filter(
+      (invite) => invite.shareId === shareId,
+    );
+    if (unknownMembers.length === 1 && unclaimedForShare.length === 1) {
+      return { action: 'remove_single', member: unknownMembers[0]! };
+    }
+    return { action: 'fence_conflict', members: unknownMembers };
+  }
+
+  async function clearPendingInvite(jobId: string): Promise<void> {
+    await port.update((current) => {
+      if (!Object.hasOwn(current.pendingInvites, jobId)) return current;
+      const nextInvites = { ...current.pendingInvites };
+      delete nextInvites[jobId];
+      return { ...current, pendingInvites: nextInvites };
+    });
+  }
+
+  return {
+    isMemberAllowedByFence,
+    recordInviteIssued,
+    observeOwnedShares,
+    markPsbMemberConfigured,
+    markPsbMemberNotReady,
+    removePsbMemberPolicy,
+    handleInviteRevokeResult,
+    planUsedInviteCleanup,
+    clearPendingInvite,
+  };
+}
+
+export type PendingJoinFenceEngine = ReturnType<typeof createPendingJoinFenceEngine>;

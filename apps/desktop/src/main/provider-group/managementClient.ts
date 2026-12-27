@@ -8,11 +8,16 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 import type { ProviderGroupRemoteInvoke } from './remoteClient.js';
 import { captureProviderManagementScope } from './managementScope.js';
 
+export interface InvokeProviderManagementOptions {
+  silentCreateLink?: boolean;
+}
+
 export async function invokeProviderManagement(
   invoke: ProviderGroupRemoteInvoke,
   deviceId: string,
   request: ProviderManagementRequest,
   readInvoke: ProviderGroupRemoteInvoke = invoke,
+  options?: InvokeProviderManagementOptions,
 ): Promise<unknown> {
   const assertOwner = captureProviderManagementScope();
   const response = await invoke(deviceId, PROVIDER_GROUP_REMOTE_CHANNEL, [request], { preSend: assertOwner });
@@ -44,13 +49,17 @@ export async function invokeProviderManagement(
     }
     const responseReceivedAt = Date.now();
     const remoteRemaining = Math.max(0, Math.min(PROVIDER_SHARE_LINK_TTL_MS, Date.parse(created.expiresAt) - reply.respondedAt));
-    await watchProviderShareRequests(deviceId, request.command.providerId, created.linkId,
-      () => readProviderManagementShares(readInvoke, deviceId));
-    assertOwner();
+    if (!options?.silentCreateLink) {
+      await watchProviderShareRequests(deviceId, request.command.providerId, created.linkId,
+        () => readProviderManagementShares(readInvoke, deviceId));
+      assertOwner();
+    }
     const postResponseElapsed = Math.max(0, Date.now() - responseReceivedAt);
     const remaining = Math.max(0, remoteRemaining - postResponseElapsed);
     const expiresAt = new Date(Date.now() + remaining).toISOString();
-    rememberIssuedClipboardText(created.link, expiresAt);
+    if (!options?.silentCreateLink) {
+      rememberIssuedClipboardText(created.link, expiresAt);
+    }
     return { link: created.link, linkId: created.linkId, expiresAt };
   }
   if (request.action === 'manage-share' && (request.command.action === 'approve' || request.command.action === 'reject')) {

@@ -27,7 +27,7 @@ import { activeOwnerScopeKey } from '../appSessionState.js';
 import { readProviderGroup } from '../provider-group/store.js';
 import { groupFastPolicyStore } from '../provider-group/fastPolicyStore.js';
 import { isRemoteProviderInvocationAllowed } from '../maker-host/remote-provider-access-store.js';
-import { getProviderShareUsageStore } from './providerShareUsageStore.js';
+import { isProviderShareMemberReady } from './providerShareMemberReady.js';
 import { remoteModelAccess } from './remoteModelAccess.js';
 import { readDeviceLinkSettings } from './settings-store.desktop.js';
 import { isAgentNetProviderShare, isLegacyProviderShareAvailabilityAllowed, providerShareOwnerKey } from './providerShareApi.js';
@@ -68,8 +68,8 @@ const publishOwnedShareAvailability = createShareAvailabilityPublisher({
   listProviders: () => getDesktopProviderService().listProviders({ allowSideEffects: false }),
   resolveMembers: (providerId, group) => getProviderGroupDirectory().resolveMembers(providerId, group),
   outgoingFastPolicy: (providerId) => groupFastPolicyStore.outgoing()[providerId],
-  memberGenerationReady: (share, memberId, joinedAt) => getProviderShareUsageStore()?.memberGenerationReady({ ownerScope: providerShareOwnerKey(),
-    ownerDeviceId: share.hostDeviceId, shareId: share.shareId, memberId }, joinedAt) === true,
+  memberGenerationReady: (share, memberId, joinedAt) =>
+    isProviderShareMemberReady(share.shareId, memberId, joinedAt, share.hostDeviceId),
   allowsDelegatedExecution: (providerId, modelId, memberId) => remoteModelAccess.allowsDelegatedExecution(providerId, modelId, memberId),
   rememberShare: (shareId, providerId) => rememberAvailabilityShare(shareId, providerId),
   withLock: (work) => withAvailabilityPolicyLock(work),

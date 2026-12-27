@@ -223,7 +223,9 @@ export function createProviderShareGuestRequests(sources: ProviderShareGuestRequ
             const remote = remoteShareStatuses.get(session.pending)?.get(requestId);
             if (remote && session.current()) remote.status = state.status;
           }
-          session.settled(state, entry.preview);
+          if (!entry.silent) {
+            session.settled(state, entry.preview);
+          }
         } catch (error) {
           sources.warn?.('provider share request status failed', { error: error instanceof Error ? error.message : String(error) });
           poll(session, requestId);
@@ -233,7 +235,11 @@ export function createProviderShareGuestRequests(sources: ProviderShareGuestRequ
     (pending.timer as { unref?: () => void }).unref?.();
   }
 
-  async function send(link: string | ProviderShareInvitationIntent, guard: () => void = noGuard): Promise<ProviderShareRequestState> {
+  async function send(
+    link: string | ProviderShareInvitationIntent,
+    guard: () => void = noGuard,
+    options?: { silent?: boolean },
+  ): Promise<ProviderShareRequestState> {
     const session = sources.session();
     const resolved = await sources.resolveLink(link);
     live(session, guard);
@@ -262,8 +268,15 @@ export function createProviderShareGuestRequests(sources: ProviderShareGuestRequ
         previous.state = state;
         previous.cross = cross;
         previous.preview ??= linkPreview;
+        if (options?.silent === true) previous.silent = true;
       } else {
-        session.pending.set(state.requestId, { state, preview: linkPreview, timer: null, cross });
+        session.pending.set(state.requestId, {
+          state,
+          preview: linkPreview,
+          timer: null,
+          cross,
+          ...(options?.silent === true ? { silent: true } : {}),
+        });
         poll(session, state.requestId);
       }
     } else if (state.status === 'approved') {

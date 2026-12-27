@@ -198,8 +198,11 @@ export function previewProviderShare(link: string | ProviderShareInvitationInten
 
 export const receiveRemoteProviderShare = requests.receiveRemote;
 
-export function sendProviderShareRequest(link: string | ProviderShareInvitationIntent): Promise<ProviderShareRequestState> {
-  return requests.send(link);
+export function sendProviderShareRequest(
+  link: string | ProviderShareInvitationIntent,
+  options?: { silent?: boolean },
+): Promise<ProviderShareRequestState> {
+  return requests.send(link, undefined, options);
 }
 
 export function getProviderShareRequest(requestId: string): Promise<ProviderShareRequestState> {

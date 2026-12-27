@@ -182,6 +182,28 @@ describe('provider management client', () => {
     expect(host.watch).not.toHaveBeenCalled();
   });
 
+  it('skips approval watch and clipboard tracking when silentCreateLink is true while preserving scope and response validation', async () => {
+    const expiresAt = new Date(Date.now() + 60_000).toISOString();
+    const invoke = replying({ link: 'https://cindy.app/s#silent', linkId: LINK_ID, expiresAt });
+    const created = await invokeProviderManagement(invoke, 'group-host', createLink, invoke, { silentCreateLink: true }) as {
+      link: string;
+      linkId: string;
+      expiresAt: string;
+    };
+    expect(created.link).toBe('https://cindy.app/s#silent');
+    expect(created.linkId).toBe(LINK_ID);
+    expect(host.watch).not.toHaveBeenCalled();
+    expect(clipboard.remember).not.toHaveBeenCalled();
+
+    const invalidReply = vi.fn(async () => ({ ok: true, result: { result: { link: 'x', linkId: LINK_ID, expiresAt }, respondedAt: Number.NaN } })) as unknown as ProviderGroupRemoteInvoke;
+    await expect(invokeProviderManagement(invalidReply, 'group-host', createLink, invalidReply, { silentCreateLink: true }))
+      .rejects.toThrow(/PRECONDITION_FAILED/);
+
+    const old = vi.fn(async () => ({ ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: 'denied' } })) as unknown as ProviderGroupRemoteInvoke;
+    await expect(invokeProviderManagement(old, 'group-host', createLink, old, { silentCreateLink: true }))
+      .rejects.toThrow(/UNSUPPORTED_CAPABILITY/);
+  });
+
   it('reports a share command an old group computer does not know as needing an update', async () => {
     const old = vi.fn(async () => ({ ok: false, error: { code: 'IPC_ERROR', message: '[INVALID_PARAMS] Unknown command' } })) as unknown as ProviderGroupRemoteInvoke;
     const request: ProviderManagementRequest = { action: 'manage-share', command: { action: 'usage-history', providerId: 'anthropic' } };

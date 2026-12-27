@@ -76,6 +76,7 @@ import { isPluginEngineOfferedToGuests } from '../maker-host/pluginEngineRemoteU
 import { onPluginEnginePrefsChanged } from '../maker-host/plugin-engine-prefs-store.js';
 import { listPluginEngineViews } from '../maker-ipc/pluginEnginesIpc.js';
 import { providerShareVisibility } from './providerShareVisibility.js';
+import { isProviderShareMemberReady } from './providerShareMemberReady.js';
 import { remoteModelAccess } from './remoteModelAccess.js';
 import { createProviderShareOwnerViews, parseProviderShareOwnerViewCommand, trimProviderUsageHistory } from './providerShareOwnerViewCore.js';
 import {
@@ -152,6 +153,7 @@ import {
   applyLocalLinkRevocation,
   applyLocalMemberChange,
   applyLocalRequestDecision,
+  bumpProviderShareAccessRevision,
   clearProviderShareRequestQuiet,
   ensureProviderSharePeerKnown,
   getProviderShareHostCompleteSnapshot,
@@ -541,11 +543,7 @@ export function startProviderShareRuntime(broadcast: Broadcast, options: { invok
       void retryDirectForgets();
     },
     memberReady(member) {
-      const store = getProviderShareUsageStore();
-      const ownerDeviceId = getDeviceId();
-      return !!store && !!ownerDeviceId && store.memberGenerationReady({
-        ownerScope: providerShareOwnerKey(), ownerDeviceId, shareId: member.shareId, memberId: member.memberId,
-      }, member.joinedAt);
+      return isProviderShareMemberReady(member.shareId, member.memberId, member.joinedAt);
     },
     changed() {
       const currentShares = [...getProviderShareHostSnapshot()]
@@ -810,6 +808,50 @@ function createLink(
   requireLinkId = false,
 ): Promise<ProviderShareLinkCreated> {
   return createProviderShareLink(providerId, createLinkPorts, assertCurrent, requireLinkId);
+}
+
+export async function createSilentProviderShareLink(
+  providerId: string,
+  assertCurrent: () => void = () => undefined,
+): Promise<ProviderShareLinkCreated & { linkId: string }> {
+  const created = await createLink(providerId, assertCurrent, true);
+  if (!created.linkId) {
+    throwIpcError('UNSUPPORTED_CAPABILITY', 'Remote share links require an update to the provider share server');
+  }
+  await quietProviderShareRequests(providerId, created.linkId);
+  assertCurrent();
+  return { ...created, linkId: created.linkId };
+}
+
+export function notifyProviderShareMemberReady(providerId: string): void {
+  bumpProviderShareAccessRevision();
+  invalidateSharedProviderCatalogCache();
+  notifyProviderShareCatalogChanged(providerId);
+  queueAvailabilitySync({ publish: true });
+}
+
+export async function revokeLocalProviderShareLink(
+  linkId: string,
+  assertCurrent: () => void = () => undefined,
+): Promise<void> {
+  requireRunning();
+  await providerShareApi.revokeLink(linkId);
+  assertCurrent();
+  applyLocalLinkRevocation(linkId);
+  void refreshProviderShareHost('revoke-link');
+}
+
+export async function setLocalProviderShareMember(
+  memberId: string,
+  status: 'pause' | 'resume' | 'remove',
+  assertCurrent: () => void = () => undefined,
+): Promise<void> {
+  requireRunning();
+  const res = await providerShareApi.setMember(memberId, status);
+  assertCurrent();
+  applyLocalMemberChange(memberId, res.status, res.authorityCommit);
+  void refreshProviderShareHost('set-member');
+  emit(PROVIDER_SHARE_IPC.OWNED_CHANGED, null);
 }
 
 const ownerWritePorts: ProviderShareOwnerWritePorts = {

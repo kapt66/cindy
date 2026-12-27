@@ -61,6 +61,7 @@ export interface ProviderShareGuestPendingRequest {
   preview: ProviderShareLinkPreview | null;
   timer: ReturnType<typeof setTimeout> | null;
   cross: { region: Region; requestToken: string } | null;
+  silent?: boolean;
 }
 
 export interface ProviderShareGuestCrossRegion {
