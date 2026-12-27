@@ -144,6 +144,8 @@ export type GhostManifest = {
   workspace?: true;
   /** Request the restricted Meka P4 workspace capability. */
   mekaP4?: true;
+  /** Request the restricted Meka Provider Hub sharing control capability. */
+  mekaProviderHub?: true;
   iosSimulator?: true;
   /** Device screens the plugin's Node worker serves for viewing on the owner's
    * phone over remote desktop. Requires `node`; Cindy calls only the fixed

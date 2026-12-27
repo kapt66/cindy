@@ -712,6 +712,10 @@
       "description": "Request the restricted Meka P4 workspace capability.",
       "const": true
     },
+    "mekaProviderHub": {
+      "description": "Request the restricted Meka Provider Hub sharing control capability.",
+      "const": true
+    },
     "iosSimulator": {
       "const": true
     },

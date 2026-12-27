@@ -100,6 +100,7 @@ manifest.fields.minCindyVersion.description = 'Minimum Cindy version, in SemVer 
 manifest.fields.kind.optional = true;
 manifest.fields.slots = authorField({ type: 'never' });
 manifest.fields.mekaP4.description = 'Request the restricted Meka P4 workspace capability.';
+manifest.fields.mekaProviderHub.description = 'Request the restricted Meka Provider Hub sharing control capability.';
 manifest.fields.subscribe.shape = reference('GhostSubscribeNeeds', declared('manifest.ts', 'GhostSubscribeNeeds'));
 const subscription = definitions.get('GhostSubscribeNeeds');
 subscription.fields.topics.shape = { items: { type: 'string' } };

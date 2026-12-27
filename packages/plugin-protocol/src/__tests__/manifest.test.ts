@@ -1417,6 +1417,18 @@ describe('Ghost manifest contract', () => {
     expect(validateGhostManifest({ ...v3, mekaP4: false }).ok).toBe(false);
   });
 
+  it('normalizes explicit Meka Provider Hub declarations while keeping older manifests without it', () => {
+    expect(validateGhostManifest({ ...validManifest, slots: [...validManifest.slots, 'meka-provider-hub'] }))
+      .toMatchObject({ ok: true, manifest: { mekaProviderHub: true } });
+    const legacy = validateGhostManifest(validManifest);
+    expect(legacy.ok).toBe(true);
+    if (legacy.ok) expect(legacy.manifest.mekaProviderHub).toBeUndefined();
+    const v3 = { schemaVersion: GHOST_MANIFEST_SCHEMA_VERSION, minCindyVersion: '0.1.61', id: 'meka-provider-hub',
+      name: 'Meka Provider Hub', version: '1.0.0', author: 'Cindy', icon: 'assets/icon.png', entry: 'main.js' };
+    expect(validateGhostManifest({ ...v3, mekaProviderHub: true })).toMatchObject({ ok: true, manifest: { mekaProviderHub: true } });
+    expect(validateGhostManifest({ ...v3, mekaProviderHub: false }).ok).toBe(false);
+  });
+
   it('accepts the taptap-maker style manifest with node/session-context/pick/preview slots', () => {
     const result = validateGhostManifest({
       schemaVersion: GHOST_MANIFEST_SCHEMA_VERSION,

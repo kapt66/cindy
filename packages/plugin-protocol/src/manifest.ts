@@ -56,6 +56,7 @@ export const LEGACY_GHOST_SLOTS = [
   'device-sync',
   'session-context',
   'meka-p4',
+  'meka-provider-hub',
   'pick',
   'preview',
   'skill',
@@ -676,6 +677,7 @@ export interface GhostManifest {
   pick?: true;
   workspace?: true;
   mekaP4?: true;
+  mekaProviderHub?: true;
   iosSimulator?: true;
   liveScreen?: true;
   manual?: GhostManualNeeds;
@@ -867,6 +869,7 @@ const GHOST_MANIFEST_KNOWN_TOP_LEVEL_FIELDS = new Set([
   'deviceSync',
   'sessionContext',
   'mekaP4',
+  'mekaProviderHub',
   'pick',
   'workspace',
   'iosSimulator',
@@ -875,6 +878,7 @@ const GHOST_MANIFEST_KNOWN_TOP_LEVEL_FIELDS = new Set([
 
 const V3_BOOLEAN_CAPABILITY_FIELDS = [
   'mekaP4',
+  'mekaProviderHub',
   'notify',
   'badge',
   'confirm',
@@ -906,6 +910,7 @@ const V3_DECLARATION_TO_LEGACY_SLOT = [
 
 const V3_BOOLEAN_TO_LEGACY_SLOT: Record<(typeof V3_BOOLEAN_CAPABILITY_FIELDS)[number], string> = {
   mekaP4: 'meka-p4',
+  mekaProviderHub: 'meka-provider-hub',
   notify: 'notify',
   badge: 'badge',
   confirm: 'confirm',
@@ -3594,6 +3599,7 @@ function validateGhostManifestInput(value: unknown, preserveHistoricalParameterS
         : {}),
       ...(prepared.schemaVersion === 3 && slots.includes('pick') ? { pick: true as const } : {}),
       ...(slots.includes('meka-p4') ? { mekaP4: true as const } : {}),
+      ...(slots.includes('meka-provider-hub') ? { mekaProviderHub: true as const } : {}),
       ...(prepared.schemaVersion === 3 && slots.includes('workspace')
         ? { workspace: true as const }
         : {}),
