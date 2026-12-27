@@ -15,6 +15,8 @@ import {
   revokeLocalProviderShareLink,
   setLocalProviderShareMember,
 } from '../device-link/providerShareRuntime.js';
+import { readProviderShareQuota } from '../device-link/providerShareQuota.js';
+import { providerShareVisibility } from '../device-link/providerShareVisibility.js';
 import { remoteModelAccess } from '../device-link/remoteModelAccess.js';
 import { onDeviceLinkSettingChanged, readDeviceLinkSettings } from '../device-link/settings-store.desktop.js';
 import { createLogger } from '../logger.js';
@@ -104,6 +106,7 @@ export interface MekaProviderHubDesktopService {
   ): ReturnType<ReturnType<typeof createSharerReconciler>['listDevicesAndProviders']>;
   getHubState(): ReturnType<ReturnType<typeof createSharerReconciler>['getHubState']>;
   setHubEnabled(enabled: boolean): Promise<{ hubEnabled: boolean }>;
+  setShareQuotaEnabled(enabled: boolean): Promise<{ shareQuotaEnabled: boolean }>;
   setProviderShare(input: { hostDeviceId: string; localProviderId: string; enabled: boolean }): ReturnType<ReturnType<typeof createSharerReconciler>['setProviderShare']>;
   removeSource(sourceId: string): Promise<{ sourceId: string; deleted: true }>;
   syncNow(): ReturnType<ReturnType<typeof createSharerReconciler>['syncNow']>;
@@ -177,6 +180,7 @@ function createDesktopService(): MekaProviderHubDesktopService {
       return Boolean(group?.members.some((member) => member.kind === 'share'));
     },
     remoteInvoke: (deviceId, channel, args, options) => remoteInvoke(deviceId, channel, args, options),
+    readLocalProviderQuota: (providerId) => readProviderShareQuota(providerId),
     localShare: {
       getOwnedSnapshot: () => getProviderShareHostSnapshot(),
       refreshHost: (reason) => refreshProviderShareHost(reason),
@@ -186,6 +190,10 @@ function createDesktopService(): MekaProviderHubDesktopService {
       setModelAccess: async (providerId, models, memberId) => {
         const assertCurrent = captureProviderManagementScope();
         await remoteModelAccess.set(providerId, models, memberId, assertCurrent);
+      },
+      setQuotaVisibility: async (providerId, quota) => {
+        const assertCurrent = captureProviderManagementScope();
+        await providerShareVisibility.set(providerId, { quota }, assertCurrent);
       },
       notifyMemberReady: (providerId) => notifyProviderShareMemberReady(providerId),
     },
@@ -278,6 +286,7 @@ function createDesktopService(): MekaProviderHubDesktopService {
     listDevicesAndProviders: (options) => sharer.listDevicesAndProviders(options),
     getHubState: () => sharer.getHubState(resolvePsbConsoleUrl()),
     setHubEnabled: (enabled) => sharer.setHubEnabled(enabled),
+    setShareQuotaEnabled: (enabled) => sharer.setShareQuotaEnabled(enabled),
     setProviderShare: (input) => sharer.setProviderShare(input),
     removeSource: (sourceId) => sharer.removeSource(sourceId),
     syncNow: async () => {

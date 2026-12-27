@@ -4,10 +4,16 @@ import { GHOST_HARNESS_MODEL_PROTOCOLS } from '@cindy/plugin-protocol';
 import type {
   MekaHubAccessStatus,
   MekaHubAgent,
+  MekaHubQuotaSummary,
+  MekaHubQuotaWindow,
   MekaProviderHubDevicesAndProvidersData,
   MekaProviderHubPluginDeviceItem,
   MekaProviderHubPluginProviderItem,
 } from '../../shared/mekaProviderHub.js';
+import type {
+  ProviderShareQuotaAccount,
+  ProviderShareQuotaAccountResult,
+} from '../../shared/providerShareInsights.js';
 import type { RemoteModelSelection } from '../../shared/remoteModelAccess.js';
 import { isIpcError } from '../../shared/ipc-errors.js';
 import type { DeviceLinkDeviceView } from '../../shared/deviceLinkIpc.js';
@@ -40,6 +46,7 @@ import {
   MEKA_HUB_AGENTS,
 } from './eligibility.js';
 import {
+  MEKA_HUB_EXPIRED_INVITE_PRUNE_GRACE_MS,
   memberGenerationKey,
   sourceSelectionKey,
   type MekaProviderHubPersistedState,
@@ -52,6 +59,7 @@ import type {
   PsbHubMySourcesResponse,
   PsbHubPendingInviteJob,
   PsbHubReconcileReportItem,
+  PsbHubSharerQuotaReportItem,
   PsbHubSyncSourceInput,
 } from './psbClient.js';
 
@@ -69,6 +77,8 @@ export interface SharerReconcilerDeps {
   listRemoteDevices(): Promise<readonly DeviceLinkDeviceView[]>;
   hasGroupThirdPartyShare?(providerId: string): boolean;
   remoteProbeTimeoutMs?: number;
+  remoteQuotaReadTimeoutMs?: number;
+  quotaReportThrottleMs?: number;
   remoteInvoke: ProviderGroupRemoteInvoke;
   invokeManagement?(
     invoke: ProviderGroupRemoteInvoke,
@@ -77,6 +87,13 @@ export interface SharerReconcilerDeps {
     readInvoke?: ProviderGroupRemoteInvoke,
     options?: InvokeProviderManagementOptions,
   ): Promise<unknown>;
+  readLocalProviderQuota?(
+    providerId: string,
+  ): Promise<{ accounts: readonly ProviderShareQuotaAccount[] } | null>;
+  readRemoteProviderQuota?(
+    deviceId: string,
+    providerId: string,
+  ): Promise<ProviderShareQuotaAccountResult | { accounts: readonly ProviderShareQuotaAccount[] } | null>;
   localShare: {
     getOwnedSnapshot(): readonly ProviderShareOwned[];
     refreshHost(reason: string): Promise<void>;
@@ -84,6 +101,7 @@ export interface SharerReconcilerDeps {
     revokeLink(linkId: string): Promise<void>;
     setMember(memberId: string, status: 'pause' | 'resume' | 'remove'): Promise<void>;
     setModelAccess(providerId: string, models: RemoteModelSelection, memberId?: string): Promise<void>;
+    setQuotaVisibility?(providerId: string, quota: boolean): Promise<void>;
     notifyMemberReady(providerId: string): void;
   };
   onAutoSyncRequested?(reason: string): void;
@@ -93,6 +111,7 @@ export interface SharerReconcilerDeps {
 
 export interface MekaProviderHubSharerStateSnapshot {
   hubEnabled: boolean;
+  shareQuotaEnabled: boolean;
   syncing: boolean;
   lastSyncAt: number | null;
   lastSyncError: string | null;
@@ -101,6 +120,203 @@ export interface MekaProviderHubSharerStateSnapshot {
 export const MEKA_HUB_AUTO_SYNC_DEFAULT_DEBOUNCE_MS = 1_000;
 export const MEKA_HUB_AUTO_SYNC_BACKOFF_MS = [3_000, 8_000, 20_000, 30_000] as const;
 const LIST_DEVICES_AUTO_SYNC_STALE_MS = 5_000;
+const DEFAULT_QUOTA_REPORT_THROTTLE_MS = 60_000;
+const MAX_QUOTA_WINDOWS = 32;
+const MAX_QUOTA_WINDOW_MODELS = 200;
+const MAX_QUOTA_WINDOW_LABEL_CHARS = 128;
+const MAX_QUOTA_WINDOW_MODEL_ID_CHARS = 256;
+
+function clampPercentOneDecimal(value: number): number {
+  const clamped = Math.min(100, Math.max(0, value));
+  return Math.round(clamped * 10) / 10;
+}
+
+function toIsoTimestampOrNull(value: number | null | undefined): string | null {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) ? date.toISOString() : null;
+}
+
+function sanitizeQuotaWindowModels(models: readonly string[] | undefined): string[] {
+  if (!Array.isArray(models)) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of models) {
+    if (typeof item !== 'string') continue;
+    const trimmed = item.trim();
+    if (!trimmed || trimmed.length > MAX_QUOTA_WINDOW_MODEL_ID_CHARS || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+    if (out.length >= MAX_QUOTA_WINDOW_MODELS) break;
+  }
+  return out;
+}
+
+function extractSanitizedQuotaWindows(account: ProviderShareQuotaAccount): MekaHubQuotaWindow[] {
+  const windows: MekaHubQuotaWindow[] = [];
+  for (const row of (account.windows ?? []).slice(0, MAX_QUOTA_WINDOWS)) {
+    if (!row || typeof row.remainingPercent !== 'number' || !Number.isFinite(row.remainingPercent)) continue;
+    const kind = row.kind === 'session' || row.kind === 'week' || row.kind === 'scoped' ? row.kind : 'scoped';
+    const label = typeof row.label === 'string' && row.label.trim().length > 0
+      ? row.label.trim().slice(0, MAX_QUOTA_WINDOW_LABEL_CHARS)
+      : null;
+    const windowMinutes = typeof row.windowMinutes === 'number' && Number.isFinite(row.windowMinutes) && row.windowMinutes >= 0
+      ? row.windowMinutes
+      : null;
+    windows.push({
+      kind,
+      label,
+      remainingPercent: clampPercentOneDecimal(row.remainingPercent),
+      resetsAt: toIsoTimestampOrNull(row.resetsAt),
+      windowMinutes,
+      models: sanitizeQuotaWindowModels(row.models),
+    });
+  }
+  const balance = account.balance;
+  if (balance && typeof balance === 'object') {
+    const resetsAt = toIsoTimestampOrNull(balance.resetsAt);
+    if (
+      typeof balance.total === 'number'
+      && Number.isFinite(balance.total)
+      && balance.total > 0
+      && typeof balance.remaining === 'number'
+      && Number.isFinite(balance.remaining)
+      && windows.length < MAX_QUOTA_WINDOWS
+    ) {
+      windows.push({
+        kind: 'balance',
+        label: null,
+        remainingPercent: clampPercentOneDecimal((balance.remaining / balance.total) * 100),
+        resetsAt,
+        windowMinutes: null,
+        models: [],
+      });
+    } else if (Array.isArray(balance.pools)) {
+      for (const pool of balance.pools) {
+        if (windows.length >= MAX_QUOTA_WINDOWS) break;
+        if (
+          !pool
+          || typeof pool.total !== 'number'
+          || !Number.isFinite(pool.total)
+          || pool.total <= 0
+          || typeof pool.remaining !== 'number'
+          || !Number.isFinite(pool.remaining)
+        ) {
+          continue;
+        }
+        windows.push({
+          kind: 'pool',
+          label: typeof pool.kind === 'string' ? pool.kind.slice(0, MAX_QUOTA_WINDOW_LABEL_CHARS) : null,
+          remainingPercent: clampPercentOneDecimal((pool.remaining / pool.total) * 100),
+          resetsAt,
+          windowMinutes: null,
+          models: [],
+        });
+      }
+    }
+  }
+  return windows;
+}
+
+function pickEarliestResetIso(values: readonly (string | null)[], nowMs: number): string | null {
+  let earliestFutureMs = Number.POSITIVE_INFINITY;
+  let earliestFutureIso: string | null = null;
+  let earliestAnyMs = Number.POSITIVE_INFINITY;
+  let earliestAnyIso: string | null = null;
+  for (const iso of values) {
+    if (!iso) continue;
+    const ms = Date.parse(iso);
+    if (!Number.isFinite(ms)) continue;
+    if (ms > nowMs && ms < earliestFutureMs) {
+      earliestFutureMs = ms;
+      earliestFutureIso = iso;
+    }
+    if (ms < earliestAnyMs) {
+      earliestAnyMs = ms;
+      earliestAnyIso = iso;
+    }
+  }
+  return earliestFutureIso ?? earliestAnyIso;
+}
+
+export function extractAccountsFromQuotaResult(
+  raw: ProviderShareQuotaAccountResult | { accounts: readonly ProviderShareQuotaAccount[] } | null | undefined,
+): readonly ProviderShareQuotaAccount[] {
+  if (!raw || typeof raw !== 'object') return [];
+  if ('accounts' in raw && Array.isArray(raw.accounts)) {
+    return raw.accounts;
+  }
+  if ('state' in raw && typeof raw.state === 'string') {
+    return [raw as ProviderShareQuotaAccount];
+  }
+  return [];
+}
+
+export function summarizeProviderShareQuota(
+  accounts: readonly ProviderShareQuotaAccount[],
+  nowMs: number,
+): MekaHubQuotaSummary {
+  const readyAccounts = accounts.filter((account) => account && account.state === 'ready');
+  if (readyAccounts.length === 0) {
+    return { state: 'unavailable', updatedAt: nowMs, windows: [] };
+  }
+  let latestUpdatedAt = 0;
+  for (const account of readyAccounts) {
+    if (typeof account.updatedAt === 'number' && Number.isFinite(account.updatedAt) && account.updatedAt > latestUpdatedAt) {
+      latestUpdatedAt = account.updatedAt;
+    }
+  }
+  const updatedAt = latestUpdatedAt > 0 ? latestUpdatedAt : nowMs;
+  if (readyAccounts.length === 1) {
+    const windows = extractSanitizedQuotaWindows(readyAccounts[0]!);
+    return {
+      state: windows.length > 0 ? 'available' : 'unavailable',
+      updatedAt,
+      windows,
+    };
+  }
+  const grouped = new Map<string, {
+    template: MekaHubQuotaWindow;
+    percents: number[];
+    resets: (string | null)[];
+  }>();
+  for (const account of readyAccounts) {
+    for (const window of extractSanitizedQuotaWindows(account)) {
+      const key = `${window.kind}|${window.label ?? ''}|${window.windowMinutes ?? ''}|${[...window.models].sort().join(',')}`;
+      const existing = grouped.get(key);
+      if (existing) {
+        if (window.remainingPercent !== null) existing.percents.push(window.remainingPercent);
+        existing.resets.push(window.resetsAt);
+      } else if (grouped.size < MAX_QUOTA_WINDOWS) {
+        grouped.set(key, {
+          template: window,
+          percents: window.remainingPercent !== null ? [window.remainingPercent] : [],
+          resets: [window.resetsAt],
+        });
+      }
+    }
+  }
+  const aggregated: MekaHubQuotaWindow[] = [];
+  for (const entry of grouped.values()) {
+    const remainingPercent = entry.percents.length > 0
+      ? clampPercentOneDecimal(entry.percents.reduce((sum, val) => sum + val, 0) / entry.percents.length)
+      : null;
+    aggregated.push({
+      kind: entry.template.kind,
+      label: entry.template.label,
+      remainingPercent,
+      resetsAt: pickEarliestResetIso(entry.resets, nowMs),
+      windowMinutes: entry.template.windowMinutes,
+      models: entry.template.models,
+    });
+  }
+  return {
+    state: aggregated.length > 0 ? 'available' : 'unavailable',
+    updatedAt,
+    windows: aggregated,
+    accountCount: readyAccounts.length,
+  };
+}
 
 export interface MekaHubAutoSyncSchedulerDeps {
   canSync(): boolean;
@@ -246,6 +462,41 @@ function isLinkExpiredError(error: unknown): boolean {
   if (code === 'PROVIDER_SHARE_LINK_EXPIRED') return true;
   const message = error instanceof Error ? error.message : String(error ?? '');
   return message.includes('PROVIDER_SHARE_LINK_EXPIRED');
+}
+
+function isIgnorableRevokeError(error: unknown): boolean {
+  const code = readErrorCode(error);
+  if (code === 'NOT_FOUND' || code === 'LINK_NOT_FOUND' || code === 'PRECONDITION_FAILED') {
+    return true;
+  }
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  return (
+    message.includes('NOT_FOUND')
+    || message.includes('LINK_NOT_FOUND')
+    || message.includes('PRECONDITION_FAILED')
+  );
+}
+
+const CIRCUIT_BREAK_ERROR_FLAG = Symbol('mekaHubSourceCircuitBreak');
+
+function markCircuitBreakError(error: unknown): Error {
+  const wrapped = error instanceof Error ? error : new Error(String(error ?? 'state_write_failed'));
+  Object.defineProperty(wrapped, CIRCUIT_BREAK_ERROR_FLAG, { value: true, configurable: true });
+  return wrapped;
+}
+
+function isSourceInviteCircuitBreakerError(error: unknown): boolean {
+  if (error && typeof error === 'object' && (error as Record<symbol, unknown>)[CIRCUIT_BREAK_ERROR_FLAG] === true) {
+    return true;
+  }
+  const code = readErrorCode(error);
+  if (code === 'PRECONDITION_FAILED') return true;
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  return (
+    message.includes('PRECONDITION_FAILED')
+    || message.includes('state file is unreadable')
+    || message.includes('byte limit')
+  );
 }
 
 function isDesktopRemoteDevice(device: DeviceLinkDeviceView): boolean {
@@ -424,6 +675,7 @@ function mapCachedPsbSourceToProviderItem(
     modelCount: source.models.length,
     syncedMemberCount: source.syncedMemberCount,
     memberCount: source.memberCount,
+    quotaSummary: source.quotaSummary ?? null,
     models: source.models.map((model) => ({
       modelKey: model.modelKey,
       displayName: model.displayName,
@@ -445,6 +697,7 @@ function compareRemoteDeviceItems(
 }
 
 const REMOTE_DEVICE_PROBE_TIMEOUT_MS = 6_000;
+export const REMOTE_QUOTA_READ_TIMEOUT_MS = 20_000;
 
 function withProbeTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | null = null;
@@ -470,6 +723,8 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
   const now = () => deps.now?.() ?? Date.now();
   const runManagement = deps.invokeManagement ?? invokeProviderManagement;
   const probeTimeoutMs = deps.remoteProbeTimeoutMs ?? REMOTE_DEVICE_PROBE_TIMEOUT_MS;
+  const quotaReadTimeoutMs = deps.remoteQuotaReadTimeoutMs ?? REMOTE_QUOTA_READ_TIMEOUT_MS;
+  const quotaReportThrottleMs = deps.quotaReportThrottleMs ?? DEFAULT_QUOTA_REPORT_THROTTLE_MS;
 
   let syncing = false;
   let activeSyncPromise: Promise<MekaProviderHubDevicesAndProvidersData> | null = null;
@@ -479,16 +734,207 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
   let lastSyncFinishedAt: number | null = null;
   let lastSyncError: string | null = null;
   let cachedMySources: PsbHubMySourcesResponse['sources'] = [];
+  let lastQuotaReportAt: number | null = null;
+  let lastQuotaReportedEnabled: boolean | null = null;
+  let quotaForceReportNext = false;
+  const syncedQuotaVisibilityByKey = new Map<string, boolean>();
+  const reportedQuotaHistory = new Set<string>();
   const stateListeners = new Set<(state: MekaProviderHubSharerStateSnapshot) => void>();
+
+  function readShareQuotaEnabled(state: MekaProviderHubPersistedState | null | undefined): boolean {
+    return state?.shareQuotaEnabled !== false;
+  }
 
   function readSharerStateSnapshot(): MekaProviderHubSharerStateSnapshot {
     const state = deps.statePort.read();
     return {
       hubEnabled: state?.hubEnabled === true,
+      shareQuotaEnabled: readShareQuotaEnabled(state),
       syncing,
       lastSyncAt,
       lastSyncError,
     };
+  }
+
+  async function syncQuotaVisibilityForSource(
+    hostDeviceId: string,
+    localProviderId: string,
+    isLocal: boolean,
+    quotaEnabled: boolean,
+    options?: { force?: boolean },
+  ): Promise<void> {
+    const key = sourceSelectionKey(hostDeviceId, localProviderId);
+    if (!options?.force && syncedQuotaVisibilityByKey.get(key) === quotaEnabled) {
+      return;
+    }
+    try {
+      if (isLocal) {
+        if (!deps.localShare.setQuotaVisibility) return;
+        await deps.localShare.setQuotaVisibility(localProviderId, quotaEnabled);
+      } else {
+        await withProbeTimeout(
+          runManagement(
+            deps.remoteInvoke,
+            hostDeviceId,
+            {
+              action: 'manage-share',
+              command: {
+                action: 'set-visibility',
+                providerId: localProviderId,
+                visibility: { quota: quotaEnabled },
+              },
+            },
+            deps.remoteInvoke,
+          ),
+          probeTimeoutMs,
+          '远端设备配额可见性设置超时',
+        );
+      }
+      syncedQuotaVisibilityByKey.set(key, quotaEnabled);
+    } catch (error) {
+      deps.warn?.('Failed to sync provider share quota visibility', {
+        hostDeviceId,
+        localProviderId,
+        isLocal,
+        quotaEnabled,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  async function readTargetQuotaAccounts(
+    hostDeviceId: string,
+    localProviderId: string,
+    isLocal: boolean,
+  ): Promise<readonly ProviderShareQuotaAccount[]> {
+    try {
+      if (isLocal) {
+        if (!deps.readLocalProviderQuota) return [];
+        const raw = await deps.readLocalProviderQuota(localProviderId);
+        return extractAccountsFromQuotaResult(raw);
+      }
+      if (deps.readRemoteProviderQuota) {
+        const raw = await deps.readRemoteProviderQuota(hostDeviceId, localProviderId);
+        return extractAccountsFromQuotaResult(raw);
+      }
+      const raw = await withProbeTimeout(
+        runManagement(
+          deps.remoteInvoke,
+          hostDeviceId,
+          {
+            action: 'manage-share',
+            command: {
+              action: 'quota-account',
+              providerId: localProviderId,
+            },
+          },
+          deps.remoteInvoke,
+        ),
+        quotaReadTimeoutMs,
+        '远端设备配额读取超时',
+      ) as ProviderShareQuotaAccountResult | null;
+      return extractAccountsFromQuotaResult(raw);
+    } catch (error) {
+      deps.warn?.('Failed to read provider share quota for Meka Provider Hub', {
+        hostDeviceId,
+        localProviderId,
+        isLocal,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return [];
+    }
+  }
+
+  interface QuotaReportTarget {
+    hostDeviceId: string;
+    localProviderId: string;
+    isLocal: boolean;
+    online: boolean;
+    hasCachedQuota: boolean;
+  }
+
+  async function collectAndReportQuota(
+    targets: readonly QuotaReportTarget[],
+    shareQuotaEnabled: boolean,
+    options?: { force?: boolean },
+  ): Promise<void> {
+    if (targets.length === 0) return;
+    const currentNow = now();
+    const force = options?.force === true || quotaForceReportNext;
+    if (
+      !force
+      && lastQuotaReportAt !== null
+      && lastQuotaReportedEnabled === shareQuotaEnabled
+      && currentNow - lastQuotaReportAt < quotaReportThrottleMs
+    ) {
+      return;
+    }
+    quotaForceReportNext = false;
+    const items: PsbHubSharerQuotaReportItem[] = [];
+    if (!shareQuotaEnabled) {
+      for (const target of targets) {
+        const key = sourceSelectionKey(target.hostDeviceId, target.localProviderId);
+        reportedQuotaHistory.delete(key);
+        items.push({
+          hostDeviceId: target.hostDeviceId,
+          localProviderId: target.localProviderId,
+          quotaSummary: {
+            state: 'disabled',
+            updatedAt: currentNow,
+            windows: [],
+          },
+        });
+      }
+    } else {
+      for (const target of targets) {
+        const key = sourceSelectionKey(target.hostDeviceId, target.localProviderId);
+        if (!target.online) {
+          if (!reportedQuotaHistory.has(key) && !target.hasCachedQuota) {
+            items.push({
+              hostDeviceId: target.hostDeviceId,
+              localProviderId: target.localProviderId,
+              quotaSummary: {
+                state: 'unavailable',
+                updatedAt: currentNow,
+                windows: [],
+              },
+            });
+          }
+          continue;
+        }
+        const accounts = await readTargetQuotaAccounts(
+          target.hostDeviceId,
+          target.localProviderId,
+          target.isLocal,
+        );
+        const summary = summarizeProviderShareQuota(accounts, currentNow);
+        if (summary.state === 'available') {
+          reportedQuotaHistory.add(key);
+          items.push({
+            hostDeviceId: target.hostDeviceId,
+            localProviderId: target.localProviderId,
+            quotaSummary: summary,
+          });
+        } else if (!reportedQuotaHistory.has(key) && !target.hasCachedQuota) {
+          items.push({
+            hostDeviceId: target.hostDeviceId,
+            localProviderId: target.localProviderId,
+            quotaSummary: summary,
+          });
+        }
+      }
+    }
+    lastQuotaReportAt = currentNow;
+    lastQuotaReportedEnabled = shareQuotaEnabled;
+    if (items.length === 0) return;
+    try {
+      await deps.psb.reportSharerQuota(items);
+    } catch (error) {
+      deps.warn?.('Failed to report sanitized quota to PSB', {
+        count: items.length,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
   }
 
   function emitStateChanged(): void {
@@ -659,7 +1105,11 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
     remoteShare: ProviderShareOwned | undefined,
     psbMemberIds: ReadonlySet<string>,
     allowedPsbWireModels: readonly string[],
+    tightenedSources?: Set<string>,
   ): Promise<void> {
+    const key = sourceSelectionKey(deviceId, providerId);
+    if (tightenedSources?.has(key)) return;
+    tightenedSources?.add(key);
     const manualMembers = (remoteShare?.members ?? []).filter(
       (member) => member.status === 'active' && !psbMemberIds.has(member.memberId),
     );
@@ -678,6 +1128,21 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
     await setRemoteModelAccess(deviceId, providerId, [...union].sort());
   }
 
+  function hasUnknownActiveMemberOnShare(
+    share: ProviderShareOwned,
+    currentState: MekaProviderHubPersistedState,
+    manualSet: ReadonlySet<string>,
+  ): boolean {
+    for (const member of share.members) {
+      if (member.status !== 'active') continue;
+      const genKey = memberGenerationKey(share.shareId, member.memberId, member.joinedAt);
+      if (manualSet.has(genKey)) continue;
+      if (Object.hasOwn(currentState.psbMemberPolicies, genKey)) continue;
+      return true;
+    }
+    return false;
+  }
+
   async function cleanupExpiredInvites(
     state: MekaProviderHubPersistedState,
     activeJobIdsFromPsb: ReadonlySet<string>,
@@ -693,46 +1158,81 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
         || invite.expiresAt <= currentNow
         || !activeJobIdsFromPsb.has(invite.jobId),
     );
+    if (candidates.length === 0) return;
+
+    const localOwnedShares = deps.localShare.getOwnedSnapshot();
+    const manualSet = new Set(state.manualMemberGenerations);
+    const removeJobIds: string[] = [];
+    const markUsedJobIds: string[] = [];
+    const psbRevokeQueue: Array<{ jobId: string; reason: string }> = [];
+
     for (const invite of candidates) {
+      if (invite.state !== 'active') continue;
       const isLocalTarget = invite.hostDeviceId === localDevice.deviceId;
-      if (invite.state === 'active') {
-        try {
-          if (isLocalTarget) {
-            await deps.localShare.revokeLink(invite.linkId);
-          } else {
-            await runManagement(
-              deps.remoteInvoke,
-              invite.hostDeviceId,
-              { action: 'manage-share', command: { action: 'revoke-link', linkId: invite.linkId } },
-              deps.remoteInvoke,
-            );
-          }
-          await deps.fence.handleInviteRevokeResult(invite.jobId, 'withdrawn');
-          await deps.psb.revokePairingJob(invite.jobId, 'expired_or_cancelled').catch(() => undefined);
-          continue;
-        } catch (error) {
-          if (isLinkExpiredError(error)) {
-            await deps.fence.handleInviteRevokeResult(invite.jobId, 'expired');
-            await deps.psb.revokePairingJob(invite.jobId, 'expired').catch(() => undefined);
-            continue;
-          }
-          if (isLinkUsedError(error)) {
-            await deps.fence.handleInviteRevokeResult(invite.jobId, 'used');
-          } else {
-            await deps.fence.handleInviteRevokeResult(invite.jobId, 'error');
-            continue;
+      const knownShare = isLocalTarget
+        ? localOwnedShares.find((item) => item.shareId === invite.shareId)
+        : remoteOwnedByDevice.get(invite.hostDeviceId)?.find((item) => item.shareId === invite.shareId);
+      const linkMissingFromShare =
+        Boolean(knownShare)
+        && Array.isArray(knownShare!.links)
+        && !knownShare!.links.some((link) => link.linkId === invite.linkId);
+      if (linkMissingFromShare && !hasUnknownActiveMemberOnShare(knownShare!, state, manualSet)) {
+        removeJobIds.push(invite.jobId);
+        if (activeJobIdsFromPsb.has(invite.jobId)) {
+          psbRevokeQueue.push({ jobId: invite.jobId, reason: 'expired_or_missing' });
+        }
+        continue;
+      }
+      try {
+        if (isLocalTarget) {
+          await deps.localShare.revokeLink(invite.linkId);
+        } else {
+          await runManagement(
+            deps.remoteInvoke,
+            invite.hostDeviceId,
+            { action: 'manage-share', command: { action: 'revoke-link', linkId: invite.linkId } },
+            deps.remoteInvoke,
+          );
+        }
+        removeJobIds.push(invite.jobId);
+        psbRevokeQueue.push({ jobId: invite.jobId, reason: 'expired_or_cancelled' });
+      } catch (error) {
+        if (isLinkExpiredError(error)) {
+          removeJobIds.push(invite.jobId);
+          psbRevokeQueue.push({ jobId: invite.jobId, reason: 'expired' });
+        } else if (isLinkUsedError(error)) {
+          markUsedJobIds.push(invite.jobId);
+        } else if (
+          isIgnorableRevokeError(error)
+          || invite.expiresAt <= currentNow - MEKA_HUB_EXPIRED_INVITE_PRUNE_GRACE_MS
+        ) {
+          removeJobIds.push(invite.jobId);
+          if (activeJobIdsFromPsb.has(invite.jobId)) {
+            psbRevokeQueue.push({ jobId: invite.jobId, reason: 'expired_or_not_found' });
           }
         }
       }
+    }
 
-      const freshState = deps.statePort.read();
-      const updatedInvite = freshState?.pendingInvites[invite.jobId];
+    if (removeJobIds.length > 0 || markUsedJobIds.length > 0) {
+      await deps.fence.applyInviteCleanupBatch({ removeJobIds, markUsedJobIds });
+    }
+    for (const item of psbRevokeQueue) {
+      await deps.psb.revokePairingJob(item.jobId, item.reason).catch(() => undefined);
+    }
+
+    const freshState = deps.statePort.read();
+    if (!freshState) return;
+    const unclaimedClearedJobIds: string[] = [];
+    for (const invite of candidates) {
+      const updatedInvite = freshState.pendingInvites[invite.jobId];
       if (!updatedInvite || updatedInvite.state !== 'link_used_unclaimed') continue;
 
       if (activeJobIdsFromPsb.has(invite.jobId) && invite.expiresAt > currentNow) {
         continue;
       }
 
+      const isLocalTarget = invite.hostDeviceId === localDevice.deviceId;
       let share: ProviderShareOwned | undefined;
       if (isLocalTarget) {
         await deps.localShare.refreshHost('psb-used-cleanup');
@@ -745,7 +1245,7 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
       }
       const plan = deps.fence.planUsedInviteCleanup(invite.shareId, share);
       if (plan.action === 'clear') {
-        await deps.fence.clearPendingInvite(invite.jobId);
+        unclaimedClearedJobIds.push(invite.jobId);
         await deps.psb.revokePairingJob(invite.jobId, 'used_cleanup_cleared').catch(() => undefined);
       } else if (plan.action === 'remove_single') {
         if (isLocalTarget) {
@@ -760,7 +1260,7 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
             deps.remoteInvoke,
           );
         }
-        await deps.fence.clearPendingInvite(invite.jobId);
+        unclaimedClearedJobIds.push(invite.jobId);
         await deps.psb.revokePairingJob(invite.jobId, 'used_unclaimed_removed').catch(() => undefined);
       } else {
         for (const unknown of plan.members) {
@@ -780,6 +1280,9 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
         });
       }
     }
+    if (unclaimedClearedJobIds.length > 0) {
+      await deps.fence.applyInviteCleanupBatch({ removeJobIds: unclaimedClearedJobIds });
+    }
   }
 
   async function processLocalPendingInvite(
@@ -798,21 +1301,23 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
       return;
     }
     const expiresAt = Math.min(job.expiresAt, Date.parse(created.expiresAt) || job.expiresAt);
-    await deps.fence.recordInviteIssued(
-      {
-        jobId: job.jobId,
-        sourceId: job.sourceId,
-        hostDeviceId: job.hostDeviceId,
-        localProviderId: job.localProviderId,
-        shareId,
-        linkId: created.linkId,
-        targetPersonId: job.targetPersonId,
-        expiresAt,
-        createdAt: now(),
-      },
-      share?.members ?? [],
-    );
+    let recordedInFence = false;
     try {
+      await deps.fence.recordInviteIssued(
+        {
+          jobId: job.jobId,
+          sourceId: job.sourceId,
+          hostDeviceId: job.hostDeviceId,
+          localProviderId: job.localProviderId,
+          shareId,
+          linkId: created.linkId,
+          targetPersonId: job.targetPersonId,
+          expiresAt,
+          createdAt: now(),
+        },
+        share?.members ?? [],
+      );
+      recordedInFence = true;
       await deps.psb.submitPairingInvite(job.jobId, {
         linkId: created.linkId,
         inviteUrl: created.link,
@@ -820,17 +1325,22 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
         expiresAt,
       });
     } catch (error) {
+      const stateWriteFailed = !recordedInFence;
       try {
         await deps.localShare.revokeLink(created.linkId);
-        await deps.fence.handleInviteRevokeResult(job.jobId, 'withdrawn');
+        if (recordedInFence) {
+          await deps.fence.handleInviteRevokeResult(job.jobId, 'withdrawn').catch(() => undefined);
+        }
       } catch (revokeError) {
-        if (isLinkExpiredError(revokeError)) {
-          await deps.fence.handleInviteRevokeResult(job.jobId, 'expired');
-        } else if (isLinkUsedError(revokeError)) {
-          await deps.fence.handleInviteRevokeResult(job.jobId, 'used');
+        if (recordedInFence) {
+          if (isLinkExpiredError(revokeError)) {
+            await deps.fence.handleInviteRevokeResult(job.jobId, 'expired').catch(() => undefined);
+          } else if (isLinkUsedError(revokeError)) {
+            await deps.fence.handleInviteRevokeResult(job.jobId, 'used').catch(() => undefined);
+          }
         }
       }
-      throw error;
+      throw stateWriteFailed ? markCircuitBreakError(error) : error;
     }
   }
 
@@ -841,6 +1351,7 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
     remotePluginEnginesByDevice: ReadonlyMap<string, readonly PluginEngineView[]>,
     remoteOwnedByDevice: Map<string, ProviderShareOwned[]>,
     desiredForSource: readonly PsbHubDesiredMembership[],
+    tightenedSources?: Set<string>,
   ): Promise<void> {
     if (Object.hasOwn(state.pendingInvites, job.jobId)) return;
     const provider = remoteProvidersByDevice.get(job.hostDeviceId)?.find((item) => item.id === job.localProviderId);
@@ -867,6 +1378,7 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
         existingShare,
         psbMemberIds,
         [...allowedUnion],
+        tightenedSources,
       );
     }
 
@@ -892,21 +1404,23 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
       return;
     }
     const expiresAt = Math.min(job.expiresAt, Date.parse(created.expiresAt) || job.expiresAt);
-    await deps.fence.recordInviteIssued(
-      {
-        jobId: job.jobId,
-        sourceId: job.sourceId,
-        hostDeviceId: job.hostDeviceId,
-        localProviderId: job.localProviderId,
-        shareId,
-        linkId: created.linkId,
-        targetPersonId: job.targetPersonId,
-        expiresAt,
-        createdAt: now(),
-      },
-      share?.members ?? [],
-    );
+    let recordedInFence = false;
     try {
+      await deps.fence.recordInviteIssued(
+        {
+          jobId: job.jobId,
+          sourceId: job.sourceId,
+          hostDeviceId: job.hostDeviceId,
+          localProviderId: job.localProviderId,
+          shareId,
+          linkId: created.linkId,
+          targetPersonId: job.targetPersonId,
+          expiresAt,
+          createdAt: now(),
+        },
+        share?.members ?? [],
+      );
+      recordedInFence = true;
       await deps.psb.submitPairingInvite(job.jobId, {
         linkId: created.linkId,
         inviteUrl: created.link,
@@ -914,6 +1428,7 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
         expiresAt,
       });
     } catch (error) {
+      const stateWriteFailed = !recordedInFence;
       try {
         await runManagement(
           deps.remoteInvoke,
@@ -921,17 +1436,21 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
           { action: 'manage-share', command: { action: 'revoke-link', linkId: created.linkId } },
           deps.remoteInvoke,
         );
-        await deps.fence.handleInviteRevokeResult(job.jobId, 'withdrawn');
+        if (recordedInFence) {
+          await deps.fence.handleInviteRevokeResult(job.jobId, 'withdrawn').catch(() => undefined);
+        }
       } catch (revokeError) {
-        if (isLinkExpiredError(revokeError)) {
-          await deps.fence.handleInviteRevokeResult(job.jobId, 'expired');
-        } else if (isLinkUsedError(revokeError)) {
-          await deps.fence.handleInviteRevokeResult(job.jobId, 'used');
-        } else {
-          await deps.fence.handleInviteRevokeResult(job.jobId, 'error');
+        if (recordedInFence) {
+          if (isLinkExpiredError(revokeError)) {
+            await deps.fence.handleInviteRevokeResult(job.jobId, 'expired').catch(() => undefined);
+          } else if (isLinkUsedError(revokeError)) {
+            await deps.fence.handleInviteRevokeResult(job.jobId, 'used').catch(() => undefined);
+          } else {
+            await deps.fence.handleInviteRevokeResult(job.jobId, 'error').catch(() => undefined);
+          }
         }
       }
-      throw error;
+      throw stateWriteFailed ? markCircuitBreakError(error) : error;
     }
   }
 
@@ -1079,6 +1598,7 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
     remotePluginEnginesByDevice: ReadonlyMap<string, readonly PluginEngineView[]>,
     remoteOwnedByDevice: Map<string, ProviderShareOwned[]>,
     desiredForSource: readonly PsbHubDesiredMembership[],
+    tightenedSources?: Set<string>,
   ): Promise<PsbHubReconcileReportItem | null> {
     if (!desired.cindyMemberId) return null;
     const provider = remoteProvidersByDevice.get(desired.hostDeviceId)?.find((item) => item.id === desired.localProviderId);
@@ -1133,7 +1653,7 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
         );
         const allowedUnion = new Set<string>(expanded);
         for (const sibling of desiredForSource) {
-          if (sibling.desiredAction === 'keep') {
+          if (sibling.desiredAction === 'keep' || sibling.desiredAction === 'need_invite') {
             for (const modelId of expandAllowedWireModelsForTarget(provider, pluginEngine, sibling.openModelKeys, sibling.openWireModels) ?? []) {
               allowedUnion.add(modelId);
             }
@@ -1145,6 +1665,7 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
           share,
           psbMemberIds,
           [...allowedUnion],
+          tightenedSources,
         );
       }
       await runManagement(
@@ -1296,6 +1817,7 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
           modelCount: models.length,
           syncedMemberCount: psbSource?.syncedMemberCount ?? 0,
           memberCount: psbSource?.memberCount ?? 0,
+          quotaSummary: psbSource?.quotaSummary ?? null,
           models: models.map((model) => ({
             modelKey: model.modelKey,
             displayName: model.displayName,
@@ -1328,6 +1850,7 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
           modelCount: models.length,
           syncedMemberCount: psbSource?.syncedMemberCount ?? 0,
           memberCount: psbSource?.memberCount ?? 0,
+          quotaSummary: psbSource?.quotaSummary ?? null,
           models: models.map((model) => ({
             modelKey: model.modelKey,
             displayName: model.displayName,
@@ -1432,6 +1955,7 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
               modelCount: models.length,
               syncedMemberCount: psbSource?.syncedMemberCount ?? 0,
               memberCount: psbSource?.memberCount ?? 0,
+              quotaSummary: psbSource?.quotaSummary ?? null,
               models: models.map((model) => ({
                 modelKey: model.modelKey,
                 displayName: model.displayName,
@@ -1466,6 +1990,7 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
               modelCount: models.length,
               syncedMemberCount: psbSource?.syncedMemberCount ?? 0,
               memberCount: psbSource?.memberCount ?? 0,
+              quotaSummary: psbSource?.quotaSummary ?? null,
               models: models.map((model) => ({
                 modelKey: model.modelKey,
                 displayName: model.displayName,
@@ -1531,6 +2056,7 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
     return {
       view: {
         hubEnabled,
+        shareQuotaEnabled: readShareQuotaEnabled(state),
         lastSyncAt,
         lastSyncError,
         devices,
@@ -1575,6 +2101,7 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
       cachedMySources.map((source) => [sourceSelectionKey(source.hostDeviceId, source.localProviderId), source]),
     );
     const syncSourcesInput: PsbHubSyncSourceInput[] = [];
+    const quotaTargets: QuotaReportTarget[] = [];
     for (const device of view.devices) {
       const rawProviders = device.isLocal
         ? localProviders
@@ -1645,6 +2172,15 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
           remoteControlReady: hasLiveRaw && device.remoteControlReady && providerItem.shareable,
           models,
         });
+        if (effectiveShareEnabled) {
+          quotaTargets.push({
+            hostDeviceId: device.deviceId,
+            localProviderId: providerItem.localProviderId,
+            isLocal: device.isLocal,
+            online: device.online && (device.isLocal || device.remoteControlReady),
+            hasCachedQuota: Boolean(cachedPsbSource?.quotaSummary),
+          });
+        }
       }
     }
 
@@ -1658,6 +2194,7 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
 
     const activeJobIds = new Set(syncResult.pendingInviteJobs.map((job) => job.jobId));
     const reports: PsbHubReconcileReportItem[] = [];
+    const tightenedRemoteSources = new Set<string>();
 
     const desiredBySource = new Map<string, PsbHubDesiredMembership[]>();
     for (const item of syncResult.desiredMemberships) {
@@ -1677,6 +2214,7 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
             remotePluginEnginesByDevice,
             remoteOwnedByDevice,
             desiredBySource.get(desired.sourceId) ?? [],
+            tightenedRemoteSources,
           );
         if (report) reports.push(report);
       } catch (error) {
@@ -1692,8 +2230,13 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
       }
     }
 
+    const freshStateForCleanup = deps.statePort.read() ?? state;
+    await cleanupExpiredInvites(freshStateForCleanup, activeJobIds, reports, remoteOwnedByDevice);
+
     const freshStateBeforeInvites = deps.statePort.read() ?? state;
+    const circuitBrokenSources = new Set<string>();
     for (const job of syncResult.pendingInviteJobs) {
+      if (circuitBrokenSources.has(job.sourceId)) continue;
       try {
         if (job.hostDeviceId === localDevice.deviceId) {
           await processLocalPendingInvite(job, freshStateBeforeInvites);
@@ -1705,22 +2248,41 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
             remotePluginEnginesByDevice,
             remoteOwnedByDevice,
             desiredBySource.get(job.sourceId) ?? [],
+            tightenedRemoteSources,
           );
         }
       } catch (error) {
         deps.warn?.('Failed to issue PSB pairing invite', {
           jobId: job.jobId,
+          sourceId: job.sourceId,
           error: error instanceof Error ? error.message : String(error),
         });
+        if (isSourceInviteCircuitBreakerError(error)) {
+          circuitBrokenSources.add(job.sourceId);
+          deps.warn?.('Circuit-breaking remaining PSB pairing invites for source in this sync pass', {
+            sourceId: job.sourceId,
+            code: readErrorCode(error),
+          });
+        }
       }
     }
-
-    const freshStateForCleanup = deps.statePort.read() ?? state;
-    await cleanupExpiredInvites(freshStateForCleanup, activeJobIds, reports, remoteOwnedByDevice);
 
     if (reports.length > 0) {
       await deps.psb.reportMembershipReconcile(reports);
     }
+
+    const latestStateForQuota = deps.statePort.read() ?? state;
+    const shareQuotaEnabled = readShareQuotaEnabled(latestStateForQuota);
+    for (const target of quotaTargets) {
+      if (!target.online) continue;
+      await syncQuotaVisibilityForSource(
+        target.hostDeviceId,
+        target.localProviderId,
+        target.isLocal,
+        shareQuotaEnabled,
+      );
+    }
+    await collectAndReportQuota(quotaTargets, shareQuotaEnabled);
 
     lastSyncAt = syncResult.syncedAt || now();
     lastSyncError = null;
@@ -1775,11 +2337,67 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
     return { hubEnabled: enabled };
   }
 
+  async function setShareQuotaEnabled(enabled: boolean): Promise<{ shareQuotaEnabled: boolean }> {
+    await deps.statePort.update((current) => ({ ...current, shareQuotaEnabled: enabled }));
+    emitStateChanged();
+
+    const localDevice = deps.getLocalDevice();
+    const { view } = await buildDevicesAndProviders({ refreshMySources: !enabled });
+    const targetMap = new Map<string, QuotaReportTarget>();
+    for (const device of view.devices) {
+      for (const providerItem of device.providers) {
+        const shouldInclude = enabled
+          ? providerItem.shareEnabled
+          : (providerItem.shareEnabled || Boolean(providerItem.sourceId) || Boolean(providerItem.quotaSummary));
+        if (!shouldInclude) continue;
+        const key = sourceSelectionKey(device.deviceId, providerItem.localProviderId);
+        targetMap.set(key, {
+          hostDeviceId: device.deviceId,
+          localProviderId: providerItem.localProviderId,
+          isLocal: device.isLocal,
+          online: device.online && (device.isLocal || device.remoteControlReady),
+          hasCachedQuota: Boolean(providerItem.quotaSummary),
+        });
+      }
+    }
+    for (const source of cachedMySources) {
+      const shouldInclude = enabled
+        ? source.shareEnabled
+        : (source.shareEnabled || Boolean(source.sourceId) || Boolean(source.quotaSummary));
+      if (!shouldInclude) continue;
+      const key = sourceSelectionKey(source.hostDeviceId, source.localProviderId);
+      if (targetMap.has(key)) continue;
+      targetMap.set(key, {
+        hostDeviceId: source.hostDeviceId,
+        localProviderId: source.localProviderId,
+        isLocal: Boolean(localDevice && source.hostDeviceId === localDevice.deviceId),
+        online: false,
+        hasCachedQuota: Boolean(source.quotaSummary),
+      });
+    }
+
+    const targets = [...targetMap.values()];
+    for (const target of targets) {
+      if (!target.online) continue;
+      await syncQuotaVisibilityForSource(
+        target.hostDeviceId,
+        target.localProviderId,
+        target.isLocal,
+        enabled,
+        { force: true },
+      );
+    }
+    await collectAndReportQuota(targets, enabled, { force: true });
+    emitStateChanged();
+    return { shareQuotaEnabled: enabled };
+  }
+
   async function setProviderShare(input: {
     hostDeviceId: string;
     localProviderId: string;
     enabled: boolean;
   }): Promise<{ hostDeviceId: string; localProviderId: string; shareEnabled: boolean; sourceId: string | null }> {
+    let targetIsLocal = false;
     if (input.enabled) {
       const { view, localProviders, localPluginEngines } = await buildDevicesAndProviders();
       const targetDevice = view.devices.find((device) => device.deviceId === input.hostDeviceId);
@@ -1790,6 +2408,7 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
           { code: 'PROVIDER_NOT_SHAREABLE' },
         );
       }
+      targetIsLocal = targetDevice?.isLocal === true;
       if (targetDevice?.isLocal) {
         const rawLocal = localProviders.find((provider) => provider.id === input.localProviderId);
         if (rawLocal && rawLocal.remoteInvocationEnabled !== true) {
@@ -1810,6 +2429,20 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
         [selKey]: input.enabled,
       },
     }));
+    if (input.enabled) {
+      const shareQuotaEnabled = readShareQuotaEnabled(deps.statePort.read());
+      await syncQuotaVisibilityForSource(
+        input.hostDeviceId,
+        input.localProviderId,
+        targetIsLocal,
+        shareQuotaEnabled,
+        { force: true },
+      );
+      quotaForceReportNext = true;
+    } else {
+      syncedQuotaVisibilityByKey.delete(selKey);
+      reportedQuotaHistory.delete(selKey);
+    }
     emitStateChanged();
 
     const existing = cachedMySources.find(
@@ -1846,6 +2479,8 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
     cachedMySources = cachedMySources.filter((source) => source.sourceId !== sourceId);
     if (existing) {
       const selKey = sourceSelectionKey(existing.hostDeviceId, existing.localProviderId);
+      syncedQuotaVisibilityByKey.delete(selKey);
+      reportedQuotaHistory.delete(selKey);
       await deps.statePort.update((current) => {
         const nextSelected = { ...current.selectedSources };
         delete nextSelected[selKey];
@@ -1862,6 +2497,7 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
     const pendingInviteCount = state ? Object.keys(state.pendingInvites).length : 0;
     return {
       hubEnabled: state?.hubEnabled === true,
+      shareQuotaEnabled: readShareQuotaEnabled(state),
       syncing,
       lastSyncAt,
       lastSyncError,
@@ -1884,6 +2520,11 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
     lastSyncFinishedAt = null;
     lastSyncError = null;
     resyncRequested = false;
+    lastQuotaReportAt = null;
+    lastQuotaReportedEnabled = null;
+    quotaForceReportNext = false;
+    syncedQuotaVisibilityByKey.clear();
+    reportedQuotaHistory.clear();
     emitStateChanged();
   }
 
@@ -1918,6 +2559,7 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
     listDevicesAndProviders,
     syncNow,
     setHubEnabled,
+    setShareQuotaEnabled,
     setProviderShare,
     removeSource,
     getHubState,

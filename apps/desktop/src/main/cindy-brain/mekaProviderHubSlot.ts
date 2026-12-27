@@ -19,6 +19,7 @@ export interface MekaProviderHubSlotDeps {
   ): Promise<MekaProviderHubDevicesAndProvidersData>;
   getHubState(): Promise<MekaProviderHubStateData> | MekaProviderHubStateData;
   setHubEnabled(enabled: boolean): Promise<{ hubEnabled: boolean }>;
+  setShareQuotaEnabled(enabled: boolean): Promise<{ shareQuotaEnabled: boolean }>;
   setProviderShare(input: {
     hostDeviceId: string;
     localProviderId: string;
@@ -36,6 +37,7 @@ const VALID_ACTIONS = new Set<MekaProviderHubPluginAction>([
   'list_devices_and_providers',
   'get_hub_state',
   'set_hub_enabled',
+  'set_share_quota_enabled',
   'set_provider_share',
   'remove_source',
   'sync_now',
@@ -95,6 +97,12 @@ export async function handleMekaProviderHubHostRequest(
           return fail('INVALID_PARAMS', 'enabled must be a boolean');
         }
         return { ok: true, data: await deps.setHubEnabled(payload.enabled) };
+      }
+      case 'set_share_quota_enabled': {
+        if (typeof payload.enabled !== 'boolean') {
+          return fail('INVALID_PARAMS', 'enabled must be a boolean');
+        }
+        return { ok: true, data: await deps.setShareQuotaEnabled(payload.enabled) };
       }
       case 'set_provider_share': {
         const hostDeviceId = requiredString(payload.hostDeviceId, 256);

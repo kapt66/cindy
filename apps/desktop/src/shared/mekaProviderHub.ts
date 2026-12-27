@@ -20,6 +20,129 @@ export type MekaHubMembershipState =
 
 export type MekaHubBindMode = 'share' | 'own_device' | 'local_self';
 
+export type MekaHubQuotaWindowKind = 'session' | 'week' | 'scoped' | 'pool' | 'balance';
+
+export interface MekaHubQuotaWindow {
+  readonly kind: MekaHubQuotaWindowKind;
+  readonly label: string | null;
+  readonly remainingPercent: number | null;
+  readonly resetsAt: string | null;
+  readonly windowMinutes: number | null;
+  readonly models: readonly string[];
+}
+
+export interface MekaHubQuotaSummary {
+  readonly state: 'available' | 'unavailable' | 'disabled';
+  readonly updatedAt: number;
+  readonly windows: readonly MekaHubQuotaWindow[];
+  readonly accountCount?: number;
+}
+
+const VALID_QUOTA_WINDOW_KINDS = new Set<MekaHubQuotaWindowKind>([
+  'session',
+  'week',
+  'scoped',
+  'pool',
+  'balance',
+]);
+const VALID_QUOTA_SUMMARY_STATES = new Set<MekaHubQuotaSummary['state']>([
+  'available',
+  'unavailable',
+  'disabled',
+]);
+const MAX_QUOTA_WINDOWS = 32;
+const MAX_QUOTA_WINDOW_MODELS = 200;
+const MAX_QUOTA_MODEL_ID_CHARS = 256;
+const MAX_QUOTA_LABEL_CHARS = 128;
+const MAX_QUOTA_WINDOW_MINUTES = 525_600;
+const MAX_QUOTA_ACCOUNT_COUNT = 1_000;
+
+function clampQuotaPercent(value: number): number {
+  return Math.round(Math.min(100, Math.max(0, value)) * 10) / 10;
+}
+
+function normalizeQuotaResetsAt(raw: unknown): string | null {
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    const ms = Date.parse(trimmed);
+    return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+  }
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    const ms = new Date(raw).getTime();
+    return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+  }
+  return null;
+}
+
+export function normalizeMekaHubQuotaSummary(raw: unknown): MekaHubQuotaSummary | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const record = raw as Record<string, unknown>;
+  const state = record.state;
+  if (typeof state !== 'string' || !VALID_QUOTA_SUMMARY_STATES.has(state as MekaHubQuotaSummary['state'])) {
+    return null;
+  }
+  const updatedAt =
+    typeof record.updatedAt === 'number' && Number.isFinite(record.updatedAt) && record.updatedAt > 0
+      ? Math.trunc(record.updatedAt)
+      : Date.now();
+  const rawWindows = Array.isArray(record.windows) ? record.windows : [];
+  const windows: MekaHubQuotaWindow[] = [];
+  for (const item of rawWindows.slice(0, MAX_QUOTA_WINDOWS)) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const entry = item as Record<string, unknown>;
+    const kind = entry.kind;
+    if (typeof kind !== 'string' || !VALID_QUOTA_WINDOW_KINDS.has(kind as MekaHubQuotaWindowKind)) {
+      continue;
+    }
+    const label =
+      typeof entry.label === 'string' && entry.label.trim().length > 0
+        ? entry.label.trim().slice(0, MAX_QUOTA_LABEL_CHARS)
+        : null;
+    const remainingPercent =
+      typeof entry.remainingPercent === 'number' && Number.isFinite(entry.remainingPercent)
+        ? clampQuotaPercent(entry.remainingPercent)
+        : null;
+    const resetsAt = normalizeQuotaResetsAt(entry.resetsAt);
+    const windowMinutes =
+      typeof entry.windowMinutes === 'number'
+      && Number.isFinite(entry.windowMinutes)
+      && entry.windowMinutes > 0
+        ? Math.min(MAX_QUOTA_WINDOW_MINUTES, Math.round(entry.windowMinutes))
+        : null;
+    const models: string[] = [];
+    if (Array.isArray(entry.models)) {
+      for (const model of entry.models) {
+        if (typeof model !== 'string') continue;
+        const trimmed = model.trim();
+        if (!trimmed || trimmed.length > MAX_QUOTA_MODEL_ID_CHARS) continue;
+        if (!models.includes(trimmed)) models.push(trimmed);
+        if (models.length >= MAX_QUOTA_WINDOW_MODELS) break;
+      }
+    }
+    windows.push({
+      kind: kind as MekaHubQuotaWindowKind,
+      label,
+      remainingPercent,
+      resetsAt,
+      windowMinutes,
+      models,
+    });
+  }
+  const accountCount =
+    typeof record.accountCount === 'number'
+    && Number.isSafeInteger(record.accountCount)
+    && record.accountCount > 0
+      ? Math.min(MAX_QUOTA_ACCOUNT_COUNT, record.accountCount)
+      : undefined;
+  return {
+    state: state as MekaHubQuotaSummary['state'],
+    updatedAt,
+    windows: state === 'disabled' ? [] : windows,
+    ...(accountCount !== undefined && state !== 'disabled' ? { accountCount } : {}),
+  };
+}
+
 export interface MekaHubModelAgentInfo {
   wireModelId: string;
   contextWindow?: number;
@@ -60,6 +183,7 @@ export interface MekaProviderHubSharedSource {
   hostOnline: boolean;
   sourceStatus: MekaHubAccessStatus;
   lastError?: string | null;
+  readonly quotaSummary?: MekaHubQuotaSummary | null;
   models: MekaProviderHubSharedModel[];
 }
 
@@ -120,6 +244,7 @@ export type MekaProviderHubPluginAction =
   | 'list_devices_and_providers'
   | 'get_hub_state'
   | 'set_hub_enabled'
+  | 'set_share_quota_enabled'
   | 'set_provider_share'
   | 'remove_source'
   | 'sync_now'
@@ -163,6 +288,7 @@ export interface MekaProviderHubPluginProviderItem {
   modelCount: number;
   syncedMemberCount: number;
   memberCount: number;
+  readonly quotaSummary?: MekaHubQuotaSummary | null;
   models: MekaProviderHubPluginProviderModel[];
 }
 
@@ -179,6 +305,7 @@ export interface MekaProviderHubPluginDeviceItem {
 
 export interface MekaProviderHubDevicesAndProvidersData {
   hubEnabled: boolean;
+  readonly shareQuotaEnabled?: boolean;
   lastSyncAt: number | null;
   lastSyncError: string | null;
   devices: MekaProviderHubPluginDeviceItem[];
@@ -186,6 +313,7 @@ export interface MekaProviderHubDevicesAndProvidersData {
 
 export interface MekaProviderHubStateData {
   hubEnabled: boolean;
+  readonly shareQuotaEnabled: boolean;
   syncing: boolean;
   lastSyncAt: number | null;
   lastSyncError: string | null;

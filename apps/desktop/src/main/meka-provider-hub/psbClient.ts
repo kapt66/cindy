@@ -1,14 +1,16 @@
-import type {
-  MekaHubAccessStatus,
-  MekaHubAgent,
-  MekaHubBindMode,
-  MekaHubDefaultAccess,
-  MekaHubMembershipState,
-  MekaHubModelAgentInfo,
-  MekaHubProviderKind,
-  MekaProviderHubAssignedGroup,
-  MekaProviderHubSharedModel,
-  MekaProviderHubSub2ApiPolicyModel,
+import {
+  normalizeMekaHubQuotaSummary,
+  type MekaHubAccessStatus,
+  type MekaHubAgent,
+  type MekaHubBindMode,
+  type MekaHubDefaultAccess,
+  type MekaHubMembershipState,
+  type MekaHubModelAgentInfo,
+  type MekaHubProviderKind,
+  type MekaHubQuotaSummary,
+  type MekaProviderHubAssignedGroup,
+  type MekaProviderHubSharedModel,
+  type MekaProviderHubSub2ApiPolicyModel,
 } from '../../shared/mekaProviderHub.js';
 import {
   mekaBearerHttpFailure,
@@ -119,6 +121,7 @@ export interface PsbHubMySourcesResponse {
     }>;
     memberCount: number;
     syncedMemberCount: number;
+    readonly quotaSummary?: MekaHubQuotaSummary | null;
   }>;
 }
 
@@ -150,6 +153,7 @@ export interface PsbHubCatalogSharedSource {
   hostOnline: boolean;
   sourceStatus: MekaHubAccessStatus;
   lastError?: string | null;
+  readonly quotaSummary?: MekaHubQuotaSummary | null;
   models: MekaProviderHubSharedModel[];
 }
 
@@ -186,7 +190,25 @@ export class MekaProviderHubPsbError extends Error {
   }
 }
 
-export function createMekaProviderHubPsbClient(deps: MekaPsbModelAccessDeps) {
+export interface PsbHubSharerQuotaReportItem {
+  readonly hostDeviceId: string;
+  readonly localProviderId: string;
+  readonly quotaSummary: MekaHubQuotaSummary;
+}
+
+export type PsbHubSharerQuotaReportResult =
+  | { readonly supported: true; readonly updated: number }
+  | { readonly supported: false };
+
+const PSB_QUOTA_UNSUPPORTED_COOLDOWN_MS = 10 * 60_000;
+const MAX_PSB_QUOTA_REPORT_BATCH = 100;
+
+export function createMekaProviderHubPsbClient(
+  deps: MekaPsbModelAccessDeps,
+  options?: { now?: () => number },
+) {
+  const now = () => options?.now?.() ?? Date.now();
+  let quotaEndpointUnsupportedUntil = 0;
   async function requestJson<T>(
     method: 'GET' | 'POST' | 'PUT' | 'DELETE',
     pathWithQuery: string,
@@ -257,6 +279,7 @@ export function createMekaProviderHubPsbClient(deps: MekaPsbModelAccessDeps) {
         sources: (response.sources ?? []).map((source) => ({
           ...source,
           adminStatus: source.adminStatus ?? 'open',
+          quotaSummary: normalizeMekaHubQuotaSummary(source.quotaSummary),
         })),
       };
     },
@@ -352,7 +375,51 @@ export function createMekaProviderHubPsbClient(deps: MekaPsbModelAccessDeps) {
         signal,
       );
     },
-    getCatalog(
+    async reportSharerQuota(
+      items: readonly PsbHubSharerQuotaReportItem[],
+      signal?: AbortSignal,
+    ): Promise<PsbHubSharerQuotaReportResult> {
+      if (items.length === 0) return { supported: true, updated: 0 };
+      if (now() < quotaEndpointUnsupportedUntil) {
+        return { supported: false };
+      }
+      const sources = items.flatMap((item) => {
+        const sanitized = normalizeMekaHubQuotaSummary(item.quotaSummary);
+        if (!sanitized) return [];
+        return [{
+          hostDeviceId: item.hostDeviceId,
+          localProviderId: item.localProviderId,
+          quotaSummary: sanitized,
+        }];
+      });
+      if (sources.length === 0) return { supported: true, updated: 0 };
+      let totalUpdated = 0;
+      for (let offset = 0; offset < sources.length; offset += MAX_PSB_QUOTA_REPORT_BATCH) {
+        const batch = sources.slice(offset, offset + MAX_PSB_QUOTA_REPORT_BATCH);
+        try {
+          const response = await requestJson<{ ok?: boolean; updated?: number }>(
+            'POST',
+            '/api/meka/provider-hub/sharer/quota',
+            { sources: batch },
+            signal,
+          );
+          totalUpdated += typeof response?.updated === 'number' && Number.isFinite(response.updated)
+            ? response.updated
+            : batch.length;
+        } catch (error) {
+          if (error instanceof MekaProviderHubPsbError && (error.status === 404 || error.status === 403)) {
+            quotaEndpointUnsupportedUntil = now() + PSB_QUOTA_UNSUPPORTED_COOLDOWN_MS;
+            return { supported: false };
+          }
+          throw error;
+        }
+      }
+      return {
+        supported: true,
+        updated: totalUpdated,
+      };
+    },
+    async getCatalog(
       query: { cindyAccountHash?: string; authRealm?: 'cn' | 'global'; deviceId?: string } = {},
       signal?: AbortSignal,
     ): Promise<PsbHubCatalogResponse> {
@@ -361,12 +428,19 @@ export function createMekaProviderHubPsbClient(deps: MekaPsbModelAccessDeps) {
       if (query.authRealm) params.set('authRealm', query.authRealm);
       if (query.deviceId) params.set('deviceId', query.deviceId);
       const qs = params.toString();
-      return requestJson(
+      const response = await requestJson<PsbHubCatalogResponse>(
         'GET',
         `/api/meka/provider-hub/catalog${qs ? `?${qs}` : ''}`,
         undefined,
         signal,
       );
+      return {
+        ...response,
+        sharedSources: (response.sharedSources ?? []).map((source) => ({
+          ...source,
+          quotaSummary: normalizeMekaHubQuotaSummary(source.quotaSummary),
+        })),
+      };
     },
   };
 }

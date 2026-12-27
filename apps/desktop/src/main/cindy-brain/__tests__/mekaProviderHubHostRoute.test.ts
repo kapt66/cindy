@@ -235,9 +235,10 @@ describe('approvedMekaProviderHubSource strict market and dev authorization', ()
         deviceLinkReady: true,
         deviceLinkIssues: [],
       })),
-      listDevicesAndProviders: vi.fn(async () => ({ hubEnabled: true, lastSyncAt: 1, lastSyncError: null, devices: [] })),
+      listDevicesAndProviders: vi.fn(async () => ({ hubEnabled: true, shareQuotaEnabled: true, lastSyncAt: 1, lastSyncError: null, devices: [] })),
       getHubState: vi.fn(() => ({
         hubEnabled: true,
+        shareQuotaEnabled: true,
         syncing: false,
         lastSyncAt: 1,
         lastSyncError: null,
@@ -246,6 +247,7 @@ describe('approvedMekaProviderHubSource strict market and dev authorization', ()
         psbConsoleUrl: 'https://psb.example.test/cindy-meka/supply/shared',
       })),
       setHubEnabled: vi.fn(async (enabled: boolean) => ({ hubEnabled: enabled })),
+      setShareQuotaEnabled: vi.fn(async (enabled: boolean) => ({ shareQuotaEnabled: enabled })),
       setProviderShare: vi.fn(async (input: { hostDeviceId: string; localProviderId: string; enabled: boolean }) => ({
         hostDeviceId: input.hostDeviceId,
         localProviderId: input.localProviderId,
@@ -274,6 +276,10 @@ describe('approvedMekaProviderHubSource strict market and dev authorization', ()
       .toMatchObject({ ok: true, data: { activeSourceCount: 1 } });
     expect(await dispatchMekaProviderHubHostRequest(deps, 'meka-provider-hub', { kind: 'meka-provider-hub', action: 'set_hub_enabled', payload: { enabled: true } }))
       .toEqual({ ok: true, data: { hubEnabled: true } });
+    expect(await dispatchMekaProviderHubHostRequest(deps, 'meka-provider-hub', { kind: 'meka-provider-hub', action: 'set_share_quota_enabled', payload: { enabled: false } }))
+      .toEqual({ ok: true, data: { shareQuotaEnabled: false } });
+    expect(await dispatchMekaProviderHubHostRequest(deps, 'meka-provider-hub', { kind: 'meka-provider-hub', action: 'set_share_quota_enabled', payload: { enabled: 'yes' } }))
+      .toMatchObject({ ok: false, code: 'INVALID_PARAMS' });
     expect(await dispatchMekaProviderHubHostRequest(deps, 'meka-provider-hub', {
       kind: 'meka-provider-hub',
       action: 'set_provider_share',

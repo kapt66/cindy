@@ -1,10 +1,16 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import type { ProviderShareOwned } from '@cindy/device-link';
 import {
+  compactMekaProviderHubState,
   createDefaultMekaProviderHubState,
   createPendingJoinFenceEngine,
   evaluatePendingJoinFence,
+  MEKA_HUB_EXPIRED_INVITE_PRUNE_GRACE_MS,
   memberGenerationKey,
+  normalizePersistedMekaProviderHubState,
   type MekaProviderHubPersistedState,
   type MekaProviderHubStatePort,
 } from '../pendingJoinFence.js';
@@ -98,7 +104,6 @@ describe('Pending-Join Fence & fail-closed isProviderShareMemberReady', () => {
           expiresAt: Date.now() + 60_000,
           createdAt: Date.now(),
           state: 'link_used_unclaimed',
-          knownManualKeysAtIssue: [],
         },
       },
       psbMemberPolicies: {
@@ -274,5 +279,125 @@ describe('Pending-Join Fence & fail-closed isProviderShareMemberReady', () => {
     await restartedFence.handleInviteRevokeResult('mhp_3', 'expired');
     expect(getState()?.pendingInvites['mhp_3']).toBeUndefined();
     expect(restartedFence.isMemberAllowedByFence('sh-1', 'm-new', 'g-new')).toBe(true);
+  });
+
+  it('strips legacy knownManualKeysAtIssue, prunes long-expired active invites, compacts oversized state, and self-heals >2MB disk files', async () => {
+    const nowMs = Date.now();
+    const repeatedManualKeys = Array.from(
+      { length: 40 },
+      (_, idx) => `sh-legacy:manual-${idx}:2026-12-10T09:40:${String(idx).padStart(2, '0')}.000Z`,
+    );
+    const legacyPendingInvites: Record<string, unknown> = {};
+    for (let i = 0; i < 850; i += 1) {
+      legacyPendingInvites[`mhp_old_${i}`] = {
+        jobId: `mhp_old_${i}`,
+        sourceId: 'mhs_1',
+        hostDeviceId: 'dev-remote',
+        localProviderId: 'openai',
+        shareId: 'sh-legacy',
+        linkId: String(i).padStart(64, '0'),
+        targetPersonId: i + 1,
+        expiresAt: nowMs - MEKA_HUB_EXPIRED_INVITE_PRUNE_GRACE_MS - 60_000 - i,
+        createdAt: nowMs - MEKA_HUB_EXPIRED_INVITE_PRUNE_GRACE_MS - 120_000 - i,
+        state: 'active',
+        knownManualKeysAtIssue: repeatedManualKeys,
+      };
+    }
+    legacyPendingInvites['mhp_live'] = {
+      jobId: 'mhp_live',
+      sourceId: 'mhs_1',
+      hostDeviceId: 'dev-remote',
+      localProviderId: 'openai',
+      shareId: 'sh-legacy',
+      linkId: 'f'.repeat(64),
+      targetPersonId: 999,
+      expiresAt: nowMs + 60_000,
+      createdAt: nowMs - 1_000,
+      state: 'active',
+      knownManualKeysAtIssue: [...repeatedManualKeys, 'sh-legacy:rescued-friend:2026-12-11T00:00:00.000Z'],
+    };
+    legacyPendingInvites['mhp_used_old'] = {
+      jobId: 'mhp_used_old',
+      sourceId: 'mhs_1',
+      hostDeviceId: 'dev-remote',
+      localProviderId: 'openai',
+      shareId: 'sh-legacy',
+      linkId: 'e'.repeat(64),
+      targetPersonId: 998,
+      expiresAt: nowMs - MEKA_HUB_EXPIRED_INVITE_PRUNE_GRACE_MS - 10_000,
+      createdAt: nowMs - MEKA_HUB_EXPIRED_INVITE_PRUNE_GRACE_MS - 20_000,
+      state: 'link_used_unclaimed',
+      knownManualKeysAtIssue: repeatedManualKeys,
+    };
+
+    const legacyRaw = {
+      version: 1,
+      hubEnabled: true,
+      shareQuotaEnabled: false,
+      selectedSources: { 'dev-remote::openai': true },
+      manualMemberGenerations: [],
+      pendingInvites: legacyPendingInvites,
+      psbMemberPolicies: {},
+    };
+    const rawSize = Buffer.byteLength(JSON.stringify({ state: legacyRaw }, null, 2), 'utf8');
+    expect(rawSize).toBeGreaterThan(2 * 1024 * 1024);
+
+    const normalized = normalizePersistedMekaProviderHubState(legacyRaw, { now: nowMs });
+    expect(normalized).not.toBeNull();
+    expect(normalized?.hubEnabled).toBe(true);
+    expect(normalized?.shareQuotaEnabled).toBe(false);
+    expect(normalized?.selectedSources).toEqual({ 'dev-remote::openai': true });
+    expect(Object.keys(normalized!.pendingInvites).sort()).toEqual(['mhp_live', 'mhp_used_old']);
+    expect('knownManualKeysAtIssue' in normalized!.pendingInvites['mhp_live']!).toBe(false);
+    expect(normalized?.manualMemberGenerations).toContain('sh-legacy:rescued-friend:2026-12-11T00:00:00.000Z');
+    expect(normalized?.manualMemberGenerations).toHaveLength(41);
+
+    const oversizedForCompact: MekaProviderHubPersistedState = {
+      ...createDefaultMekaProviderHubState(),
+      hubEnabled: true,
+      pendingInvites: Object.fromEntries(
+        Array.from({ length: 30 }, (_, idx) => [
+          `mhp_exp_${idx}`,
+          {
+            jobId: `mhp_exp_${idx}`,
+            sourceId: 'mhs_1',
+            hostDeviceId: 'dev-remote',
+            localProviderId: 'openai',
+            shareId: 'sh-legacy',
+            linkId: String(idx).padStart(64, 'a'),
+            targetPersonId: idx,
+            expiresAt: nowMs - (30 - idx) * 1_000,
+            createdAt: nowMs - 100_000,
+            state: 'active' as const,
+          },
+        ]),
+      ),
+    };
+    const compacted = compactMekaProviderHubState(oversizedForCompact, { maxBytes: 1_500, now: nowMs });
+    expect(Buffer.byteLength(JSON.stringify({ state: compacted }), 'utf8')).toBeLessThanOrEqual(1_500);
+    expect(Object.keys(compacted.pendingInvites).length).toBeLessThan(30);
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'meka-hub-heal-'));
+    try {
+      const stateFilePath = path.join(tmpDir, 'meka-provider-hub-state.json');
+      fs.writeFileSync(stateFilePath, JSON.stringify({ state: legacyRaw }, null, 2), 'utf8');
+      expect(fs.statSync(stateFilePath).size).toBeGreaterThan(2 * 1024 * 1024);
+
+      const actualStateStore = await vi.importActual<typeof import('../stateStore.js')>('../stateStore.js');
+      const store = actualStateStore.createMekaProviderHubStateStore({
+        filePath: () => stateFilePath,
+        scopeKey: () => 'test-scope',
+      });
+      const healed = store.read();
+      expect(healed).not.toBeNull();
+      expect(healed?.hubEnabled).toBe(true);
+      expect(healed?.shareQuotaEnabled).toBe(false);
+      expect(fs.statSync(stateFilePath).size).toBeLessThan(100 * 1024);
+
+      const updated = await store.update((current) => ({ ...current, shareQuotaEnabled: true }));
+      expect(updated.shareQuotaEnabled).toBe(true);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

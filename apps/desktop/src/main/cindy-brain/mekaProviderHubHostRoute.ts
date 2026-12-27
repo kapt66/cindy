@@ -149,6 +149,7 @@ export function dispatchMekaProviderHubHostRequest(
       listDevicesAndProviders: deps.listDevicesAndProviders,
       getHubState: deps.getHubState,
       setHubEnabled: deps.setHubEnabled,
+      setShareQuotaEnabled: deps.setShareQuotaEnabled,
       setProviderShare: deps.setProviderShare,
       removeSource: deps.removeSource,
       syncNow: deps.syncNow,

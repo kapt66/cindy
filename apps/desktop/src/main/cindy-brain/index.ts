@@ -3579,6 +3579,7 @@ let stopMekaProviderHubPush: (() => void) | null = null;
 
 function broadcastMekaProviderHubStateToPlugins(state: {
   hubEnabled: boolean;
+  shareQuotaEnabled: boolean;
   syncing: boolean;
   lastSyncAt: number | null;
   lastSyncError: string | null;
@@ -3588,6 +3589,7 @@ function broadcastMekaProviderHubStateToPlugins(state: {
     type: 'meka-provider-hub-updated',
     data: {
       hubEnabled: state.hubEnabled,
+      shareQuotaEnabled: state.shareQuotaEnabled,
       syncing: state.syncing,
       lastSyncAt: state.lastSyncAt,
       lastSyncError: state.lastSyncError,
@@ -3621,6 +3623,7 @@ function routeMekaProviderHubPluginRequest(instance: string, payload: unknown, s
     listDevicesAndProviders: options => service.listDevicesAndProviders(options),
     getHubState: () => service.getHubState(),
     setHubEnabled: enabled => service.setHubEnabled(enabled),
+    setShareQuotaEnabled: enabled => service.setShareQuotaEnabled(enabled),
     setProviderShare: input => service.setProviderShare(input),
     removeSource: sourceId => service.removeSource(sourceId),
     syncNow: () => service.syncNow(),
