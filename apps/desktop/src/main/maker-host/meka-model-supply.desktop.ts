@@ -1,6 +1,6 @@
 import { getAuthState, onAuthStateChange } from '../authManager.js';
 import { getActiveCatalog, notifyMekaManagedProviderChanged, readMekaProviderGate, setMekaProviderGateListener } from './active-catalog.js';
-import { isMekaManagedProvider } from './meka-model-provider.js';
+import { isMekaManagedProvider, setMekaSub2ApiCatalogIncluded } from './meka-model-provider.js';
 import { isAppSessionBoundaryPending, onAppSessionInvalidated } from '../appSessionState.js';
 import { getConnectionTokenProvider } from '../cindy-brain/index.js';
 import { resolvePsbEndpoint } from '../remote-workspace/psbEndpoint.js';
@@ -22,11 +22,14 @@ const mekaPsbModelDeps: MekaPsbModelAccessDeps = {
   fetch: (input, init) => globalThis.fetch(input, init),
 };
 
+export const MEKA_SUB2API_SUPPLY_ENABLED = false;
+
 let mekaSupply: MekaModelSupplyService | undefined;
 let disposeMekaSupplyLifecycle: (() => void) | undefined;
 const mekaSupplyLog = createLogger('meka-model-supply');
 
 export function getMekaModelSupplyService(): MekaModelSupplyService {
+  setMekaSub2ApiCatalogIncluded(MEKA_SUB2API_SUPPLY_ENABLED);
   if (!mekaSupply) {
     mekaSupply = createMekaModelSupplyService({
       ...mekaPsbModelDeps, deriveModelsUrl: baseUrl => deriveModelsDiscoveryUrl(baseUrl),
@@ -44,6 +47,8 @@ export function getMekaModelSupplyService(): MekaModelSupplyService {
 }
 
 export function startMekaSupplyLifecycle(): void {
+  setMekaSub2ApiCatalogIncluded(MEKA_SUB2API_SUPPLY_ENABLED);
+  if (!MEKA_SUB2API_SUPPLY_ENABLED) return;
   if (disposeMekaSupplyLifecycle) return;
   const service = getMekaModelSupplyService();
   let mekaReconcileQueued = false;

@@ -519,4 +519,33 @@ describe('Meka model read lifecycle', () => {
     });
     expect(readForSession).not.toHaveBeenCalled();
   });
+
+  it('exempts PSB shared provider sources and shared favorites from mekaModelAllowlist filtering', () => {
+    const blocked = mekaModel('blocked-shared');
+    const providers = [
+      mekaProvider('xd', { pi: [nativeWireModel, blocked] }),
+      mekaProvider('openai-codex', { pi: [mekaModel('pi-allowed'), blocked] }),
+    ];
+    const contains = resolveMekaPickerAllowlist(mekaSelection, { providers, scope: 'draft' })!;
+    expect(contains('xd', blocked, 'pi')).toBe(false);
+    expect(contains('xd', blocked, 'pi', { mekaProviderHubShared: true })).toBe(true);
+    expect(contains('openai-codex', blocked, 'pi', { deviceId: 'share:sh-1' })).toBe(true);
+
+    const entries = unifiedModelEntries({ providers, scope: 'draft' });
+    expect(
+      mekaFavoriteHasCandidate(entries, providers, contains, 'xd', 'blocked-shared', 'pi', {
+        mekaProviderHubShared: true,
+      }),
+    ).toBe(true);
+    expect(
+      mekaFavoriteHasCandidate(
+        entries,
+        providers,
+        contains,
+        'share:cn:sh-1:mem-1:xd',
+        'blocked-shared',
+        'pi',
+      ),
+    ).toBe(true);
+  });
 });

@@ -16,10 +16,24 @@ type MekaProviderSupply = Pick<MekaModelSupplyService, 'readSnapshot' | 'readCre
 export type MekaManagedUnavailableReason = 'identity-not-linked' | 'forbidden' | 'unauthorized' | 'unavailable';
 
 let mekaSupplyReader: (() => MekaProviderSupply) | undefined;
+let mekaProviderHubConnectedReader: (() => boolean) | undefined;
+let mekaSub2ApiCatalogIncluded = true;
 const mekaManagedProviders = new WeakMap<Provider, { connected: boolean; unavailableReason?: MekaManagedUnavailableReason }>();
 
 export function setMekaManagedSupplyReader(reader: (() => MekaProviderSupply) | undefined): void {
   mekaSupplyReader = reader;
+}
+
+export function setMekaProviderHubCatalogConnectedReader(reader: (() => boolean) | undefined): void {
+  mekaProviderHubConnectedReader = reader;
+}
+
+export function setMekaSub2ApiCatalogIncluded(included: boolean): void {
+  mekaSub2ApiCatalogIncluded = included;
+}
+
+export function isMekaSub2ApiCatalogIncluded(): boolean {
+  return mekaSub2ApiCatalogIncluded;
 }
 
 export function getMekaManagedSupply(): MekaProviderSupply | undefined {
@@ -65,9 +79,14 @@ function mekaResponsesModels(snapshot: ReturnType<MekaProviderSupply['readSnapsh
   });
 }
 
-export function buildMekaManagedProvider(supply: MekaProviderSupply, registry?: ModelRegistry): Provider {
-  const snapshot = supply.readSnapshot();
-  const models = mekaResponsesModels(snapshot, registry);
+export function buildMekaManagedProvider(
+  supply: MekaProviderSupply,
+  registry?: ModelRegistry,
+  options?: { hubConnected?: boolean; includeSub2ApiModels?: boolean },
+): Provider {
+  const includeSub2ApiModels = options?.includeSub2ApiModels !== false;
+  const snapshot = includeSub2ApiModels ? supply.readSnapshot() : null;
+  const models = snapshot ? mekaResponsesModels(snapshot, registry) : [];
   const provider: Provider = {
     id: MEKA_MODEL_SUPPLY_SOURCE_ID,
     name: 'Cindy Meka',
@@ -77,12 +96,16 @@ export function buildMekaManagedProvider(supply: MekaProviderSupply, registry?: 
     routing: { codex: { upstream: '', authStrategy: 'api-key-header', wireProtocol: MEKA_MODEL_SUPPLY_WIRE_PROTOCOL } },
     models: { codex: models },
   };
-  const connected = snapshot.state === 'ready' || snapshot.state === 'empty';
-  const unavailableReason: MekaManagedUnavailableReason | undefined = snapshot.state !== 'unavailable'
-    ? undefined
-    : snapshot.reason === 'identity-not-linked' || snapshot.reason === 'forbidden' || snapshot.reason === 'unauthorized'
-      ? snapshot.reason
-      : 'unavailable';
+  const hubConnected = options?.hubConnected ?? (mekaProviderHubConnectedReader?.() === true);
+  const connected = includeSub2ApiModels
+    ? (snapshot?.state === 'ready' || snapshot?.state === 'empty' || hubConnected)
+    : hubConnected;
+  const unavailableReason: MekaManagedUnavailableReason | undefined =
+    !includeSub2ApiModels || connected || snapshot?.state !== 'unavailable'
+      ? undefined
+      : snapshot.reason === 'identity-not-linked' || snapshot.reason === 'forbidden' || snapshot.reason === 'unauthorized'
+        ? snapshot.reason
+        : 'unavailable';
   mekaManagedProviders.set(provider, { connected, ...(unavailableReason ? { unavailableReason } : {}) });
   return provider;
 }

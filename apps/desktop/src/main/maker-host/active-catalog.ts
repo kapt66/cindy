@@ -1,7 +1,11 @@
 import type { ModelImageInputCatalogModel } from '../../shared/modelImageInputOverride.js';
 import { effectiveGatewayModelCost } from '../../shared/modelPriceQuote.js';
 import { projectCurrentModelSources } from './model-source-snapshots.js';
-import { buildMekaManagedProvider, getMekaManagedSupply } from './meka-model-provider.js';
+import {
+  buildMekaManagedProvider,
+  getMekaManagedSupply,
+  isMekaSub2ApiCatalogIncluded,
+} from './meka-model-provider.js';
 import { MEKA_MODEL_SUPPLY_SOURCE_ID } from './meka-model-supply.js';
 import { subscriptionImageModelId } from '../cindy-media/sharedSubscriptionImage.js';
 import type { ModelDisplayPricing, RealtimeEndpoint, RealtimePurpose, RealtimeVoiceDefaults } from '@cindy/model-providers';
@@ -1766,7 +1770,12 @@ function computeMerged(codexModels: readonly CatalogModel[] = discoveredCodex, c
   }
   const mekaSupply = getMekaManagedSupply();
   if (mekaSupply && !providers.some(provider => provider.id === MEKA_MODEL_SUPPLY_SOURCE_ID)) {
-    providers = [...providers, buildMekaManagedProvider(mekaSupply, modelRegistry)];
+    providers = [
+      ...providers,
+      buildMekaManagedProvider(mekaSupply, modelRegistry, {
+        includeSub2ApiModels: isMekaSub2ApiCatalogIncluded(),
+      }),
+    ];
   }
   return { ...b, modelRegistry, providers };
 }

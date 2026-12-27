@@ -8,17 +8,30 @@ import {
   type ProviderView,
   type UnifiedModelEntry,
 } from '@cindy/model-providers';
+import { parseProviderShareFavoriteSource } from '@cindy/device-link';
 import type { MekaModelFilterSelection } from '../../shared/meka-model-filter';
+import { isProviderShareAgentDeviceId } from '../../shared/providerShare';
 
 type MekaPickerCandidate = Pick<CatalogModel, 'id' | 'selectedInterface'>;
 type MekaProviderIdentity = Pick<ProviderView, 'id' | 'auth' | 'subscriptionPool'>;
 type MekaFilterCategory = keyof MekaModelFilterSelection;
 
+export interface MekaPickerContainsContext {
+  deviceId?: string | null;
+  mekaProviderHubShared?: boolean;
+}
+
 export type MekaPickerContains = (
   providerId: string,
   model: MekaPickerCandidate,
   agent: AgentKind,
+  context?: MekaPickerContainsContext,
 ) => boolean;
+
+export function isMekaModelAllowlistExempt(context?: MekaPickerContainsContext): boolean {
+  if (!context) return false;
+  return context.mekaProviderHubShared === true || isProviderShareAgentDeviceId(context.deviceId);
+}
 
 const MEKA_MANAGED_PROVIDER_ID = 'meka';
 const MEKA_CODEX_BYOK_PREFIX = 'byok-openai-codex/';
@@ -124,7 +137,8 @@ export function resolveMekaPickerAllowlist(
     }
   }
   if (!matched.xd.size && !matched['openai-codex'].size) return null;
-  const contains: MekaPickerContains = (providerId, model) => {
+  const contains: MekaPickerContains = (providerId, model, _agent, context) => {
+    if (isMekaModelAllowlistExempt(context)) return true;
     const provider = providers.get(providerId);
     if (!provider) return true;
     const identity = mekaModelIdentity(model);
@@ -144,7 +158,11 @@ export function mekaFavoriteHasCandidate(
   providerId: string,
   modelId: string,
   agent: AgentKind,
+  context?: MekaPickerContainsContext,
 ): boolean {
+  if (isMekaModelAllowlistExempt(context) || parseProviderShareFavoriteSource(providerId) !== null) {
+    return true;
+  }
   const provider = providers.find((item) => item.id === providerId);
   if (!provider) return true;
   const stored = provider.models[agent]?.find(
@@ -156,7 +174,7 @@ export function mekaFavoriteHasCandidate(
     mekaAddIdVariants(governance, stored.selectedInterface.wireModelId);
   }
   if (mekaGovernedCategory(provider, [...governance]) === null) return true;
-  if (stored) return contains(providerId, stored, agent);
+  if (stored) return contains(providerId, stored, agent, context);
   const entry = resolveStoredModelEntry(entries, providerId, modelId);
   const member =
     entry?.aliasEntries && resolveStoredModelEntry(entry.aliasEntries, providerId, modelId);
