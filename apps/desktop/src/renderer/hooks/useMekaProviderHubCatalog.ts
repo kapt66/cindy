@@ -7,6 +7,7 @@ import {
 } from '@/contexts/dataOwnerGeneration';
 import {
   createEmptyMekaProviderHubCatalogSnapshot,
+  normalizeMekaHubQuotaSummary,
   type MekaHubAccessStatus,
   type MekaHubAgent,
   type MekaHubBindMode,
@@ -163,6 +164,7 @@ function sanitizeSharedSource(raw: unknown): MekaProviderHubSharedSource | null 
         .map(sanitizeSharedModel)
         .filter((item): item is MekaProviderHubSharedModel => item !== null)
     : [];
+  const quotaSummary = normalizeMekaHubQuotaSummary(candidate.quotaSummary);
   return {
     sourceId: candidate.sourceId,
     ownerPersonId: typeof candidate.ownerPersonId === 'number' ? candidate.ownerPersonId : 0,
@@ -178,6 +180,7 @@ function sanitizeSharedSource(raw: unknown): MekaProviderHubSharedSource | null 
     membershipState,
     hostOnline: Boolean(candidate.hostOnline),
     sourceStatus,
+    ...(quotaSummary ? { quotaSummary } : {}),
     models,
   };
 }
