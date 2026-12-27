@@ -304,4 +304,15 @@ describe('recipient-owned shared model favorites', () => {
     expect(failed.result.current).toBe(false);
     expect(listModelFavorites()).toEqual([]);
   });
+
+  it('exposes available=true only when the share membership is active and available', () => {
+    const view = mount('share:s1');
+    expect(view.result.current.available).toBe(true);
+    act(() => publish([{ ...share('s1', 'm1'), status: 'paused' }]));
+    expect(view.result.current.available).toBe(false);
+    act(() => publish([share('s1', 'm1')]));
+    expect(view.result.current.available).toBe(true);
+    const missing = mount('share:missing');
+    expect(missing.result.current.available).toBe(false);
+  });
 });

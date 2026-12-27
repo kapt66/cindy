@@ -10,6 +10,7 @@ import { modelConfigCopyIdentity, type ModelConfigCopy } from '@/state/modelConf
 import type { ModelFavoriteItem } from '@/state/modelFavorites';
 import type { RecentModelItem } from '@/state/recentModels';
 import type { ResolvedPluginEngineFavorite } from '@/lib/pluginEngineFavorites';
+import type { MekaHubProjectedRow } from '@/lib/mekaProviderHubModel';
 import { sortModelsForManagement } from '@/components/settings/modelManagementPresentation';
 
 export { resolveStoredModelEntry };
@@ -25,7 +26,7 @@ export function engineOfAgentKind(agent: AgentKind): UnifiedEngine {
 }
 
 export type UnifiedAnchor =
-  | { kind: 'model'; providerId: string; modelId: string }
+  | { kind: 'model'; providerId: string; modelId: string; sourceId?: string }
   | { kind: 'fav'; uid: string; providerId: string; modelId: string }
   | { kind: 'recent'; key: string; providerId: string; modelId: string };
 
@@ -34,7 +35,9 @@ export function anchorKey(anchor: UnifiedAnchor): string {
     ? `fav::${anchor.uid}`
     : anchor.kind === 'recent'
       ? `recent::${anchor.key}`
-      : `model::${anchor.providerId}::${anchor.modelId}`;
+      : anchor.sourceId
+        ? `model::${anchor.sourceId}::${anchor.providerId}::${anchor.modelId}`
+        : `model::${anchor.providerId}::${anchor.modelId}`;
 }
 
 export function sameAnchor(a: UnifiedAnchor | null, b: UnifiedAnchor | null): boolean {
@@ -330,6 +333,7 @@ export interface BuiltInUnifiedListRow {
   agentDeviceId?: string;
   unavailable?: true;
   pluginEngine?: ResolvedPluginEngineFavorite;
+  mekaHub?: MekaHubProjectedRow;
 }
 
 export type ModelDisplayEntry = Pick<UnifiedModelEntry,
@@ -365,6 +369,7 @@ export interface ForeignFavoriteRow {
   favorite: ModelFavoriteItem;
   agentDeviceId: string;
   unavailable?: true;
+  mekaHub?: MekaHubProjectedRow;
 }
 
 export function unavailableFavoriteEntry(item: ModelFavoriteItem): UnifiedModelEntry {
@@ -384,6 +389,7 @@ export interface UnifiedListSection {
   key: string;
   kind: 'favorites' | 'recent' | 'group';
   group?: { type: 'provider'; providerId: string };
+  mekaHubGroup?: { label: string; paused?: boolean };
   hidden?: true;
   rows: UnifiedListRow[];
 }
@@ -551,6 +557,7 @@ export function buildUnifiedListSections(args: {
     const foreign = args.resolveForeignFavorite?.(item);
     if (foreign) {
       if (railProviderFilterId(rail) !== null) continue;
+      if (rail.kind === 'engine' && foreign.mekaHub?.kind === 'acp') continue;
       if (
         rail.kind === 'engine' &&
         (effectiveEngineOf
@@ -569,6 +576,7 @@ export function buildUnifiedListSections(args: {
         entry: foreign.entry,
         favorite: foreign.favorite,
         agentDeviceId: foreign.agentDeviceId,
+        ...(foreign.mekaHub ? { mekaHub: foreign.mekaHub } : {}),
         ...(foreign.unavailable ? { unavailable: true as const } : {}),
       });
       continue;

@@ -128,7 +128,7 @@ export function useProviderShareFavorites(
   localItems: readonly ModelFavoriteItem[],
   home?: { items: readonly ModelFavoriteItem[]; store: FavoriteStore },
   routed?: ReadonlyMap<string, ControlledModelFavoriteSource>,
-): { items: readonly ModelFavoriteItem[]; store: FavoriteStore } {
+): { items: readonly ModelFavoriteItem[]; store: FavoriteStore; available: boolean } {
   const stored = home?.items ?? localItems;
   const state = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   const owner = getDataOwnerGeneration();
@@ -193,8 +193,9 @@ export function useProviderShareFavorites(
       accessHostModelFavorites(owner.dataOwnerId, { kind: 'remove', expected: before });
     },
   };
+  const available = Boolean(source && share);
   const items = useMemo(() => source && share
     ? stored.filter((item) => item.providerId === source).map((item) => ({ ...item, providerId: share.providerId }))
     : [], [stored, source, share?.providerId]);
-  return { items, store };
+  return { items, store, available };
 }

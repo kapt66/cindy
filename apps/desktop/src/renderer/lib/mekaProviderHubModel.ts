@@ -1,0 +1,1552 @@
+import {
+  DEFAULT_CUSTOM_CONTEXT_WINDOW,
+  getModel,
+  unifiedModelEntries,
+  unifiedModelKeyId,
+  type AgentKind,
+  type CatalogModel,
+  type Effort as CatalogEffort,
+  type ProviderView,
+  type UnifiedAgentCapability,
+  type UnifiedModelEntry,
+} from '@cindy/model-providers';
+import type { TFunction } from 'i18next';
+import { matchesModelName, modelBrand, type ModelBrand } from '@/lib/modelDisplayNames';
+import type { Effort } from '@/lib/userPreferences.types';
+import {
+  agentDeviceFavoriteSource,
+  isNonLocalModelFavoriteSource,
+  parseAgentDeviceFavoriteSource,
+  parseProviderShareFavoriteSource,
+} from '@cindy/device-link';
+import {
+  entryMatchesModelId,
+  type UnifiedAnchor,
+} from '@/components/new-chat/unifiedModelSelection';
+import {
+  mekaProviderHubDeviceKey,
+  type MekaHubAccessStatus,
+  type MekaHubAgent,
+  type MekaProviderHubCatalogSnapshot,
+  type MekaProviderHubSharedModel,
+  type MekaProviderHubSharedSource,
+} from '../../shared/mekaProviderHub';
+import { modelCatalogKey } from '../../shared/controlledModelCatalog';
+import {
+  isPluginEngineEffort,
+  pluginEngineKeyFromProviderId,
+  type PluginEngineEffort,
+  type PluginEngineModel,
+  type PluginEngineView,
+} from '../../shared/pluginEngines';
+import { isProviderShareAgentDeviceId } from '../../shared/providerShare';
+import type { AgentCapabilities } from '@/hooks/useAgentCapabilities';
+import type { DeviceProvidersPayload } from '@/hooks/useDeviceProviders';
+import {
+  isSamePluginEngineChoice,
+  PLUGIN_ENGINE_FALLBACK_PERMISSION_MODES,
+  type PluginEngineChoice,
+  type PluginEngineModelRow,
+  type PluginEngineSource,
+} from '@/lib/pluginEngineSelection';
+
+export const BUILTIN_MEKA_HUB_AGENTS: readonly AgentKind[] = ['claude-code', 'codex', 'pi'];
+export const ALL_MEKA_HUB_AGENTS: readonly MekaHubAgent[] = ['claude-code', 'codex', 'pi', 'acp'];
+
+export interface MekaHubCollectionSelection {
+  deviceId: string | null;
+  providerId: string | null;
+  modelId: string;
+  agent: MekaHubAgent | null;
+  effort?: Effort;
+  fast?: boolean | 'ultrafast';
+  thinkingEnabled?: boolean;
+  favoriteUid?: string | null;
+}
+
+export function isBuiltinMekaHubAgent(agent: MekaHubAgent): agent is AgentKind {
+  return agent !== 'acp';
+}
+
+export type MekaHubSourceStatusKind =
+  | 'ready'
+  | 'pairing'
+  | 'paused'
+  | 'offline'
+  | 'manual_conflict'
+  | 'local_workspace_only'
+  | 'closed';
+
+export type MekaHubModelBlockReason =
+  | MekaHubSourceStatusKind
+  | 'model_paused'
+  | 'model_closed';
+
+export interface MekaHubSharedSourceEvaluation {
+  kind: MekaHubSourceStatusKind;
+  selectable: boolean;
+  deviceId: string | null;
+}
+
+export interface MekaHubSharedModelEvaluation {
+  selectable: boolean;
+  reasonKind: MekaHubModelBlockReason;
+}
+
+export interface MekaHubSub2ApiPolicyEvaluation {
+  status: MekaHubAccessStatus;
+  reason: string | null;
+}
+
+export function resolveMekaHubSourceDeviceId(source: MekaProviderHubSharedSource): string | null {
+  return source.deviceKey ?? mekaProviderHubDeviceKey(source.bindMode, source.cindyShareId, source.hostDeviceId);
+}
+
+export function resolveSub2ApiPolicyStatus(
+  catalog: MekaProviderHubCatalogSnapshot,
+  modelId: string,
+): MekaHubSub2ApiPolicyEvaluation {
+  const canonical = unifiedModelKeyId(modelId);
+  const matched = catalog.sub2apiPolicy.models.find(
+    (item) =>
+      item.modelKey === modelId ||
+      item.modelId === modelId ||
+      unifiedModelKeyId(item.modelKey) === canonical,
+  );
+  if (!matched) return { status: 'open', reason: null };
+  return { status: matched.effectiveStatus, reason: matched.reason ?? null };
+}
+
+export function evaluateMekaHubSharedSourceState(
+  source: MekaProviderHubSharedSource,
+  options?: { isRemoteWorkspace?: boolean; groupStatus?: MekaHubAccessStatus | null },
+): MekaHubSharedSourceEvaluation {
+  const deviceId = resolveMekaHubSourceDeviceId(source);
+  if (source.sourceStatus === 'closed') {
+    return { kind: 'closed', selectable: false, deviceId };
+  }
+  if (options?.isRemoteWorkspace) {
+    return { kind: 'local_workspace_only', selectable: false, deviceId };
+  }
+  if (options?.groupStatus === 'paused' || source.sourceStatus === 'paused') {
+    return { kind: 'paused', selectable: false, deviceId };
+  }
+  if (source.membershipState === 'manual_conflict') {
+    return { kind: 'manual_conflict', selectable: false, deviceId };
+  }
+  if (source.bindMode === 'local_self') {
+    return { kind: 'ready', selectable: true, deviceId: null };
+  }
+  if (source.bindMode === 'own_device') {
+    if (!source.hostOnline) {
+      return { kind: 'offline', selectable: false, deviceId };
+    }
+    return { kind: deviceId ? 'ready' : 'pairing', selectable: Boolean(deviceId), deviceId };
+  }
+  if (source.membershipState === 'paused') {
+    return { kind: 'paused', selectable: false, deviceId };
+  }
+  if (source.membershipState === 'removing' || source.membershipState === 'removed') {
+    return { kind: 'closed', selectable: false, deviceId };
+  }
+  if (!deviceId || source.membershipState !== 'synced') {
+    return { kind: 'pairing', selectable: false, deviceId };
+  }
+  if (!source.hostOnline) {
+    return { kind: 'offline', selectable: false, deviceId };
+  }
+  return { kind: 'ready', selectable: true, deviceId };
+}
+
+export function evaluateMekaHubModelSelectable(
+  source: MekaProviderHubSharedSource,
+  model: MekaProviderHubSharedModel,
+  options?: { isRemoteWorkspace?: boolean; groupStatus?: MekaHubAccessStatus | null },
+): MekaHubSharedModelEvaluation {
+  if (model.effectiveStatus === 'closed') {
+    return { selectable: false, reasonKind: 'model_closed' };
+  }
+  const sourceState = evaluateMekaHubSharedSourceState(source, options);
+  if (options?.isRemoteWorkspace) {
+    return { selectable: false, reasonKind: 'local_workspace_only' };
+  }
+  if (sourceState.kind === 'closed') {
+    return { selectable: false, reasonKind: 'closed' };
+  }
+  if (model.effectiveStatus === 'paused') {
+    return { selectable: false, reasonKind: 'model_paused' };
+  }
+  return { selectable: sourceState.selectable, reasonKind: sourceState.kind };
+}
+
+export function collectHubCatalogAgents(
+  catalog: MekaProviderHubCatalogSnapshot,
+  allowedBuiltinAgents?: readonly AgentKind[],
+): MekaHubAgent[] {
+  const allowedBuiltinSet = allowedBuiltinAgents?.length ? new Set<AgentKind>(allowedBuiltinAgents) : null;
+  const found = new Set<MekaHubAgent>();
+  for (const source of catalog.sharedSources) {
+    if (source.sourceStatus === 'closed') continue;
+    for (const model of source.models) {
+      if (model.effectiveStatus === 'closed') continue;
+      for (const agent of ALL_MEKA_HUB_AGENTS) {
+        if (!model.agents[agent]) continue;
+        if (isBuiltinMekaHubAgent(agent) && allowedBuiltinSet && !allowedBuiltinSet.has(agent)) {
+          continue;
+        }
+        found.add(agent);
+      }
+    }
+  }
+  return ALL_MEKA_HUB_AGENTS.filter((agent) => found.has(agent));
+}
+
+export function isManagedByMekaHub(
+  catalog: MekaProviderHubCatalogSnapshot,
+  target: {
+    deviceId: string | null | undefined;
+    providerId?: string | null | undefined;
+  },
+): boolean {
+  const deviceId = target.deviceId ?? null;
+  if (!deviceId) return false;
+  if (isProviderShareAgentDeviceId(deviceId)) {
+    const shareId = deviceId.slice('share:'.length);
+    const matchingShareSources = catalog.sharedSources.filter(
+      (source) =>
+        source.bindMode === 'share' &&
+        (source.cindyShareId === shareId || resolveMekaHubSourceDeviceId(source) === deviceId),
+    );
+    if (matchingShareSources.length > 0) {
+      return matchingShareSources.some(
+        (source) =>
+          source.sourceStatus !== 'closed' &&
+          source.membershipState !== 'manual_conflict' &&
+          source.membershipState !== 'removing' &&
+          source.membershipState !== 'removed' &&
+          (!target.providerId || source.localProviderId === target.providerId),
+      );
+    }
+    return catalog.managedShareIds.includes(shareId);
+  }
+  if (!target.providerId) return false;
+  return catalog.sharedSources.some(
+    (source) =>
+      source.bindMode === 'own_device' &&
+      source.sourceStatus !== 'closed' &&
+      source.membershipState !== 'manual_conflict' &&
+      source.membershipState !== 'removing' &&
+      source.membershipState !== 'removed' &&
+      resolveMekaHubSourceDeviceId(source) === deviceId &&
+      source.localProviderId === target.providerId,
+  );
+}
+
+export function managedMekaHubProviderKey(deviceId: string, providerId: string): string {
+  return `${deviceId}::${providerId}`;
+}
+
+export function managedMekaHubProviderKeys(
+  catalog: MekaProviderHubCatalogSnapshot,
+): ReadonlySet<string> {
+  const set = new Set<string>();
+  for (const source of catalog.sharedSources) {
+    if (
+      source.sourceStatus === 'closed' ||
+      source.membershipState === 'manual_conflict' ||
+      source.membershipState === 'removing' ||
+      source.membershipState === 'removed'
+    ) {
+      continue;
+    }
+    if (source.bindMode !== 'share' && source.bindMode !== 'own_device') continue;
+    const deviceId = resolveMekaHubSourceDeviceId(source);
+    if (!deviceId) continue;
+    set.add(managedMekaHubProviderKey(deviceId, source.localProviderId));
+  }
+  return set;
+}
+
+export function managedMekaHubShareIds(catalog: MekaProviderHubCatalogSnapshot): ReadonlySet<string> {
+  const set = new Set<string>();
+  for (const shareId of catalog.managedShareIds) {
+    const conflictOnly = catalog.sharedSources.some(
+      (source) =>
+        source.bindMode === 'share' &&
+        source.cindyShareId === shareId &&
+        source.membershipState === 'manual_conflict',
+    );
+    if (!conflictOnly) set.add(shareId);
+  }
+  for (const source of catalog.sharedSources) {
+    if (
+      source.bindMode === 'share' &&
+      source.cindyShareId &&
+      source.sourceStatus !== 'closed' &&
+      source.membershipState !== 'manual_conflict' &&
+      source.membershipState !== 'removing' &&
+      source.membershipState !== 'removed'
+    ) {
+      set.add(source.cindyShareId);
+    }
+  }
+  return set;
+}
+
+export function managedMekaHubShareDeviceIds(catalog: MekaProviderHubCatalogSnapshot): ReadonlySet<string> {
+  const set = new Set<string>();
+  for (const shareId of managedMekaHubShareIds(catalog)) {
+    set.add(`share:${shareId}`);
+  }
+  return set;
+}
+
+export function isMekaHubManagedShareDevice(
+  catalog: MekaProviderHubCatalogSnapshot,
+  deviceId: string | null | undefined,
+): boolean {
+  if (!deviceId || !isProviderShareAgentDeviceId(deviceId)) return false;
+  return isManagedByMekaHub(catalog, { deviceId });
+}
+
+export function findMekaHubSource(
+  catalog: MekaProviderHubCatalogSnapshot,
+  target: {
+    deviceId: string | null | undefined;
+    providerId: string | null | undefined;
+  },
+): MekaProviderHubSharedSource | undefined {
+  if (!target.providerId) return undefined;
+  const targetDeviceId = target.deviceId ?? null;
+  return catalog.sharedSources.find(
+    (source) =>
+      source.sourceStatus !== 'closed' &&
+      source.localProviderId === target.providerId &&
+      resolveMekaHubSourceDeviceId(source) === targetDeviceId,
+  );
+}
+
+export function hasVisibleLocalSelfMekaHubSource(
+  catalog: MekaProviderHubCatalogSnapshot,
+  allowedBuiltinAgents?: readonly AgentKind[],
+): boolean {
+  const allowedBuiltinSet = allowedBuiltinAgents?.length
+    ? new Set<AgentKind>(allowedBuiltinAgents)
+    : null;
+  for (const source of catalog.sharedSources) {
+    if (source.bindMode !== 'local_self' || source.sourceStatus === 'closed') continue;
+    for (const model of source.models) {
+      if (model.effectiveStatus === 'closed') continue;
+      if (model.agents.acp) return true;
+      for (const agent of BUILTIN_MEKA_HUB_AGENTS) {
+        if (!model.agents[agent]) continue;
+        if (!allowedBuiltinSet || allowedBuiltinSet.has(agent)) return true;
+      }
+    }
+  }
+  return false;
+}
+
+export function findMekaHubCatalogModelDisplayName(
+  catalog: MekaProviderHubCatalogSnapshot,
+  target: {
+    deviceId: string | null | undefined;
+    providerId: string | null | undefined;
+    modelId: string | null | undefined;
+    agent?: MekaHubAgent | null | undefined;
+  },
+): string | null {
+  if (!target.modelId) return null;
+  const targetDeviceId = target.deviceId ?? null;
+  const canonicalTarget = unifiedModelKeyId(target.modelId);
+  for (const source of catalog.sharedSources) {
+    if (source.sourceStatus === 'closed') continue;
+    if (resolveMekaHubSourceDeviceId(source) !== targetDeviceId) continue;
+    if (target.providerId && source.localProviderId !== target.providerId) continue;
+    for (const model of source.models) {
+      if (model.effectiveStatus === 'closed') continue;
+      if (
+        model.modelKey === target.modelId ||
+        model.modelId === target.modelId ||
+        unifiedModelKeyId(model.modelKey) === canonicalTarget
+      ) {
+        return model.displayName;
+      }
+      const agentsToCheck = target.agent ? [target.agent] : ALL_MEKA_HUB_AGENTS;
+      for (const agent of agentsToCheck) {
+        const info = model.agents[agent];
+        if (!info) continue;
+        if (
+          info.wireModelId === target.modelId ||
+          unifiedModelKeyId(info.wireModelId) === canonicalTarget
+        ) {
+          return model.displayName;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+export function isMekaHubPluginEngineSource(source: MekaProviderHubSharedSource): boolean {
+  return (
+    source.providerKind === 'plugin' ||
+    pluginEngineKeyFromProviderId(source.localProviderId) !== null ||
+    source.models.some((model) => model.agents.acp !== undefined)
+  );
+}
+
+export function selectEagerRemoteCatalogKeys(args: {
+  deviceIds: readonly string[];
+  catalogHostDeviceId?: string | null;
+  managedShareDeviceIds: ReadonlySet<string>;
+  activeDeviceIds: ReadonlySet<string>;
+  hasCachedCatalog?: (catalogKey: string) => boolean;
+}): { catalogKeys: string[]; keyByDeviceId: Map<string, string> } {
+  const catalogKeys: string[] = [];
+  const keyByDeviceId = new Map<string, string>();
+  for (const deviceId of args.deviceIds) {
+    const key = modelCatalogKey(deviceId, args.catalogHostDeviceId ?? undefined);
+    if (!key) continue;
+    const isManagedShare = args.managedShareDeviceIds.has(deviceId);
+    if (isManagedShare && !args.activeDeviceIds.has(deviceId) && !args.hasCachedCatalog?.(key)) {
+      continue;
+    }
+    catalogKeys.push(key);
+    keyByDeviceId.set(deviceId, key);
+  }
+  return { catalogKeys, keyByDeviceId };
+}
+
+export function selectEagerRemotePluginEngineCatalogueKeys(args: {
+  sources: readonly PluginEngineSource[];
+  managedShareDeviceIds: ReadonlySet<string>;
+  activeDeviceIds: ReadonlySet<string>;
+}): string[] {
+  const keys: string[] = [];
+  for (const source of args.sources) {
+    if (args.managedShareDeviceIds.has(source.deviceId) && !args.activeDeviceIds.has(source.deviceId)) {
+      continue;
+    }
+    keys.push(source.catalogueKey ?? source.deviceId);
+  }
+  return keys;
+}
+
+export function selectWarmCapabilityKeys(args: {
+  groups: readonly { deviceId: string; entries: readonly UnifiedModelEntry[] }[];
+  catalogHostDeviceId?: string | null;
+  managedShareDeviceIds: ReadonlySet<string>;
+  activeDeviceIds: ReadonlySet<string>;
+}): string[] {
+  const keys: string[] = [];
+  for (const group of args.groups) {
+    if (group.entries.length === 0) continue;
+    if (args.managedShareDeviceIds.has(group.deviceId) && !args.activeDeviceIds.has(group.deviceId)) {
+      continue;
+    }
+    const key = modelCatalogKey(group.deviceId, args.catalogHostDeviceId ?? undefined);
+    if (key) keys.push(key);
+  }
+  return keys;
+}
+
+export function buildHydratedHubProviderView(
+  source: MekaProviderHubSharedSource,
+  groupStatus?: MekaHubAccessStatus | null,
+): ProviderView {
+  const state = evaluateMekaHubSharedSourceState(source, { groupStatus });
+  const models: Partial<Record<AgentKind, CatalogModel[]>> = {};
+  const routing: ProviderView['routing'] = {};
+  const agents = new Set<AgentKind>();
+  if (state.selectable) {
+    for (const model of source.models) {
+      if (model.effectiveStatus !== 'open') continue;
+      for (const agent of BUILTIN_MEKA_HUB_AGENTS) {
+        const info = model.agents[agent];
+        if (!info) continue;
+        agents.add(agent);
+        const list = models[agent] ?? [];
+        const efforts = (info.efforts ?? []) as CatalogModel['efforts'];
+        const defaultEffort =
+          info.defaultEffort && efforts.includes(info.defaultEffort as never)
+            ? (info.defaultEffort as CatalogModel['defaultEffort'])
+            : efforts[0] ?? null;
+        list.push({
+          id: info.wireModelId,
+          name: model.displayName,
+          contextWindow: info.contextWindow ?? DEFAULT_CUSTOM_CONTEXT_WINDOW,
+          ...(info.maxOutput !== undefined ? { maxOutput: info.maxOutput } : {}),
+          efforts,
+          effortsUnknown: info.efforts === undefined,
+          defaultEffort,
+        });
+        models[agent] = list;
+        if (!routing[agent]) {
+          routing[agent] = { upstream: '', authStrategy: 'none' };
+        }
+      }
+    }
+  }
+  return {
+    id: source.localProviderId,
+    name: source.providerName,
+    source: 'user',
+    agents: [...agents],
+    models,
+    routing,
+    auth: { method: 'apiKey' },
+    connected: state.selectable,
+    ...(source.sourceStatus === 'paused' ? { suspended: true } : {}),
+  };
+}
+
+export function buildHydratedHubGroup(
+  source: MekaProviderHubSharedSource,
+  groupStatus?: MekaHubAccessStatus | null,
+): {
+  deviceId: string;
+  providers: ProviderView[];
+  providerIds: string[];
+  entries: UnifiedModelEntry[];
+} | null {
+  const deviceId = resolveMekaHubSourceDeviceId(source);
+  if (!deviceId) return null;
+  const provider = buildHydratedHubProviderView(source, groupStatus);
+  const entries = unifiedModelEntries({
+    providers: [provider],
+    includePaymentRequired: true,
+    includeHiddenProviders: true,
+    scope: 'draft',
+  });
+  return {
+    deviceId,
+    providers: [provider],
+    providerIds: [source.localProviderId],
+    entries,
+  };
+}
+
+function parsePluginEngineKeyParts(key: string): { ghostId: string; harnessId: string } {
+  const separator = key.lastIndexOf(':');
+  if (separator > 0 && separator < key.length - 1) {
+    return {
+      ghostId: key.slice(0, separator),
+      harnessId: key.slice(separator + 1),
+    };
+  }
+  return { ghostId: key, harnessId: key };
+}
+
+export function buildHydratedHubPluginEngineChoices(
+  catalog: MekaProviderHubCatalogSnapshot,
+): PluginEngineChoice[] {
+  const choices: PluginEngineChoice[] = [];
+  const groupStatus = catalog.assignedGroup?.status ?? null;
+  for (const source of catalog.sharedSources) {
+    const state = evaluateMekaHubSharedSourceState(source, { groupStatus });
+    if (!state.selectable) continue;
+    const models: PluginEngineModel[] = [];
+    for (const model of source.models) {
+      if (model.effectiveStatus !== 'open') continue;
+      const acpInfo = model.agents.acp;
+      if (!acpInfo) continue;
+      const efforts: PluginEngineEffort[] = (acpInfo.efforts ?? []).filter(isPluginEngineEffort);
+      const defaultEffort =
+        acpInfo.defaultEffort && isPluginEngineEffort(acpInfo.defaultEffort) && efforts.includes(acpInfo.defaultEffort)
+          ? acpInfo.defaultEffort
+          : efforts[0];
+      models.push({
+        id: acpInfo.wireModelId,
+        displayName: model.displayName,
+        ...(efforts.length > 0 ? { efforts } : {}),
+        ...(defaultEffort ? { defaultEffort } : {}),
+      });
+    }
+    if (models.length === 0) continue;
+    const key = pluginEngineKeyFromProviderId(source.localProviderId) ?? source.localProviderId;
+    const { ghostId, harnessId } = parsePluginEngineKeyParts(key);
+    const deviceId = source.bindMode === 'local_self' ? undefined : (state.deviceId ?? undefined);
+    choices.push({
+      key,
+      providerId: source.localProviderId,
+      ghostId,
+      harnessId,
+      name: source.providerName,
+      availability: { state: 'available' },
+      models,
+      defaultModelAllowed: false,
+      permissionModes: [...PLUGIN_ENGINE_FALLBACK_PERMISSION_MODES],
+      defaultPermissionMode: 'ask',
+      ...(deviceId
+        ? {
+            deviceId,
+            deviceName: `${source.ownerName} · ${source.hostDeviceName}`,
+          }
+        : {}),
+    });
+  }
+  return choices;
+}
+
+export function mergeHydratedHubPluginEngineChoices(
+  liveChoices: readonly PluginEngineChoice[],
+  hydratedChoices: readonly PluginEngineChoice[],
+): readonly PluginEngineChoice[] {
+  if (hydratedChoices.length === 0) return liveChoices;
+  const additions = hydratedChoices.filter(
+    (hydrated) => !liveChoices.some((existing) => isSamePluginEngineChoice(existing, hydrated)),
+  );
+  return additions.length > 0 ? [...liveChoices, ...additions] : liveChoices;
+}
+
+export function hasSelectableMekaHubCatalogModel(
+  catalog: MekaProviderHubCatalogSnapshot,
+  args: {
+    deviceId: string | null | undefined;
+    providerId: string | null | undefined;
+    modelId: string | null | undefined;
+    agent: MekaHubAgent | null | undefined;
+  },
+): boolean {
+  if (!args.deviceId || !args.modelId || !args.agent) return false;
+  const groupStatus = catalog.assignedGroup?.status ?? null;
+  for (const source of catalog.sharedSources) {
+    const sourceDeviceId = resolveMekaHubSourceDeviceId(source);
+    if (sourceDeviceId !== args.deviceId) continue;
+    if (args.providerId && source.localProviderId !== args.providerId) continue;
+    const sourceState = evaluateMekaHubSharedSourceState(source, { groupStatus });
+    if (!sourceState.selectable) continue;
+    for (const model of source.models) {
+      if (model.effectiveStatus !== 'open') continue;
+      const agentInfo = model.agents[args.agent];
+      if (!agentInfo) continue;
+      if (
+        agentInfo.wireModelId === args.modelId ||
+        model.modelKey === args.modelId ||
+        unifiedModelKeyId(agentInfo.wireModelId) === unifiedModelKeyId(args.modelId)
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+export type MekaHubDraftPreflightFailureReason =
+  | 'timeout'
+  | 'offline'
+  | 'provider_unavailable'
+  | 'model_unavailable';
+
+export type MekaHubDraftPreflightResult =
+  | { ok: true }
+  | { ok: false; reason: MekaHubDraftPreflightFailureReason };
+
+export type MekaHubPluginEnginePreflightFailureReason =
+  | MekaHubDraftPreflightFailureReason
+  | 'superseded';
+
+export type MekaHubPluginEnginePreflightResult =
+  | { ok: true }
+  | { ok: false; reason: MekaHubPluginEnginePreflightFailureReason };
+
+export const MEKA_HUB_DRAFT_PREFLIGHT_TIMEOUT_MS = 8_000;
+
+export async function validateMekaHubDraftBeforeSend(args: {
+  catalogKey: string;
+  agent: AgentKind;
+  providerId: string | null;
+  modelId: string;
+  timeoutMs?: number;
+  prefetchProviders: (key: string, options?: { revalidate?: boolean }) => Promise<DeviceProvidersPayload | null>;
+  prefetchCapabilities: (key: string, agents?: readonly AgentKind[]) => Promise<void>;
+  readCachedCapabilities: (agent: AgentKind, key: string) => AgentCapabilities | null;
+}): Promise<MekaHubDraftPreflightResult> {
+  const timeoutMs = args.timeoutMs ?? MEKA_HUB_DRAFT_PREFLIGHT_TIMEOUT_MS;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const timeoutPromise = new Promise<'timeout'>((resolve) => {
+    timer = setTimeout(() => resolve('timeout'), timeoutMs);
+  });
+  let payload: DeviceProvidersPayload | null = null;
+  try {
+    const settled = await Promise.race([
+      Promise.all([
+        args.prefetchProviders(args.catalogKey, { revalidate: true }),
+        args.prefetchCapabilities(args.catalogKey, [args.agent]),
+      ]),
+      timeoutPromise,
+    ]);
+    if (settled === 'timeout') {
+      return { ok: false, reason: 'timeout' };
+    }
+    payload = settled[0];
+  } catch {
+    return { ok: false, reason: 'offline' };
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+  }
+  if (!payload) {
+    return { ok: false, reason: 'offline' };
+  }
+  const targetProviders = args.providerId
+    ? payload.providers.filter((provider) => provider.id === args.providerId)
+    : payload.providers;
+  const activeProviders = targetProviders.filter(
+    (provider) =>
+      provider.connected &&
+      provider.suspended !== true &&
+      provider.routing?.[args.agent]?.disabled !== true,
+  );
+  if (activeProviders.length === 0) {
+    return { ok: false, reason: 'provider_unavailable' };
+  }
+  const hasProviderModel = activeProviders.some((provider) => {
+    const model = getModel(provider, args.modelId, args.agent);
+    return !!model && model.disabled !== true;
+  });
+  if (!hasProviderModel) {
+    return { ok: false, reason: 'model_unavailable' };
+  }
+  const caps = args.readCachedCapabilities(args.agent, args.catalogKey);
+  if (caps && caps.availableModels.length > 0) {
+    const modelListed = caps.availableModels.some((item) => item.id === args.modelId);
+    if (!modelListed) {
+      return { ok: false, reason: 'model_unavailable' };
+    }
+  }
+  return { ok: true };
+}
+
+export type RemotePluginEngineRevalidateRead =
+  | { kind: 'superseded' }
+  | { kind: 'current'; engines: readonly PluginEngineView[] | null };
+
+export async function validateMekaHubPluginEngineDraftBeforeSend(args: {
+  catalogKey: string;
+  providerId: string;
+  modelId: string;
+  timeoutMs?: number;
+  isCurrent?: () => boolean;
+  revalidateEngines: (
+    key: string,
+    isCurrent?: () => boolean,
+  ) => Promise<RemotePluginEngineRevalidateRead>;
+}): Promise<MekaHubPluginEnginePreflightResult> {
+  const timeoutMs = args.timeoutMs ?? MEKA_HUB_DRAFT_PREFLIGHT_TIMEOUT_MS;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const timeoutPromise = new Promise<'timeout'>((resolve) => {
+    timer = setTimeout(() => resolve('timeout'), timeoutMs);
+  });
+  let read: RemotePluginEngineRevalidateRead;
+  try {
+    const settled = await Promise.race([
+      args.revalidateEngines(args.catalogKey, args.isCurrent),
+      timeoutPromise,
+    ]);
+    if (settled === 'timeout') {
+      return { ok: false, reason: 'timeout' };
+    }
+    read = settled;
+  } catch {
+    return { ok: false, reason: 'offline' };
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+  }
+  if (read.kind === 'superseded') {
+    return { ok: false, reason: 'superseded' };
+  }
+  if (!read.engines) {
+    return { ok: false, reason: 'offline' };
+  }
+  const targetKey = pluginEngineKeyFromProviderId(args.providerId);
+  const engine = read.engines.find(
+    (candidate) =>
+      candidate.providerId === args.providerId ||
+      (targetKey !== null && candidate.key === targetKey),
+  );
+  if (!engine || engine.suspended === true || engine.availability.state === 'unavailable') {
+    return { ok: false, reason: 'provider_unavailable' };
+  }
+  const hasModel = engine.models.some((model) => model.id === args.modelId);
+  if (!hasModel) {
+    return { ok: false, reason: 'model_unavailable' };
+  }
+  return { ok: true };
+}
+
+export function catalogContainsMekaHubSource(
+  catalog: MekaProviderHubCatalogSnapshot,
+  target: {
+    deviceId: string | null | undefined;
+    providerId: string | null | undefined;
+  },
+): boolean {
+  return findMekaHubSource(catalog, target) !== undefined;
+}
+
+export type MekaHubFlatRowBlockReason = MekaHubModelBlockReason | 'cannot_switch_engine';
+
+const FLAT_BUILTIN_AGENT_PRIORITY: readonly AgentKind[] = ['codex', 'claude-code', 'pi'];
+
+const HUB_BRAND_FALLBACK_PATTERNS: readonly [RegExp, string][] = [
+  [/\bgemini\b|\bantigravity\b|\bgoogle\b/i, 'gemini-pro'],
+  [/\bclaude\b|\banthropic\b/i, 'claude-sonnet'],
+  [/\bgpt\b|\bopenai\b|\bcodex\b/i, 'gpt-5'],
+  [/\bdeepseek\b/i, 'deepseek-r1'],
+  [/\bqwen\b|\balibaba\b/i, 'qwen3-coder'],
+  [/\bglm\b|\bzhipu\b|\bz\.ai\b/i, 'glm-4'],
+  [/\bkimi\b|\bmoonshot\b/i, 'kimi-k2'],
+  [/\bminimax\b/i, 'minimax-m1'],
+  [/\bgrok\b|\bxai\b/i, 'grok-3'],
+  [/\bdoubao\b|\bseed\b|\bbytedance\b|\bvolcengine\b/i, 'doubao-pro'],
+  [/\bhunyuan\b|\btencent\b/i, 'hy2-pro'],
+  [/\bllama\b|\bmeta\b/i, 'llama-4'],
+  [/\bmimo\b|\bxiaomi\b/i, 'mimo-v2'],
+  [/\bstep\b|\bstepfun\b/i, 'step-2'],
+];
+
+export function resolveMekaHubModelBrand(target: {
+  modelKey: string;
+  wireModelId?: string | null;
+  displayName?: string | null;
+  providerName?: string | null;
+  resolvedAgent?: MekaHubAgent | null;
+  fallbackToProvider?: boolean;
+}): ModelBrand | undefined {
+  const fromKey = modelBrand({ id: target.modelKey });
+  if (fromKey) return fromKey;
+  if (target.wireModelId) {
+    const fromWire = modelBrand({ id: target.wireModelId });
+    if (fromWire) return fromWire;
+  }
+  const probe = [target.displayName, target.providerName].filter(Boolean).join(' ');
+  if (probe) {
+    for (const [pattern, sampleId] of HUB_BRAND_FALLBACK_PATTERNS) {
+      if (pattern.test(probe)) {
+        const matched = modelBrand({ id: sampleId });
+        if (matched) return matched;
+      }
+    }
+  }
+  if (target.resolvedAgent === 'acp' && target.providerName && /gemini|antigravity|google/i.test(target.providerName)) {
+    return modelBrand({ id: 'gemini-pro' });
+  }
+  if (target.fallbackToProvider && target.providerName?.trim()) {
+    const label = target.providerName.trim();
+    const slug = label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'other';
+    return { key: `provider:${slug}`, label };
+  }
+  return undefined;
+}
+
+const CATALOG_EFFORT_SET: ReadonlySet<string> = new Set<CatalogEffort>([
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+  'ultra',
+  'persistent',
+]);
+
+function isCatalogEffort(value: string): value is CatalogEffort {
+  return CATALOG_EFFORT_SET.has(value);
+}
+
+export interface MekaHubProjectedRowBase {
+  rowKey: string;
+  source: MekaProviderHubSharedSource;
+  model: MekaProviderHubSharedModel;
+  sourceDeviceId: string | null;
+  sourceState: MekaHubSharedSourceEvaluation;
+  selectable: boolean;
+  reasonKind: MekaHubFlatRowBlockReason;
+  showSourceAttribution: boolean;
+  sourceLabel: string;
+  brand: ModelBrand | undefined;
+  entry: UnifiedModelEntry;
+  anchor: UnifiedAnchor;
+}
+
+export interface MekaHubProjectedBuiltinRow extends MekaHubProjectedRowBase {
+  kind: 'builtin';
+  provider: ProviderView;
+}
+
+export interface MekaHubProjectedAcpRow extends MekaHubProjectedRowBase {
+  kind: 'acp';
+  provider: ProviderView;
+  engine: PluginEngineChoice;
+  pluginRow: PluginEngineModelRow;
+}
+
+export type MekaHubProjectedRow = MekaHubProjectedBuiltinRow | MekaHubProjectedAcpRow;
+
+function pickRecommendedBuiltinAgent(
+  candidates: readonly AgentKind[],
+  brandKey: string | undefined,
+): AgentKind {
+  if (brandKey === 'anthropic' && candidates.includes('claude-code')) return 'claude-code';
+  if (brandKey === 'openai' && candidates.includes('codex')) return 'codex';
+  for (const agent of FLAT_BUILTIN_AGENT_PRIORITY) {
+    if (candidates.includes(agent)) return agent;
+  }
+  return candidates[0] ?? 'claude-code';
+}
+
+function findLiveProviderForHubSource(
+  source: MekaProviderHubSharedSource,
+  sourceDeviceId: string | null,
+  localProviders: readonly ProviderView[],
+  remoteGroups?: readonly { deviceId: string; providers: readonly ProviderView[] }[],
+): ProviderView | undefined {
+  if (source.bindMode === 'local_self' || sourceDeviceId === null) {
+    return localProviders.find((provider) => provider.id === source.localProviderId);
+  }
+  const group = remoteGroups?.find((candidate) => candidate.deviceId === sourceDeviceId);
+  return group?.providers.find((provider) => provider.id === source.localProviderId);
+}
+
+function buildProjectedProviderView(args: {
+  source: MekaProviderHubSharedSource;
+  sourceState: MekaHubSharedSourceEvaluation;
+  liveProvider?: ProviderView;
+  agents: readonly AgentKind[];
+  brand?: ModelBrand;
+}): ProviderView {
+  const { source, sourceState, liveProvider, agents, brand } = args;
+  if (liveProvider) {
+    return {
+      ...liveProvider,
+      id: source.localProviderId,
+      name: liveProvider.name || source.providerName,
+      connected: sourceState.selectable && liveProvider.connected !== false,
+      ...(!liveProvider.logoKind && brand?.logoKind ? { logoKind: brand.logoKind } : {}),
+    };
+  }
+  const routing: ProviderView['routing'] = {};
+  for (const agent of agents) {
+    routing[agent] = { upstream: '', authStrategy: 'none' };
+  }
+  return {
+    id: source.localProviderId,
+    name: source.providerName,
+    source: 'user',
+    connected: sourceState.selectable,
+    auth: { method: 'apiKey' },
+    agents: [...agents],
+    models: {},
+    routing,
+    ...(brand?.logoKind ? { logoKind: brand.logoKind } : {}),
+  };
+}
+
+function buildProjectedPluginChoice(args: {
+  source: MekaProviderHubSharedSource;
+  sourceDeviceId: string | null;
+  sourceState: MekaHubSharedSourceEvaluation;
+  liveEngine?: PluginEngineChoice;
+}): PluginEngineChoice {
+  const { source, sourceDeviceId, sourceState, liveEngine } = args;
+  const models: PluginEngineModel[] = [];
+  for (const model of source.models) {
+    if (model.effectiveStatus === 'closed') continue;
+    const acpInfo = model.agents.acp;
+    if (!acpInfo) continue;
+    const liveModel = liveEngine?.models.find(
+      (candidate) =>
+        candidate.id === acpInfo.wireModelId ||
+        candidate.id === model.modelKey ||
+        unifiedModelKeyId(candidate.id) === unifiedModelKeyId(acpInfo.wireModelId),
+    );
+    const catalogEfforts = (acpInfo.efforts ?? []).filter(isPluginEngineEffort);
+    const efforts =
+      catalogEfforts.length > 0
+        ? catalogEfforts
+        : (liveModel?.efforts ?? []).filter(isPluginEngineEffort);
+    const defaultEffort =
+      acpInfo.defaultEffort &&
+      isPluginEngineEffort(acpInfo.defaultEffort) &&
+      efforts.includes(acpInfo.defaultEffort)
+        ? acpInfo.defaultEffort
+        : liveModel?.defaultEffort && efforts.includes(liveModel.defaultEffort)
+          ? liveModel.defaultEffort
+          : efforts[0];
+    models.push({
+      ...(liveModel ?? {}),
+      id: acpInfo.wireModelId,
+      displayName: model.displayName || liveModel?.displayName || acpInfo.wireModelId,
+      ...(efforts.length > 0 ? { efforts } : {}),
+      ...(defaultEffort ? { defaultEffort } : {}),
+    });
+  }
+  const key = liveEngine?.key ?? pluginEngineKeyFromProviderId(source.localProviderId) ?? source.localProviderId;
+  const parsed = parsePluginEngineKeyParts(key);
+  const deviceId = source.bindMode === 'local_self' ? undefined : (sourceDeviceId ?? undefined);
+  return {
+    ...(liveEngine ?? {}),
+    key,
+    providerId: source.localProviderId,
+    ghostId: liveEngine?.ghostId ?? parsed.ghostId,
+    harnessId: liveEngine?.harnessId ?? parsed.harnessId,
+    name: liveEngine?.name || source.providerName,
+    availability: sourceState.selectable
+      ? (liveEngine?.availability ?? { state: 'available' })
+      : { state: 'unavailable' },
+    models,
+    defaultModelAllowed: liveEngine?.defaultModelAllowed ?? false,
+    permissionModes: liveEngine?.permissionModes?.length
+      ? liveEngine.permissionModes
+      : [...PLUGIN_ENGINE_FALLBACK_PERMISSION_MODES],
+    defaultPermissionMode: liveEngine?.defaultPermissionMode ?? 'ask',
+    ...(deviceId
+      ? {
+          deviceId,
+          deviceName: liveEngine?.deviceName || `${source.ownerName} · ${source.hostDeviceName}`,
+        }
+      : {}),
+  };
+}
+
+export function projectMekaHubRows(args: {
+  catalog: MekaProviderHubCatalogSnapshot;
+  localProviders: readonly ProviderView[];
+  remoteGroups?: readonly { deviceId: string; providers: readonly ProviderView[] }[];
+  livePluginEngines?: readonly PluginEngineChoice[];
+  allowedBuiltinAgents?: readonly AgentKind[];
+  isRemoteWorkspace: boolean;
+  scope: 'draft' | 'session';
+  currentAgent: MekaHubAgent;
+  activeDeviceId: string | null;
+  canSwitchBuiltinAgent: boolean;
+  canRelocateSharedDevice: boolean;
+  canSelectPluginEngine: boolean;
+  localOnly?: boolean;
+}): MekaHubProjectedRow[] {
+  const allowedBuiltinSet = args.allowedBuiltinAgents?.length
+    ? new Set<AgentKind>(args.allowedBuiltinAgents)
+    : null;
+  const allowedBuiltinOrder = allowedBuiltinSet
+    ? BUILTIN_MEKA_HUB_AGENTS.filter((agent) => allowedBuiltinSet.has(agent))
+    : BUILTIN_MEKA_HUB_AGENTS;
+
+  interface CandidateItem {
+    kind: 'builtin' | 'acp';
+    source: MekaProviderHubSharedSource;
+    sourceDeviceId: string | null;
+    sourceState: MekaHubSharedSourceEvaluation;
+    model: MekaProviderHubSharedModel;
+    builtinAgents: AgentKind[];
+    liveProvider?: ProviderView;
+    liveEntries?: readonly UnifiedModelEntry[];
+    liveEngine?: PluginEngineChoice;
+    projectedChoice?: PluginEngineChoice;
+  }
+
+  const candidates: CandidateItem[] = [];
+  const nameCounts = new Map<string, number>();
+  const groupStatus = args.catalog.assignedGroup?.status ?? null;
+
+  for (const source of args.catalog.sharedSources) {
+    if (source.sourceStatus === 'closed') continue;
+    if (args.localOnly && source.bindMode !== 'local_self') continue;
+    const sourceState = evaluateMekaHubSharedSourceState(source, {
+      isRemoteWorkspace: args.isRemoteWorkspace,
+      groupStatus,
+    });
+    if (sourceState.kind === 'closed') continue;
+    const sourceDeviceId = sourceState.deviceId;
+    const liveProvider = findLiveProviderForHubSource(
+      source,
+      sourceDeviceId,
+      args.localProviders,
+      args.remoteGroups,
+    );
+    const liveEntries = liveProvider
+      ? unifiedModelEntries({
+          providers: [liveProvider],
+          includePaymentRequired: true,
+          includeHiddenProviders: true,
+          scope: 'draft',
+        })
+      : undefined;
+    const liveEngine = args.livePluginEngines?.find((engine) =>
+      isSamePluginEngineChoice(engine, {
+        providerId: source.localProviderId,
+        deviceId: sourceDeviceId ?? undefined,
+      }),
+    );
+    let projectedChoice: PluginEngineChoice | undefined;
+
+    for (const model of source.models) {
+      if (model.effectiveStatus === 'closed') continue;
+      const builtinAgents = allowedBuiltinOrder.filter((agent) => Boolean(model.agents[agent]));
+      const hasAcp = Boolean(model.agents.acp);
+      const isAcpRow = hasAcp && (source.providerKind === 'plugin' || builtinAgents.length === 0);
+      if (!isAcpRow && builtinAgents.length === 0) continue;
+
+      if (isAcpRow && !projectedChoice) {
+        projectedChoice = buildProjectedPluginChoice({
+          source,
+          sourceDeviceId,
+          sourceState,
+          liveEngine,
+        });
+      }
+
+      const normalizedName = model.displayName.trim().toLowerCase();
+      nameCounts.set(normalizedName, (nameCounts.get(normalizedName) ?? 0) + 1);
+      candidates.push({
+        kind: isAcpRow ? 'acp' : 'builtin',
+        source,
+        sourceDeviceId,
+        sourceState,
+        model,
+        builtinAgents,
+        liveProvider,
+        liveEntries,
+        liveEngine,
+        projectedChoice,
+      });
+    }
+  }
+
+  const rows: MekaHubProjectedRow[] = [];
+  for (const item of candidates) {
+    const normalizedName = item.model.displayName.trim().toLowerCase();
+    const showSourceAttribution = (nameCounts.get(normalizedName) ?? 0) > 1;
+    const sourceLabel = showSourceAttribution
+      ? `Cindy Meka · ${item.source.ownerName} · ${item.source.providerName}`
+      : `Cindy Meka · ${item.source.providerName}`;
+    const baseEval = evaluateMekaHubModelSelectable(item.source, item.model, {
+      isRemoteWorkspace: args.isRemoteWorkspace,
+      groupStatus,
+    });
+    let selectable = baseEval.selectable;
+    let reasonKind: MekaHubFlatRowBlockReason = baseEval.reasonKind;
+
+    if (item.kind === 'acp') {
+      const acpInfo = item.model.agents.acp!;
+      const engine = item.projectedChoice!;
+      const choiceModel = engine.models.find((m) => m.id === acpInfo.wireModelId);
+      const efforts: PluginEngineEffort[] = (choiceModel?.efforts ?? []).filter(isPluginEngineEffort);
+      const defaultEffort =
+        choiceModel?.defaultEffort && efforts.includes(choiceModel.defaultEffort)
+          ? choiceModel.defaultEffort
+          : efforts[0];
+      const acpNeedsRelocate =
+        args.scope === 'session' &&
+        item.sourceDeviceId !== args.activeDeviceId &&
+        !args.canRelocateSharedDevice;
+      if (selectable && (!args.canSelectPluginEngine || acpNeedsRelocate)) {
+        selectable = false;
+        reasonKind = 'cannot_switch_engine';
+      }
+      const brand = resolveMekaHubModelBrand({
+        modelKey: item.model.modelKey,
+        wireModelId: acpInfo.wireModelId,
+        displayName: item.model.displayName,
+        providerName: item.source.providerName,
+        resolvedAgent: 'acp',
+        fallbackToProvider: true,
+      });
+      const provider = buildProjectedProviderView({
+        source: item.source,
+        sourceState: item.sourceState,
+        liveProvider: item.liveProvider,
+        agents: [],
+        brand,
+      });
+      const pluginRow: PluginEngineModelRow = {
+        id: acpInfo.wireModelId,
+        name: item.model.displayName,
+        ...(choiceModel?.description ? { description: choiceModel.description } : {}),
+        isDefault: false,
+        efforts,
+        ...(defaultEffort ? { defaultEffort } : {}),
+      };
+      const entry: UnifiedModelEntry = {
+        providerId: item.source.localProviderId,
+        modelId: acpInfo.wireModelId,
+        displayName: item.model.displayName,
+        ...(choiceModel?.description ? { description: choiceModel.description } : {}),
+        candidates: [],
+        recommended: 'claude-code',
+        nativeAgent: null,
+        capabilities: {},
+      };
+      const anchor: UnifiedAnchor = {
+        kind: 'model',
+        providerId: item.source.localProviderId,
+        modelId: acpInfo.wireModelId,
+        sourceId: item.source.sourceId,
+      };
+      rows.push({
+        kind: 'acp',
+        rowKey: `${item.source.sourceId}::${item.model.modelKey}::acp`,
+        source: item.source,
+        model: item.model,
+        sourceDeviceId: item.sourceDeviceId,
+        sourceState: item.sourceState,
+        selectable,
+        reasonKind,
+        showSourceAttribution,
+        sourceLabel,
+        brand,
+        provider,
+        engine,
+        pluginRow,
+        entry,
+        anchor,
+      });
+      continue;
+    }
+
+    const firstAgent = item.builtinAgents[0]!;
+    const firstWire = item.model.agents[firstAgent]?.wireModelId ?? item.model.modelKey;
+    const brand = resolveMekaHubModelBrand({
+      modelKey: item.model.modelKey,
+      wireModelId: firstWire,
+      displayName: item.model.displayName,
+      providerName: item.source.providerName,
+      resolvedAgent: firstAgent,
+      fallbackToProvider: true,
+    });
+    const recommended = pickRecommendedBuiltinAgent(item.builtinAgents, brand?.key);
+    const capabilities: Partial<Record<AgentKind, UnifiedAgentCapability>> = {};
+    let mergedDescription: string | undefined;
+    let mergedGroup: string | undefined;
+    let mergedIcon: CatalogModel['icon'] | undefined;
+
+    for (const agent of item.builtinAgents) {
+      const info = item.model.agents[agent]!;
+      const liveModel = item.liveProvider
+        ? (getModel(item.liveProvider, info.wireModelId, agent) ??
+            getModel(item.liveProvider, item.model.modelKey, agent))
+        : undefined;
+      const liveEntry = item.liveEntries?.find(
+        (candidate) =>
+          entryMatchesModelId(candidate, info.wireModelId) ||
+          entryMatchesModelId(candidate, item.model.modelKey),
+      );
+      const liveCapability = liveEntry?.capabilities[agent];
+      if (!mergedDescription && (liveModel?.description ?? liveEntry?.description)) {
+        mergedDescription = liveModel?.description ?? liveEntry?.description;
+      }
+      if (!mergedGroup && (liveModel?.group ?? liveEntry?.group)) {
+        mergedGroup = liveModel?.group ?? liveEntry?.group;
+      }
+      if (!mergedIcon && (liveModel?.icon ?? liveEntry?.icon)) {
+        mergedIcon = liveModel?.icon ?? liveEntry?.icon;
+      }
+      const catalogEfforts: CatalogEffort[] =
+        info.efforts !== undefined
+          ? info.efforts.filter(isCatalogEffort)
+          : [...(liveCapability?.efforts ?? liveModel?.efforts ?? [])];
+      const defaultEffort: CatalogEffort | null =
+        info.defaultEffort &&
+        isCatalogEffort(info.defaultEffort) &&
+        catalogEfforts.includes(info.defaultEffort)
+          ? info.defaultEffort
+          : liveCapability?.defaultEffort && catalogEfforts.includes(liveCapability.defaultEffort)
+            ? liveCapability.defaultEffort
+            : liveModel?.defaultEffort && catalogEfforts.includes(liveModel.defaultEffort)
+              ? liveModel.defaultEffort
+              : (catalogEfforts[0] ?? null);
+      const contextWindow =
+        info.contextWindow ??
+        liveCapability?.contextWindow ??
+        liveModel?.contextWindow ??
+        DEFAULT_CUSTOM_CONTEXT_WINDOW;
+
+      capabilities[agent] = {
+        ...(liveCapability ?? {}),
+        agent,
+        wireModelId: info.wireModelId,
+        efforts: catalogEfforts,
+        defaultEffort,
+        defaultEffortSource: defaultEffort ? 'catalog' : 'none',
+        supportsFastMode: Boolean(liveModel?.supportsFastMode || liveCapability?.supportsFastMode),
+        ...(liveModel?.supportsUltrafastMode !== undefined || liveCapability?.supportsUltrafastMode !== undefined
+          ? {
+              supportsUltrafastMode: Boolean(
+                liveModel?.supportsUltrafastMode || liveCapability?.supportsUltrafastMode,
+              ),
+            }
+          : {}),
+        ...(liveModel?.thinkingToggle !== undefined || liveCapability?.thinkingToggle !== undefined
+          ? {
+              thinkingToggle: Boolean(liveModel?.thinkingToggle || liveCapability?.thinkingToggle),
+            }
+          : {}),
+        contextWindow,
+        contextWindowVerified:
+          info.contextWindow !== undefined ||
+          Boolean(liveCapability?.contextWindowVerified ?? liveModel?.contextWindowVerified),
+        ...(info.efforts === undefined && (liveCapability?.effortsUnknown ?? liveModel?.effortsUnknown ?? true)
+          ? { effortsUnknown: true }
+          : {}),
+        ...(liveCapability?.displayPricing !== undefined || liveModel?.displayPricing !== undefined
+          ? { displayPricing: liveCapability?.displayPricing ?? liveModel?.displayPricing }
+          : {}),
+        ...(liveCapability?.currency !== undefined || liveModel?.currency !== undefined
+          ? { currency: liveCapability?.currency ?? liveModel?.currency }
+          : {}),
+        ...(liveCapability?.costDiscount !== undefined || liveModel?.costDiscount !== undefined
+          ? { costDiscount: liveCapability?.costDiscount ?? liveModel?.costDiscount }
+          : {}),
+        ...(liveCapability?.discoveredSource !== undefined || liveModel?.discoveredSource !== undefined
+          ? { discoveredSource: liveCapability?.discoveredSource ?? liveModel?.discoveredSource }
+          : {}),
+      };
+    }
+
+    if (selectable && args.scope === 'session') {
+      const needsRelocate =
+        item.sourceDeviceId !== args.activeDeviceId &&
+        !args.canRelocateSharedDevice;
+      const cannotStayOnCurrentAgent =
+        !args.canSwitchBuiltinAgent &&
+        (!isBuiltinMekaHubAgent(args.currentAgent) ||
+          !item.builtinAgents.includes(args.currentAgent));
+      if (needsRelocate || cannotStayOnCurrentAgent) {
+        selectable = false;
+        reasonKind = 'cannot_switch_engine';
+      }
+    }
+
+    const provider = buildProjectedProviderView({
+      source: item.source,
+      sourceState: item.sourceState,
+      liveProvider: item.liveProvider,
+      agents: item.builtinAgents,
+      brand,
+    });
+    const canonicalModelId = item.model.modelKey || capabilities[recommended]!.wireModelId;
+    const entry: UnifiedModelEntry = {
+      providerId: item.source.localProviderId,
+      modelId: canonicalModelId,
+      displayName: item.model.displayName,
+      ...(mergedDescription !== undefined ? { description: mergedDescription } : {}),
+      ...(mergedGroup !== undefined ? { group: mergedGroup } : {}),
+      ...(mergedIcon !== undefined ? { icon: mergedIcon } : {}),
+      candidates: item.builtinAgents,
+      recommended,
+      nativeAgent: item.builtinAgents.length === 1 ? item.builtinAgents[0]! : null,
+      capabilities,
+    };
+    const anchor: UnifiedAnchor = {
+      kind: 'model',
+      providerId: item.source.localProviderId,
+      modelId: canonicalModelId,
+      sourceId: item.source.sourceId,
+    };
+
+    rows.push({
+      kind: 'builtin',
+      rowKey: `${item.source.sourceId}::${canonicalModelId}`,
+      source: item.source,
+      model: item.model,
+      sourceDeviceId: item.sourceDeviceId,
+      sourceState: item.sourceState,
+      selectable,
+      reasonKind,
+      showSourceAttribution,
+      sourceLabel,
+      brand,
+      provider,
+      entry,
+      anchor,
+    });
+  }
+
+  return rows;
+}
+
+export function collectMekaHubBrandsFromProjectedRows(
+  rows: readonly MekaHubProjectedRow[],
+): ModelBrand[] {
+  const brands = new Map<string, ModelBrand>();
+  for (const row of rows) {
+    if (row.brand && !brands.has(row.brand.key)) {
+      brands.set(row.brand.key, row.brand);
+    }
+  }
+  return [...brands.values()];
+}
+
+export function matchesMekaHubProjectedRowQuery(
+  row: MekaHubProjectedRow,
+  query: string,
+  t: TFunction,
+): boolean {
+  const trimmed = query.trim();
+  if (!trimmed) return true;
+  if (
+    matchesModelName(
+      {
+        id: row.entry.modelId,
+        displayName: row.entry.displayName,
+        description: row.entry.description,
+        group: row.entry.group,
+      },
+      trimmed,
+      t,
+    )
+  ) {
+    return true;
+  }
+  const extraHaystack = [
+    row.model.modelKey,
+    row.model.displayName,
+    row.source.ownerName,
+    row.source.providerName,
+    row.sourceLabel,
+    row.brand?.label,
+    'cindy meka',
+    ...Object.values(row.model.agents).map((info) => info?.wireModelId),
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase()
+    .replace(/\s+/g, '');
+  return trimmed
+    .toLowerCase()
+    .split(/\s+/)
+    .every((part) => extraHaystack.includes(part));
+}
+
+const MEKA_HUB_SOURCE_STATUS_I18N_KEY: Record<MekaHubSourceStatusKind, string> = {
+  ready: 'newChat.modelSelector.mekaHub.statusReady',
+  pairing: 'newChat.modelSelector.mekaHub.statusPairing',
+  paused: 'newChat.modelSelector.mekaHub.statusPaused',
+  offline: 'newChat.modelSelector.mekaHub.statusOffline',
+  manual_conflict: 'newChat.modelSelector.mekaHub.statusManualConflict',
+  local_workspace_only: 'newChat.modelSelector.mekaHub.statusLocalOnly',
+  closed: 'newChat.modelSelector.mekaHub.statusClosed',
+};
+
+export function mekaHubBlockReasonI18nKey(reason: MekaHubFlatRowBlockReason): string {
+  if (reason === 'local_workspace_only') {
+    return 'newChat.modelSelector.mekaHub.localWorkspaceOnlyHint';
+  }
+  if (reason === 'cannot_switch_engine') {
+    return 'newChat.modelSelector.mekaHub.cannotSwitchEngineHint';
+  }
+  if (reason === 'model_paused') return 'newChat.modelSelector.mekaHub.statusPaused';
+  if (reason === 'model_closed') return 'newChat.modelSelector.mekaHub.statusClosed';
+  return MEKA_HUB_SOURCE_STATUS_I18N_KEY[reason];
+}
+
+const MEKA_RECENT_PREFIX = 'meka-hub-recent:';
+
+export function encodeMekaHubRecentProviderId(
+  row: Pick<MekaHubProjectedRow, 'source' | 'sourceDeviceId'>,
+  shareFavoriteKeys?: ReadonlyMap<string, { providerId: string; sourceKey: string }>,
+): string {
+  if (row.source.bindMode === 'local_self' || !row.sourceDeviceId) {
+    return `${MEKA_RECENT_PREFIX}${row.source.sourceId}:${row.source.localProviderId}`;
+  }
+  if (row.source.bindMode === 'own_device') {
+    try {
+      return agentDeviceFavoriteSource({
+        deviceId: row.sourceDeviceId,
+        providerId: row.source.localProviderId,
+      });
+    } catch {
+      return `${MEKA_RECENT_PREFIX}${row.source.sourceId}:${row.source.localProviderId}`;
+    }
+  }
+  const shareKey = shareFavoriteKeys?.get(row.sourceDeviceId);
+  if (shareKey && shareKey.providerId === row.source.localProviderId) {
+    return shareKey.sourceKey;
+  }
+  return `${MEKA_RECENT_PREFIX}${row.source.sourceId}:${row.source.localProviderId}`;
+}
+
+export function matchStoredCopyToMekaHubRow(
+  item: { providerId: string; modelId: string },
+  rows: readonly MekaHubProjectedRow[],
+  options?: {
+    homeDeviceId?: string | null;
+    sharedFavoriteSources?: ReadonlyMap<string, string>;
+  },
+): MekaHubProjectedRow | undefined {
+  if (item.providerId.startsWith(MEKA_RECENT_PREFIX)) {
+    const rest = item.providerId.slice(MEKA_RECENT_PREFIX.length);
+    const sep = rest.indexOf(':');
+    if (sep > 0) {
+      const sourceId = rest.slice(0, sep);
+      const localProviderId = rest.slice(sep + 1);
+      return rows.find(
+        (row) =>
+          row.source.sourceId === sourceId &&
+          row.source.localProviderId === localProviderId &&
+          (row.kind === 'acp'
+            ? row.pluginRow.id === item.modelId ||
+              unifiedModelKeyId(row.pluginRow.id) === unifiedModelKeyId(item.modelId)
+            : entryMatchesModelId(row.entry, item.modelId)),
+      );
+    }
+    return undefined;
+  }
+
+  let targetDeviceId: string | null = null;
+  let targetProviderId: string | null = null;
+
+  const shareDeviceId = options?.sharedFavoriteSources?.get(item.providerId);
+  const parsedShare = parseProviderShareFavoriteSource(item.providerId);
+  if (parsedShare) {
+    targetDeviceId = shareDeviceId ?? `share:${parsedShare.shareId}`;
+    targetProviderId = parsedShare.providerId;
+  } else {
+    const parsedRemote = parseAgentDeviceFavoriteSource(item.providerId);
+    if (parsedRemote) {
+      if (isProviderShareAgentDeviceId(parsedRemote.deviceId)) return undefined;
+      targetDeviceId =
+        options?.homeDeviceId && parsedRemote.deviceId === options.homeDeviceId
+          ? null
+          : parsedRemote.deviceId;
+      targetProviderId = parsedRemote.providerId;
+    } else if (!isNonLocalModelFavoriteSource(item.providerId)) {
+      targetDeviceId = null;
+      targetProviderId = item.providerId;
+    }
+  }
+
+  if (!targetProviderId) return undefined;
+
+  return rows.find((row) => {
+    if (row.sourceDeviceId !== targetDeviceId) return false;
+    if (row.source.localProviderId !== targetProviderId) return false;
+    if (row.kind === 'acp') {
+      return (
+        row.pluginRow.id === item.modelId ||
+        row.model.modelKey === item.modelId ||
+        unifiedModelKeyId(row.pluginRow.id) === unifiedModelKeyId(item.modelId)
+      );
+    }
+    return entryMatchesModelId(row.entry, item.modelId);
+  });
+}
+
+export function isMekaHubProjectedRowSelected(
+  row: MekaHubProjectedRow,
+  activeSelection: MekaHubCollectionSelection,
+): boolean {
+  if (row.sourceDeviceId !== activeSelection.deviceId) return false;
+  if (row.source.localProviderId !== activeSelection.providerId) return false;
+  if (!activeSelection.modelId) return false;
+  if (row.kind === 'acp') {
+    if (activeSelection.agent && activeSelection.agent !== 'acp') return false;
+    return (
+      activeSelection.modelId === row.pluginRow.id ||
+      unifiedModelKeyId(activeSelection.modelId) === unifiedModelKeyId(row.pluginRow.id)
+    );
+  }
+  if (activeSelection.agent === 'acp') return false;
+  return entryMatchesModelId(row.entry, activeSelection.modelId);
+}
+

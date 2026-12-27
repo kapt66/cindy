@@ -77,11 +77,121 @@ vi.mock('@/hooks/usePluginEngines', () => ({
   requestPluginEnginesRefresh: mocks.refreshLocalEngines,
 }));
 
+import {
+  createEmptyMekaProviderHubCatalogSnapshot,
+  type MekaProviderHubCatalogSnapshot,
+} from '../../../shared/mekaProviderHub';
 import { modelCatalogKey } from '../../../shared/controlledModelCatalog';
+import { __testing as mekaHubTesting } from '@/hooks/useMekaProviderHubCatalog';
 import { usePickerPluginEngines } from '../usePickerPluginEngines';
+
+function buildMekaHubAcpCatalog(): MekaProviderHubCatalogSnapshot {
+  return {
+    ...createEmptyMekaProviderHubCatalogSnapshot(),
+    status: 'ready',
+    fetchedAt: 1000,
+    managedShareIds: ['s-hub-acp'],
+    sharedSources: [
+      {
+        sourceId: 'mhs_share_acp',
+        ownerPersonId: 1,
+        ownerName: 'Alice',
+        hostDeviceId: 'dev-alice',
+        hostDeviceName: 'Alice Mac',
+        localProviderId: 'acp-plugin:antigravity:agy',
+        providerName: 'Antigravity',
+        providerKind: 'plugin',
+        cindyShareId: 's-hub-acp',
+        deviceKey: 'share:s-hub-acp',
+        bindMode: 'share',
+        membershipState: 'synced',
+        hostOnline: true,
+        sourceStatus: 'open',
+        models: [
+          {
+            modelId: 'm1',
+            modelKey: 'gemini-3-pro',
+            displayName: 'Gemini 3 Pro',
+            agents: {
+              acp: {
+                wireModelId: 'gemini-3-pro',
+                efforts: ['low', 'high'],
+                defaultEffort: 'high',
+              },
+            },
+            effectiveStatus: 'open',
+          },
+        ],
+      },
+      {
+        sourceId: 'mhs_own_acp',
+        ownerPersonId: 2,
+        ownerName: 'Self',
+        hostDeviceId: 'own-mac',
+        hostDeviceName: 'Own Studio',
+        localProviderId: 'acp-plugin:cursor:cli',
+        providerName: 'Cursor CLI',
+        providerKind: 'plugin',
+        cindyShareId: null,
+        deviceKey: 'own-mac',
+        bindMode: 'own_device',
+        membershipState: 'self_account',
+        hostOnline: true,
+        sourceStatus: 'open',
+        models: [
+          {
+            modelId: 'm2',
+            modelKey: 'cursor-fast',
+            displayName: 'Cursor Fast',
+            agents: {
+              acp: {
+                wireModelId: 'cursor-fast',
+                efforts: ['medium'],
+                defaultEffort: 'medium',
+              },
+            },
+            effectiveStatus: 'open',
+          },
+        ],
+      },
+      {
+        sourceId: 'mhs_local_acp',
+        ownerPersonId: 2,
+        ownerName: 'Self',
+        hostDeviceId: 'self-mac',
+        hostDeviceName: 'My Mac',
+        localProviderId: 'acp-plugin:local-hub:agent',
+        providerName: 'Local Hub ACP',
+        providerKind: 'plugin',
+        cindyShareId: null,
+        deviceKey: null,
+        bindMode: 'local_self',
+        membershipState: 'self_account',
+        hostOnline: true,
+        sourceStatus: 'open',
+        models: [
+          {
+            modelId: 'm3',
+            modelKey: 'local-hub-model',
+            displayName: 'Local Hub Model',
+            agents: {
+              acp: {
+                wireModelId: 'local-hub-model',
+                efforts: ['low', 'medium'],
+                defaultEffort: 'medium',
+              },
+            },
+            effectiveStatus: 'open',
+          },
+        ],
+      },
+    ],
+  };
+}
 
 describe('usePickerPluginEngines', () => {
   beforeEach(() => {
+    mekaHubTesting.reset();
     mocks.allDevices = [
       { deviceId: 'self-mac', name: 'My Mac', isSelf: true, online: true },
       { deviceId: 'remote-host', name: 'Studio Mac', isSelf: false, online: true },
@@ -104,6 +214,7 @@ describe('usePickerPluginEngines', () => {
 
   afterEach(() => {
     cleanup();
+    mekaHubTesting.reset();
   });
 
   it('does not query controlled shares or host model locations when enabled is false', () => {
@@ -258,5 +369,73 @@ describe('usePickerPluginEngines', () => {
       ['acp-plugin:agy:agy', null, null],
       ['acp-plugin:dsh:dsh', 'share:s-plugin', '来自 Magi 的分享'],
     ]);
+  });
+
+  it('automatically merges hydrated Meka Hub ACP engines, deduplicates live entries, and respects remote/host guards', () => {
+    mocks.selectableDevices = [];
+    mekaHubTesting.setSnapshot(buildMekaHubAcpCatalog());
+
+    const { result, rerender } = renderHook(
+      (props: { hostDeviceId?: string; allowRemote?: boolean } = {}) => usePickerPluginEngines(props),
+      { initialProps: {} },
+    );
+
+    expect(result.current.hasSources).toBe(true);
+    expect(result.current.engines.map((engine) => [engine.providerId, engine.deviceId ?? null])).toEqual([
+      ['acp-plugin:antigravity:agy', 'share:s-hub-acp'],
+      ['acp-plugin:cursor:cli', 'own-mac'],
+      ['acp-plugin:local-hub:agent', null],
+    ]);
+    const hydratedShare = result.current.findEngine('acp-plugin:antigravity:agy', 'share:s-hub-acp');
+    expect(hydratedShare?.name).toBe('Antigravity');
+    expect(hydratedShare?.deviceName).toBe('Alice · Alice Mac');
+    expect(hydratedShare?.models).toEqual([
+      {
+        id: 'gemini-3-pro',
+        displayName: 'Gemini 3 Pro',
+        efforts: ['low', 'high'],
+        defaultEffort: 'high',
+      },
+    ]);
+
+    mocks.selectableDevices = [{ deviceId: 'own-mac', name: 'Own Studio Live', online: true }];
+    mocks.deviceCatalogues = new Map([
+      [
+        'own-mac',
+        [
+          {
+            key: 'cursor:cli',
+            providerId: 'acp-plugin:cursor:cli',
+            ghostId: 'cursor',
+            harnessId: 'cli',
+            name: 'Cursor CLI Live',
+            availability: { state: 'available' },
+            remoteUse: { supported: true, enabled: true },
+            models: [{ id: 'cursor-fast', displayName: 'Cursor Fast Live' }],
+            permissionModes: [{ id: 'ask' }],
+            defaultPermissionMode: 'ask',
+          },
+        ],
+      ],
+    ]);
+    rerender({});
+    const ownMatches = result.current.engines.filter(
+      (engine) => engine.providerId === 'acp-plugin:cursor:cli' && engine.deviceId === 'own-mac',
+    );
+    expect(ownMatches).toHaveLength(1);
+    expect(ownMatches[0]?.name).toBe('Cursor CLI Live');
+
+    rerender({ allowRemote: false });
+    expect(result.current.engines.map((engine) => [engine.providerId, engine.deviceId ?? null])).toEqual([
+      ['acp-plugin:local-hub:agent', null],
+    ]);
+
+    rerender({ hostDeviceId: 'remote-host' });
+    expect(
+      result.current.engines.some((engine) => engine.providerId === 'acp-plugin:antigravity:agy'),
+    ).toBe(false);
+    expect(
+      result.current.engines.some((engine) => engine.providerId === 'acp-plugin:local-hub:agent'),
+    ).toBe(false);
   });
 });

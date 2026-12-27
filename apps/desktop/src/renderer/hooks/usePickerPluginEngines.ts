@@ -24,6 +24,13 @@ import {
 } from '@/lib/pluginEngineSelection';
 import { useRemoteProviderDisable } from '@/lib/remoteProviderDisable';
 import { useProviderShareAgentDevices } from '@/features/provider-share/useProviderShareAgentDevices';
+import { useMekaProviderHubCatalog } from '@/hooks/useMekaProviderHubCatalog';
+import {
+  buildHydratedHubPluginEngineChoices,
+  managedMekaHubShareDeviceIds,
+  mergeHydratedHubPluginEngineChoices,
+  selectEagerRemotePluginEngineCatalogueKeys,
+} from '@/lib/mekaProviderHubModel';
 import { modelCatalogKey } from '../../shared/controlledModelCatalog';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare';
 
@@ -148,6 +155,28 @@ export function usePickerPluginEngines(
   }, [enabled, rememberedRemoteCatalogueKey, readRemoteCatalogues]);
 
   const remoteDisable = useRemoteProviderDisable();
+  const { catalog: mekaHubCatalog } = useMekaProviderHubCatalog();
+  const managedHubShareDeviceIds = useMemo(
+    () => managedMekaHubShareDeviceIds(mekaHubCatalog),
+    [mekaHubCatalog],
+  );
+  const hydratedHubPluginEngines = useMemo<readonly PluginEngineChoice[]>(() => {
+    if (!enabled || hostDeviceId) return [];
+    const choices = buildHydratedHubPluginEngineChoices(mekaHubCatalog);
+    return remoteEnabled ? choices : choices.filter((choice) => !choice.deviceId);
+  }, [enabled, hostDeviceId, mekaHubCatalog, remoteEnabled]);
+  const eagerRemoteCatalogueKeys = useMemo(
+    () =>
+      selectEagerRemotePluginEngineCatalogueKeys({
+        sources: remoteSources,
+        managedShareDeviceIds: managedHubShareDeviceIds,
+        activeDeviceIds: new Set([
+          ...rememberedIds,
+          ...(activeDeviceId ? [activeDeviceId] : []),
+        ]),
+      }),
+    [remoteSources, managedHubShareDeviceIds, rememberedIds, activeDeviceId],
+  );
   const engines = useMemo<readonly PluginEngineChoice[]>(() => {
     if (!enabled) return [];
     const remoteChoices = remotePluginEngineChoices(
@@ -161,7 +190,10 @@ export function usePickerPluginEngines(
       const hostList = remoteHostEngines ?? [];
       return remoteChoices.length ? [...hostList, ...remoteChoices] : hostList;
     }
-    return remoteChoices.length ? [...localEngines, ...remoteChoices] : localEngines;
+    const base = remoteChoices.length ? [...localEngines, ...remoteChoices] : localEngines;
+    return hydratedHubPluginEngines.length > 0
+      ? mergeHydratedHubPluginEngineChoices(base, hydratedHubPluginEngines)
+      : base;
   }, [
     enabled,
     hostDeviceId,
@@ -170,14 +202,17 @@ export function usePickerPluginEngines(
     remoteCatalogues,
     remoteSources,
     remoteDisable,
+    hydratedHubPluginEngines,
   ]);
 
   const readCatalogue = useCallback(() => {
     if (!enabled) return;
     if (hostDeviceId) refreshRemoteHostEngines();
     else requestPluginEnginesRefresh();
-    if (remoteEnabled) readRemoteCatalogues();
-  }, [enabled, hostDeviceId, refreshRemoteHostEngines, remoteEnabled, readRemoteCatalogues]);
+    if (remoteEnabled) {
+      for (const key of eagerRemoteCatalogueKeys) readRemoteCatalogues(key);
+    }
+  }, [enabled, hostDeviceId, refreshRemoteHostEngines, remoteEnabled, eagerRemoteCatalogueKeys, readRemoteCatalogues]);
 
   const findEngine = useCallback(
     (providerId: string | null | undefined, deviceId?: string | null): PluginEngineChoice | null => {
