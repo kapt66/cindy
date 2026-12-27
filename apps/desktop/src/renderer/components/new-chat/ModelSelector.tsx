@@ -1,6 +1,7 @@
 import { getGroupedUpstreamAccess, upstreamApplicationForModel, UpstreamApplicationGuide, useUpstreamApplicationDialog } from './UpstreamApplicationGuide';
 import { ModelIconMark } from './ModelIconMark';
 export { ModelIconMark, ProviderMark } from './ModelIconMark';
+import { MekaProviderMark } from '@/components/icons/MekaProviderMark';
 import { useRemoteProviderDisable } from '@/lib/remoteProviderDisable';
 import { compactModelDisplayName, listedSourceFolds } from '@cindy/model-providers';
 import { resolveMekaPickerAllowlist } from '@/lib/mekaModelAllowlist';
@@ -175,16 +176,42 @@ import {
 import { retryProviderShareCatalog } from '@/lib/remoteCatalogSnapshot';
 import { clearRoutedCatalogNegativeCache } from '@/lib/routedCatalogAvailability';
 import { useModelAccessStatus } from '@/hooks/useModelAccessStatus';
-import { requestPluginEnginesRefresh, retainActivePluginEnginePicker } from '@/hooks/usePluginEngines';
+import {
+  prefetchRemotePluginEngines,
+  requestPluginEnginesRefresh,
+  retainActivePluginEnginePicker,
+} from '@/hooks/usePluginEngines';
 import { useProviders } from '@/hooks/useProviders';
 import { withSubscriptionDisplayModels } from '@/lib/localCatalogSnapshot';
 import { LocalModelCatalogNotice } from './LocalModelCatalogNotice';
 import { PROVIDER_TITLE_KEY, providerDisplayName as sharedProviderDisplayName } from '@/lib/providerDisplayName';
 import {
   evictDeviceProviders,
+  getCachedDeviceProviders,
   prefetchDeviceProviders,
   useDeviceProviders,
 } from '@/hooks/useDeviceProviders';
+import {
+  clearMekaHubSelectionOrigin,
+  isSelectionOwnedByMekaHub,
+  useMekaHubSelectionOrigin,
+  useMekaProviderHubCatalog,
+} from '@/hooks/useMekaProviderHubCatalog';
+import {
+  buildHydratedHubGroup,
+  findMekaHubCatalogModelDisplayName,
+  hasVisibleLocalSelfMekaHubSource,
+  isBuiltinMekaHubAgent,
+  isManagedByMekaHub,
+  isMekaHubPluginEngineSource,
+  managedMekaHubShareDeviceIds,
+  managedMekaHubShareIds,
+  resolveMekaHubSourceDeviceId,
+  resolveSub2ApiPolicyStatus,
+  selectEagerRemoteCatalogKeys,
+  selectWarmCapabilityKeys,
+} from '@/lib/mekaProviderHubModel';
+import { engineOfAgentKind } from './unifiedModelSelection';
 import { requestRemoteDeviceProviderModelsAutoRefresh } from '@/lib/remoteProviderModelAutoRefresh';
 import { isCatalogAuthorizationPending, isTemporaryCatalogFailure } from '@/lib/temporaryCatalogFailure';
 import { useDevicesProviders } from '@/hooks/useDevicesProviders';
@@ -1073,6 +1100,7 @@ function ModelSelectorContentView({
   vendorKey,
   deviceId: deviceIdProp,
   remoteAgent: requestedRemoteAgent,
+  localOnlyReason,
   excludeSubscriptionDirect,
   excludeChatBridgedCodex,
   remoteCodexTransport,
@@ -1198,9 +1226,36 @@ function ModelSelectorContentView({
   );
   const { activeSourceRouteAtOpen, customModelGroupActiveAtOpen } = routingMode;
   const homeDeviceId = remoteAgent?.homeDeviceId;
+  const isolatedMekaPicker = Boolean(
+    localOnlyReason || providersOverride || psbAutoReview || homeDeviceId || (deviceIdProp && !remoteAgent),
+  );
+  const mekaOriginScopeKey = isolatedMekaPicker ? null : (subscriptionTaskId ?? 'draft');
+  const { catalog: mekaHubCatalog } = useMekaProviderHubCatalog();
+  const mekaHubSelectionOrigin = useMekaHubSelectionOrigin(mekaOriginScopeKey);
+  const managedHubShareIds = useMemo(() => managedMekaHubShareIds(mekaHubCatalog), [mekaHubCatalog]);
+  const managedHubShareDeviceIds = useMemo(() => managedMekaHubShareDeviceIds(mekaHubCatalog), [mekaHubCatalog]);
+  const [warmedHubDeviceIds, setWarmedHubDeviceIds] = useState<ReadonlySet<string>>(() => new Set());
   const rememberView = recordRecentUsage && !homeDeviceId && !deviceIdProp;
   const selectionCatalogDeviceId = activeSourceRouteAtOpen || customModelGroupActiveAtOpen ? null : remoteAgentDeviceId;
-  const preferredBrowseDeviceId = pluginEngines?.active || activeSourceRouteAtOpen || customModelGroupActiveAtOpen ? null : remoteAgentDeviceId;
+  const activeBuiltinSelectedViaHub = useMemo(() => {
+    const target = {
+      deviceId: remoteAgentDeviceId,
+      providerId: currentProviderIdProp ?? null,
+      modelId,
+    };
+    return isSelectionOwnedByMekaHub(mekaHubCatalog, target, mekaHubSelectionOrigin);
+  }, [remoteAgentDeviceId, currentProviderIdProp, modelId, mekaHubSelectionOrigin, mekaHubCatalog]);
+  const preferredBrowseDeviceId =
+    pluginEngines?.active ||
+    activeSourceRouteAtOpen ||
+    customModelGroupActiveAtOpen ||
+    activeBuiltinSelectedViaHub ||
+    isManagedByMekaHub(mekaHubCatalog, {
+      deviceId: remoteAgentDeviceId,
+      providerId: currentProviderIdProp ?? null,
+    })
+      ? null
+      : remoteAgentDeviceId;
   const [remoteBrowse, setRemoteBrowse] = useState<{
     deviceId: string;
     providerId: string | null;
@@ -1589,11 +1644,13 @@ function ModelSelectorContentView({
       psbAutoReview
         ? (model: CatalogModel, provider: ProviderView, agent: AgentKind): boolean =>
             !isPsbAutoReviewProviderAllowed({ agentKind: agent, provider, model: model.id, hasGatewayKey })
-        : excludeSubscriptionDirect
-        ? (model: { id: string }, provider: ProviderView): boolean =>
-            !isMekaManagedPickerProvider(provider) && isSubscriptionDirectModel(model.id)
-        : undefined,
-    [psbAutoReview, hasGatewayKey, excludeSubscriptionDirect],
+        : (model: CatalogModel, provider: ProviderView): boolean => {
+            if (!providersOverride && isMekaManagedPickerProvider(provider)) {
+              return true;
+            }
+            return excludeSubscriptionDirect ? isSubscriptionDirectModel(model.id) : false;
+          },
+    [psbAutoReview, hasGatewayKey, excludeSubscriptionDirect, providersOverride],
   );
   const unifiedScope: 'draft' | 'session' = actualRoute ? 'session' : 'draft';
   const unifiedAgentsKey = unifiedAgents ? unifiedAgents.join(',') : 'all';
@@ -1607,13 +1664,36 @@ function ModelSelectorContentView({
     () => (remoteAgentDevices ?? []).map((device) => device.deviceId),
     [remoteAgentDevices],
   );
-  const remoteCatalogKeys = useMemo(
-    () => remoteAgentDeviceIds.map(id => modelCatalogKey(id, remoteAgent?.catalogHostDeviceId)!),
-    [remoteAgentDeviceIds, remoteAgent?.catalogHostDeviceId],
+  const activeHubDeviceIds = useMemo(() => {
+    const set = new Set<string>(warmedHubDeviceIds);
+    if (remoteAgentDeviceId) set.add(remoteAgentDeviceId);
+    if (remoteBrowse?.deviceId) set.add(remoteBrowse.deviceId);
+    if (deviceIdProp) set.add(deviceIdProp);
+    return set;
+  }, [warmedHubDeviceIds, remoteAgentDeviceId, remoteBrowse?.deviceId, deviceIdProp]);
+  const { catalogKeys: remoteCatalogKeys, keyByDeviceId: remoteCatalogKeyByDeviceId } = useMemo(
+    () =>
+      selectEagerRemoteCatalogKeys({
+        deviceIds: remoteAgentDeviceIds,
+        catalogHostDeviceId: remoteAgent?.catalogHostDeviceId,
+        managedShareDeviceIds: managedHubShareDeviceIds,
+        activeDeviceIds: activeHubDeviceIds,
+        hasCachedCatalog: (key) => getCachedDeviceProviders(key) !== null,
+      }),
+    [remoteAgentDeviceIds, remoteAgent?.catalogHostDeviceId, managedHubShareDeviceIds, activeHubDeviceIds],
   );
   const scopedCatalogs = useDevicesProviders(remoteCatalogKeys, { retainDisplaySnapshot: true });
-  const remoteDeviceCatalogs = useMemo(() => new Map(remoteAgentDeviceIds.map((id, index) =>
-    [id, scopedCatalogs.get(remoteCatalogKeys[index])!] as const)), [remoteAgentDeviceIds, remoteCatalogKeys, scopedCatalogs]);
+  const remoteDeviceCatalogs = useMemo(() => {
+    type ScopedCatalog = NonNullable<ReturnType<typeof scopedCatalogs.get>>;
+    const map = new Map<string, ScopedCatalog>();
+    for (const id of remoteAgentDeviceIds) {
+      const key = remoteCatalogKeyByDeviceId.get(id);
+      if (!key) continue;
+      const entry = scopedCatalogs.get(key);
+      if (entry) map.set(id, entry);
+    }
+    return map;
+  }, [remoteAgentDeviceIds, remoteCatalogKeyByDeviceId, scopedCatalogs]);
   const localProviderGroups = useLocalProviderGroups();
   const remoteProviderGroups = useMemo(
     () => collectRemoteProviderGroups(
@@ -1743,6 +1823,13 @@ function ModelSelectorContentView({
         : [];
       if (shared.length === 0 && isProviderShareAgentDeviceId(device.deviceId)
         && (!catalog || catalog.loading || catalog.error || catalog.providers.length === 0)) {
+        const hubSource = mekaHubCatalog.sharedSources.find(
+          (source) => resolveMekaHubSourceDeviceId(source) === device.deviceId,
+        );
+        const hydrated = hubSource
+          ? buildHydratedHubGroup(hubSource, mekaHubCatalog.assignedGroup?.status ?? null)
+          : null;
+        if (hydrated) return [hydrated];
         return [{ deviceId: device.deviceId, providers: [], providerIds: [shareProviderIdOf(device.deviceId)], entries: [] }];
       }
       if (!catalog || shared.length === 0) return [];
@@ -1772,7 +1859,7 @@ function ModelSelectorContentView({
       return [];
     });
   }, [remoteAgentDevices, remoteDeviceCatalogs, remoteProviderGroups, runLocationFold, remoteDisable, remoteAgentDeviceId, currentProviderIdProp,
-    receivedShares, homeSourceRoutes]);
+    receivedShares, homeSourceRoutes, mekaHubCatalog]);
   useEffect(() => {
     if (!remoteAgent || !remoteBrowse || remoteBrowseTouched) return;
     if (!remoteAgentDevices?.some((device) => device.deviceId === remoteBrowse.deviceId)) return;
@@ -1799,12 +1886,14 @@ function ModelSelectorContentView({
     remoteProviders.providers,
   ]);
   const warmCapabilityKeysKey = useMemo(
-    () => remoteAgentGroups
-      .filter((group) => group.entries.length > 0)
-      .map((group) => modelCatalogKey(group.deviceId, remoteAgent?.catalogHostDeviceId))
-      .filter((key): key is string => !!key)
-      .join('\n'),
-    [remoteAgentGroups, remoteAgent?.catalogHostDeviceId],
+    () =>
+      selectWarmCapabilityKeys({
+        groups: remoteAgentGroups,
+        catalogHostDeviceId: remoteAgent?.catalogHostDeviceId,
+        managedShareDeviceIds: managedHubShareDeviceIds,
+        activeDeviceIds: activeHubDeviceIds,
+      }).join('\n'),
+    [remoteAgentGroups, remoteAgent?.catalogHostDeviceId, managedHubShareDeviceIds, activeHubDeviceIds],
   );
   useEffect(() => {
     if (!warmCapabilityKeysKey) return;
@@ -3521,6 +3610,211 @@ function ModelSelectorContentView({
       activateRemoteSource({ deviceId: targetDeviceId, providerId });
       return false;
     };
+    const isMekaRemoteWorkspace = excludeChatBridgedCodex === true;
+    const mekaHubLocalOnly = !remoteAgent;
+    const showMekaCollectionTab =
+      !localOnlyReason &&
+      !psbAutoReview &&
+      !providersOverride &&
+      !homeDeviceId &&
+      (!deviceIdProp || !!remoteAgent) &&
+      (mekaHubCatalog.status === 'ready' || mekaHubCatalog.sharedSources.length > 0) &&
+      (!mekaHubLocalOnly || hasVisibleLocalSelfMekaHubSource(mekaHubCatalog, unifiedAgents));
+    const dismissMekaPick = (applied: boolean) => {
+      if (applied) {
+        closeOptionsPanel();
+        onDismiss?.();
+      }
+      return applied;
+    };
+    const activeMekaSelectionTarget = effectivePluginEngines?.active
+      ? {
+          deviceId: effectivePluginEngines.active.deviceId ?? null,
+          providerId: effectivePluginEngines.active.providerId,
+          modelId: effectivePluginEngines.active.modelId,
+        }
+      : {
+          deviceId: remoteAgentDeviceId,
+          providerId: currentProviderId ?? activeSourceId ?? null,
+          modelId,
+        };
+    const activeSelectedViaHub = isSelectionOwnedByMekaHub(
+      mekaHubCatalog,
+      activeMekaSelectionTarget,
+      mekaHubSelectionOrigin,
+    );
+    const applyMekaSharedModel = (
+      args: Parameters<NonNullable<UnifiedModelPanelProps['mekaHub']>['onSelectSharedModel']>[0],
+      dismiss: boolean,
+    ) => {
+      const {
+        source,
+        agent,
+        wireModelId,
+        deviceId: rowDeviceId,
+        effort: rowEffort,
+        fast: rowFast,
+        favoriteUid: rowFavoriteUid = null,
+      } = args;
+      if (!isBuiltinMekaHubAgent(agent)) return false;
+      const rowEffortValue = rowEffort === '' ? undefined : rowEffort;
+      const agentDevice: UnifiedSelectionAgentDevice = rowDeviceId
+        ? {
+            deviceId: rowDeviceId,
+            name:
+              remoteAgentDevices?.find((device) => device.deviceId === rowDeviceId)?.name ||
+              `${source.ownerName} · ${source.providerName}`,
+          }
+        : null;
+      const finish = (promise: Promise<boolean>) => (dismiss ? promise.then(dismissMekaPick) : promise);
+      if (onUnifiedSelect) {
+        return finish(
+          runLiveWrite(() =>
+            onUnifiedSelect({
+              providerId: source.localProviderId,
+              modelId: wireModelId,
+              ...(rowEffortValue ? { effort: rowEffortValue } : {}),
+              engine: engineOfAgentKind(agent),
+              fast: rowFast,
+              favoriteUid: rowFavoriteUid,
+              agentDevice,
+            }),
+          ),
+        );
+      }
+      if ((rowDeviceId !== null || remoteAgentDeviceId !== null) && remoteAgent?.onRelocate) {
+        return finish(
+          runLiveWrite(() =>
+            remoteAgent.onRelocate!({
+              providerId: source.localProviderId,
+              modelId: wireModelId,
+              agent,
+              ...(rowEffortValue ? { effort: rowEffortValue } : {}),
+              fast: rowFast,
+              agentDevice,
+              retryQueuedSend: dismiss,
+            }),
+          ),
+        );
+      }
+      if (rowDeviceId !== remoteAgentDeviceId) {
+        return false;
+      }
+      const crossEngineHandler = !dismiss && sessionEngineFilter?.onCrossEngineConfigure
+        ? sessionEngineFilter.onCrossEngineConfigure
+        : sessionEngineFilter?.onCrossEngineSelect;
+      if (
+        (Boolean(effectivePluginEngines?.active) || agent !== effectiveCurrentAgentKind) &&
+        crossEngineHandler
+      ) {
+        return finish(
+          runLiveWrite(() =>
+            crossEngineHandler({
+              providerId: source.localProviderId,
+              modelId: wireModelId,
+              targetAgent: agent,
+              effort: rowEffort,
+              fast: rowFast,
+              favoriteUid: rowFavoriteUid,
+            }),
+          ),
+        );
+      }
+      return applyUnifiedSessionSelect({
+        providerId: source.localProviderId,
+        wireModelId,
+        effort: rowEffortValue,
+        config: {
+          engine: engineOfAgentKind(agent),
+          fast: rowFast,
+          favoriteUid: rowFavoriteUid,
+          rowModelId: args.model.modelKey || wireModelId,
+        },
+        dismiss,
+      });
+    };
+    const mekaHubPanelProp: UnifiedModelPanelProps['mekaHub'] = showMekaCollectionTab
+      ? {
+          catalog: mekaHubCatalog,
+          showCollectionTab: showMekaCollectionTab,
+          managedShareIds: managedHubShareIds,
+          isRemoteWorkspace: isMekaRemoteWorkspace,
+          localOnly: mekaHubLocalOnly,
+          originScopeKey: mekaOriginScopeKey,
+          currentAgent: effectivePluginEngines?.active
+            ? 'acp'
+            : (effectiveCurrentAgentKind ?? 'claude-code'),
+          canSwitchBuiltinAgent: Boolean(
+            remoteAgent?.onRelocate || sessionEngineFilter?.onCrossEngineSelect,
+          ),
+          canRelocateSharedDevice: Boolean(remoteAgent?.onRelocate),
+          activeSelectedViaHub,
+          activeSelection: effectivePluginEngines?.active
+            ? {
+                deviceId: effectivePluginEngines.active.deviceId ?? null,
+                providerId: effectivePluginEngines.active.providerId,
+                modelId: effectivePluginEngines.active.modelId,
+                agent: 'acp',
+                ...(effectivePluginEngines.active.effort
+                  ? { effort: effectivePluginEngines.active.effort }
+                  : {}),
+              }
+            : {
+                deviceId: remoteAgentDeviceId,
+                providerId: currentProviderId ?? activeSourceId ?? null,
+                modelId,
+                agent: effectiveCurrentAgentKind,
+                effort,
+                fast: fastMode,
+                thinkingEnabled,
+                favoriteUid: selectedFavoriteUid,
+              },
+          onPrefetchSharedSource: (source) => {
+            if (isMekaRemoteWorkspace) return;
+            const targetDeviceKey = resolveMekaHubSourceDeviceId(source);
+            if (!targetDeviceKey) return;
+            setWarmedHubDeviceIds((prev) => {
+              if (prev.has(targetDeviceKey)) return prev;
+              const next = new Set(prev);
+              next.add(targetDeviceKey);
+              return next;
+            });
+            const key = modelCatalogKey(targetDeviceKey, remoteAgent?.catalogHostDeviceId);
+            if (!key) return;
+            if (isMekaHubPluginEngineSource(source)) {
+              void prefetchRemotePluginEngines(key);
+            }
+            if (source.providerKind !== 'plugin') {
+              void prefetchDeviceProviders(key);
+              void prefetchDeviceCapabilities(key);
+            }
+          },
+          ...(effectivePluginEngines?.onSelect
+            ? {
+                onSelectPluginEngine: ({ providerId: pid, modelId: mid, deviceId: did, effort: rowEffort }) =>
+                  runLiveWrite(() =>
+                    effectivePluginEngines.onSelect({
+                      providerId: pid,
+                      modelId: mid,
+                      ...(did ? { deviceId: did } : {}),
+                      ...(rowEffort && isPluginEngineEffort(rowEffort) ? { effort: rowEffort } : {}),
+                    }),
+                  ).then(dismissMekaPick),
+                onConfigurePluginEngine: ({ providerId: pid, modelId: mid, deviceId: did, effort: rowEffort }) =>
+                  runLiveWrite(() =>
+                    (effectivePluginEngines.onSelectEffort ?? effectivePluginEngines.onSelect)({
+                      providerId: pid,
+                      modelId: mid,
+                      ...(did ? { deviceId: did } : {}),
+                      ...(rowEffort && isPluginEngineEffort(rowEffort) ? { effort: rowEffort } : {}),
+                    }),
+                  ),
+              }
+            : {}),
+          onSelectSharedModel: (args) => applyMekaSharedModel(args, true),
+          onConfigureSharedModel: (args) => applyMekaSharedModel(args, false),
+        }
+      : undefined;
     const baseSessionEngineFilter =
       sessionEngineFilter && relocate
         ? {
@@ -3715,7 +4009,10 @@ function ModelSelectorContentView({
             {...(effectivePluginEngines && (effectivePluginEngines.engines.length > 0
               || (!deviceId && providers.some(provider => provider.byokPluginModels?.length))) ? {
               pluginEngines: effectivePluginEngines,
-              onPluginEnginePicked: () => onDismiss?.(),
+              onPluginEnginePicked: () => {
+                clearMekaHubSelectionOrigin(mekaOriginScopeKey);
+                onDismiss?.();
+              },
             } : {})}
             {...(!remoteAgentBrowsing && deviceId && (remoteModelListStatus === 'loading' || remoteModelListStatus === 'error')
               ? {
@@ -3745,6 +4042,7 @@ function ModelSelectorContentView({
             scope={unifiedScope}
             isVisible={mekaPickerVisibility}
             mekaPickerContains={mekaPickerContains}
+            {...(mekaHubPanelProp ? { mekaHub: mekaHubPanelProp } : {})}
             {...(unifiedExcludeProvider ? { excludeProvider: unifiedExcludeProvider } : {})}
             {...(unifiedExcludeModel ? { excludeModel: unifiedExcludeModel } : {})}
             sourceVersion={[
@@ -3756,6 +4054,7 @@ function ModelSelectorContentView({
               sshCodexActive ? 'ssh' : '',
               mekaManagedSelectionBlocked ? 'meka-blocked' : '',
               mekaPickerVersion,
+              mekaHubCatalog.fetchedAt ?? 0,
             ].join('|')}
             query={query}
             narrowRows={narrowRows}
@@ -3859,9 +4158,30 @@ function ModelSelectorContentView({
             selectionPolicy={unifiedSelectionPolicy}
             recordRecentUsage={recordRecentModelsOnSelect}
             rememberView={rememberView}
-            isRouteDisabled={(providerId, id, rowAgent) => providersOverride || (sshCodexActive && rowAgent === 'codex') ? false : modelDisabledOf(providers.find((provider) => provider.id === providerId) ?? null, id, rowAgent)}
-            routeUnavailableNotice={(providerId, id, rowAgent) =>
-              remoteCodexUnavailableNotice(providers.find((provider) => provider.id === providerId) ?? null, id, rowAgent)}
+            isRouteDisabled={(providerId, id, rowAgent) => {
+              if (
+                providerId === MEKA_MANAGED_MODEL_PROVIDER_ID &&
+                resolveSub2ApiPolicyStatus(mekaHubCatalog, id).status === 'paused'
+              ) {
+                return true;
+              }
+              return providersOverride || (sshCodexActive && rowAgent === 'codex')
+                ? false
+                : modelDisabledOf(providers.find((provider) => provider.id === providerId) ?? null, id, rowAgent);
+            }}
+            routeUnavailableNotice={(providerId, id, rowAgent) => {
+              if (providerId === MEKA_MANAGED_MODEL_PROVIDER_ID) {
+                const policy = resolveSub2ApiPolicyStatus(mekaHubCatalog, id);
+                if (policy.status === 'paused') {
+                  return policy.reason || t('newChat.modelSelector.mekaHub.statusPaused');
+                }
+              }
+              return remoteCodexUnavailableNotice(
+                providers.find((provider) => provider.id === providerId) ?? null,
+                id,
+                rowAgent,
+              );
+            }}
             {...(panelSessionEngineFilter ? { sessionEngineFilter: panelSessionEngineFilter } : {})}
             {...(followSession ? { followSession: {
               ...followSession,
@@ -3873,6 +4193,7 @@ function ModelSelectorContentView({
               },
             } } : {})}
             onSelect={(providerId, id, rowEffort, rowConfig) => {
+              clearMekaHubSelectionOrigin(mekaOriginScopeKey);
               const rowEffortValue = rowEffort === '' ? undefined : rowEffort;
               if (onUnifiedSelect) {
                 return runLiveWrite(() =>
@@ -4463,6 +4784,7 @@ export function ModelSelector({
   agentIdentity,
   deviceId,
   remoteAgent,
+  localOnlyReason,
   agentDevice = null,
   excludeSubscriptionDirect,
   excludeChatBridgedCodex,
@@ -4526,6 +4848,16 @@ export function ModelSelector({
   const dense = denseProp && triggerVariant !== 'field';
   const modelId = draftModelPending ? '' : selectedModelId;
   const { t, i18n } = useTranslation();
+  const isolatedMekaTrigger = Boolean(
+    localOnlyReason ||
+      providersOverride ||
+      executionTarget === 'psb-auto-review' ||
+      remoteAgent?.homeDeviceId ||
+      (deviceId && !remoteAgent),
+  );
+  const mekaOriginScopeKey = isolatedMekaTrigger ? null : (subscriptionTaskId ?? 'draft');
+  const { catalog: mekaHubCatalog } = useMekaProviderHubCatalog();
+  const mekaHubSelectionOrigin = useMekaHubSelectionOrigin(mekaOriginScopeKey);
   const pluginEngineChoiceLabel = usePluginEngineChoiceLabel();
   const pluginEngineEffortLabel = usePluginEngineEffortLabel();
   const [open, setOpen] = useState(false);
@@ -4979,9 +5311,24 @@ export function ModelSelector({
   const managedAutoSwitchFallbackLabel = managedAutoSwitchTrigger && remoteModelLoadFailed
     ? ((modelId ? displayNameOfStoredModelId(modelId) : null) || modelGroups?.managedMeta?.routeName || null)
     : null;
+  const triggerAgentDeviceId = agentDevice?.deviceId ?? remoteAgent?.selectedDeviceId ?? deviceId ?? null;
+  const triggerBuiltinProviderId = currentProviderId ?? activeSourceId ?? null;
+  const mekaHubCatalogDisplayName =
+    !localizedName && modelId
+      ? findMekaHubCatalogModelDisplayName(mekaHubCatalog, {
+          deviceId: triggerAgentDeviceId,
+          providerId: triggerBuiltinProviderId,
+          modelId,
+          agent: currentAgentKind,
+        })
+      : null;
+  const localizedMekaHubName = mekaHubCatalogDisplayName
+    ? localizedModelName(mekaHubCatalogDisplayName, t)
+    : null;
   const displayLabel = followLabelShown && fallbackOption
     ? fallbackOption.label
     : (localizedName ??
+      localizedMekaHubName ??
       (triggerRemoteModelLoading ? t('newChat.modelSelector.remoteLoading') : null) ??
       (draftModelPending ? t('newChat.modelSelector.trigger.loading') : null) ??
       (triggerRemoteModelLoadFailed ? t('newChat.modelSelector.remoteLoadFailedShort') : null) ??
@@ -5293,6 +5640,7 @@ export function ModelSelector({
     engine: PluginEngineChoice | null;
     providerId: string;
     modelId: string;
+    deviceId: string | null;
     effort: PluginEngineEffort | null;
     pending?: boolean;
   } | null = pluginEnginePending
@@ -5301,6 +5649,7 @@ export function ModelSelector({
         engine: pluginEnginePending.engine,
         providerId: pluginEnginePending.providerId,
         modelId: pluginEnginePending.modelId,
+        deviceId: pluginEnginePending.engine?.deviceId ?? null,
         effort: resolveTriggerEffort(pluginEnginePending.engine, pluginEnginePending.providerId, pluginEnginePending.modelId, pluginEnginePending.effort),
         pending: true,
       }
@@ -5310,6 +5659,7 @@ export function ModelSelector({
         engine: pluginEngineSession.engine,
         providerId: pluginEngineSession.providerId,
         modelId: pluginEngineSession.modelId,
+        deviceId: pluginEngineSession.agentDeviceId ?? pluginEngineSession.engine?.deviceId ?? null,
         effort: resolveTriggerEffort(pluginEngineSession.engine, pluginEngineSession.providerId, pluginEngineSession.modelId, pluginEngineSession.effort, 'session'),
       }
     : (() => {
@@ -5324,11 +5674,70 @@ export function ModelSelector({
           engine: engine ?? null,
           providerId: active.providerId,
           modelId: active.modelId,
+          deviceId: active.deviceId ?? engine?.deviceId ?? null,
           effort: configurationEnabled === true
             ? resolveTriggerEffort(engine, active.providerId, active.modelId, active.effort)
             : null,
         };
       })();
+  const activeTriggerIsMekaHub = isolatedMekaTrigger
+    ? false
+    : triggerEngine
+      ? !activeRouteBadgeName &&
+        isSelectionOwnedByMekaHub(
+          mekaHubCatalog,
+          {
+            deviceId: triggerEngine.deviceId,
+            providerId: triggerEngine.providerId,
+            modelId: triggerEngine.modelId,
+          },
+          mekaHubSelectionOrigin,
+        )
+      : !activePluginModel &&
+        !shownModelGroupRow &&
+        !activeRouteBadgeName &&
+        !showingPlaceholder &&
+        !fallbackOption?.active &&
+        isSelectionOwnedByMekaHub(
+          mekaHubCatalog,
+          {
+            deviceId: triggerAgentDeviceId,
+            providerId: triggerBuiltinProviderId,
+            modelId,
+          },
+          mekaHubSelectionOrigin,
+        );
+  const triggerEngineDisplayName = triggerEngine
+    ? (activeTriggerIsMekaHub ? 'Cindy Meka' : triggerEngine.name)
+    : null;
+  const mekaHubTriggerEngineName =
+    agentName ??
+    (currentAgentKind === 'claude-code'
+      ? t('newChat.modelSelector.trigger.agent.claudeCode')
+      : currentAgentKind === 'pi'
+        ? t('newChat.modelSelector.trigger.agent.pi')
+        : currentAgentKind === 'codex'
+          ? t('newChat.modelSelector.trigger.agent.codex')
+          : null);
+  const mekaHubTriggerFastLabel = triggerFastOn
+    ? t(
+        triggerFastOn === 'ultrafast'
+          ? 'newChat.modelSelector.speed.ultrafast'
+          : 'newChat.modelSelector.meta.fastBadge',
+      )
+    : null;
+  const mekaHubBuiltinTriggerTitle = activeTriggerIsMekaHub && !triggerEngine
+    ? [
+        'Cindy Meka',
+        mekaHubTriggerEngineName,
+        displayLabel,
+        fullEffortLabel,
+        mekaHubTriggerFastLabel,
+        remoteStatusLabel,
+      ]
+        .filter(Boolean)
+        .join(' · ')
+    : null;
   const triggerEngineEffortLabel = triggerEngine?.effort
     ? modelCompactEffortLabel(resolvedTranslationLanguage(i18n), t, null, triggerEngine.effort)
     : null;
@@ -5339,11 +5748,25 @@ export function ModelSelector({
   const hostModelName = triggerEngine && triggerHostProviderId
     ? hostRoutedPluginEngineModelName(providers, triggerEngine.engine, triggerHostProviderId, triggerEngine.modelId)
     : undefined;
+  const triggerEngineMekaHubFallbackName =
+    triggerEngine && !triggerHostProviderId
+      ? findMekaHubCatalogModelDisplayName(mekaHubCatalog, {
+          deviceId: triggerEngine.deviceId,
+          providerId: triggerEngine.providerId,
+          modelId: triggerEngine.modelId,
+          agent: 'acp',
+        })
+      : null;
+  const triggerEngineDirectModelName = triggerEngine
+    ? (triggerEngine.engine
+        ? pluginEngineModelName(triggerEngine.engine, triggerEngine.modelId)
+        : resolvedTriggerSource?.modelName ?? null) ??
+      (triggerEngineMekaHubFallbackName ? localizedModelName(triggerEngineMekaHubFallbackName, t) : null)
+    : null;
   const triggerEngineKnownModelName = triggerEngine
     ? triggerHostProviderId
       ? hostModelName && localizedModelName(hostModelName, t)
-      : pluginEngineModelName(triggerEngine.engine, triggerEngine.modelId)
-        ?? (!triggerEngine.engine ? (resolvedTriggerSource?.modelName ?? null) : null)
+      : triggerEngineDirectModelName
     : null;
   const showBoundModelRemoved = pluginEngineSession?.bindingRemoved === true && triggerEngine != null
     && !triggerEngine.pending && !triggerEngineKnownModelName && triggerHostProviderId?.startsWith('byok-');
@@ -5357,11 +5780,11 @@ export function ModelSelector({
   const triggerTitle = triggerEngine
     ? [
         triggerEngine.pending
-          ? t('newChat.modelSelector.trigger.agent.pending', { agent: triggerEngine.name })
-          : triggerEngine.name,
+          ? t('newChat.modelSelector.trigger.agent.pending', { agent: triggerEngineDisplayName ?? triggerEngine.name })
+          : (triggerEngineDisplayName ?? triggerEngine.name),
         triggerEngineModelLabel,
         triggerEngineFullEffortLabel,
-        (triggerEngineIsDraftRoute || (!!activeManagedRouteName && !triggerEngine.pending)) ? agentDeviceLabel : null,
+        !activeTriggerIsMekaHub && (triggerEngineIsDraftRoute || (!!activeManagedRouteName && !triggerEngine.pending)) ? agentDeviceLabel : null,
       ].filter(Boolean).join(' · ')
     : activePluginModel
     ? `${activePluginModel.name} · ${activePluginModel.pluginName}`
@@ -5369,24 +5792,29 @@ export function ModelSelector({
       ? pendingSelectionTitle ?? (managedCustomSettled
           ? [shownModelGroupRow.name, managedCustomActualModelName, shownModelGroupFullEffortLabel].filter(Boolean).join(' · ')
           : [shownModelGroupRow.name, shownModelGroupRow.hint].filter(Boolean).join(' · '))
-      : triggerTitleBase;
+      : mekaHubBuiltinTriggerTitle && !pendingSelectionTitle && !showSourceWarning
+        ? mekaHubBuiltinTriggerTitle
+        : triggerTitleBase;
   const accessibleLabel = triggerEngine
     ? triggerEngine.pending
       ? t('newChat.modelSelector.trigger.pendingAria', {
-          agent: triggerEngine.name,
+          agent: triggerEngineDisplayName ?? triggerEngine.name,
           model: [triggerEngineModelLabel, triggerEngineFullEffortLabel]
             .filter(Boolean).join(' · '),
         })
       : t('newChat.modelSelector.trigger.aria', { model: triggerTitle })
     : activePluginModel || shownModelGroupRow || (pendingSelectionTitle && !silentSwitchAgent)
       ? triggerTitle
-      : withAgentDeviceLabel(baseAriaLabel);
+      : mekaHubBuiltinTriggerTitle && !showSourceWarning
+        ? t('newChat.modelSelector.trigger.aria', { model: mekaHubBuiltinTriggerTitle })
+        : withAgentDeviceLabel(baseAriaLabel);
   const ariaLabel = ariaContext ? `${ariaContext}:${accessibleLabel}` : accessibleLabel;
   const budgetSourceId = markSourceId ?? currentProviderId ?? null;
   const budgetProvider = markProvider ?? routeProvider;
   const isBudget =
     !followLabelShown &&
     !showingPlaceholder &&
+    !activeTriggerIsMekaHub &&
     isCodexGatewayWireModel(modelId) &&
     !isCustomRoutedProvider(budgetProvider) &&
     !isMekaManagedPickerProvider(budgetProvider ?? displayProvider) &&
@@ -6046,9 +6474,14 @@ export function ModelSelector({
           <span data-plugin-engine-trigger className="flex shrink-0 items-center"
             aria-hidden={engineIconOnly ? undefined : true}
             role={engineIconOnly ? 'img' : undefined}
-            aria-label={engineIconOnly ? triggerEngine.name : undefined}
-            title={engineIconOnly ? triggerEngine.name : undefined}>
-            {activeRouteBadgeName && !triggerEngine.pending ? (
+            aria-label={engineIconOnly ? (triggerEngineDisplayName ?? triggerEngine.name) : undefined}
+            title={engineIconOnly ? (triggerEngineDisplayName ?? triggerEngine.name) : undefined}>
+            {activeTriggerIsMekaHub ? (
+              <MekaProviderMark
+                size={isCreateAgentVariant ? 12 : dense ? 12.3 : 13}
+                className="mr-1.5 shrink-0"
+              />
+            ) : activeRouteBadgeName && !triggerEngine.pending ? (
               <span
                 className={cn(
                   'mr-1.5 inline-flex',
@@ -6102,7 +6535,7 @@ export function ModelSelector({
                   isCreateAgentVariant ? 'text-12' : dense ? 'text-12' : 'text-13',
                 )}
               >
-                {triggerEngine.name}
+                {triggerEngineDisplayName ?? triggerEngine.name}
               </span>
               <span
                 className={cn(
@@ -6260,17 +6693,24 @@ export function ModelSelector({
         </>
       ) : showSourceIssue && currentProviderId ? (
         <>
-          <ModelIconMark
-            icon={disconnectedModelIcon}
-            providerId={currentProviderId}
-            name={disconnectedProvider?.name}
-            routing={disconnectedProvider?.routing}
-            logoKind={disconnectedProvider?.logoKind}
-            customIcon={disconnectedProvider?.customIcon}
-            colorClass={silentSwitchAgent
-              ? (isCreateAgentVariant ? 'text-[var(--create-agent-control-icon)]' : undefined)
-              : issueColor}
-          />
+          {activeTriggerIsMekaHub ? (
+            <MekaProviderMark
+              size={isCreateAgentVariant ? 12 : dense ? 12.3 : 13}
+              className="mr-1.5 shrink-0"
+            />
+          ) : (
+            <ModelIconMark
+              icon={disconnectedModelIcon}
+              providerId={currentProviderId}
+              name={disconnectedProvider?.name}
+              routing={disconnectedProvider?.routing}
+              logoKind={disconnectedProvider?.logoKind}
+              customIcon={disconnectedProvider?.customIcon}
+              colorClass={silentSwitchAgent
+                ? (isCreateAgentVariant ? 'text-[var(--create-agent-control-icon)]' : undefined)
+                : issueColor}
+            />
+          )}
           {agentIdentityPrefix}
           <span
             ref={pillLabelRef}
@@ -6314,7 +6754,12 @@ export function ModelSelector({
           {!currentModel && triggerRemoteModelLoadFailed && (
             <CircleAlert size={dense ? 12 : 13} className="shrink-0 text-[var(--error-fg)]" />
           )}
-          {fieldEngine && (engineIconOnly || (!activeRouteBadgeName && !agentDevice)) ? engineMarkNode : activeRouteBadgeName && (nativeSourceRouteModelId || markSourceId) ? (
+          {fieldEngine && (engineIconOnly || (!activeRouteBadgeName && !agentDevice && !activeTriggerIsMekaHub)) ? engineMarkNode : activeTriggerIsMekaHub ? (
+            <MekaProviderMark
+              size={isCreateAgentVariant ? 12 : dense ? 12.3 : 13}
+              className="mr-1.5 shrink-0"
+            />
+          ) : activeRouteBadgeName && (nativeSourceRouteModelId || markSourceId) ? (
             <span className={cn('mr-1.5 inline-flex', isCreateAgentVariant ? 'text-[var(--create-agent-control-icon)]' : 'text-[var(--model-trigger-text)]')}>
               {nativeSourceRouteModelId ? (
                 <SourceRouteModelMark modelId={nativeSourceRouteModelId} />
@@ -6555,7 +7000,7 @@ export function ModelSelector({
       {...(preferenceStore ? { preferenceStore } : {})}
       vendorKey={vendorKey}
       deviceId={deviceId}
-      {...(remoteAgent ? { remoteAgent } : { remoteAgent: undefined })}
+      {...(localOnlyReason ? { localOnlyReason } : { remoteAgent })}
       fallbackAgentDeviceId={agentDevice?.deviceId ?? null}
       excludeSubscriptionDirect={excludeSubscriptionDirect}
       excludeChatBridgedCodex={excludeChatBridgedCodex}

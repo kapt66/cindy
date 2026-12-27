@@ -10,6 +10,10 @@ import {
   useProviderShareFavoriteSources,
 } from '@/state/providerShareFavorites';
 import {
+  agentDeviceFavoriteSource,
+  PLUGIN_ENGINE_FAVORITE_WIRE_AGENT,
+} from '@cindy/device-link';
+import {
   findPluginEngineForDisplay,
   boundByokPluginEffort,
   isPluginEngineSelectable,
@@ -19,6 +23,7 @@ import {
   matchingHostRoutedPluginHarnesses,
   PLUGIN_ENGINE_DEFAULT_MODEL,
   resolveHostRoutedPluginHarnessModelId,
+  resolvePluginEngineEffort,
   type PluginEngineChoice,
 } from '@/lib/pluginEngineSelection';
 import { type PluginEngineEffort, isPluginEngineEffort, pluginEngineHostProviderIdFromProviderId, pluginEngineHostRoutedProviderId } from '../../../shared/pluginEngines';
@@ -63,6 +68,33 @@ import { localizedModelDescription } from '@/lib/modelDescriptions';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { favoritesSyncFailureI18nKey } from './favoritesSyncFailure';
 import { mekaFavoriteHasCandidate, type MekaPickerContains } from '@/lib/mekaModelAllowlist';
+import { MEKA_MANAGED_MODEL_PROVIDER_ID } from '../../../shared/meka-model-supply-action';
+import type {
+  MekaHubAgent,
+  MekaProviderHubCatalogSnapshot,
+  MekaProviderHubSharedModel,
+  MekaProviderHubSharedSource,
+} from '../../../shared/mekaProviderHub';
+import {
+  clearMekaHubSelectionOrigin,
+  isSelectionOwnedByMekaHub,
+  markSelectedFromMekaHub,
+  useMekaHubSelectionOrigin,
+} from '@/hooks/useMekaProviderHubCatalog';
+import {
+  collectMekaHubBrandsFromProjectedRows,
+  encodeMekaHubRecentProviderId,
+  isBuiltinMekaHubAgent,
+  isManagedByMekaHub,
+  isMekaHubProjectedRowSelected,
+  matchesMekaHubProjectedRowQuery,
+  matchStoredCopyToMekaHubRow,
+  mekaHubBlockReasonI18nKey,
+  projectMekaHubRows,
+  type MekaHubCollectionSelection,
+  type MekaHubProjectedRow,
+} from '@/lib/mekaProviderHubModel';
+import { Badge } from '@/components/ui/badge';
 import { Check, ChevronRight, History, LayoutGrid, Loader2, Sparkles, Star, TriangleAlert } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useInitialPaint } from '@/hooks/useInitialPaint';
@@ -82,12 +114,20 @@ import type { AgentKind } from '@/hooks/useAgentCapabilities';
 import { cn } from '@/lib/utils';
 import { modelPriceDiscountLabelValues, type ModelPricePresentation } from '@/lib/modelPriceFormat';
 import type { Effort } from '@/lib/userPreferences.types';
-import { getModelEngineOverride, useModelEnginePrefsVersion } from '@/state/modelEnginePrefs';
+import {
+  clearModelEngineOverride,
+  getModelEngineOverride,
+  setModelEngineOverride,
+  useModelEnginePrefsVersion,
+} from '@/state/modelEnginePrefs';
 import { modelConfigCopyIdentity, type ModelConfigCopy } from '@/state/modelConfigCopy';
 import { useModelFavorites, type ModelFavoriteItem } from '@/state/modelFavorites';
 import { useProviderModelMemoryVersion } from '@/state/providerModelMemory';
-import { useAgentDeviceModelMemoryVersion } from '@/state/agentDeviceModelMemory';
-import { useRecentModels, type RecentModelItem } from '@/state/recentModels';
+import {
+  agentDeviceModelMemoryAccessors,
+  useAgentDeviceModelMemoryVersion,
+} from '@/state/agentDeviceModelMemory';
+import { recordRecentModel, useRecentModels, type RecentModelItem } from '@/state/recentModels';
 
 import { flashScrollbar } from '@/lib/scrollbarAutoHide';
 import { stopWheelPropagation } from '@/lib/stopWheelPropagation';
@@ -106,7 +146,11 @@ import { isSourceRouteProviderId } from '@/features/model-groups/sourceRouteProv
 import { EffortQuickMenu, EffortQuickMenuPopover } from './EffortQuickMenu';
 import { useEffortQuickMenuState, type EffortScrubOutcome } from './useEffortScrubGesture';
 import { UnifiedModelRail } from './UnifiedModelRail';
-import { useUnifiedRowActions, withOptimisticConfig } from './useUnifiedRowActions';
+import {
+  useUnifiedRowActions,
+  withOptimisticConfig,
+  type UnifiedOptimisticConfig,
+} from './useUnifiedRowActions';
 import { useUnifiedModelWindow } from './useUnifiedModelWindow';
 import { UnifiedModelRow } from './UnifiedModelRow';
 import {
@@ -128,6 +172,7 @@ import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
 import { ModelPoolQuotaSummary } from './ModelPoolQuota';
 import type { ProviderGroupUsageOf, ProviderUsageScope } from './useProviderWeeklyQuota';
 import {
+  agentKindOfEngine,
   anchorKey,
   favoriteMatchesSelection,
   engineOfAgentKind,
@@ -150,6 +195,7 @@ import {
   type ForeignFavoriteRow,
   type UnifiedAnchor,
   type UnifiedListRow,
+  type UnifiedListSection,
   type BuiltInUnifiedListRow,
   type BoundPluginDisplayEntry,
   type ModelDisplayEntry,
@@ -172,6 +218,7 @@ const ROUTE_CELL_KEY = 'model-groups';
 const ROUTE_ALL = ':all';
 const ROUTE_GROUPS = ':groups';
 const MODEL_BRAND_TABS_FROM = 3;
+const MEKA_HUB_BRAND_TABS_MIN_ROWS = 10;
 const noop = (): void => {};
 function boundPluginDisplayEntry(providerId: string, modelId: string, model?: CatalogModel): BoundPluginDisplayEntry {
   return {
@@ -243,6 +290,52 @@ export interface UnifiedModelPanelProps {
   scope: 'draft' | 'session';
   isVisible: (providerId: string, model: CatalogModel, agent: AgentKind) => boolean;
   mekaPickerContains?: MekaPickerContains | null;
+  mekaHub?: {
+    catalog: MekaProviderHubCatalogSnapshot;
+    showCollectionTab: boolean;
+    managedShareIds: ReadonlySet<string>;
+    isRemoteWorkspace: boolean;
+    localOnly?: boolean;
+    originScopeKey?: string | null;
+    currentAgent: MekaHubAgent;
+    canSwitchBuiltinAgent?: boolean;
+    canRelocateSharedDevice?: boolean;
+    activeSelectedViaHub?: boolean;
+    activeSelection: MekaHubCollectionSelection;
+    onSelectSharedModel: (args: {
+      source: MekaProviderHubSharedSource;
+      model: MekaProviderHubSharedModel;
+      agent: MekaHubAgent;
+      wireModelId: string;
+      deviceId: string | null;
+      effort: Effort | '';
+      fast: boolean | 'ultrafast';
+      favoriteUid?: string | null;
+    }) => void | boolean | Promise<void | boolean>;
+    onConfigureSharedModel?: (args: {
+      source: MekaProviderHubSharedSource;
+      model: MekaProviderHubSharedModel;
+      agent: MekaHubAgent;
+      wireModelId: string;
+      deviceId: string | null;
+      effort: Effort | '';
+      fast: boolean | 'ultrafast';
+      favoriteUid?: string | null;
+    }) => void | boolean | Promise<void | boolean>;
+    onSelectPluginEngine?: (args: {
+      providerId: string;
+      modelId: string;
+      deviceId?: string;
+      effort?: Effort;
+    }) => void | boolean | Promise<void | boolean>;
+    onConfigurePluginEngine?: (args: {
+      providerId: string;
+      modelId: string;
+      deviceId?: string;
+      effort?: Effort;
+    }) => void | boolean | Promise<void | boolean>;
+    onPrefetchSharedSource?: (source: MekaProviderHubSharedSource) => void;
+  };
   excludeProvider?: (provider: ProviderView, agent: AgentKind) => boolean;
   listHiddenProviderIds?: ReadonlySet<string>;
   excludeModel?: (model: CatalogModel, provider: ProviderView, agent: AgentKind) => boolean;
@@ -436,6 +529,7 @@ function UnifiedModelPanelContent({
   scope,
   isVisible,
   mekaPickerContains,
+  mekaHub,
   excludeProvider,
   listHiddenProviderIds,
   excludeModel,
@@ -525,10 +619,20 @@ function UnifiedModelPanelContent({
   const pluginEngineChoiceLabel = usePluginEngineChoiceLabel();
   const pluginEngineModelLabel = usePluginEngineModelLabel();
   const pluginEngineEffortLabel = usePluginEngineEffortLabel();
+  const effectiveMekaOriginScopeKey = mekaHub?.showCollectionTab
+    ? (mekaHub.originScopeKey === undefined ? 'draft' : mekaHub.originScopeKey)
+    : null;
   const { visiblePluginEngines, hiddenLocalPluginEngines } = useMemo(() => {
     const visible: PluginEngineChoice[] = [];
     const hidden: PluginEngineChoice[] = [];
     for (const engine of pluginEngines?.engines ?? []) {
+      const managedByHub =
+        !!mekaHub?.showCollectionTab &&
+        isManagedByMekaHub(mekaHub.catalog, {
+          deviceId: engine.deviceId,
+          providerId: engine.providerId,
+        });
+      if (managedByHub) continue;
       const localInstall = !engine.deviceId && !isSourceRouteProviderId(engine.providerId);
       const selectable = isPluginEngineSelectable(engine);
       const unavailableLocal = isUnavailableLocalPluginEngine(engine);
@@ -540,10 +644,19 @@ function UnifiedModelPanelContent({
       }
     }
     return {
-      visiblePluginEngines: pluginEngines ? { ...pluginEngines, engines: visible } : undefined,
+      visiblePluginEngines: pluginEngines
+        ? {
+            ...pluginEngines,
+            engines: visible,
+            onSelect: (selection: Parameters<typeof pluginEngines.onSelect>[0]) => {
+              clearMekaHubSelectionOrigin(effectiveMekaOriginScopeKey);
+              return pluginEngines.onSelect(selection);
+            },
+          }
+        : undefined,
       hiddenLocalPluginEngines: hidden,
     };
-  }, [pluginEngines]);
+  }, [pluginEngines, mekaHub?.showCollectionTab, mekaHub?.catalog, effectiveMekaOriginScopeKey]);
   const activeHiddenPluginEngine = pluginEngines?.active
     ? findPluginEngineForDisplay(hiddenLocalPluginEngines, pluginEngines.active)
     : undefined;
@@ -551,15 +664,22 @@ function UnifiedModelPanelContent({
     () => (visiblePluginEngines?.engines ?? []).filter((engine) => isSourceRouteProviderId(engine.providerId)),
     [visiblePluginEngines],
   );
+  const managedHubShareIds = mekaHub?.managedShareIds;
   const directPluginEngines = useMemo(
     () => [
       ...(visiblePluginEngines?.engines ?? []).filter((engine) =>
         !isSourceRouteProviderId(engine.providerId)
+        && !(
+          managedHubShareIds?.size &&
+          engine.deviceId &&
+          isProviderShareAgentDeviceId(engine.deviceId) &&
+          managedHubShareIds.has(engine.deviceId.slice('share:'.length))
+        )
         && (!isPureHostRoutedPluginEngine(engine) || !isPluginEngineSelectable(engine)
           || isSamePluginEngineChoice(pluginEngines?.active, engine))),
       ...(activeHiddenPluginEngine ? [activeHiddenPluginEngine] : []),
     ],
-    [visiblePluginEngines, pluginEngines?.active, activeHiddenPluginEngine],
+    [visiblePluginEngines, managedHubShareIds, pluginEngines?.active, activeHiddenPluginEngine],
   );
   const pluginEngineTabs = useMemo<readonly PluginEngineRailTab[] | undefined>(() => {
     if (pluginEngineTabsProp) return pluginEngineTabsProp;
@@ -605,8 +725,10 @@ function UnifiedModelPanelContent({
       : { items: storedFavorites, store: LOCAL_MODEL_FAVORITE_STORE }),
   });
   useEffect(() => {
-    if (isSharedProvider || hasRemoteSources) ensureProviderShareReceivedStarted();
-  }, [isSharedProvider, hasRemoteSources]);
+    if (isSharedProvider || hasRemoteSources || mekaHub?.showCollectionTab) {
+      ensureProviderShareReceivedStarted();
+    }
+  }, [isSharedProvider, hasRemoteSources, mekaHub?.showCollectionTab]);
   const homeFavoriteItems = remoteSources?.favoritesDeviceId ? remoteFavorites.items : null;
   useEffect(() => {
     if (homeFavoriteItems) requestProviderShareFavoriteRegions(providerShareFavoriteRegionsOf(homeFavoriteItems));
@@ -624,7 +746,81 @@ function UnifiedModelPanelContent({
 
   const sessionAgent = sessionEngineFilter?.currentAgent;
 
+  const mekaHubOrigin = useMekaHubSelectionOrigin(effectiveMekaOriginScopeKey);
+  const mekaProjectedRows = useMemo<MekaHubProjectedRow[]>(() => {
+    if (deferCatalog || !mekaHub?.showCollectionTab) return [];
+    return projectMekaHubRows({
+      catalog: mekaHub.catalog,
+      localProviders: remoteSources?.localProviders ?? providers,
+      remoteGroups: remoteSources?.groups,
+      livePluginEngines: pluginEngines?.engines,
+      allowedBuiltinAgents: agents,
+      isRemoteWorkspace: mekaHub.isRemoteWorkspace,
+      scope,
+      currentAgent: mekaHub.currentAgent,
+      activeDeviceId: mekaHub.activeSelection.deviceId,
+      canSwitchBuiltinAgent: Boolean(mekaHub.canSwitchBuiltinAgent),
+      canRelocateSharedDevice: Boolean(mekaHub.canRelocateSharedDevice),
+      canSelectPluginEngine: Boolean(mekaHub.onSelectPluginEngine),
+      localOnly: Boolean(mekaHub.localOnly),
+    });
+  }, [
+    deferCatalog,
+    mekaHub?.showCollectionTab,
+    mekaHub?.catalog,
+    mekaHub?.isRemoteWorkspace,
+    mekaHub?.currentAgent,
+    mekaHub?.activeSelection.deviceId,
+    mekaHub?.canSwitchBuiltinAgent,
+    mekaHub?.canRelocateSharedDevice,
+    mekaHub?.onSelectPluginEngine,
+    mekaHub?.localOnly,
+    remoteSources?.localProviders,
+    remoteSources?.groups,
+    providers,
+    pluginEngines?.engines,
+    agents,
+    scope,
+  ]);
+  const mekaHubActiveTarget = useMemo(
+    () =>
+      pluginEngines?.active
+        ? {
+            deviceId: pluginEngines.active.deviceId ?? null,
+            providerId: pluginEngines.active.providerId,
+            modelId: pluginEngines.active.modelId,
+          }
+        : mekaHub
+          ? {
+              deviceId: mekaHub.activeSelection.deviceId,
+              providerId: mekaHub.activeSelection.providerId,
+              modelId: mekaHub.activeSelection.modelId,
+            }
+          : null,
+    [
+      pluginEngines?.active,
+      mekaHub?.activeSelection.deviceId,
+      mekaHub?.activeSelection.providerId,
+      mekaHub?.activeSelection.modelId,
+    ],
+  );
+  const effectiveActiveSelectedViaHub = useMemo(() => {
+    if (!mekaHub?.showCollectionTab || !mekaHubActiveTarget) return false;
+    if (mekaHub.activeSelectedViaHub !== undefined) return mekaHub.activeSelectedViaHub;
+    return isSelectionOwnedByMekaHub(mekaHub.catalog, mekaHubActiveTarget, mekaHubOrigin);
+  }, [
+    mekaHub?.showCollectionTab,
+    mekaHub?.activeSelectedViaHub,
+    mekaHub?.catalog,
+    mekaHubActiveTarget,
+    mekaHubOrigin,
+  ]);
+
   const selectionInitialTarget = useMemo((): { rail: UnifiedRailFilter; subs: Readonly<Record<string, string>> } => {
+    const mekaHubTarget = (): { rail: UnifiedRailFilter; subs: Readonly<Record<string, string>> } => ({
+      rail: { kind: 'provider', providerId: MEKA_MANAGED_MODEL_PROVIDER_ID },
+      subs: {},
+    });
     if (followSession?.active) return { rail: RAIL_ALL, subs: {} };
     if (initialRouteTarget?.kind === 'custom') {
       return initialRouteTarget.deviceId
@@ -639,6 +835,9 @@ function UnifiedModelPanelContent({
       if (isSourceRouteProviderId(pluginEngines.active.providerId)) {
         return { rail: ROUTE_CELL, subs: { [ROUTE_CELL_KEY]: pluginEngines.active.providerId } };
       }
+      if (mekaHub?.showCollectionTab && effectiveActiveSelectedViaHub) {
+        return mekaHubTarget();
+      }
       return {
         rail: {
           kind: 'plugin-engine',
@@ -647,6 +846,9 @@ function UnifiedModelPanelContent({
         },
         subs: {},
       };
+    }
+    if (mekaHub?.showCollectionTab && effectiveActiveSelectedViaHub) {
+      return mekaHubTarget();
     }
     if (selected.providerId && selected.modelId) {
       if (isSourceRouteProviderId(selected.providerId)) {
@@ -660,7 +862,16 @@ function UnifiedModelPanelContent({
       };
     }
     return { rail: RAIL_ALL, subs: {} };
-  }, [followSession?.active, initialRouteTarget, pluginEngines?.active, activeHiddenPluginEngine, selected.providerId, selected.modelId]);
+  }, [
+    followSession?.active,
+    initialRouteTarget,
+    pluginEngines?.active,
+    activeHiddenPluginEngine,
+    mekaHub,
+    effectiveActiveSelectedViaHub,
+    selected.providerId,
+    selected.modelId,
+  ]);
   const [rail, setRail] = useState<UnifiedRailFilter>(() => selectionInitialTarget.rail);
   const restoredRailKeyRef = useRef<string | null>(
     selectionInitialTarget.rail.kind === 'all' ? null : railItemKey(selectionInitialTarget.rail),
@@ -681,7 +892,7 @@ function UnifiedModelPanelContent({
   useEffect(() => {
     if (lastSessionAgentRef.current === sessionAgent) return;
     lastSessionAgentRef.current = sessionAgent;
-    setRail({ kind: 'all' });
+    setRail((current) => (current.kind === 'engine' ? { kind: 'all' } : current));
   }, [sessionAgent]);
   const [flyAnchor, setFlyAnchor] = useState<UnifiedAnchor | null>(null);
   const [flyAnchorEl, setFlyAnchorEl] = useState<HTMLElement | null>(null);
@@ -833,17 +1044,60 @@ function UnifiedModelPanelContent({
     );
     const localProviderIds = new Set((localRailItems ?? []).map(railItemKey));
     const boundProviderIds = new Set(boundPluginEntries.map(entry => entry.providerId));
-    const items: UnifiedRailItem[] = !localRailItems ? localCatalog : [
+    const managedShareIds = mekaHub?.managedShareIds;
+    const activeRemoteDevice = remoteSources?.active?.deviceId ?? null;
+    const rawItems: UnifiedRailItem[] = !localRailItems ? localCatalog : [
       ...localRailItems,
       ...localCatalog.filter(item => item.kind === 'provider' && boundProviderIds.has(item.providerId) && !localProviderIds.has(railItemKey(item))),
       ...(remoteGroups ?? []).flatMap((group) =>
-        group.providerIds.map((providerId) => ({
-          kind: 'remote-provider' as const,
-          deviceId: group.deviceId,
-          providerId,
-        })),
+        group.providerIds
+          .filter((providerId) => {
+            if (
+              remoteSources?.active &&
+              remoteSources.active.deviceId === group.deviceId &&
+              remoteSources.active.providerId === providerId
+            ) {
+              return true;
+            }
+            if (
+              mekaHub?.showCollectionTab &&
+              isManagedByMekaHub(mekaHub.catalog, {
+                deviceId: group.deviceId,
+                providerId,
+              })
+            ) {
+              return false;
+            }
+            if (
+              managedShareIds?.size &&
+              isProviderShareAgentDeviceId(group.deviceId) &&
+              group.deviceId !== activeRemoteDevice &&
+              managedShareIds.has(group.deviceId.slice('share:'.length))
+            ) {
+              return false;
+            }
+            return true;
+          })
+          .map((providerId) => ({
+            kind: 'remote-provider' as const,
+            deviceId: group.deviceId,
+            providerId,
+          })),
       ),
     ];
+    const hasMekaRail = rawItems.some(
+      (item) => item.kind === 'provider' && item.providerId === MEKA_MANAGED_MODEL_PROVIDER_ID,
+    );
+    const items: UnifiedRailItem[] =
+      mekaHub?.showCollectionTab && !hasMekaRail
+        ? (() => {
+            const allIdx = rawItems.findIndex((item) => item.kind === 'all');
+            const mekaItem: UnifiedRailItem = { kind: 'provider', providerId: MEKA_MANAGED_MODEL_PROVIDER_ID };
+            return allIdx >= 0
+              ? [...rawItems.slice(0, allIdx + 1), mekaItem, ...rawItems.slice(allIdx + 1)]
+              : [mekaItem, ...rawItems];
+          })()
+        : rawItems;
     const engineTabs = (JSON.parse(pluginEngineTabsKey) as Array<[string, string]>)
       .map(([providerId, deviceId]) => ({ providerId, ...(deviceId ? { deviceId } : {}) }));
     const groupTabs = deviceModelGroupTabsKey ? deviceModelGroupTabsKey.split('\n').map((deviceId) => ({ deviceId })) : [];
@@ -855,7 +1109,7 @@ function UnifiedModelPanelContent({
     ];
     return withRemoteModelGroupRailItems(withRemotePluginEngineRailItems(
       [...items.slice(0, all + 1), ...inserted, ...items.slice(all + 1)], engineTabs), groupTabs);
-  }, [entries, boundPluginEntries, catalogProviderOrder, localRailItems, remoteGroups, hasModelGroupsView, pluginEngineTabsKey, deviceModelGroupTabsKey, foldedProviderIds]);
+  }, [entries, boundPluginEntries, catalogProviderOrder, localRailItems, remoteGroups, hasModelGroupsView, pluginEngineTabsKey, deviceModelGroupTabsKey, foldedProviderIds, mekaHub?.showCollectionTab, mekaHub?.catalog, mekaHub?.managedShareIds, remoteSources?.active]);
   const railListed = rail.kind === 'all' || railItems.some((item) => railItemKey(item) === railItemKey(rail));
   useEffect(() => {
     if (railListed || restoredRailKeyRef.current === railItemKey(rail)) return;
@@ -871,6 +1125,12 @@ function UnifiedModelPanelContent({
     [remoteActiveDeviceId, remoteActiveProviderId],
   );
   const effectiveRail = remoteRail ?? (query.trim() || !railListed ? RAIL_ALL : rail);
+  const mekaCollectionRailSelected =
+    remoteRail === null &&
+    railListed &&
+    effectiveRail.kind === 'provider' &&
+    effectiveRail.providerId === MEKA_MANAGED_MODEL_PROVIDER_ID &&
+    !!mekaHub?.showCollectionTab;
   const remoteListPending = remoteRail !== null && !remoteSources?.ready;
   const hasAllRecentTab = selectionPolicy !== 'official' && !deviceId;
   const hasAllFavoritesTab = selectionPolicy !== 'official';
@@ -1088,24 +1348,75 @@ function UnifiedModelPanelContent({
   const deviceFavoriteGroups = remoteSources?.groups;
   const unavailableDeviceIds = remoteSources?.unavailableDeviceIds;
   const deviceFavoritesEnabled =
-    !!remoteSources?.onSelectDeviceFavorite &&
-    !remoteSources.active &&
+    (!!remoteSources?.onSelectDeviceFavorite || !!mekaHub?.showCollectionTab) &&
+    !remoteSources?.active &&
     selectionPolicy === 'personalized';
   const resolveDeviceFavorite = useMemo(() => {
     if (!deviceFavoritesEnabled) return undefined;
     return (item: ModelFavoriteItem): ForeignFavoriteRow | null => {
+      if (mekaHub?.showCollectionTab && mekaProjectedRows.length > 0) {
+        const matchedHub = matchStoredCopyToMekaHubRow(item, mekaProjectedRows, {
+          homeDeviceId: favoritesHomeDeviceId,
+          sharedFavoriteSources,
+        });
+        if (matchedHub) {
+          const favorite: ModelFavoriteItem = {
+            ...item,
+            providerId: matchedHub.entry.providerId,
+          };
+          if (matchedHub.kind === 'acp') {
+            return {
+              entry: matchedHub.entry,
+              favorite,
+              agentDeviceId: matchedHub.sourceDeviceId ?? '',
+              mekaHub: matchedHub,
+              unavailable: true,
+            };
+          }
+          const isManagedBuiltin = isManagedByMekaHub(mekaHub.catalog, {
+            deviceId: matchedHub.sourceDeviceId,
+            providerId: matchedHub.source.localProviderId,
+          });
+          if (isManagedBuiltin) {
+            const blocked = !matchedHub.selectable || mekaHub.isRemoteWorkspace;
+            return {
+              entry: matchedHub.entry,
+              favorite,
+              agentDeviceId: matchedHub.sourceDeviceId ?? '',
+              mekaHub: matchedHub,
+              ...(blocked ? { unavailable: true as const } : {}),
+            };
+          }
+        }
+      }
       const shareDeviceId = sharedFavoriteSources.get(item.providerId);
-      const share = shareDeviceId ? parseProviderShareFavoriteSource(item.providerId) : null;
-      const source = share && shareDeviceId
-        ? { deviceId: shareDeviceId, providerId: share.providerId }
+      const share = parseProviderShareFavoriteSource(item.providerId);
+      const effectiveShareDeviceId =
+        shareDeviceId ?? (share ? `share:${share.shareId}` : undefined);
+      const source = share && effectiveShareDeviceId
+        ? { deviceId: effectiveShareDeviceId, providerId: share.providerId }
         : agentDeviceOfFavorite(item.providerId, favoritesHomeDeviceId);
       if (!source) return null;
       const favorite: ModelFavoriteItem = { ...item, providerId: source.providerId };
+      if (
+        mekaHub?.showCollectionTab &&
+        isManagedByMekaHub(mekaHub.catalog, {
+          deviceId: source.deviceId,
+          providerId: source.providerId,
+        })
+      ) {
+        return {
+          entry: unavailableFavoriteEntry(favorite),
+          favorite,
+          agentDeviceId: source.deviceId,
+          unavailable: true,
+        };
+      }
       const group = deviceFavoriteGroups?.find((candidate) => candidate.deviceId === source.deviceId);
       if (group) {
         const ofProvider = group.entries.filter((candidate) => candidate.providerId === source.providerId);
         const entry = resolveStoredModelEntry(ofProvider, source.providerId, item.modelId);
-        return entry ? { entry, favorite, agentDeviceId: source.deviceId } : null;
+        if (entry) return { entry, favorite, agentDeviceId: source.deviceId };
       }
       return unavailableDeviceIds?.includes(source.deviceId)
         ? {
@@ -1116,19 +1427,77 @@ function UnifiedModelPanelContent({
           }
         : null;
     };
-  }, [deviceFavoritesEnabled, favoritesHomeDeviceId, deviceFavoriteGroups, unavailableDeviceIds, sharedFavoriteSources]);
+  }, [
+    deviceFavoritesEnabled,
+    favoritesHomeDeviceId,
+    deviceFavoriteGroups,
+    unavailableDeviceIds,
+    sharedFavoriteSources,
+    mekaProjectedRows,
+    mekaHub?.showCollectionTab,
+    mekaHub?.catalog,
+    mekaHub?.isRemoteWorkspace,
+  ]);
+
+  const allPluginEnginesForFavorites = useMemo<readonly PluginEngineChoice[]>(() => {
+    const base = pluginEngines?.engines ?? [];
+    if (mekaProjectedRows.length === 0) return base;
+    const extras: PluginEngineChoice[] = [];
+    for (const row of mekaProjectedRows) {
+      if (row.kind !== 'acp') continue;
+      if (
+        !base.some((engine) => isSamePluginEngineChoice(engine, row.engine)) &&
+        !extras.some((engine) => isSamePluginEngineChoice(engine, row.engine))
+      ) {
+        extras.push(row.engine);
+      }
+    }
+    return extras.length > 0 ? [...base, ...extras] : base;
+  }, [pluginEngines?.engines, mekaProjectedRows]);
 
   const resolvePluginFavorite = useMemo(() => {
-    if (!pluginEngines || selectionPolicy === 'official') return undefined;
-    return (item: ModelFavoriteItem, { localOnly = false } = {}): ResolvedPluginEngineFavorite | null =>
-      resolvePluginEngineFavorite(item, pluginEngines.engines, {
+    if ((!pluginEngines && !mekaHub?.onSelectPluginEngine) || selectionPolicy === 'official') {
+      return undefined;
+    }
+    return (item: ModelFavoriteItem, { localOnly = false } = {}): ResolvedPluginEngineFavorite | null => {
+      const resolved = resolvePluginEngineFavorite(item, allPluginEnginesForFavorites, {
         localOnly,
         homeDeviceId: favoritesHomeDeviceId,
         sharedFavoriteSources,
-        running: pluginEngines.running,
+        running: pluginEngines?.running,
         ...(resolveStoredPluginEngineAlias ? { resolveAlias: resolveStoredPluginEngineAlias } : {}),
       });
-  }, [pluginEngines, selectionPolicy, favoritesHomeDeviceId, sharedFavoriteSources, resolveStoredPluginEngineAlias]);
+      if (
+        resolved &&
+        mekaHub?.showCollectionTab &&
+        isManagedByMekaHub(mekaHub.catalog, {
+          deviceId: resolved.engine.deviceId,
+          providerId: resolved.engine.providerId,
+        })
+      ) {
+        const matchedAcp = matchStoredCopyToMekaHubRow(item, mekaProjectedRows, {
+          homeDeviceId: favoritesHomeDeviceId,
+          sharedFavoriteSources,
+        });
+        if (mekaHub.isRemoteWorkspace || !matchedAcp || matchedAcp.kind !== 'acp' || !matchedAcp.selectable) {
+          return null;
+        }
+      }
+      return resolved;
+    };
+  }, [
+    pluginEngines,
+    mekaHub?.onSelectPluginEngine,
+    mekaHub?.showCollectionTab,
+    mekaHub?.catalog,
+    mekaHub?.isRemoteWorkspace,
+    mekaProjectedRows,
+    allPluginEnginesForFavorites,
+    selectionPolicy,
+    favoritesHomeDeviceId,
+    sharedFavoriteSources,
+    resolveStoredPluginEngineAlias,
+  ]);
   const resolveBoundPluginFavorite = useCallback((item: ModelFavoriteItem): BoundPluginDisplayEntry | null => {
     if (deviceId || selectionPolicy !== 'personalized') return null;
     const providerId = pluginEngineHostProviderIdFromProviderId(item.providerId);
@@ -1157,26 +1526,104 @@ function UnifiedModelPanelContent({
     [defaultPluginModelLabel],
   );
 
-  const listedSections = useMemo(
-    () =>
-      deferCatalog ? [] : routeAllEntries ? buildUnifiedListSections({
-        entries: routeAllEntries,
-        favorites,
-        ...(routeAllPluginFavorite
-          ? {
-              resolvePluginEngineFavorite: routeAllPluginFavorite,
-              matchesPluginEngineFavorite: matchesPluginFavorite,
-            }
-          : {}),
-        query: '',
-        rail: RAIL_ALL,
-        effectiveEngineOf,
-        providerOrder,
-        ...(routeAllResolvableEntries && routeAllResolvableEntries !== routeAllEntries
-          ? { resolveEntries: routeAllResolvableEntries }
-          : {}),
-        ...(resolveStoredProviderAlias ? { resolveStoredProviderAlias } : {}),
-      }) : buildUnifiedListSections({
+  const homeStoredFavorites = useMemo<readonly ModelFavoriteItem[]>(() => {
+    if (selectionPolicy === 'official') return NO_FAVORITES;
+    if (preferenceStore) return preferenceStore.favorites.items;
+    if (remoteSources?.favoritesDeviceId) return remoteFavorites.items;
+    return storedFavorites;
+  }, [selectionPolicy, preferenceStore, remoteSources?.favoritesDeviceId, remoteFavorites.items, storedFavorites]);
+
+  const mekaHubGroupMeta = useMemo(() => {
+    if (!mekaHub?.showCollectionTab) return null;
+    const assigned = mekaHub.catalog.assignedGroup;
+    return {
+      label: assigned ? `Cindy Meka · ${assigned.name}` : 'Cindy Meka',
+      paused: assigned?.status === 'paused',
+    };
+  }, [mekaHub?.showCollectionTab, mekaHub?.catalog.assignedGroup]);
+
+  const mekaHubFavoriteRows = useMemo<BuiltInUnifiedListRow[]>(() => {
+    if (deferCatalog || !mekaHub?.showCollectionTab || selectionPolicy === 'official') return [];
+    const rows: BuiltInUnifiedListRow[] = [];
+    for (const item of homeStoredFavorites) {
+      const matched = matchStoredCopyToMekaHubRow(item, mekaProjectedRows, {
+        homeDeviceId: favoritesHomeDeviceId,
+        sharedFavoriteSources,
+      });
+      if (!matched) continue;
+      rows.push({
+        anchor: {
+          kind: 'fav',
+          uid: item.uid,
+          providerId: matched.entry.providerId,
+          modelId: matched.entry.modelId,
+        },
+        entry: matched.entry,
+        favorite: { ...item, providerId: matched.entry.providerId },
+        mekaHub: matched,
+        ...(matched.selectable ? {} : { unavailable: true as const }),
+      });
+    }
+    return rows;
+  }, [
+    deferCatalog,
+    mekaHub?.showCollectionTab,
+    selectionPolicy,
+    homeStoredFavorites,
+    mekaProjectedRows,
+    favoritesHomeDeviceId,
+    sharedFavoriteSources,
+  ]);
+
+  const mekaHubMainRows = useMemo<BuiltInUnifiedListRow[]>(() => {
+    if (deferCatalog || !mekaHub?.showCollectionTab) return [];
+    return mekaProjectedRows.map((row): BuiltInUnifiedListRow => ({
+      anchor: row.anchor,
+      entry: row.entry,
+      mekaHub: row,
+      ...(row.selectable ? {} : { unavailable: true as const }),
+    }));
+  }, [deferCatalog, mekaHub?.showCollectionTab, mekaProjectedRows]);
+
+  const listedSections = useMemo<UnifiedListSection[]>(
+    () => {
+      if (deferCatalog) return [];
+      if (mekaCollectionRailSelected && mekaHub) {
+        const result: ReturnType<typeof buildUnifiedListSections> = [];
+        if (mekaHubFavoriteRows.length > 0) {
+          result.push({ key: 'favorites', kind: 'favorites', rows: mekaHubFavoriteRows });
+        }
+        if (mekaHubMainRows.length > 0 && mekaHubGroupMeta) {
+          result.push({
+            key: 'group:meka-hub',
+            kind: 'group',
+            mekaHubGroup: mekaHubGroupMeta,
+            rows: mekaHubMainRows,
+          });
+        }
+        return result;
+      }
+      if (routeAllEntries) {
+        return buildUnifiedListSections({
+          entries: routeAllEntries,
+          favorites,
+          ...(routeAllPluginFavorite
+            ? {
+                resolvePluginEngineFavorite: routeAllPluginFavorite,
+                matchesPluginEngineFavorite: matchesPluginFavorite,
+              }
+            : {}),
+          query: '',
+          rail: RAIL_ALL,
+          effectiveEngineOf,
+          providerOrder,
+          ...(routeAllResolvableEntries && routeAllResolvableEntries !== routeAllEntries
+            ? { resolveEntries: routeAllResolvableEntries }
+            : {}),
+          ...(resolveStoredProviderAlias ? { resolveStoredProviderAlias } : {}),
+        });
+      }
+      const base = buildUnifiedListSections({
         entries,
         boundPluginEntries,
         favorites: mekaPickerContains && scope === 'draft' ? favorites.filter(item =>
@@ -1204,8 +1651,148 @@ function UnifiedModelPanelContent({
         ...(foldedProviderIds?.size ? { listHiddenProviderIds: foldedProviderIds } : {}),
         ...(resolvableEntries !== entries ? { resolveEntries: resolvableEntries } : {}),
         ...(resolveStoredProviderAlias ? { resolveStoredProviderAlias } : {}),
-      }),
-    [deferCatalog, entries, boundPluginEntries, providers, resolvableEntries, resolveStoredProviderAlias, favorites, recentModels, resolveDeviceFavorite, resolvePluginFavorite, resolveBoundPluginFavorite, matchesPluginFavorite, query, listRail, routeAllEntries, routeAllResolvableEntries, routeAllPluginFavorite, effectiveEngineOf, providerOrder, catalogProviderOrder, t, foldedProviderIds, scope, mekaPickerContains],
+      });
+
+      if (listRail.kind === 'recent' && mekaHub?.showCollectionTab && mekaProjectedRows.length > 0) {
+        const existingRecentKeys = new Set(
+          base
+            .filter((section) => section.kind === 'recent')
+            .flatMap((section) => section.rows.map((row) => anchorKey(row.anchor))),
+        );
+        const mekaRecentRows: BuiltInUnifiedListRow[] = [];
+        for (const item of recentModels) {
+          const matched = matchStoredCopyToMekaHubRow(item, mekaProjectedRows, {
+            homeDeviceId: favoritesHomeDeviceId,
+            sharedFavoriteSources,
+          });
+          if (!matched) continue;
+          if (query.trim() && !matchesMekaHubProjectedRowQuery(matched, query, t)) continue;
+          const anchor: UnifiedAnchor = {
+            kind: 'recent',
+            key: modelConfigCopyIdentity(item),
+            providerId: matched.entry.providerId,
+            modelId: matched.entry.modelId,
+          };
+          if (existingRecentKeys.has(anchorKey(anchor))) continue;
+          mekaRecentRows.push({
+            anchor,
+            entry: matched.entry,
+            recent: { ...item, providerId: matched.entry.providerId },
+            mekaHub: matched,
+            ...(matched.selectable ? {} : { unavailable: true as const }),
+          });
+        }
+        if (mekaRecentRows.length > 0) {
+          const existingSection = base.find((section) => section.kind === 'recent');
+          if (existingSection) {
+            return base.map((section) =>
+              section.kind === 'recent'
+                ? {
+                    ...section,
+                    rows: [...section.rows, ...mekaRecentRows]
+                      .sort((a, b) => (b.recent?.usedAt ?? 0) - (a.recent?.usedAt ?? 0))
+                      .slice(0, 5),
+                  }
+                : section,
+            );
+          }
+          return [
+            {
+              key: 'recent',
+              kind: 'recent',
+              rows: [...mekaRecentRows]
+                .sort((a, b) => (b.recent?.usedAt ?? 0) - (a.recent?.usedAt ?? 0))
+                .slice(0, 5),
+            },
+          ];
+        }
+      }
+
+      if (
+        listRail.kind === 'all' &&
+        mekaHub?.showCollectionTab &&
+        mekaHubGroupMeta &&
+        mekaProjectedRows.length > 0
+      ) {
+        const localPluginVisible = visiblePluginEngines?.engines ?? [];
+        const dedupedMekaRows: BuiltInUnifiedListRow[] = [];
+        for (const projected of mekaProjectedRows) {
+          if (query.trim() && !matchesMekaHubProjectedRowQuery(projected, query, t)) continue;
+          if (projected.sourceDeviceId === null) {
+            if (
+              projected.kind === 'builtin' &&
+              entries.some(
+                (entry) =>
+                  entry.providerId === projected.entry.providerId &&
+                  !foldedProviderIds?.has(entry.providerId) &&
+                  entryMatchesModelId(entry, projected.entry.modelId),
+              )
+            ) {
+              continue;
+            }
+            if (
+              projected.kind === 'acp' &&
+              localPluginVisible.some((engine) => isSamePluginEngineChoice(engine, projected.engine))
+            ) {
+              continue;
+            }
+          }
+          dedupedMekaRows.push({
+            anchor: projected.anchor,
+            entry: projected.entry,
+            mekaHub: projected,
+            ...(projected.selectable ? {} : { unavailable: true as const }),
+          });
+        }
+        if (dedupedMekaRows.length > 0) {
+          return [
+            ...base,
+            {
+              key: 'group:meka-hub',
+              kind: 'group',
+              mekaHubGroup: mekaHubGroupMeta,
+              rows: dedupedMekaRows,
+            },
+          ];
+        }
+      }
+      return base;
+    },
+    [
+      deferCatalog,
+      mekaCollectionRailSelected,
+      mekaHub,
+      mekaHubFavoriteRows,
+      mekaHubMainRows,
+      mekaHubGroupMeta,
+      mekaProjectedRows,
+      entries,
+      boundPluginEntries,
+      providers,
+      resolvableEntries,
+      resolveStoredProviderAlias,
+      favorites,
+      recentModels,
+      resolveDeviceFavorite,
+      resolvePluginFavorite,
+      resolveBoundPluginFavorite,
+      matchesPluginFavorite,
+      query,
+      listRail,
+      routeAllEntries,
+      routeAllResolvableEntries,
+      routeAllPluginFavorite,
+      effectiveEngineOf,
+      providerOrder,
+      catalogProviderOrder,
+      t,
+      foldedProviderIds,
+      scope,
+      mekaPickerContains,
+      favoritesHomeDeviceId,
+      sharedFavoriteSources,
+      visiblePluginEngines,
+    ],
   );
   const hiddenSections = useMemo(
     () =>
@@ -1241,13 +1828,26 @@ function UnifiedModelPanelContent({
   const brandTabs = useMemo<PickerSubTab[] | null>(() => {
     if (!brandRailKey) return null;
     const brands = new Map<string, NonNullable<ReturnType<typeof modelBrand>>>();
-    for (const section of listedSections) {
-      for (const row of section.rows) {
-        const brand = row.pluginEngine ? undefined : modelBrand({ id: row.entry.modelId });
-        if (brand && !brands.has(brand.key)) brands.set(brand.key, brand);
+    if (mekaCollectionRailSelected && mekaHub) {
+      for (const brand of collectMekaHubBrandsFromProjectedRows(mekaProjectedRows)) {
+        if (!brands.has(brand.key)) brands.set(brand.key, brand);
+      }
+    } else {
+      for (const section of listedSections) {
+        for (const row of section.rows) {
+          const brand = row.pluginEngine ? undefined : modelBrand({ id: row.entry.modelId });
+          if (brand && !brands.has(brand.key)) brands.set(brand.key, brand);
+        }
       }
     }
-    if (brands.size < MODEL_BRAND_TABS_FROM) return null;
+    if (mekaCollectionRailSelected && mekaHub) {
+      const showMekaBrandTabs =
+        brands.size >= MODEL_BRAND_TABS_FROM ||
+        (brands.size >= 2 && mekaProjectedRows.length >= MEKA_HUB_BRAND_TABS_MIN_ROWS);
+      if (!showMekaBrandTabs) return null;
+    } else if (brands.size < MODEL_BRAND_TABS_FROM) {
+      return null;
+    }
     const marks = [...brands.values()].map((brand) => ({
       id: `brand:${brand.key}`, name: localizedBrandName(brand, t), ...(brand.logoKind ? { logoKind: brand.logoKind } : {}),
     })) as unknown as ProviderView[];
@@ -1257,7 +1857,7 @@ function UnifiedModelPanelContent({
         key: mark.id.slice('brand:'.length), label: mark.name, icon: <ProviderRailMark providerId={mark.id} providers={marks} />,
       })),
     ];
-  }, [brandRailKey, listedSections, t]);
+  }, [brandRailKey, mekaCollectionRailSelected, mekaHub, mekaProjectedRows, listedSections, t]);
   const pickedBrand = brandRailKey ? subPicks[brandRailKey] : undefined;
   const activeBrand = brandTabs && pickedBrand && brandTabs.some((tab) => tab.key === pickedBrand) ? pickedBrand : BRAND_ALL;
   const pickBrand = useCallback((railKey: string, brand: string) => {
@@ -1314,7 +1914,14 @@ function UnifiedModelPanelContent({
     const all = hiddenShown ? [...listedSections, ...hiddenSections] : listedSections;
     if (activeBrand === BRAND_ALL) return all;
     return all
-      .map((section) => ({ ...section, rows: section.rows.filter((row) => !row.pluginEngine && modelBrand({ id: row.entry.modelId })?.key === activeBrand) }))
+      .map((section) => ({
+        ...section,
+        rows: section.rows.filter((row) =>
+          row.mekaHub
+            ? row.mekaHub.brand?.key === activeBrand
+            : !row.pluginEngine && modelBrand({ id: row.entry.modelId })?.key === activeBrand,
+        ),
+      }))
       .filter((section) => section.rows.length > 0);
   }, [hiddenShown, listedSections, hiddenSections, activeBrand]);
 
@@ -1350,8 +1957,38 @@ function UnifiedModelPanelContent({
     };
   }, []);
 
+  const [mekaOptimistic, setMekaOptimistic] = useState<UnifiedOptimisticConfig | null>(null);
+  const [mekaAcpEffortOverrides, setMekaAcpEffortOverrides] = useState<Readonly<Record<string, PluginEngineEffort>>>({});
+  const prefetchedHubSourceIdsRef = useRef<Set<string>>(new Set());
+
+  const isMekaRowSelected = useCallback(
+    (row: BuiltInUnifiedListRow): boolean => {
+      if (!row.mekaHub || !mekaHub) return false;
+      if (row.favorite) return false;
+      if (row.recent) {
+        if (!isMekaHubProjectedRowSelected(row.mekaHub, mekaHub.activeSelection)) return false;
+        if (row.mekaHub.kind === 'acp') {
+          const recentEffort = row.recent.effort ?? null;
+          const activeEffort = mekaHub.activeSelection.effort ?? pluginEngines?.active?.effort ?? null;
+          return recentEffort === activeEffort;
+        }
+        const activeAgent = mekaHub.activeSelection.agent ?? liveEngineAgent;
+        if (activeAgent && activeAgent !== agentKindOfEngine(row.recent.agent)) return false;
+        const activeEffort = mekaHub.activeSelection.effort ?? selectedEffort ?? null;
+        if (activeEffort !== null && (row.recent.effort ?? null) !== activeEffort) return false;
+        const activeFast = mekaHub.activeSelection.fast ?? fastMode ?? false;
+        return (row.recent.fast ?? false) === activeFast;
+      }
+      return isMekaHubProjectedRowSelected(row.mekaHub, mekaHub.activeSelection);
+    },
+    [fastMode, liveEngineAgent, mekaHub, pluginEngines?.active?.effort, selectedEffort],
+  );
+
   const isSelectedRow = useCallback(
-    (anchor: UnifiedAnchor, entry: UnifiedModelEntry): boolean => {
+    (anchor: UnifiedAnchor, entry: UnifiedModelEntry, row?: UnifiedListRow): boolean => {
+      if (row && !row.boundPluginOnly && row.mekaHub) {
+        return isMekaRowSelected(row);
+      }
       if (anchor.kind === 'fav') return false;
       if (anchor.kind === 'recent') {
         const item = recentModels.find(
@@ -1376,6 +2013,7 @@ function UnifiedModelPanelContent({
       );
     },
     [
+      isMekaRowSelected,
       agentFastModeCapable,
       fastMode,
       liveEngineAgent,
@@ -1424,7 +2062,10 @@ function UnifiedModelPanelContent({
     onEffortChangeLive,
     onFastModeChangeLive,
     onThinkingChangeLive,
-    onSelect,
+    onSelect: (providerId, id, effort, config) => {
+      clearMekaHubSelectionOrigin(effectiveMekaOriginScopeKey);
+      return onSelect(providerId, id, effort, config);
+    },
     onConfigure,
     onSelectedFavoriteAnchorClear,
     sessionEngineFilter,
@@ -1466,7 +2107,59 @@ function UnifiedModelPanelContent({
     [favoritesHomeDeviceId, shareFavoriteKeys, favoritesListDeviceId],
   );
   const selectPluginEngineFavorite = (resolved: ResolvedPluginEngineFavorite) => {
+    const isManagedHubPlugin =
+      !!mekaHub?.showCollectionTab &&
+      isManagedByMekaHub(mekaHub.catalog, {
+        deviceId: resolved.engine.deviceId,
+        providerId: resolved.engine.providerId,
+      });
+    if (isManagedHubPlugin && mekaHub) {
+      const matchedAcp = mekaProjectedRows.find(
+        (candidate): candidate is Extract<MekaHubProjectedRow, { kind: 'acp' }> =>
+          candidate.kind === 'acp' &&
+          candidate.sourceDeviceId === (resolved.engine.deviceId ?? null) &&
+          candidate.engine.providerId === resolved.engine.providerId &&
+          (candidate.pluginRow.id === resolved.row.id ||
+            candidate.model.modelKey === resolved.row.id),
+      );
+      if (
+        mekaHub.isRemoteWorkspace ||
+        !matchedAcp ||
+        !matchedAcp.selectable ||
+        !mekaHub.onSelectPluginEngine
+      ) {
+        return;
+      }
+      markSelectedFromMekaHub(
+        {
+          deviceId: resolved.engine.deviceId ?? null,
+          providerId: resolved.engine.providerId,
+          modelId: resolved.row.id,
+        },
+        effectiveMekaOriginScopeKey,
+      );
+      void runExternal(async () => {
+        const result = mekaHub.onSelectPluginEngine!({
+          providerId: resolved.engine.providerId,
+          modelId: resolved.row.id,
+          ...(resolved.effort ? { effort: resolved.effort } : {}),
+          ...(resolved.engine.deviceId ? { deviceId: resolved.engine.deviceId } : {}),
+        });
+        const applied = typeof result === 'object' ? await result : result;
+        if (applied !== false && recordRecentUsage) {
+          recordRecentModel({
+            providerId: encodeMekaHubRecentProviderId(matchedAcp, shareFavoriteKeys),
+            modelId: resolved.row.id,
+            agent: PLUGIN_ENGINE_FAVORITE_WIRE_AGENT,
+            ...(resolved.effort ? { effort: resolved.effort } : {}),
+          });
+        }
+        return applied;
+      });
+      return;
+    }
     if (!pluginEngines) return;
+    clearMekaHubSelectionOrigin(effectiveMekaOriginScopeKey);
     void runExternal(async () => {
       const result = pluginEngines.onSelect({
         providerId: resolved.engine.providerId,
@@ -1520,7 +2213,7 @@ function UnifiedModelPanelContent({
     });
   };
   const pluginEngineFavoritesController: PluginEngineFavoritesController | undefined =
-    pluginEngines && selectionPolicy === 'personalized'
+    (pluginEngines || mekaHub?.onSelectPluginEngine) && selectionPolicy === 'personalized'
       ? {
           canFavorite: (engine, modelId) => {
             const target = storedPluginFavoriteTarget(engine, modelId);
@@ -1550,18 +2243,37 @@ function UnifiedModelPanelContent({
           updateFavoriteEffort: (resolved, nextEffort) => {
             if (nextEffort === resolved.effort) return true;
             return runExternal(async () => {
+              const activePlugin =
+                pluginEngines?.active ??
+                (mekaHub?.activeSelection.agent === 'acp' && mekaHub.activeSelection.providerId
+                  ? {
+                      providerId: mekaHub.activeSelection.providerId,
+                      modelId: mekaHub.activeSelection.modelId,
+                      ...(mekaHub.activeSelection.deviceId
+                        ? { deviceId: mekaHub.activeSelection.deviceId }
+                        : {}),
+                      ...(mekaHub.activeSelection.effort &&
+                      isPluginEngineEffort(mekaHub.activeSelection.effort)
+                        ? { effort: mekaHub.activeSelection.effort }
+                        : {}),
+                    }
+                  : null);
               const live = isPluginEngineFavoriteActive(
                 resolved,
-                pluginEngines.active,
-                pluginEngines.running,
+                activePlugin,
+                pluginEngines?.running,
               );
               const selectionBase = {
                 providerId: resolved.engine.providerId,
                 modelId: resolved.row.id,
                 ...(resolved.engine.deviceId ? { deviceId: resolved.engine.deviceId } : {}),
               };
-              const applyEffort = pluginEngines.onSelectEffort ?? pluginEngines.onSelect;
-              if (live) {
+              const applyEffort =
+                mekaHub?.onConfigurePluginEngine ??
+                pluginEngines?.onSelectEffort ??
+                pluginEngines?.onSelect ??
+                mekaHub?.onSelectPluginEngine;
+              if (live && applyEffort) {
                 try {
                   const res = applyEffort({ ...selectionBase, effort: nextEffort });
                   const applied = typeof res === 'object' ? await res : res;
@@ -1573,7 +2285,7 @@ function UnifiedModelPanelContent({
               try {
                 await homeFavoriteStore.update(resolved.favorite.uid, { effort: nextEffort });
               } catch {
-                if (live && resolved.effort) {
+                if (live && resolved.effort && applyEffort) {
                   try {
                     await applyEffort({ ...selectionBase, effort: resolved.effort });
                   } catch {
@@ -1591,6 +2303,798 @@ function UnifiedModelPanelContent({
       : undefined;
 
   const harnessOnly = configurationEnabled === 'harness';
+
+  const mekaMemoryFor = useCallback(
+    (sourceDeviceId: string | null): ModelMemoryAccessors | undefined =>
+      sourceDeviceId === null
+        ? modelMemory
+        : (preferenceStore?.memoryForLocation?.(sourceDeviceId) ??
+            agentDeviceModelMemoryAccessors(sourceDeviceId)),
+    [modelMemory, preferenceStore],
+  );
+
+  const isMekaBuiltinLive = useCallback(
+    (meta: Extract<MekaHubProjectedRow, { kind: 'builtin' }>, config: UnifiedRowConfig): boolean => {
+      if (!mekaHub) return false;
+      if (meta.sourceDeviceId !== mekaHub.activeSelection.deviceId) return false;
+      if (meta.source.localProviderId !== mekaHub.activeSelection.providerId) return false;
+      if (mekaHub.activeSelection.agent === 'acp') return false;
+      if (!entryMatchesModelId(meta.entry, mekaHub.activeSelection.modelId)) return false;
+      const activeAgent = mekaHub.activeSelection.agent;
+      return activeAgent === null || activeAgent === config.agent;
+    },
+    [mekaHub],
+  );
+
+  const isMekaAcpLive = useCallback(
+    (meta: Extract<MekaHubProjectedRow, { kind: 'acp' }>): boolean => {
+      if (!mekaHub) return false;
+      if (meta.sourceDeviceId !== mekaHub.activeSelection.deviceId) return false;
+      if (meta.engine.providerId !== mekaHub.activeSelection.providerId) return false;
+      if (mekaHub.activeSelection.agent && mekaHub.activeSelection.agent !== 'acp') return false;
+      return (
+        mekaHub.activeSelection.modelId === meta.pluginRow.id ||
+        mekaHub.activeSelection.modelId === meta.model.modelKey
+      );
+    },
+    [mekaHub],
+  );
+
+  const mekaBuiltinConfigOf = useCallback(
+    (row: BuiltInUnifiedListRow): UnifiedRowConfig => {
+      const meta = row.mekaHub!;
+      const copy = row.favorite ?? row.recent;
+      if (copy) {
+        return withOptimisticConfig(
+          row.anchor,
+          resolveFavoriteRowConfig({ entry: row.entry, item: copy, agentFastModeCapable }),
+          mekaOptimistic ?? optimisticConfig,
+        );
+      }
+      void enginePrefsVersion;
+      void memoryVersion;
+      void thinkingMemoryVersion;
+      const rowMemory = mekaMemoryFor(meta.sourceDeviceId);
+      const personalized = selectionPolicy === 'personalized';
+      const lockedSessionAgent =
+        scope === 'session' &&
+        mekaHub &&
+        !mekaHub.canSwitchBuiltinAgent &&
+        isBuiltinMekaHubAgent(mekaHub.currentAgent) &&
+        row.entry.candidates.includes(mekaHub.currentAgent)
+          ? mekaHub.currentAgent
+          : null;
+      const isActiveModel =
+        !!mekaHub &&
+        meta.sourceDeviceId === mekaHub.activeSelection.deviceId &&
+        meta.source.localProviderId === mekaHub.activeSelection.providerId &&
+        mekaHub.activeSelection.agent !== 'acp' &&
+        entryMatchesModelId(row.entry, mekaHub.activeSelection.modelId);
+      const activeBuiltinAgent =
+        isActiveModel &&
+        mekaHub?.activeSelection.agent &&
+        isBuiltinMekaHubAgent(mekaHub.activeSelection.agent)
+          ? mekaHub.activeSelection.agent
+          : null;
+      const resolved = resolveUnifiedRowConfig({
+        entry: row.entry,
+        ...(personalized
+          ? {
+              engineOverride: enginePreferenceModelIds(row.entry)
+                .map((id) => getEngineOverride(row.entry.providerId, id))
+                .find((value) => value !== undefined),
+              memoryEffort: (agent: AgentKind) =>
+                readEntryPreference(row.entry, entryWireIds(row.entry, agent), (pid, id) =>
+                  rowMemory?.getEffort(agent, pid, id),
+                ),
+              memoryFast: (agent: AgentKind) =>
+                readEntryPreference(row.entry, entryWireIds(row.entry, agent), (pid, id) =>
+                  rowMemory?.getFast(agent, pid, id),
+                ),
+            }
+          : {}),
+        agentFastModeCapable,
+        ...(scope === 'session' && mekaHub && isBuiltinMekaHubAgent(mekaHub.currentAgent)
+          ? { pinnedEngine: engineOfAgentKind(mekaHub.currentAgent) }
+          : {}),
+        ...(lockedSessionAgent
+          ? { forceEngine: engineOfAgentKind(lockedSessionAgent) }
+          : activeBuiltinAgent
+            ? { forceEngine: engineOfAgentKind(activeBuiltinAgent) }
+            : {}),
+      });
+      const live = meta.kind === 'builtin' && isMekaBuiltinLive(meta, resolved);
+      const liveThinking =
+        mekaHub?.activeSelection.thinkingEnabled !== undefined
+          ? mekaHub.activeSelection.thinkingEnabled
+          : thinkingEnabled;
+      const thinkingCustomized =
+        resolved.agent === 'pi' &&
+        resolved.capability?.thinkingToggle === true &&
+        (live
+          ? !liveThinking
+          : rowMemory?.getThinking?.(
+              resolved.agent,
+              row.entry.providerId,
+              resolved.wireModelId ?? row.entry.modelId,
+            ) === false);
+      let base = thinkingCustomized ? { ...resolved, customized: true } : resolved;
+      if (live) {
+        const liveEffortVal = mekaHub?.activeSelection.effort ?? selectedEffort;
+        const liveFastVal = mekaHub?.activeSelection.fast ?? fastMode;
+        const efforts: readonly string[] = base.efforts;
+        const nextEffort =
+          liveEffortVal && efforts.includes(liveEffortVal) ? liveEffortVal : base.effort;
+        const nextFast = base.fastCapable ? liveFastVal : false;
+        if (nextEffort !== base.effort || nextFast !== base.fast) {
+          base = {
+            ...base,
+            effort: nextEffort,
+            fast: nextFast,
+            customized:
+              base.customized ||
+              !!nextFast ||
+              (nextEffort !== null &&
+                base.capability?.defaultEffort != null &&
+                nextEffort !== base.capability.defaultEffort),
+          };
+        }
+      }
+      return withOptimisticConfig(row.anchor, base, mekaOptimistic ?? optimisticConfig);
+    },
+    [
+      agentFastModeCapable,
+      enginePrefsVersion,
+      fastMode,
+      getEngineOverride,
+      isMekaBuiltinLive,
+      mekaHub,
+      mekaMemoryFor,
+      mekaOptimistic,
+      memoryVersion,
+      optimisticConfig,
+      scope,
+      selectedEffort,
+      selectionPolicy,
+      thinkingEnabled,
+      thinkingMemoryVersion,
+    ],
+  );
+
+  const mekaAcpEffortOf = useCallback(
+    (row: BuiltInUnifiedListRow): PluginEngineEffort | null => {
+      const meta = row.mekaHub;
+      if (!meta || meta.kind !== 'acp') return null;
+      if (
+        mekaOptimistic &&
+        mekaOptimistic.anchorKey === anchorKey(row.anchor) &&
+        mekaOptimistic.effort &&
+        isPluginEngineEffort(mekaOptimistic.effort) &&
+        meta.pluginRow.efforts.includes(mekaOptimistic.effort)
+      ) {
+        return mekaOptimistic.effort;
+      }
+      if (row.favorite) {
+        return resolvePluginEngineEffort(meta.engine, meta.pluginRow.id, row.favorite.effort);
+      }
+      if (row.recent) {
+        return resolvePluginEngineEffort(meta.engine, meta.pluginRow.id, row.recent.effort);
+      }
+      if (isMekaAcpLive(meta)) {
+        const liveEffort = mekaHub?.activeSelection.effort ?? pluginEngines?.active?.effort;
+        if (liveEffort && isPluginEngineEffort(liveEffort) && meta.pluginRow.efforts.includes(liveEffort)) {
+          return liveEffort;
+        }
+      }
+      const override = mekaAcpEffortOverrides[meta.rowKey];
+      if (override && meta.pluginRow.efforts.includes(override)) return override;
+      return meta.pluginRow.defaultEffort ?? meta.pluginRow.efforts[0] ?? null;
+    },
+    [isMekaAcpLive, mekaAcpEffortOverrides, mekaHub?.activeSelection.effort, mekaOptimistic, pluginEngines?.active?.effort],
+  );
+
+  const encodeMekaFavoriteProviderId = useCallback(
+    (meta: MekaHubProjectedRow): string | null => {
+      if (meta.kind === 'acp') {
+        return pluginEngineFavoriteProviderId(meta.engine, pluginFavoriteEncodeOptions);
+      }
+      if (meta.source.bindMode === 'local_self' || meta.sourceDeviceId === null) {
+        return meta.source.localProviderId;
+      }
+      if (meta.source.bindMode === 'own_device') {
+        try {
+          return agentDeviceFavoriteSource({
+            deviceId: meta.sourceDeviceId,
+            providerId: meta.source.localProviderId,
+          });
+        } catch {
+          return null;
+        }
+      }
+      const shareKey = shareFavoriteKeys.get(meta.sourceDeviceId);
+      if (!shareKey || shareKey.providerId !== meta.source.localProviderId) return null;
+      return shareKey.sourceKey;
+    },
+    [pluginFavoriteEncodeOptions, shareFavoriteKeys],
+  );
+
+  const canFavoriteMekaRow = useCallback(
+    (row: BuiltInUnifiedListRow): boolean => {
+      if (selectionPolicy !== 'personalized' || !row.mekaHub) return false;
+      if (row.favorite) return true;
+      if (!row.mekaHub.selectable) return false;
+      return encodeMekaFavoriteProviderId(row.mekaHub) !== null;
+    },
+    [encodeMekaFavoriteProviderId, selectionPolicy],
+  );
+
+  const recordMekaRecent = useCallback(
+    (meta: MekaHubProjectedRow, agent: UnifiedEngine, modelId: string, effort: Effort | null, fast: boolean | 'ultrafast') => {
+      if (!recordRecentUsage) return;
+      const storedProviderId = encodeMekaHubRecentProviderId(meta, shareFavoriteKeys);
+      recordRecentModel({
+        providerId: storedProviderId,
+        modelId,
+        agent,
+        ...(effort ? { effort } : {}),
+        ...(fast ? { fast } : {}),
+      });
+    },
+    [recordRecentUsage, shareFavoriteKeys],
+  );
+
+  const prefetchMekaSource = useCallback(
+    (source: MekaProviderHubSharedSource) => {
+      if (!mekaHub?.onPrefetchSharedSource) return;
+      if (source.bindMode === 'local_self') return;
+      if (prefetchedHubSourceIdsRef.current.has(source.sourceId)) return;
+      prefetchedHubSourceIdsRef.current.add(source.sourceId);
+      mekaHub.onPrefetchSharedSource(source);
+    },
+    [mekaHub],
+  );
+
+  useEffect(() => {
+    if (!mekaCollectionRailSelected || !mekaHub?.onPrefetchSharedSource) return;
+    for (const row of mekaProjectedRows) {
+      if (
+        row.source.providerKind === 'plugin' &&
+        row.source.bindMode !== 'local_self' &&
+        row.selectable
+      ) {
+        prefetchMekaSource(row.source);
+      }
+    }
+  }, [mekaCollectionRailSelected, mekaHub?.onPrefetchSharedSource, mekaProjectedRows, prefetchMekaSource]);
+
+  const selectMekaRow = useCallback(
+    (row: BuiltInUnifiedListRow) => {
+      const meta = row.mekaHub;
+      if (!meta || !mekaHub || !meta.selectable) return;
+      if (meta.kind === 'acp') {
+        if (!mekaHub.onSelectPluginEngine) return;
+        const effort = mekaAcpEffortOf(row);
+        markSelectedFromMekaHub(
+          {
+            deviceId: meta.sourceDeviceId,
+            providerId: meta.engine.providerId,
+            modelId: meta.pluginRow.id,
+          },
+          effectiveMekaOriginScopeKey,
+        );
+        void runExternal(async () => {
+          const result = mekaHub.onSelectPluginEngine!({
+            providerId: meta.engine.providerId,
+            modelId: meta.pluginRow.id,
+            ...(meta.sourceDeviceId ? { deviceId: meta.sourceDeviceId } : {}),
+            ...(effort ? { effort } : {}),
+          });
+          const applied = typeof result === 'object' ? await result : result;
+          if (applied !== false) {
+            recordMekaRecent(meta, PLUGIN_ENGINE_FAVORITE_WIRE_AGENT, meta.pluginRow.id, effort, false);
+          }
+          return applied;
+        });
+        return;
+      }
+      const config = mekaBuiltinConfigOf(row);
+      const wireModelId = config.wireModelId ?? meta.entry.modelId;
+      markSelectedFromMekaHub(
+        {
+          deviceId: meta.sourceDeviceId,
+          providerId: meta.source.localProviderId,
+          modelId: wireModelId,
+        },
+        effectiveMekaOriginScopeKey,
+      );
+      void runExternal(async () => {
+        const result = mekaHub.onSelectSharedModel({
+          source: meta.source,
+          model: meta.model,
+          agent: config.agent,
+          wireModelId,
+          deviceId: meta.sourceDeviceId,
+          effort: config.effort ?? '',
+          fast: config.fast,
+          favoriteUid: row.favorite?.uid ?? null,
+        });
+        const applied = typeof result === 'object' ? await result : result;
+        if (applied !== false) {
+          recordMekaRecent(meta, config.engine, wireModelId, config.effort, config.fast);
+        }
+        return applied;
+      });
+    },
+    [effectiveMekaOriginScopeKey, mekaAcpEffortOf, mekaBuiltinConfigOf, mekaHub, recordMekaRecent, runExternal],
+  );
+
+  const configureMekaBuiltinRow = useCallback(
+    (
+      meta: Extract<MekaHubProjectedRow, { kind: 'builtin' }>,
+      nextConfig: UnifiedRowConfig,
+      favoriteUid: string | null,
+    ) => {
+      if (!mekaHub) return Promise.resolve(true);
+      const wireModelId = nextConfig.wireModelId ?? meta.entry.modelId;
+      markSelectedFromMekaHub(
+        {
+          deviceId: meta.sourceDeviceId,
+          providerId: meta.source.localProviderId,
+          modelId: wireModelId,
+        },
+        effectiveMekaOriginScopeKey,
+      );
+      const apply = mekaHub.onConfigureSharedModel ?? mekaHub.onSelectSharedModel;
+      return Promise.resolve(
+        apply({
+          source: meta.source,
+          model: meta.model,
+          agent: nextConfig.agent,
+          wireModelId,
+          deviceId: meta.sourceDeviceId,
+          effort: nextConfig.effort ?? '',
+          fast: nextConfig.fast,
+          favoriteUid,
+        }),
+      );
+    },
+    [effectiveMekaOriginScopeKey, mekaHub],
+  );
+
+  const isMekaBuiltinFavoriteLive = useCallback(
+    (row: BuiltInUnifiedListRow, config: UnifiedRowConfig): boolean => {
+      const meta = row.mekaHub;
+      if (!row.favorite || !meta || meta.kind !== 'builtin' || !mekaHub) return false;
+      if (!isMekaBuiltinLive(meta, config)) return false;
+      const activeUid = mekaHub.activeSelection.favoriteUid ?? selectedFavoriteUid ?? null;
+      if (activeUid !== null) return activeUid === row.favorite.uid;
+      const liveEff = mekaHub.activeSelection.effort ?? selectedEffort ?? null;
+      const liveFst = mekaHub.activeSelection.fast ?? fastMode ?? false;
+      return (config.effort ?? null) === liveEff && config.fast === liveFst;
+    },
+    [fastMode, isMekaBuiltinLive, mekaHub, selectedEffort, selectedFavoriteUid],
+  );
+
+  const isMekaAcpFavoriteLive = useCallback(
+    (row: BuiltInUnifiedListRow): boolean => {
+      const meta = row.mekaHub;
+      if (!row.favorite || !meta || meta.kind !== 'acp' || !mekaHub) return false;
+      if (!isMekaAcpLive(meta)) return false;
+      const activeUid = mekaHub.activeSelection.favoriteUid ?? selectedFavoriteUid ?? null;
+      if (activeUid !== null) return activeUid === row.favorite.uid;
+      const favEffort = isPluginEngineEffort(row.favorite.effort)
+        ? row.favorite.effort
+        : (meta.pluginRow.defaultEffort ?? null);
+      const liveEff = mekaHub.activeSelection.effort ?? pluginEngines?.active?.effort ?? null;
+      return favEffort === liveEff;
+    },
+    [isMekaAcpLive, mekaHub, pluginEngines?.active?.effort, selectedFavoriteUid],
+  );
+
+  const applyMekaBuiltinEngine = useCallback(
+    (row: BuiltInUnifiedListRow, config: UnifiedRowConfig, nextEngine: UnifiedEngine) => {
+      const meta = row.mekaHub;
+      if (!meta || meta.kind !== 'builtin' || !mekaHub) return;
+      const nextAgent = agentKindOfEngine(nextEngine);
+      if (!meta.entry.candidates.includes(nextAgent)) return;
+      if (harnessOnly) {
+        const nextConfig = resolveUnifiedRowConfig({
+          entry: meta.entry,
+          forceEngine: nextEngine,
+          agentFastModeCapable,
+        });
+        if (!meta.selectable) return;
+        const wireModelId = nextConfig.wireModelId ?? meta.entry.modelId;
+        markSelectedFromMekaHub(
+          {
+            deviceId: meta.sourceDeviceId,
+            providerId: meta.source.localProviderId,
+            modelId: wireModelId,
+          },
+          effectiveMekaOriginScopeKey,
+        );
+        void runExternal(() =>
+          mekaHub.onSelectSharedModel({
+            source: meta.source,
+            model: meta.model,
+            agent: nextConfig.agent,
+            wireModelId,
+            deviceId: meta.sourceDeviceId,
+            effort: nextConfig.effort ?? '',
+            fast: nextConfig.fast,
+            favoriteUid: row.favorite?.uid ?? null,
+          }),
+        );
+        return;
+      }
+      if (row.favorite) {
+        const nextFav: ModelFavoriteItem = { ...row.favorite, agent: nextEngine };
+        const nextConfig = resolveFavoriteRowConfig({
+          entry: meta.entry,
+          item: nextFav,
+          agentFastModeCapable,
+        });
+        const live = isMekaBuiltinFavoriteLive(row, config);
+        void runExternal(async () => {
+          try {
+            await homeFavoriteStore.update(row.favorite!.uid, {
+              agent: nextEngine,
+              effort: nextConfig.effort ?? undefined,
+              fast: nextConfig.fast === 'ultrafast' ? 'ultrafast' : nextConfig.fast ? true : undefined,
+            });
+          } catch {
+            toast.error(t('newChat.modelSelector.unified.favoritesSaveFailed'));
+            return false;
+          }
+          if (live) {
+            return configureMekaBuiltinRow(meta, nextConfig, row.favorite!.uid);
+          }
+          return true;
+        });
+        return;
+      }
+      const rowMemory = mekaMemoryFor(meta.sourceDeviceId);
+      const nextConfig = resolveUnifiedRowConfig({
+        entry: meta.entry,
+        engineOverride: nextEngine,
+        memoryEffort: (agent) =>
+          readEntryPreference(meta.entry, entryWireIds(meta.entry, agent), (pid, id) =>
+            rowMemory?.getEffort(agent, pid, id),
+          ),
+        memoryFast: (agent) =>
+          readEntryPreference(meta.entry, entryWireIds(meta.entry, agent), (pid, id) =>
+            rowMemory?.getFast(agent, pid, id),
+          ),
+        agentFastModeCapable,
+      });
+      const live = isMekaBuiltinLive(meta, config);
+      void runExternal(async () => {
+        if (live) {
+          const applied = await configureMekaBuiltinRow(meta, nextConfig, null);
+          if (applied === false) return false;
+        }
+        if (preferenceStore?.engines) {
+          preferenceStore.engines.set(meta.entry.providerId, meta.entry.modelId, nextEngine);
+        } else {
+          setModelEngineOverride(meta.entry.providerId, meta.entry.modelId, nextEngine);
+        }
+        return true;
+      });
+    },
+    [
+      agentFastModeCapable,
+      configureMekaBuiltinRow,
+      effectiveMekaOriginScopeKey,
+      harnessOnly,
+      homeFavoriteStore,
+      isMekaBuiltinFavoriteLive,
+      isMekaBuiltinLive,
+      mekaHub,
+      mekaMemoryFor,
+      preferenceStore?.engines,
+      runExternal,
+      t,
+    ],
+  );
+
+  const applyMekaBuiltinEffort = useCallback(
+    (row: BuiltInUnifiedListRow, config: UnifiedRowConfig, effort: Effort) => {
+      const meta = row.mekaHub;
+      if (!meta || meta.kind !== 'builtin' || !mekaHub) return false;
+      const key = anchorKey(row.anchor);
+      setMekaOptimistic({ anchorKey: key, effort });
+      const live = row.favorite ? isMekaBuiltinFavoriteLive(row, config) : isMekaBuiltinLive(meta, config);
+      const nextConfig: UnifiedRowConfig = { ...config, effort };
+      return runExternal(async () => {
+        try {
+          if (row.favorite) {
+            try {
+              await homeFavoriteStore.update(row.favorite.uid, { effort });
+            } catch {
+              toast.error(t('newChat.modelSelector.unified.favoritesSaveFailed'));
+              return false;
+            }
+            if (live) {
+              if (onEffortChangeLive && !mekaHub.onConfigureSharedModel) {
+                return onEffortChangeLive(effort);
+              }
+              return configureMekaBuiltinRow(meta, nextConfig, row.favorite.uid);
+            }
+            return true;
+          }
+          if (live) {
+            const liveResult =
+              onEffortChangeLive && !mekaHub.onConfigureSharedModel
+                ? await onEffortChangeLive(effort)
+                : await configureMekaBuiltinRow(meta, nextConfig, null);
+            if (liveResult === false) return false;
+          }
+          const rowMemory = mekaMemoryFor(meta.sourceDeviceId);
+          const wireModelId = config.wireModelId ?? meta.entry.modelId;
+          rowMemory?.setEffort(config.agent, meta.entry.providerId, wireModelId, effort);
+          return true;
+        } finally {
+          setMekaOptimistic((current) => (current?.anchorKey === key ? null : current));
+        }
+      });
+    },
+    [
+      configureMekaBuiltinRow,
+      homeFavoriteStore,
+      isMekaBuiltinFavoriteLive,
+      isMekaBuiltinLive,
+      mekaHub,
+      mekaMemoryFor,
+      onEffortChangeLive,
+      runExternal,
+      t,
+    ],
+  );
+
+  const applyMekaBuiltinFast = useCallback(
+    (row: BuiltInUnifiedListRow, config: UnifiedRowConfig, enabled: boolean | 'ultrafast') => {
+      const meta = row.mekaHub;
+      if (!meta || meta.kind !== 'builtin' || !mekaHub) return false;
+      const key = anchorKey(row.anchor);
+      setMekaOptimistic({ anchorKey: key, fast: enabled });
+      const live = row.favorite ? isMekaBuiltinFavoriteLive(row, config) : isMekaBuiltinLive(meta, config);
+      const nextConfig: UnifiedRowConfig = { ...config, fast: enabled };
+      return runExternal(async () => {
+        try {
+          if (row.favorite) {
+            try {
+              await homeFavoriteStore.update(row.favorite.uid, {
+                fast: enabled === 'ultrafast' ? 'ultrafast' : enabled ? true : undefined,
+              });
+            } catch {
+              toast.error(t('newChat.modelSelector.unified.favoritesSaveFailed'));
+              return false;
+            }
+            if (live) {
+              if (onFastModeChangeLive && !mekaHub.onConfigureSharedModel) {
+                return onFastModeChangeLive(enabled);
+              }
+              return configureMekaBuiltinRow(meta, nextConfig, row.favorite.uid);
+            }
+            return true;
+          }
+          if (live) {
+            const liveResult =
+              onFastModeChangeLive && !mekaHub.onConfigureSharedModel
+                ? await onFastModeChangeLive(enabled)
+                : await configureMekaBuiltinRow(meta, nextConfig, null);
+            if (liveResult === false) return false;
+          }
+          const rowMemory = mekaMemoryFor(meta.sourceDeviceId);
+          const wireModelId = config.wireModelId ?? meta.entry.modelId;
+          rowMemory?.setFast(config.agent, meta.entry.providerId, wireModelId, enabled);
+          return true;
+        } finally {
+          setMekaOptimistic((current) => (current?.anchorKey === key ? null : current));
+        }
+      });
+    },
+    [
+      configureMekaBuiltinRow,
+      homeFavoriteStore,
+      isMekaBuiltinFavoriteLive,
+      isMekaBuiltinLive,
+      mekaHub,
+      mekaMemoryFor,
+      onFastModeChangeLive,
+      runExternal,
+      t,
+    ],
+  );
+
+  const resetMekaBuiltinToRecommended = useCallback(
+    (row: BuiltInUnifiedListRow, config: UnifiedRowConfig) => {
+      const meta = row.mekaHub;
+      if (!meta || meta.kind !== 'builtin' || !mekaHub) return;
+      const live = isMekaBuiltinLive(meta, config);
+      const rowMemory = mekaMemoryFor(meta.sourceDeviceId);
+      const recommendedConfig = resolveUnifiedRowConfig({
+        entry: meta.entry,
+        agentFastModeCapable,
+        ...(scope === 'session' && !mekaHub.canSwitchBuiltinAgent && isBuiltinMekaHubAgent(mekaHub.currentAgent)
+          ? { forceEngine: engineOfAgentKind(mekaHub.currentAgent) }
+          : {}),
+      });
+      void runExternal(async () => {
+        if (live) {
+          const applied = await configureMekaBuiltinRow(meta, recommendedConfig, null);
+          if (applied === false) return false;
+          if ((config.agent === 'pi' || recommendedConfig.agent === 'pi') && onThinkingChangeLive) {
+            const thinkingApplied = await onThinkingChangeLive(true);
+            if (thinkingApplied === false) return false;
+          }
+        }
+        if (preferenceStore?.engines) {
+          preferenceStore.engines.clear(meta.entry.providerId, meta.entry.modelId);
+        } else {
+          clearModelEngineOverride(meta.entry.providerId, meta.entry.modelId);
+        }
+        for (const agent of meta.entry.candidates) {
+          const wireId = meta.entry.capabilities[agent]?.wireModelId ?? meta.entry.modelId;
+          rowMemory?.clearEffort?.(agent, meta.entry.providerId, wireId);
+          rowMemory?.clearFast?.(agent, meta.entry.providerId, wireId);
+          rowMemory?.clearThinking?.(agent, meta.entry.providerId, wireId);
+        }
+        refreshThinkingMemory((value) => value + 1);
+        return true;
+      });
+    },
+    [
+      agentFastModeCapable,
+      configureMekaBuiltinRow,
+      isMekaBuiltinLive,
+      mekaHub,
+      mekaMemoryFor,
+      onThinkingChangeLive,
+      preferenceStore?.engines,
+      runExternal,
+      scope,
+    ],
+  );
+
+  const applyMekaAcpEffort = useCallback(
+    (row: BuiltInUnifiedListRow, nextEffort: PluginEngineEffort) => {
+      const meta = row.mekaHub;
+      if (!meta || meta.kind !== 'acp' || !mekaHub) return false;
+      const key = anchorKey(row.anchor);
+      setMekaOptimistic({ anchorKey: key, effort: nextEffort });
+      const live = row.favorite ? isMekaAcpFavoriteLive(row) : isMekaAcpLive(meta);
+      const previousEffort = row.favorite
+        ? (isPluginEngineEffort(row.favorite.effort)
+            ? row.favorite.effort
+            : (meta.pluginRow.defaultEffort ?? null))
+        : (mekaAcpEffortOf(row) ?? meta.pluginRow.defaultEffort ?? null);
+      const applyRemote =
+        mekaHub.onConfigurePluginEngine ??
+        pluginEngines?.onSelectEffort ??
+        mekaHub.onSelectPluginEngine;
+      return runExternal(async () => {
+        try {
+          if (row.favorite) {
+            let liveUpdated = false;
+            if (live && applyRemote) {
+              const res = applyRemote({
+                providerId: meta.engine.providerId,
+                modelId: meta.pluginRow.id,
+                ...(meta.sourceDeviceId ? { deviceId: meta.sourceDeviceId } : {}),
+                effort: nextEffort,
+              });
+              const applied = typeof res === 'object' ? await res : res;
+              if (applied === false) return false;
+              liveUpdated = true;
+            }
+            try {
+              await homeFavoriteStore.update(row.favorite.uid, { effort: nextEffort });
+            } catch {
+              if (liveUpdated && applyRemote && previousEffort && previousEffort !== nextEffort) {
+                try {
+                  const rollbackRes = applyRemote({
+                    providerId: meta.engine.providerId,
+                    modelId: meta.pluginRow.id,
+                    ...(meta.sourceDeviceId ? { deviceId: meta.sourceDeviceId } : {}),
+                    effort: previousEffort,
+                  });
+                  if (typeof rollbackRes === 'object') await rollbackRes;
+                } catch {
+                }
+              }
+              toast.error(t('newChat.modelSelector.unified.favoritesSaveFailed'));
+              return false;
+            }
+            return true;
+          }
+          if (live && applyRemote) {
+            const res = applyRemote({
+              providerId: meta.engine.providerId,
+              modelId: meta.pluginRow.id,
+              ...(meta.sourceDeviceId ? { deviceId: meta.sourceDeviceId } : {}),
+              effort: nextEffort,
+            });
+            const applied = typeof res === 'object' ? await res : res;
+            if (applied === false) return false;
+          }
+          setMekaAcpEffortOverrides((prev) => ({ ...prev, [meta.rowKey]: nextEffort }));
+          return true;
+        } finally {
+          setMekaOptimistic((current) => (current?.anchorKey === key ? null : current));
+        }
+      });
+    },
+    [
+      homeFavoriteStore,
+      isMekaAcpFavoriteLive,
+      isMekaAcpLive,
+      mekaAcpEffortOf,
+      mekaHub,
+      pluginEngines?.onSelectEffort,
+      runExternal,
+      t,
+    ],
+  );
+
+  const addMekaFavorite = useCallback(
+    (row: BuiltInUnifiedListRow) => {
+      const meta = row.mekaHub;
+      if (!meta || !canFavoriteMekaRow(row)) return;
+      const key = anchorKey(row.anchor);
+      if (meta.kind === 'acp') {
+        const effort = mekaAcpEffortOf(row);
+        pluginEngineFavoritesController?.addFavorite(meta.engine, meta.pluginRow.id, effort, key);
+        return;
+      }
+      const storedProviderId = encodeMekaFavoriteProviderId(meta);
+      if (!storedProviderId) return;
+      const config = mekaBuiltinConfigOf(row);
+      const modelId = config.wireModelId ?? meta.entry.modelId;
+      void runExternal(async () => {
+        try {
+          await homeFavoriteStore.add({
+            providerId: storedProviderId,
+            modelId,
+            agent: config.engine,
+            ...(config.effort ? { effort: config.effort } : {}),
+            ...(config.fast ? { fast: config.fast } : {}),
+          });
+          flashFavorite(key);
+        } catch {
+          toast.error(t('newChat.modelSelector.unified.favoritesSaveFailed'));
+          return false;
+        }
+      });
+    },
+    [
+      canFavoriteMekaRow,
+      encodeMekaFavoriteProviderId,
+      homeFavoriteStore,
+      mekaAcpEffortOf,
+      mekaBuiltinConfigOf,
+      pluginEngineFavoritesController,
+      runExternal,
+      t,
+    ],
+  );
+
+  const removeMekaFavorite = useCallback(
+    (row: BuiltInUnifiedListRow) => {
+      const favorite = row.favorite;
+      if (!favorite) return;
+      if (sameAnchor(flyAnchor, row.anchor)) closeFlyout();
+      void runExternal(async () => {
+        try {
+          await homeFavoriteStore.remove(favorite.uid);
+        } catch {
+          toast.error(t('newChat.modelSelector.unified.favoritesSaveFailed'));
+          return false;
+        }
+      });
+    },
+    [closeFlyout, flyAnchor, homeFavoriteStore, runExternal, t],
+  );
 
   const flyTarget = useMemo(() => {
     if (!flyAnchor) return null;
@@ -1659,21 +3163,24 @@ function UnifiedModelPanelContent({
   };
 
   const sectionLabel = useCallback((section: (typeof sections)[number]): string =>
-    section.kind === 'favorites'
-      ? t('newChat.modelSelector.unified.favoritesGroup')
-      : section.kind === 'recent'
-        ? t('newChat.modelSelector.unified.recentGroup')
-        : section.group
-          ? providerHeading(section.group.providerId)
-          : '', [providerHeading, t]);
+    section.mekaHubGroup
+      ? section.mekaHubGroup.label
+      : section.kind === 'favorites'
+        ? t('newChat.modelSelector.unified.favoritesGroup')
+        : section.kind === 'recent'
+          ? t('newChat.modelSelector.unified.recentGroup')
+          : section.group
+            ? providerHeading(section.group.providerId)
+            : '', [providerHeading, t]);
 
   const quotaProviderOf = (section: (typeof sections)[number]): string | null => {
+    if (section.mekaHubGroup) return null;
     if (section.group?.type === 'provider') return section.group.providerId;
     const first = section.rows[0];
-    if (!first || first.pluginEngine || section.rows.some(row => row.pluginEngine || row.agentDeviceId || row.entry.providerId !== first.entry.providerId)) return null;
+    if (!first || first.pluginEngine || first.mekaHub || section.rows.some(row => row.pluginEngine || row.agentDeviceId || row.mekaHub || row.entry.providerId !== first.entry.providerId)) return null;
     if (sections.some(other => other.group?.type === 'provider' && other.group.providerId === first.entry.providerId)) return null;
     const firstSourceSection = sections.find(other => other.rows.length > 0 && other.rows.every(row =>
-      !row.pluginEngine && !row.agentDeviceId && row.entry.providerId === first.entry.providerId));
+      !row.pluginEngine && !row.agentDeviceId && !row.mekaHub && row.entry.providerId === first.entry.providerId));
     return firstSourceSection === section ? first.entry.providerId : null;
   };
   const favoritesSection = sections.find((section) => section.kind === 'favorites');
@@ -1772,6 +3279,7 @@ function UnifiedModelPanelContent({
   }, [pluginEngines?.active, listRail.kind]);
   const rowIsDisabled = (row: UnifiedListRow, knownConfig?: UnifiedRowConfig) => {
     if (interactionDisabled || actionPending || row.unavailable) return true;
+    if (!row.boundPluginOnly && row.mekaHub) return !row.mekaHub.selectable;
     if (!isRouteDisabled || row.boundPluginOnly || row.agentDeviceId || row.pluginEngine || row.entry.upstreamAccess) return false;
     const config = knownConfig ?? withOptimisticConfig(
       row.anchor, configOf(row.entry, row.favorite ?? row.recent, effectiveRail), optimisticConfig,
@@ -1803,7 +3311,7 @@ function UnifiedModelPanelContent({
     let rowTop: number;
     let rowBottom: number;
     if (windowEnabled) {
-      const selectedIndex = modelWindow.items.findIndex((item) => item.row && (item.row.boundPluginOnly ? boundSelected(item.row) : isSelectedRow(item.row.anchor, item.row.entry)));
+      const selectedIndex = modelWindow.items.findIndex((item) => item.row && (item.row.boundPluginOnly ? boundSelected(item.row) : isSelectedRow(item.row.anchor, item.row.entry, item.row)));
       const geometry = modelWindow.virtualizer.measurementsCache[selectedIndex];
       if (!geometry) {
         if (selectedIndex < 0) {
@@ -1934,11 +3442,32 @@ function UnifiedModelPanelContent({
           !row.pluginEngine &&
           !row.boundPluginOnly &&
           !row.agentDeviceId &&
-          isSelectedRow(row.anchor, row.entry),
+          isSelectedRow(row.anchor, row.entry, row),
       );
     if (!targetRow) {
       if (query.trim() !== '') {
         consume();
+        return;
+      }
+      if (
+        effectiveActiveSelectedViaHub &&
+        mekaHub?.showCollectionTab &&
+        switchedViewForRevealRef.current !== revealSelectedConfig &&
+        mekaProjectedRows.some((item) => isMekaHubProjectedRowSelected(item, mekaHub.activeSelection))
+      ) {
+        switchedViewForRevealRef.current = revealSelectedConfig;
+        railTouchedRef.current = true;
+        subTouchedRef.current = true;
+        restoredRailKeyRef.current = null;
+        if (remoteSources?.active) remoteSources.onActivate(null);
+        const mekaRail: UnifiedRailFilter = { kind: 'provider', providerId: MEKA_MANAGED_MODEL_PROVIDER_ID };
+        setRail(mekaRail);
+        setSubPicks((previous) => {
+          const next = { ...previous };
+          delete next[ALL_CELL_KEY];
+          delete next[railItemKey(mekaRail)];
+          return next;
+        });
         return;
       }
       const canonicalEntry = [...entries, ...hiddenEntries].find(
@@ -2013,8 +3542,8 @@ function UnifiedModelPanelContent({
     anchorEl.scrollIntoView?.({ block: 'nearest' });
     revealFlyout(targetRow.anchor, anchorEl, false, false);
   }, [
-    configurationEnabled, deferCatalog, entries, hasModelGroupsView, hiddenEntries,
-    interactionDisabled, isSelectedRow, modelWindow.items, modelWindow.virtualItems,
+    configurationEnabled, deferCatalog, effectiveActiveSelectedViaHub, entries, hasModelGroupsView, hiddenEntries,
+    interactionDisabled, isSelectedRow, mekaHub, mekaProjectedRows, modelWindow.items, modelWindow.virtualItems,
     modelWindow.virtualizer, onRevealSelectedConfigConsumed, query, railItems, remoteListPending,
     remoteSources, revealFlyout, revealPinAnchor, revealSelectedConfig, sections,
     selected.modelId, selected.providerId, waitingForWindow, windowEnabled,
@@ -2081,10 +3610,37 @@ function UnifiedModelPanelContent({
     const rowDeviceId = row.agentDeviceId!;
     const favorite = row.favorite!;
     const group = remoteSources?.groups.find((candidate) => candidate.deviceId === rowDeviceId);
-    const rowProviders = group?.providers ?? NO_PROVIDERS;
+    const managedHubRow =
+      mekaHub?.showCollectionTab &&
+      isManagedByMekaHub(mekaHub.catalog, {
+        deviceId: rowDeviceId,
+        providerId: row.entry.providerId,
+      })
+        ? mekaProjectedRows.find(
+            (candidate) =>
+              candidate.kind === 'builtin' &&
+              candidate.sourceDeviceId === rowDeviceId &&
+              candidate.source.localProviderId === row.entry.providerId &&
+              entryMatchesModelId(candidate.entry, favorite.modelId),
+          )
+        : undefined;
+    const isManagedHubDeviceFavorite =
+      !!mekaHub?.showCollectionTab &&
+      isManagedByMekaHub(mekaHub.catalog, {
+        deviceId: rowDeviceId,
+        providerId: row.entry.providerId,
+      });
+    const rowProviders =
+      group?.providers.length
+        ? group.providers
+        : managedHubRow
+          ? [managedHubRow.provider]
+          : NO_PROVIDERS;
     const provider = rowProviders.find((candidate) => candidate.id === row.entry.providerId);
-    const label = remoteSources?.labelOf(rowDeviceId, row.entry.providerId) ?? row.entry.providerId;
-    const config = resolveFavoriteRowConfig({ entry: row.entry, item: favorite });
+    const label = isManagedHubDeviceFavorite
+      ? 'Cindy Meka'
+      : (remoteSources?.labelOf(rowDeviceId, row.entry.providerId) ?? row.entry.providerId);
+    const config = resolveFavoriteRowConfig({ entry: row.entry, item: favorite, agentFastModeCapable });
     const key = anchorKey(row.anchor);
     const rowElement = (
       <UnifiedModelRow
@@ -2108,7 +3664,8 @@ function UnifiedModelPanelContent({
         justFavorited={false}
         configurationEnabled={configurationEnabled}
         customizable={false}
-        interactionDisabled={sizer || interactionDisabled || actionPending || !!row.unavailable}
+        interactionDisabled={sizer || interactionDisabled || actionPending}
+        selectionUnavailable={!!row.unavailable}
         {...lockedRowProps(row, !sizer)}
         effortLabelOf={effortLabelOf}
         providers={rowProviders}
@@ -2117,7 +3674,44 @@ function UnifiedModelPanelContent({
         onSelect={
           sizer
             ? noop
-            : () =>
+            : () => {
+                if (isManagedHubDeviceFavorite && mekaHub) {
+                  if (
+                    row.unavailable ||
+                    !managedHubRow ||
+                    !managedHubRow.selectable ||
+                    mekaHub.isRemoteWorkspace
+                  ) {
+                    return;
+                  }
+                  const wireModelId = config.wireModelId ?? row.anchor.modelId;
+                  markSelectedFromMekaHub(
+                    {
+                      deviceId: rowDeviceId,
+                      providerId: row.entry.providerId,
+                      modelId: wireModelId,
+                    },
+                    effectiveMekaOriginScopeKey,
+                  );
+                  void runExternal(async () => {
+                    const result = mekaHub.onSelectSharedModel({
+                      source: managedHubRow.source,
+                      model: managedHubRow.model,
+                      agent: config.agent,
+                      wireModelId,
+                      deviceId: rowDeviceId,
+                      effort: config.effort ?? '',
+                      fast: config.fast,
+                      favoriteUid: favorite.uid,
+                    });
+                    const applied = typeof result === 'object' ? await result : result;
+                    if (applied !== false) {
+                      recordMekaRecent(managedHubRow, config.engine, wireModelId, config.effort, config.fast);
+                    }
+                    return applied;
+                  });
+                  return;
+                }
                 void runExternal(() =>
                   remoteSources?.onSelectDeviceFavorite?.({
                     deviceId: rowDeviceId,
@@ -2131,7 +3725,8 @@ function UnifiedModelPanelContent({
                       rowModelId: row.anchor.modelId,
                     },
                   }),
-                )
+                );
+              }
         }
         onStar={
           sizer
@@ -2161,23 +3756,49 @@ function UnifiedModelPanelContent({
   const widthSizerActive =
     !deferCatalog && (sizeFromCatalog || narrowRows || windowed || listRail.kind !== 'all' || query.trim() !== '');
   const widthSizerSections = useMemo(
-    () =>
-      widthSizerActive
-        ? buildUnifiedListSections({
-            entries: resolvableEntries,
-            favorites,
-            recentModels,
-            ...(resolveDeviceFavorite ? { resolveForeignFavorite: resolveDeviceFavorite } : {}),
-            ...(resolvePluginFavorite ? { resolvePluginEngineFavorite: resolvePluginFavorite } : {}),
-            query: '',
-            rail: RAIL_ALL,
-            effectiveEngineOf,
-            providerOrder,
-            ...(listHiddenProviderIds?.size ? { listHiddenProviderIds } : {}),
-            ...(resolveStoredProviderAlias ? { resolveStoredProviderAlias } : {}),
-          })
-        : [],
-    [widthSizerActive, resolvableEntries, resolveStoredProviderAlias, favorites, recentModels, resolveDeviceFavorite, resolvePluginFavorite, effectiveEngineOf, providerOrder, listHiddenProviderIds],
+    () => {
+      if (!widthSizerActive) return [];
+      const base = buildUnifiedListSections({
+        entries: resolvableEntries,
+        favorites,
+        recentModels,
+        ...(resolveDeviceFavorite ? { resolveForeignFavorite: resolveDeviceFavorite } : {}),
+        ...(resolvePluginFavorite ? { resolvePluginEngineFavorite: resolvePluginFavorite } : {}),
+        query: '',
+        rail: RAIL_ALL,
+        effectiveEngineOf,
+        providerOrder,
+        ...(listHiddenProviderIds?.size ? { listHiddenProviderIds } : {}),
+        ...(resolveStoredProviderAlias ? { resolveStoredProviderAlias } : {}),
+      });
+      if (mekaHub?.showCollectionTab && mekaHubGroupMeta && mekaHubMainRows.length > 0) {
+        return [
+          ...base,
+          {
+            key: 'group:meka-hub',
+            kind: 'group' as const,
+            mekaHubGroup: mekaHubGroupMeta,
+            rows: mekaHubMainRows,
+          },
+        ];
+      }
+      return base;
+    },
+    [
+      widthSizerActive,
+      resolvableEntries,
+      resolveStoredProviderAlias,
+      favorites,
+      recentModels,
+      resolveDeviceFavorite,
+      resolvePluginFavorite,
+      effectiveEngineOf,
+      providerOrder,
+      listHiddenProviderIds,
+      mekaHub?.showCollectionTab,
+      mekaHubGroupMeta,
+      mekaHubMainRows,
+    ],
   );
   const widthSizerRef = useRef<HTMLDivElement>(null);
   const [sizingFont, setSizingFont] = useState(() => {
@@ -2220,12 +3841,21 @@ function UnifiedModelPanelContent({
       }
       for (const row of section.rows) {
         const { entry } = row;
-        const config = row.boundPluginOnly ? null : row.agentDeviceId && row.favorite
-          ? resolveFavoriteRowConfig({ entry: row.entry, item: row.favorite })
-          : configOf(row.entry, row.favorite ?? row.recent, RAIL_ALL);
-        const price = row.agentDeviceId ? null : priceDisplayOf(entry, config);
+        const config = row.boundPluginOnly
+          ? null
+          : row.mekaHub
+            ? (row.mekaHub.kind === 'builtin' ? mekaBuiltinConfigOf(row) : null)
+            : row.agentDeviceId && row.favorite
+              ? resolveFavoriteRowConfig({ entry: row.entry, item: row.favorite })
+              : configOf(row.entry, row.favorite ?? row.recent, RAIL_ALL);
+        const price = row.agentDeviceId || row.mekaHub?.sourceDeviceId ? null : priceDisplayOf(entry, config);
         const name = widthMeasure(localizedModelName(entry.displayName, t), 14, 500);
-        const effort = configurationEnabled === true && config?.effort ? 4 + widthMeasure(effortLabelOf(config.agent, config.effort), 12, 400) : 0;
+        const acpEffort = !row.boundPluginOnly && row.mekaHub?.kind === 'acp' ? mekaAcpEffortOf(row) : null;
+        const effort = configurationEnabled === true && config?.effort
+          ? 4 + widthMeasure(effortLabelOf(config.agent, config.effort), 12, 400)
+          : configurationEnabled === true && acpEffort
+            ? 4 + widthMeasure(pluginEngineEffortLabel(acpEffort), 12, 400)
+            : 0;
         const fast = configurationEnabled === true && config?.fast ? 15 : 0;
         const star = selectionPolicy === 'personalized' ? 28 : 0;
         const customize = configurationEnabled && !row.agentDeviceId && !row.recent ? 28 : 0;
@@ -2253,11 +3883,31 @@ function UnifiedModelPanelContent({
       }
     }
     return { label: widestLabel, row: widestRow };
-  }, [widthMeasure, widthSizerSections, sectionLabel, configOf, priceDisplayOf, configurationEnabled,
+  }, [widthMeasure, widthSizerSections, sectionLabel, configOf, mekaBuiltinConfigOf, mekaAcpEffortOf, pluginEngineEffortLabel, priceDisplayOf, configurationEnabled,
     effortLabelOf, selectionPolicy, paymentRequiredLabel, paymentRequiredUnlockLabel,
     ownCatalog, providerHeading, t]);
 
   const renderSectionLabel = (section: (typeof sections)[number]) => {
+    if (section.mekaHubGroup) {
+      return (
+        <div
+          data-testid="meka-hub-assigned-group-header"
+          data-group-label={section.mekaHubGroup.label}
+          className="flex flex-wrap items-center gap-1.5 px-2.5 pb-1 pt-2 text-12 font-medium leading-[1.33] text-[var(--cmd-palette-item-meta)]"
+        >
+          <span className="truncate">{section.mekaHubGroup.label}</span>
+          {section.mekaHubGroup.paused ? (
+            <Badge
+              tone="outline"
+              size="xs"
+              data-testid="meka-hub-assigned-group-paused-badge"
+            >
+              {t('newChat.modelSelector.mekaHub.statusPaused')}
+            </Badge>
+          ) : null}
+        </div>
+      );
+    }
     const label = sectionLabel(section);
     const quotaProvider = quotaProviderOf(section);
     const quotaSourceName = quotaProvider && section.group?.type !== 'provider'
@@ -2389,13 +4039,199 @@ function UnifiedModelPanelContent({
       />
     );
   };
+  const mekaPrefetchSourceByAnchorKey = useMemo(() => {
+    const map = new Map<string, MekaProviderHubSharedSource>();
+    for (const section of sections) {
+      for (const row of section.rows) {
+        if (!row.boundPluginOnly && row.mekaHub && row.mekaHub.source.bindMode !== 'local_self') {
+          map.set(anchorKey(row.anchor), row.mekaHub.source);
+        }
+      }
+    }
+    return map;
+  }, [sections]);
+
+  const handleListPrefetchEvent = useCallback(
+    (event: React.SyntheticEvent<HTMLElement>) => {
+      if (mekaPrefetchSourceByAnchorKey.size === 0) return;
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      const rowEl = target.closest('[data-unified-anchor]');
+      const key = rowEl?.getAttribute('data-unified-anchor');
+      if (!key) return;
+      const source = mekaPrefetchSourceByAnchorKey.get(key);
+      if (source) prefetchMekaSource(source);
+    },
+    [mekaPrefetchSourceByAnchorKey, prefetchMekaSource],
+  );
+
+  const renderMekaHubOption = (
+    row: BuiltInUnifiedListRow,
+    measurementOnly: boolean,
+    navigation?: RowNavigationProps,
+  ): ReactNode => {
+    const meta = row.mekaHub!;
+    const key = anchorKey(row.anchor);
+    const recentRow = !!row.recent;
+    const isFavRow = !!row.favorite;
+    const selectionUnavailable = !meta.selectable;
+    const notice = selectionUnavailable ? t(mekaHubBlockReasonI18nKey(meta.reasonKind)) : undefined;
+    const displaySourceLabel = isFavRow && !mekaCollectionRailSelected ? 'Cindy Meka' : meta.sourceLabel;
+    const canStar = !measurementOnly && canFavoriteMekaRow(row);
+    const starHandler = canStar
+      ? () => (isFavRow ? removeMekaFavorite(row) : addMekaFavorite(row))
+      : undefined;
+
+    if (meta.kind === 'acp') {
+      const acpEffort = mekaAcpEffortOf(row);
+      const acpCustomizable = !recentRow && meta.selectable && (
+        configurationEnabled === true &&
+        (meta.pluginRow.efforts.length > 1 || canStar)
+      );
+      const acpIcon = (
+        <PluginEngineIcon
+          size={12}
+          iconDataUrl={meta.engine.iconDataUrl}
+          className="shrink-0"
+        />
+      );
+      return (
+        <UnifiedModelRow
+          key={key}
+          narrow={narrowRows}
+          {...(compactEffortLabelOf ? { compactEffortLabelOf } : {})}
+          {...navigation}
+          measurementOnly={measurementOnly}
+          entry={row.entry}
+          anchor={row.anchor}
+          config={null}
+          pluginMark={
+            measurementOnly ? (
+              <span className="h-3 w-3 shrink-0" />
+            ) : (
+              <>
+                {acpIcon}
+                {configurationEnabled === true && acpEffort ? (
+                  <span className="truncate">{pluginEngineEffortLabel(acpEffort)}</span>
+                ) : null}
+              </>
+            )
+          }
+          {...(meta.pluginRow.efforts.length > 1
+            ? {
+                pluginQuickEffort: {
+                  efforts: meta.pluginRow.efforts,
+                  effort: acpEffort,
+                  recommended: meta.pluginRow.defaultEffort ?? null,
+                  labelOf: (level) => (isPluginEngineEffort(level) ? pluginEngineEffortLabel(level) : level),
+                  icon: acpIcon,
+                  title: meta.engine.name,
+                },
+              }
+            : {})}
+          sourceLabel={displaySourceLabel}
+          sourceNotice={notice}
+          selected={!measurementOnly && isMekaRowSelected(row)}
+          active={!measurementOnly && sameAnchor(flyAnchor, row.anchor)}
+          isFavoriteRow={isFavRow}
+          justFavorited={!measurementOnly && justFavorited === key}
+          configurationEnabled={configurationEnabled}
+          customizable={acpCustomizable}
+          interactionDisabled={measurementOnly || interactionDisabled || actionPending}
+          selectionUnavailable={selectionUnavailable}
+          effortLabelOf={effortLabelOf}
+          providers={[meta.provider]}
+          onReveal={measurementOnly || !acpCustomizable ? noop : revealFlyout}
+          onRevealForKeyboard={measurementOnly || !acpCustomizable ? noop : revealFlyoutForKeyboard}
+          onSelect={measurementOnly ? noop : () => selectMekaRow(row)}
+          {...(!measurementOnly && configurationEnabled === true && acpCustomizable && meta.pluginRow.efforts.length > 1
+            ? {
+                onQuickConfig: toggleQuickMenu,
+                quickConfigOpen: quickMenu.isOpen(row.anchor),
+                quickEffortScrub: {
+                  onEffortChange: (nextEffort) =>
+                    isPluginEngineEffort(nextEffort) ? applyMekaAcpEffort(row, nextEffort) : false,
+                  onScrubStart: openQuickMenuForScrub,
+                  onScrubMove: quickMenu.updateScrubPos,
+                  onScrubEnd: endQuickMenuScrub,
+                },
+              }
+            : {})}
+          {...(starHandler ? { onStar: starHandler } : {})}
+        />
+      );
+    }
+
+    const config = mekaBuiltinConfigOf(row);
+    const priceDisplay = meta.sourceDeviceId === null ? priceDisplayOf(row.entry, config) : null;
+    const builtinCustomizable = !!configurationEnabled && !recentRow && meta.selectable;
+    return (
+      <UnifiedModelRow
+        key={key}
+        narrow={narrowRows}
+        {...(compactEffortLabelOf ? { compactEffortLabelOf } : {})}
+        {...navigation}
+        measurementOnly={measurementOnly}
+        entry={row.entry}
+        anchor={row.anchor}
+        config={config}
+        sourceLabel={displaySourceLabel}
+        sourceNotice={notice}
+        selected={!measurementOnly && isMekaRowSelected(row)}
+        active={!measurementOnly && sameAnchor(flyAnchor, row.anchor)}
+        isFavoriteRow={isFavRow}
+        justFavorited={!measurementOnly && justFavorited === key}
+        {...(priceDisplay ? { priceDisplay } : {})}
+        configurationEnabled={configurationEnabled}
+        customizable={builtinCustomizable}
+        interactionDisabled={measurementOnly || interactionDisabled || actionPending}
+        selectionUnavailable={selectionUnavailable}
+        effortLabelOf={effortLabelOf}
+        providers={[meta.provider]}
+        onReveal={measurementOnly || !builtinCustomizable ? noop : revealFlyout}
+        onRevealForKeyboard={measurementOnly || !builtinCustomizable ? noop : revealFlyoutForKeyboard}
+        onSelect={measurementOnly ? noop : () => selectMekaRow(row)}
+        {...(!measurementOnly && configurationEnabled === true && builtinCustomizable
+          ? {
+              onQuickConfig: toggleQuickMenu,
+              quickConfigOpen: quickMenu.isOpen(row.anchor),
+              quickEffortScrub: {
+                onEffortChange: (nextEffort) => applyMekaBuiltinEffort(row, config, nextEffort),
+                onScrubStart: openQuickMenuForScrub,
+                onScrubMove: quickMenu.updateScrubPos,
+                onScrubEnd: endQuickMenuScrub,
+              },
+            }
+          : {})}
+        {...(starHandler ? { onStar: starHandler } : {})}
+      />
+    );
+  };
+
   const renderOption = (row: UnifiedListRow, navigation?: RowNavigationProps, grouped = false) => {
     if (row.boundPluginOnly) return renderBoundOption(row, false, navigation, grouped);
+    if (row.mekaHub) return renderMekaHubOption(row, false, navigation);
     if (row.pluginEngine) {
+      const isManagedHubPlugin =
+        !!mekaHub?.showCollectionTab &&
+        isManagedByMekaHub(mekaHub.catalog, {
+          deviceId: row.pluginEngine.engine.deviceId,
+          providerId: row.pluginEngine.engine.providerId,
+        });
+      const displayResolved = isManagedHubPlugin
+        ? {
+            ...row.pluginEngine,
+            engine: {
+              ...row.pluginEngine.engine,
+              name: 'Cindy Meka',
+              deviceName: undefined,
+            },
+          }
+        : row.pluginEngine;
       return (
         <PluginEngineFavoriteRow
           key={anchorKey(row.anchor)}
-          resolved={row.pluginEngine}
+          resolved={displayResolved}
           {...navigation}
           anchor={row.anchor}
           active={sameAnchor(flyAnchor, row.anchor)}
@@ -2611,6 +4447,15 @@ function UnifiedModelPanelContent({
           </span>
         </div>
       )}
+      {mekaCollectionRailSelected && mekaHub?.isRemoteWorkspace && mekaProjectedRows.length > 0 ? (
+        <div
+          role="note"
+          data-testid="meka-hub-remote-workspace-guidance"
+          className="mx-2 mb-1 rounded-md border border-[var(--model-dropdown-border)] px-2.5 py-1.5 text-11 leading-[1.4] text-[var(--text-secondary)]"
+        >
+          {t('newChat.modelSelector.mekaHub.localWorkspaceOnlyHint')}
+        </div>
+      ) : null}
       {favoritesListDeviceId && remoteFavorites.error ? <div role="status" className="px-3 py-2 text-13 text-[var(--text-secondary)]">{t(favoritesSyncFailureI18nKey(remoteFavorites.errorCode))}</div> : null}
       {separateAllPrefix && !catalogNotice && !remoteListPending && (
         <>
@@ -2700,6 +4545,8 @@ function UnifiedModelPanelContent({
         providerUsage={providerUsage}
         {...(providerGroupUsage ? { providerGroupUsage } : {})}
         {...(routeUsageMember ? { routeUsageMember } : {})}
+        {...(mekaHub?.managedShareIds.size ? { hiddenShareIds: mekaHub.managedShareIds } : {})}
+        {...(mekaHub?.showCollectionTab ? { mekaHubCatalog: mekaHub.catalog } : {})}
         items={railItems}
         active={effectiveRail}
         onSelect={handleRailSelect}
@@ -2769,7 +4616,11 @@ function UnifiedModelPanelContent({
             aria-label={t('newChat.modelSelector.modelListAria')}
             tabIndex={windowed ? -1 : undefined}
             onKeyDown={windowEnabled ? modelWindow.onKeyDown : undefined}
-            onFocusCapture={windowEnabled ? modelWindow.onFocus : undefined}
+            onMouseOverCapture={handleListPrefetchEvent}
+            onFocusCapture={(event) => {
+              handleListPrefetchEvent(event);
+              if (windowEnabled) modelWindow.onFocus(event);
+            }}
             onBlurCapture={windowEnabled ? modelWindow.onBlur : waitingForWindow ? (event) => {
               if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setWindowed(true);
             } : undefined}
@@ -2879,7 +4730,23 @@ function UnifiedModelPanelContent({
             </>
           ) : !hasRows && hiddenRowCount === 0 && !(routeSub === ROUTE_ALL && (hasUserRoutes || mergedPluginEngines.length > 0)) && !(listRail.kind === 'all' && (pinnedTopHasRows || hasVisiblePluginEngineMatch))
             && !(favoritesPinnedHasRows && listRail.kind === 'favorites' && !query.trim()) ? (
-            emptyCatalogNotice ?? (
+            mekaCollectionRailSelected && mekaHub && !query.trim() ? (
+              mekaHub.catalog.assignedGroup === null ? (
+                <div
+                  data-testid="meka-hub-unassigned-empty"
+                  className="w-0 min-w-full px-3 py-6 text-center text-13 text-[var(--text-tertiary)]"
+                >
+                  {t('newChat.modelSelector.mekaHub.unassignedGroupHint')}
+                </div>
+              ) : (
+                <div
+                  data-testid="meka-hub-empty-notice"
+                  className="w-0 min-w-full px-3 py-6 text-center text-13 text-[var(--text-tertiary)]"
+                >
+                  {t('newChat.modelSelector.mekaHub.emptyForEngine')}
+                </div>
+              )
+            ) : emptyCatalogNotice ?? (
               <div className="w-0 min-w-full px-3 py-6 text-center text-13 text-[var(--text-tertiary)]">
                 {!query.trim() && listRail.kind === 'favorites'
                   ? t('newChat.modelSelector.unified.favoritesEmpty')
@@ -2949,6 +4816,9 @@ function UnifiedModelPanelContent({
                   <span className="truncate">{widthCandidates.label}</span>
                 </div>
                 {widthCandidates.row && ((row) => {
+                  if (!row.boundPluginOnly && row.mekaHub) {
+                    return renderMekaHubOption(row, true);
+                  }
                   if (row.pluginEngine) {
                     return (
                       <PluginEngineFavoriteRow
@@ -3041,6 +4911,124 @@ function UnifiedModelPanelContent({
                 />
               );
             }
+            if (!target.boundPluginOnly && target.mekaHub) {
+              const meta = target.mekaHub;
+              if (meta.kind === 'acp') {
+                const currentEffort = mekaAcpEffortOf(target);
+                const customized =
+                  !target.favorite &&
+                  currentEffort !== null &&
+                  meta.pluginRow.defaultEffort != null &&
+                  currentEffort !== meta.pluginRow.defaultEffort;
+                const canFav = canFavoriteMekaRow(target);
+                return (
+                  <PluginEngineModelConfig
+                    engine={meta.engine}
+                    row={meta.pluginRow}
+                    label={pluginEngineModelLabel(meta.pluginRow)}
+                    effort={currentEffort}
+                    effortLabel={pluginEngineEffortLabel}
+                    state={target.favorite ? 'favorite' : customized ? 'customized' : 'recommended'}
+                    canFavorite={!target.favorite && canFav}
+                    justFavorited={justFavorited === anchorKey(target.anchor)}
+                    disabled={interactionDisabled || actionPending || !meta.selectable}
+                    onChange={(nextEffort) => applyMekaAcpEffort(target, nextEffort)}
+                    {...(!target.favorite && canFav
+                      ? { onAddFavorite: () => addMekaFavorite(target) }
+                      : {})}
+                    {...(target.favorite
+                      ? { onRemoveFavorite: () => removeMekaFavorite(target) }
+                      : {})}
+                    {...(customized && meta.pluginRow.defaultEffort
+                      ? {
+                          onResetToRecommended: () =>
+                            applyMekaAcpEffort(target, meta.pluginRow.defaultEffort!),
+                        }
+                      : {})}
+                  />
+                );
+              }
+              const config = mekaBuiltinConfigOf(target);
+              const state: ModelConfigFlyoutState = target.favorite
+                ? 'favorite'
+                : config.customized
+                  ? 'customized'
+                  : 'recommended';
+              const rowMemory = mekaMemoryFor(meta.sourceDeviceId);
+              const live = isMekaBuiltinLive(meta, config);
+              const liveThinking =
+                mekaHub?.activeSelection.thinkingEnabled !== undefined
+                  ? mekaHub.activeSelection.thinkingEnabled
+                  : thinkingEnabled;
+              const engineLocked =
+                !harnessOnly && scope === 'session' && !mekaHub?.canSwitchBuiltinAgent;
+              return (
+                <ModelConfigFlyout
+                  overlayContentClassName={overlayClassName}
+                  entry={target.entry}
+                  deviceId={meta.sourceDeviceId ?? undefined}
+                  config={config}
+                  state={state}
+                  sourceLabel={meta.sourceLabel}
+                  price={
+                    meta.sourceDeviceId === null
+                      ? priceOf(
+                          target.entry.providerId,
+                          config.wireModelId ?? target.entry.modelId,
+                          config.agent,
+                        )
+                      : null
+                  }
+                  effortLabelOf={effortLabelOf}
+                  justFavorited={justFavorited === anchorKey(target.anchor)}
+                  canFavorite={canFavoriteMekaRow(target)}
+                  disabled={interactionDisabled || actionPending || !meta.selectable}
+                  harnessOnly={harnessOnly}
+                  engineLocked={engineLocked}
+                  onEngineChange={(nextEngine) => {
+                    if (engineLocked) return;
+                    applyMekaBuiltinEngine(target, config, nextEngine);
+                  }}
+                  onEffortChange={(nextEffort) =>
+                    applyMekaBuiltinEffort(target, config, nextEffort)
+                  }
+                  onFastChange={(enabled) =>
+                    applyMekaBuiltinFast(target, config, enabled)
+                  }
+                  thinking={
+                    target.favorite || target.recent
+                      ? undefined
+                      : {
+                          enabled: live
+                            ? liveThinking
+                            : (rowMemory?.getThinking?.(
+                                config.agent,
+                                target.entry.providerId,
+                                config.wireModelId ?? target.entry.modelId,
+                              ) ?? true),
+                          disabled: live
+                            ? !onThinkingChangeLive
+                            : !rowMemory?.setThinking,
+                          onChange: (enabled) => {
+                            void runExternal(async () => {
+                              if (live) return onThinkingChangeLive?.(enabled);
+                              rowMemory?.setThinking?.(
+                                config.agent,
+                                target.entry.providerId,
+                                config.wireModelId ?? target.entry.modelId,
+                                enabled,
+                              );
+                              refreshThinkingMemory((value) => value + 1);
+                            });
+                          },
+                        }
+                  }
+                  onResetToRecommended={() => resetMekaBuiltinToRecommended(target, config)}
+                  onAddFavorite={() => addMekaFavorite(target)}
+                  onRemoveFavorite={() => removeMekaFavorite(target)}
+                />
+              );
+            }
             if (target.pluginEngine) {
               const pluginTarget = target.pluginEngine;
               return (
@@ -3086,6 +5074,7 @@ function UnifiedModelPanelContent({
                 )}
                 effortLabelOf={effortLabelOf}
                 justFavorited={justFavorited === anchorKey(target.anchor)}
+                canFavorite={selectionPolicy === 'personalized'}
                 disabled={
                   interactionDisabled ||
                   actionPending ||
@@ -3147,11 +5136,69 @@ function UnifiedModelPanelContent({
     </div>
   );
   const quickFooter = quickConfig ? <UnifiedQuickConfigFooter leading={quickConfig.leading} /> : null;
-  const quickMenuPopover = quickMenu.active && quickMenuTarget && !quickMenuTargetLocked && !quickMenuTarget.boundPluginOnly && !quickMenuTarget.agentDeviceId
+  const quickMenuPopover = quickMenu.active && quickMenuTarget && !quickMenuTargetLocked && !quickMenuTarget.boundPluginOnly && (!quickMenuTarget.agentDeviceId || !!quickMenuTarget.mekaHub)
     ? (() => {
         const activeQuickMenu = quickMenu.active;
         const target = quickMenuTarget;
         const close = () => quickMenu.closeIf(activeQuickMenu.key);
+        if (!target.boundPluginOnly && target.mekaHub) {
+          const meta = target.mekaHub;
+          if (meta.kind === 'acp') {
+            const currentEffort = mekaAcpEffortOf(target);
+            return (
+              <EffortQuickMenuPopover
+                anchor={activeQuickMenu.element}
+                label={`${pluginEngineModelLabel(meta.pluginRow)} ${t('newChat.modelSelector.options')}`}
+                className={overlayClassName}
+                scrubbing={activeQuickMenu.scrubbing}
+                scrubbingRef={quickMenu.scrubbingRef}
+                onClose={close}
+              >
+                <EffortQuickMenu
+                  efforts={meta.pluginRow.efforts}
+                  effort={currentEffort}
+                  recommended={meta.pluginRow.defaultEffort ?? null}
+                  labelOf={(level) => (isPluginEngineEffort(level) ? pluginEngineEffortLabel(level) : level)}
+                  onEffortChange={(level) =>
+                    isPluginEngineEffort(level) ? applyMekaAcpEffort(target, level) : false
+                  }
+                  speed={null}
+                  disabled={interactionDisabled || actionPending || !meta.selectable}
+                  externalDragChannel={quickMenu.dragChannel}
+                />
+              </EffortQuickMenuPopover>
+            );
+          }
+          const config = mekaBuiltinConfigOf(target);
+          const thinkingToggle = config.agent === 'pi' && config.capability?.thinkingToggle === true;
+          return (
+            <EffortQuickMenuPopover
+              anchor={activeQuickMenu.element}
+              label={`${localizedModelName(target.entry.displayName, t)} ${t('newChat.modelSelector.options')}`}
+              className={overlayClassName}
+              scrubbing={activeQuickMenu.scrubbing}
+              scrubbingRef={quickMenu.scrubbingRef}
+              onClose={close}
+            >
+              <EffortQuickMenu
+                efforts={thinkingToggle ? [] : config.efforts}
+                effort={config.effort}
+                recommended={config.capability?.defaultEffort ?? null}
+                labelOf={(level) => effortLabelOf(config.agent, level)}
+                onEffortChange={(level) => applyMekaBuiltinEffort(target, config, level)}
+                speed={config.fastCapable
+                  ? {
+                      value: config.fast,
+                      ultrafast: config.capability?.supportsUltrafastMode === true,
+                      onChange: (enabled) => applyMekaBuiltinFast(target, config, enabled),
+                    }
+                  : null}
+                disabled={interactionDisabled || actionPending || !meta.selectable}
+                externalDragChannel={quickMenu.dragChannel}
+              />
+            </EffortQuickMenuPopover>
+          );
+        }
         if (target.pluginEngine) {
           const pluginTarget = target.pluginEngine;
           return (

@@ -12,6 +12,11 @@ import type {
   PluginDecisionModelPickerPresentation,
   PluginModelPickerPresentation,
 } from '../../../shared/pluginModelPicker';
+import {
+  createEmptyMekaProviderHubCatalogSnapshot,
+  type MekaProviderHubCatalogSnapshot,
+} from '../../../shared/mekaProviderHub';
+import { __testing as mekaHubTesting } from '@/hooks/useMekaProviderHubCatalog';
 import zh from '../../i18n/locales/zh-CN/common.json';
 
 vi.mock('react-i18next', () => ({
@@ -68,54 +73,64 @@ vi.mock('@/components/new-chat/ModelRouteSelector', () => ({
   ModelRouteSelectorContent: () => null,
 }));
 
+let lastPanelProps: ComponentProps<
+  typeof import('@/components/new-chat/UnifiedModelPanel').UnifiedModelPanel
+> | null = null;
+
 vi.mock('@/components/new-chat/UnifiedModelPanel', () => ({
   UnifiedModelPanel: (
     props: ComponentProps<
       typeof import('@/components/new-chat/UnifiedModelPanel').UnifiedModelPanel
     >,
-  ) => (
-    <div data-testid="unified-decision-panel">
-      <input
-        aria-label="search-decision-models"
-        value={props.query}
-        onChange={(event) => props.onQueryChange?.(event.target.value)}
-      />
-      <div data-testid="pinned-top">{props.pinnedTop}</div>
-      <div data-testid="remote-tabs">
-        {props.remoteSources?.groups.map((group) =>
-          group.providerIds.map((providerId) => (
-            <button
-              key={`${group.deviceId}:${providerId}`}
-              type="button"
-              onClick={() => props.remoteSources?.onActivate({ deviceId: group.deviceId, providerId })}
-            >
-              {props.remoteSources?.labelOf(group.deviceId, providerId)}
-            </button>
-          )),
-        )}
+  ) => {
+    lastPanelProps = props;
+    return (
+      <div data-testid="unified-decision-panel">
+        <input
+          aria-label="search-decision-models"
+          value={props.query}
+          onChange={(event) => props.onQueryChange?.(event.target.value)}
+        />
+        <div data-testid="pinned-top">{props.pinnedTop}</div>
+        <div data-testid="meka-hub-tab">
+          {props.mekaHub?.showCollectionTab ? 'Cindy Meka' : ''}
+        </div>
+        <div data-testid="remote-tabs">
+          {props.remoteSources?.groups.map((group) =>
+            group.providerIds.map((providerId) => (
+              <button
+                key={`${group.deviceId}:${providerId}`}
+                type="button"
+                onClick={() => props.remoteSources?.onActivate({ deviceId: group.deviceId, providerId })}
+              >
+                {props.remoteSources?.labelOf(group.deviceId, providerId)}
+              </button>
+            )),
+          )}
+        </div>
+        <div data-testid="provider-models">
+          {props.providers.flatMap((provider) =>
+            (provider.models.codex ?? []).map((model) => (
+              <button
+                key={`${provider.id}:${model.id}`}
+                type="button"
+                onClick={() =>
+                  props.onSelect(provider.id, model.id, '', {
+                    engine: 'codex',
+                    fast: false,
+                    favoriteUid: null,
+                    rowModelId: model.id,
+                  })
+                }
+              >
+                {`${provider.name} / ${model.name}`}
+              </button>
+            )),
+          )}
+        </div>
       </div>
-      <div data-testid="provider-models">
-        {props.providers.flatMap((provider) =>
-          (provider.models.codex ?? []).map((model) => (
-            <button
-              key={`${provider.id}:${model.id}`}
-              type="button"
-              onClick={() =>
-                props.onSelect(provider.id, model.id, '', {
-                  engine: 'codex',
-                  fast: false,
-                  favoriteUid: null,
-                  rowModelId: model.id,
-                })
-              }
-            >
-              {`${provider.name} / ${model.name}`}
-            </button>
-          )),
-        )}
-      </div>
-    </div>
-  ),
+    );
+  },
 }));
 
 let push: (request: PluginModelPickerPresentation) => void;
@@ -161,6 +176,8 @@ const baseDecisionRequest: PluginDecisionModelPickerPresentation = {
 };
 
 beforeEach(() => {
+  mekaHubTesting.reset();
+  lastPanelProps = null;
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} unobserve() {} });
   guest = document.createElement('webview');
   Object.assign(guest, {
@@ -193,6 +210,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   guest.remove();
+  mekaHubTesting.reset();
 });
 
 it('renders UnifiedModelPanel with local, Cindy AI, extra options, and streams remote models in place', async () => {
@@ -398,4 +416,199 @@ it('preserves opaque model IDs and discoveredSource so prefixed and unprefixed m
     },
   ]);
   expect(remoteGroups[0]?.entries.map((entry) => entry.modelId)).toEqual(['chatgpt/foo', 'foo']);
+});
+
+function buildDecisionMekaHubCatalog(options?: { includeLocalSelf?: boolean }): MekaProviderHubCatalogSnapshot {
+  return {
+    ...createEmptyMekaProviderHubCatalogSnapshot(),
+    status: 'ready',
+    fetchedAt: 1000,
+    managedShareIds: ['team'],
+    sharedSources: [
+      {
+        sourceId: 'mhs_team',
+        ownerPersonId: 1,
+        ownerName: 'Alice',
+        hostDeviceId: 'dev-alice',
+        hostDeviceName: 'Alice Mac',
+        localProviderId: 'openai-host',
+        providerName: 'Team OpenAI',
+        providerKind: 'api',
+        cindyShareId: 'team',
+        deviceKey: 'share:team',
+        bindMode: 'share',
+        membershipState: 'synced',
+        hostOnline: true,
+        sourceStatus: 'open',
+        models: [
+          {
+            modelId: 'gpt-6.2-sol',
+            modelKey: 'gpt-6.2-sol',
+            displayName: 'GPT-6.2-Sol',
+            agents: { codex: { wireModelId: 'gpt-6.2-sol' } },
+            effectiveStatus: 'open',
+          },
+        ],
+      },
+      ...(options?.includeLocalSelf
+        ? [
+            {
+              sourceId: 'mhs_local',
+              ownerPersonId: 2,
+              ownerName: 'Self',
+              hostDeviceId: 'self-mac',
+              hostDeviceName: 'My Mac',
+              localProviderId: 'openai',
+              providerName: 'OpenAI',
+              providerKind: 'subscription' as const,
+              cindyShareId: null,
+              deviceKey: null,
+              bindMode: 'local_self' as const,
+              membershipState: 'self_account' as const,
+              hostOnline: true,
+              sourceStatus: 'open' as const,
+              models: [
+                {
+                  modelId: 'gpt-6-luna',
+                  modelKey: 'gpt-6-luna',
+                  displayName: 'GPT-6 Luna',
+                  agents: { codex: { wireModelId: 'gpt-6-luna' } },
+                  effectiveStatus: 'open' as const,
+                },
+              ],
+            },
+          ]
+        : []),
+    ],
+  };
+}
+
+it('passes mekaHub to UnifiedModelPanel, resolves hub picks, hides managed remote duplicates from search, and respects initial managed selection', async () => {
+  const catalog = buildDecisionMekaHubCatalog();
+  mekaHubTesting.setSnapshot(catalog);
+
+  render(<PluginModelPickerHost />);
+  act(() =>
+    push({
+      ...baseDecisionRequest,
+      extraOptions: [],
+      remoteLoading: false,
+      initial: {
+        model: 'gpt-6.2-sol',
+        providerId: 'openai-host',
+        agentDeviceId: 'share:team',
+      },
+      models: [
+        ...baseDecisionRequest.models,
+        {
+          model: 'gpt-6.2-sol',
+          providerId: 'openai-host',
+          name: 'GPT-6.2-Sol · Team OpenAI',
+          modelName: 'GPT-6.2-Sol',
+          groupName: 'Team OpenAI',
+          source: 'remote' as const,
+          subscription: true,
+          agentKind: 'codex' as const,
+          agentDeviceId: 'share:team',
+          deviceName: 'Team OpenAI · Alice',
+          shared: true,
+        },
+        {
+          model: 'mimo-pro',
+          providerId: 'mimo',
+          name: 'MiMo Pro · MiMo',
+          modelName: 'MiMo Pro',
+          groupName: 'MiMo',
+          source: 'remote' as const,
+          subscription: false,
+          agentKind: 'codex' as const,
+          agentDeviceId: 'dev-lizi',
+          deviceName: 'Lizi',
+          shared: false,
+        },
+      ],
+    }),
+  );
+
+  expect(await screen.findByTestId('unified-decision-panel', {}, { timeout: 5000 })).toBeTruthy();
+  expect(screen.getByTestId('meka-hub-tab').textContent).toBe('Cindy Meka');
+  expect(lastPanelProps?.mekaHub?.showCollectionTab).toBe(true);
+  expect(lastPanelProps?.mekaHub?.localOnly).toBe(false);
+  expect(lastPanelProps?.mekaHub?.managedShareIds.has('team')).toBe(true);
+  expect(lastPanelProps?.mekaHub?.activeSelectedViaHub).toBe(true);
+  expect(lastPanelProps?.remoteSources?.active).toBeNull();
+
+  fireEvent.change(screen.getByLabelText('search-decision-models'), { target: { value: 'GPT-6.2-Sol' } });
+  expect(screen.queryByText('GPT-6.2-Sol')).toBeNull();
+
+  fireEvent.change(screen.getByLabelText('search-decision-models'), { target: { value: 'Lizi' } });
+  expect(screen.getByText('MiMo Pro')).toBeTruthy();
+
+  await act(async () => {
+    await lastPanelProps?.mekaHub?.onSelectSharedModel({
+      source: catalog.sharedSources[0]!,
+      model: catalog.sharedSources[0]!.models[0]!,
+      agent: 'codex',
+      wireModelId: 'gpt-6.2-sol',
+      deviceId: 'share:team',
+      effort: '',
+      fast: false,
+    });
+  });
+
+  await waitFor(() =>
+    expect(resolve).toHaveBeenCalledExactlyOnceWith('dec-req-1', null, {
+      decisionChoice: {
+        kind: 'model',
+        model: 'gpt-6.2-sol',
+        providerId: 'openai-host',
+        agentDeviceId: 'share:team',
+      },
+    }),
+  );
+});
+
+it('respects allowRemote=false and remote deviceId scope guards for mekaHub', async () => {
+  mekaHubTesting.setSnapshot(buildDecisionMekaHubCatalog({ includeLocalSelf: false }));
+  const { unmount } = render(<PluginModelPickerHost />);
+  act(() =>
+    push({
+      ...baseDecisionRequest,
+      requestId: 'dec-local-only-no-self',
+      allowRemote: false,
+      remoteLoading: false,
+    }),
+  );
+  expect(await screen.findByTestId('unified-decision-panel', {}, { timeout: 5000 })).toBeTruthy();
+  expect(lastPanelProps?.mekaHub).toBeUndefined();
+  unmount();
+
+  mekaHubTesting.setSnapshot(buildDecisionMekaHubCatalog({ includeLocalSelf: true }));
+  const { unmount: unmountLocalSelf } = render(<PluginModelPickerHost />);
+  act(() =>
+    push({
+      ...baseDecisionRequest,
+      requestId: 'dec-local-only-with-self',
+      allowRemote: false,
+      remoteLoading: false,
+    }),
+  );
+  expect(await screen.findByTestId('unified-decision-panel', {}, { timeout: 5000 })).toBeTruthy();
+  expect(lastPanelProps?.mekaHub?.showCollectionTab).toBe(true);
+  expect(lastPanelProps?.mekaHub?.localOnly).toBe(true);
+  expect(lastPanelProps?.mekaHub?.canRelocateSharedDevice).toBe(false);
+  unmountLocalSelf();
+
+  render(<PluginModelPickerHost />);
+  act(() =>
+    push({
+      ...baseDecisionRequest,
+      requestId: 'dec-remote-host',
+      allowRemote: true,
+      deviceId: 'remote-device-1',
+      remoteLoading: false,
+    }),
+  );
+  expect(await screen.findByTestId('unified-decision-panel', {}, { timeout: 5000 })).toBeTruthy();
+  expect(lastPanelProps?.mekaHub).toBeUndefined();
 });

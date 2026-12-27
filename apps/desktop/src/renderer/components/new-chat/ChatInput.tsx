@@ -20,6 +20,11 @@ import {
 import { createPortal } from 'react-dom';
 import { isScopedPeer, isSharedTaskPeer } from '@cindy/device-link';
 import { isProviderShareAgentDeviceId } from '../../../shared/providerShare';
+import { useMekaProviderHubCatalog } from '@/hooks/useMekaProviderHubCatalog';
+import {
+  hasSelectableMekaHubCatalogModel,
+  isManagedByMekaHub,
+} from '@/lib/mekaProviderHubModel';
 import { useNavigate } from 'react-router-dom';
 import { buildLocalSkillPathRoute } from '@/features/skillhub/lib/localRoutes';
 import { Folder, MessageSquarePlus, Plus, TriangleAlert, X } from 'lucide-react';
@@ -1926,10 +1931,25 @@ export function ChatInput({
     !!activeModel && activeModel === (runtimeEffective?.model ?? initialModel) &&
     (activeProviderId ?? null) === (runtimeEffective ? runtimeEffective.providerId ?? null : initialProviderId ?? null) &&
     (!activeProviderId || activeProviderId === 'openai');
+  const { catalog: mekaHubCatalog } = useMekaProviderHubCatalog();
+  const mekaHubCatalogBackedDraft =
+    !sessionId &&
+    !remoteHostId &&
+    !!catalogDeviceId &&
+    isManagedByMekaHub(mekaHubCatalog, {
+      deviceId: catalogDeviceId,
+      providerId: activeProviderId,
+    }) &&
+    hasSelectableMekaHubCatalogModel(mekaHubCatalog, {
+      deviceId: catalogDeviceId,
+      providerId: activeProviderId,
+      modelId: activeModel,
+      agent: currentModelAgentKind,
+    });
   const enforceConnectedSourceGate = (!sessionId || !catalogDeviceId) && !preserveSshCodexRoute;
   const sendRoutesOwnModel = (!sessionId && (!!modelGroups?.active || !!pluginModels?.active)) || pluginEngineActive || !!pluginEngineSwitchIntent;
   const remoteModelListBlocked = !sendRoutesOwnModel && (
-    (!!catalogDeviceId && enforceConnectedSourceGate && remoteModelListStatus !== 'ready') ||
+    (!!catalogDeviceId && enforceConnectedSourceGate && remoteModelListStatus !== 'ready' && !mekaHubCatalogBackedDraft) ||
     (!!sshCodexHostId && sshCodexProviders.status !== 'ready'));
   const sshCodexSourceUnsupported =
     !!sshCodexHostId && !!activeProviderId && activeProviderId !== 'openai';
@@ -1946,6 +1966,7 @@ export function ChatInput({
     !providersLoading &&
     !remoteModelListBlocked &&
     (!catalogDeviceId || !remoteProviders.unsupported) &&
+    !(mekaHubCatalogBackedDraft && remoteModelListStatus !== 'ready') &&
     !hasConnectedSendSource;
 
   const selectedSourceDisconnected =
@@ -7305,11 +7326,14 @@ export function ChatInput({
         sessionOrcaRole === undefined ||
         (sessionOrcaRole !== null && deviceLinkDeviceId && !hostSupportsOrcaAgentRelocation) ||
         (sessionOrcaRemoteWorker && deviceLinkDeviceId && !hostSupportsOrcaRemoteWorkerAgentRelocation)) return undefined;
-    if (!remoteAgentDevices || (remoteAgentDevices.length === 0 && !effectiveAgentDeviceId)) {
+    if (
+      (!remoteAgentDevices || (remoteAgentDevices.length === 0 && !effectiveAgentDeviceId)) &&
+      mekaHubCatalog.sharedSources.length === 0
+    ) {
       return undefined;
     }
     return {
-      devices: remoteAgentDevices,
+      devices: remoteAgentDevices ?? [],
       catalogHostDeviceId,
       selectedDeviceId: effectiveAgentDeviceId,
       ...(deviceLinkDeviceId ? { homeDeviceId: deviceLinkDeviceId } : {}),
@@ -7362,6 +7386,7 @@ export function ChatInput({
     catalogHostDeviceId,
     effectiveAgentDeviceId,
     intentAgentDeviceId,
+    mekaHubCatalog.sharedSources.length,
   ]);
 
   const composerAgentIdentity = resolveModelSelectorAgentIdentity(

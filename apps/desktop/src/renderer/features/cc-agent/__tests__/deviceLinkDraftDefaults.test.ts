@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  resolveDeviceCatalogDraftSeed,
   resolveDeviceLinkDraftDefaults,
   resolveDeviceLinkWorktreeEnabled,
   shouldReseedDeviceLinkDraftDefaults,
@@ -668,5 +669,64 @@ describe('a managed cloud instance uses its connected catalog', () => {
     }, undefined, 'claude-code', [catalogProvider('xd', 'claude-code', [catalogModel('claude-opus-4-8', {
       efforts: ['medium'], defaultEffort: 'medium', supportsFastMode: false,
     })])], CLOUD_DEVICE)).toMatchObject({ effort: 'medium', fastMode: false });
+  });
+
+  it('preserves explicit user model without swapping to models[0] when preserveExplicitModel is enabled', () => {
+    const sel = resolveDeviceLinkDraftDefaults(
+      caps(),
+      { model: 'withdrawn-model', modelChosenByUser: true, effort: 'high', fastMode: true, providerId: 'anthropic' },
+      'withdrawn-model',
+      'claude-code',
+      undefined,
+      'share:sh-1',
+      { preserveExplicitModel: true },
+    );
+    expect(sel).toEqual({
+      model: 'withdrawn-model',
+      effort: 'high',
+      fastMode: true,
+      permissionMode: undefined,
+      providerId: 'anthropic',
+    });
+  });
+
+  it('keeps explicit draft seed and marks explicitModelUnavailable instead of falling back to calibratedDraftModel', () => {
+    const explicitUnavailable = resolveDeviceCatalogDraftSeed({
+      usesDeviceCatalog: true,
+      deviceLinkInitial: {
+        model: 'withdrawn-model',
+        effort: 'high',
+        fastMode: false,
+        providerId: 'anthropic',
+      },
+      explicitChoice: true,
+      deviceProvidersLoading: false,
+      deviceProvidersUnsupported: false,
+      deviceProvidersError: null,
+      seedRoutable: false,
+    });
+    expect(explicitUnavailable).toEqual({
+      seed: { model: 'withdrawn-model', effort: 'high' },
+      explicitModelUnavailable: true,
+    });
+
+    const implicitFallback = resolveDeviceCatalogDraftSeed({
+      usesDeviceCatalog: true,
+      deviceLinkInitial: {
+        model: 'withdrawn-model',
+        effort: 'high',
+        fastMode: false,
+        providerId: 'anthropic',
+      },
+      explicitChoice: false,
+      deviceProvidersLoading: false,
+      deviceProvidersUnsupported: false,
+      deviceProvidersError: null,
+      seedRoutable: false,
+    });
+    expect(implicitFallback).toEqual({
+      seed: null,
+      explicitModelUnavailable: false,
+    });
   });
 });

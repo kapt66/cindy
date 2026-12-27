@@ -91,6 +91,7 @@ export function resolveDeviceLinkDraftDefaults(
   agentKind?: AgentKind,
   providers?: ProviderView[],
   catalogDeviceId?: string | null,
+  options?: { preserveExplicitModel?: boolean },
 ): DeviceLinkDraftSelection {
   const models = capabilities.availableModels;
   let providerId = remoteDraft?.providerId ?? null;
@@ -133,7 +134,18 @@ export function resolveDeviceLinkDraftDefaults(
     };
   }
 
-  const chosen = cloudPick?.model ?? models.find((m) => m.id === wantedModelId) ?? models[0];
+  const exactModel = models.find((m) => m.id === wantedModelId);
+  if (!cloudPick && !exactModel && options?.preserveExplicitModel && wantedModelId) {
+    return {
+      model: wantedModelId,
+      effort: (remoteDraft?.effort as Effort | null | undefined) ?? null,
+      fastMode: remoteDraft?.fastMode ?? false,
+      permissionMode,
+      providerId,
+    };
+  }
+
+  const chosen = cloudPick?.model ?? exactModel ?? models[0];
   const selectedProviderId =
     agentKind && providers?.length
       ? remoteDraft?.providerId ??
@@ -188,4 +200,39 @@ function pickPermissionMode(
     capabilities.permissionModes.map((p) => p.id),
   );
   return matched ? (matched as PermissionMode) : undefined;
+}
+
+export function resolveDeviceCatalogDraftSeed(args: {
+  usesDeviceCatalog: boolean;
+  deviceLinkInitial: DeviceLinkDraftSelection | null;
+  explicitChoice: boolean;
+  deviceProvidersLoading: boolean;
+  deviceProvidersUnsupported: boolean;
+  deviceProvidersError?: string | null;
+  seedRoutable: boolean;
+}): {
+  seed: { model: string; effort: Effort | null } | null;
+  explicitModelUnavailable: boolean;
+} {
+  if (!(args.usesDeviceCatalog && args.deviceLinkInitial?.model)) {
+    return { seed: null, explicitModelUnavailable: false };
+  }
+  if (args.explicitChoice) {
+    const unavailable =
+      !args.deviceProvidersLoading &&
+      !args.deviceProvidersUnsupported &&
+      !args.deviceProvidersError &&
+      !args.seedRoutable;
+    return {
+      seed: { model: args.deviceLinkInitial.model, effort: args.deviceLinkInitial.effort },
+      explicitModelUnavailable: unavailable,
+    };
+  }
+  if (args.deviceProvidersLoading || args.deviceProvidersUnsupported || args.seedRoutable) {
+    return {
+      seed: { model: args.deviceLinkInitial.model, effort: args.deviceLinkInitial.effort },
+      explicitModelUnavailable: false,
+    };
+  }
+  return { seed: null, explicitModelUnavailable: false };
 }

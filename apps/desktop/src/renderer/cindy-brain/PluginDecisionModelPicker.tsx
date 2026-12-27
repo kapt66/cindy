@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps } from 'react';
 import { Check, Plug } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { WebviewTag } from 'electron';
@@ -16,7 +16,14 @@ import { ModelIconMark, UNIFIED_COMPACT_PANEL_WIDTH_CLASS } from '@/components/n
 import { useTransientModelPickerPreferences } from '@/components/new-chat/modelPickerPreferences';
 import { UnifiedModelPanel } from '@/components/new-chat/UnifiedModelPanel';
 import { buildUnifiedRail } from '@/components/new-chat/unifiedModelSelection';
+import { useMekaProviderHubCatalog } from '@/hooks/useMekaProviderHubCatalog';
 import { useProviders } from '@/hooks/useProviders';
+import {
+  hasVisibleLocalSelfMekaHubSource,
+  isManagedByMekaHub,
+  managedMekaHubShareIds,
+  type MekaHubCollectionSelection,
+} from '@/lib/mekaProviderHubModel';
 import { providerDisplayName } from '@/lib/providerDisplayName';
 import { cn } from '@/lib/utils';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare';
@@ -234,6 +241,17 @@ export function PluginDecisionModelPickerPopover({
 }) {
   const { t } = useTranslation();
   const { providers: liveProviders, providerOrder } = useProviders();
+  const { catalog: mekaHubCatalog } = useMekaProviderHubCatalog();
+  const managedHubShareIds = useMemo(
+    () => managedMekaHubShareIds(mekaHubCatalog),
+    [mekaHubCatalog],
+  );
+  const allowRemote = request.allowRemote === true;
+  const mekaHubLocalOnly = !allowRemote;
+  const showMekaCollectionTab =
+    !request.deviceId &&
+    (mekaHubCatalog.status === 'ready' || mekaHubCatalog.sharedSources.length > 0) &&
+    (!mekaHubLocalOnly || hasVisibleLocalSelfMekaHubSource(mekaHubCatalog, DECISION_AGENTS));
   const preferenceStore = useTransientModelPickerPreferences();
   const [query, setQuery] = useState('');
   const [error, setError] = useState(false);
@@ -261,6 +279,15 @@ export function PluginDecisionModelPickerPopover({
   const initialRemoteBrowse = useMemo(() => {
     const devId = request.initial?.agentDeviceId;
     if (!devId) return null;
+    if (
+      showMekaCollectionTab &&
+      isManagedByMekaHub(mekaHubCatalog, {
+        deviceId: devId,
+        providerId: request.initial?.providerId,
+      })
+    ) {
+      return null;
+    }
     const group = remoteGroups.find((entry) => entry.deviceId === devId);
     if (!group) return null;
     const providerId =
@@ -268,7 +295,13 @@ export function PluginDecisionModelPickerPopover({
         ? request.initial.providerId
         : (group.providerIds[0] ?? null);
     return providerId ? { deviceId: group.deviceId, providerId } : null;
-  }, [request.initial?.agentDeviceId, request.initial?.providerId, remoteGroups]);
+  }, [
+    request.initial?.agentDeviceId,
+    request.initial?.providerId,
+    remoteGroups,
+    showMekaCollectionTab,
+    mekaHubCatalog,
+  ]);
   const [remoteBrowse, setRemoteBrowse] = useState<{ deviceId: string; providerId: string } | null>(
     () => initialRemoteBrowse,
   );
@@ -442,10 +475,68 @@ export function PluginDecisionModelPickerPopover({
   );
   const matchingRemoteSearchModels = useMemo(() => {
     if (remoteBrowse || !query.trim()) return [];
-    return remoteModels.filter((item) =>
-      matchesDecisionQuery(query, [item.modelName, item.model, item.groupName, item.deviceName]),
+    return remoteModels.filter(
+      (item) =>
+        !(
+          showMekaCollectionTab &&
+          isManagedByMekaHub(mekaHubCatalog, {
+            deviceId: item.agentDeviceId,
+            providerId: item.providerId,
+          })
+        ) &&
+        matchesDecisionQuery(query, [item.modelName, item.model, item.groupName, item.deviceName]),
     );
-  }, [query, remoteBrowse, remoteModels]);
+  }, [query, remoteBrowse, remoteModels, showMekaCollectionTab, mekaHubCatalog]);
+
+  const mekaHubActiveSelection = useMemo<MekaHubCollectionSelection>(() => {
+    if (hasSelectedExtra || !request.initial) {
+      return { deviceId: null, providerId: null, modelId: '', agent: null };
+    }
+    return {
+      deviceId: request.initial.agentDeviceId ?? null,
+      providerId: request.initial.providerId ?? null,
+      modelId: request.initial.model,
+      agent: null,
+    };
+  }, [hasSelectedExtra, request.initial]);
+  const activeSelectedViaHub =
+    showMekaCollectionTab &&
+    !hasSelectedExtra &&
+    Boolean(request.initial) &&
+    isManagedByMekaHub(mekaHubCatalog, {
+      deviceId: request.initial?.agentDeviceId,
+      providerId: request.initial?.providerId,
+    });
+  const mekaHubPanelProp: ComponentProps<typeof UnifiedModelPanel>['mekaHub'] = showMekaCollectionTab
+    ? {
+        catalog: mekaHubCatalog,
+        showCollectionTab: true,
+        managedShareIds: managedHubShareIds,
+        isRemoteWorkspace: false,
+        localOnly: mekaHubLocalOnly,
+        currentAgent: 'codex',
+        canSwitchBuiltinAgent: true,
+        canRelocateSharedDevice: allowRemote,
+        activeSelectedViaHub,
+        activeSelection: mekaHubActiveSelection,
+        onSelectSharedModel: ({ source, model, wireModelId, deviceId }) => {
+          const matched = request.models.find(
+            (item) =>
+              (item.agentDeviceId ?? null) === (deviceId ?? null) &&
+              item.providerId === source.localProviderId &&
+              (item.model === wireModelId ||
+                item.model === model.modelId ||
+                item.model === model.modelKey),
+          );
+          return answer({
+            kind: 'model',
+            model: matched?.model ?? wireModelId,
+            providerId: source.localProviderId,
+            ...(deviceId ? { agentDeviceId: deviceId } : {}),
+          });
+        },
+      }
+    : undefined;
 
   const pinnedTopHasRows = matchingExtraOptions.length > 0 || matchingRemoteSearchModels.length > 0;
   const pinnedTop =
@@ -641,7 +732,8 @@ export function PluginDecisionModelPickerPopover({
             agents={DECISION_AGENTS}
             scope="draft"
             isVisible={() => true}
-            sourceVersion={`${request.requestId}|${remoteBrowse?.deviceId ?? ''}|${remoteBrowse?.providerId ?? ''}|${request.models.length}`}
+            {...(mekaHubPanelProp ? { mekaHub: mekaHubPanelProp } : {})}
+            sourceVersion={`${request.requestId}|${remoteBrowse?.deviceId ?? ''}|${remoteBrowse?.providerId ?? ''}|${request.models.length}|${mekaHubCatalog.status}|${mekaHubCatalog.fetchedAt ?? 0}`}
             selected={selected}
             liveAgentKind={null}
             preferenceStore={preferenceStore}

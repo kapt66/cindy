@@ -56,6 +56,7 @@ export function UnifiedModelRow({
   anchor,
   config,
   pluginMark,
+  pluginQuickEffort,
   selected,
   active,
   isFavoriteRow,
@@ -98,6 +99,14 @@ export function UnifiedModelRow({
   anchor: UnifiedAnchor;
   config: UnifiedRowConfig | null;
   pluginMark?: ReactNode;
+  pluginQuickEffort?: {
+    efforts: readonly Effort[];
+    effort: Effort | null;
+    recommended?: Effort | null;
+    labelOf: (effort: Effort) => string;
+    icon?: ReactNode;
+    title?: string;
+  };
   selected: boolean;
   active: boolean;
   isFavoriteRow: boolean;
@@ -136,7 +145,7 @@ export function UnifiedModelRow({
   const provider = providers.find((item) => item.id === entry.providerId);
   const wireModelId = config?.wireModelId ?? entry.modelId;
   const isSourceRoute = isSourceRouteProviderId(entry.providerId);
-  const showModelId = !isSourceRoute && (!config || isCustomRoutedProvider(provider)) && wireModelId !== displayName;
+  const showModelId = !isSourceRoute && ((!config && !sourceLabel) || isCustomRoutedProvider(provider)) && wireModelId !== displayName;
   const source = !isSourceRoute && config ? entry.capabilities[config.agent]?.discoveredSource : undefined;
   const supplier = modelSupplierLabel(source);
   const duplicateSupplier = hasDuplicateSupplier(provider, supplier);
@@ -153,9 +162,17 @@ export function UnifiedModelRow({
   const openConfig = (element: HTMLElement, toggle = false) => {
     if (!paymentRequired && customizable) onReveal(anchor, element, toggle);
   };
+  const activePluginQuickEffort = !config ? pluginQuickEffort : undefined;
+  const pluginEffortText =
+    activePluginQuickEffort && configurationEnabled === true && activePluginQuickEffort.effort
+      ? activePluginQuickEffort.labelOf(activePluginQuickEffort.effort)
+      : null;
   const tripleTitle = config && engineOption ? `${engineOption.label}${
     configurationEnabled === true && config.effort ? ` · ${effortLabelOf(config.agent, config.effort)}` : ''
-  }${configurationEnabled === true && config.fast ? ` · ${t(config.fast === 'ultrafast' ? 'newChat.modelSelector.speed.ultrafast' : 'newChat.modelSelector.speed.fast')}` : ''}` : undefined;
+  }${configurationEnabled === true && config.fast ? ` · ${t(config.fast === 'ultrafast' ? 'newChat.modelSelector.speed.ultrafast' : 'newChat.modelSelector.speed.fast')}` : ''}`
+    : activePluginQuickEffort
+      ? ([activePluginQuickEffort.title, pluginEffortText].filter(Boolean).join(' · ') || undefined)
+      : undefined;
   const effortScrubCapable =
     !measurementOnly &&
     customizable &&
@@ -165,14 +182,20 @@ export function UnifiedModelRow({
     config.efforts.length > 1 &&
     !!config.effort &&
     !(config.agent === 'pi' && config.capability?.thinkingToggle === true);
+  const pluginEffortScrubCapable =
+    !measurementOnly &&
+    customizable &&
+    !paymentRequired &&
+    configurationEnabled === true &&
+    !!activePluginQuickEffort &&
+    activePluginQuickEffort.efforts.length > 1;
   const quickConfigurable =
     !measurementOnly &&
     !!onQuickConfig &&
     customizable &&
     !paymentRequired &&
     configurationEnabled === true &&
-    !!config &&
-    (config.fastCapable || effortScrubCapable);
+    ((!!config && (config.fastCapable || effortScrubCapable)) || pluginEffortScrubCapable);
   const paymentRequiredActionLabel = paymentRequired
     ? [displayName, showModelId ? wireModelId : null, paymentRequiredUnlockLabel ?? paymentRequiredLabel]
         .filter(Boolean)
@@ -313,6 +336,18 @@ export function UnifiedModelRow({
         agent={config.agent}
       />
     )
+  ) : sourceLabel && !config ? (
+    !measurementOnly && (
+      <div
+        title={sourceLabel}
+        className={cn(
+          'min-w-0 truncate text-12 font-normal leading-[1.4] text-[var(--text-secondary)]',
+          !narrowLayout && 'pl-[26px] pt-px',
+        )}
+      >
+        {sourceLabel}
+      </div>
+    )
   ) : description ? (
     <div
       title={descriptionLabel}
@@ -345,21 +380,37 @@ export function UnifiedModelRow({
   const showCustomize = !!configurationEnabled && customizable;
   const renderTripleContent = (displayEffort: Effort | null) => {
     const shownEffort = displayEffort ?? config?.effort ?? null;
-    return config && engineOption ? (
-      <>
-        {measurementOnly
-          ? <span className="h-3 w-3 shrink-0" />
-          : <engineOption.Mark size={12} className="shrink-0" />}
-        {configurationEnabled === true && shownEffort && (
-          <span className="truncate">
-            {(narrowLayout ? compactEffortLabelOf ?? effortLabelOf : effortLabelOf)(config.agent, shownEffort)}
-          </span>
-        )}
-        {configurationEnabled === true && config.fast && (measurementOnly
-          ? <span style={{ width: 11, height: 11 }} className="shrink-0" />
-          : <SpeedIcon mode={config.fast} size={11} className="shrink-0" />)}
-      </>
-    ) : pluginMark;
+    if (config && engineOption) {
+      return (
+        <>
+          {measurementOnly
+            ? <span className="h-3 w-3 shrink-0" />
+            : <engineOption.Mark size={12} className="shrink-0" />}
+          {configurationEnabled === true && shownEffort && (
+            <span className="truncate">
+              {(narrowLayout ? compactEffortLabelOf ?? effortLabelOf : effortLabelOf)(config.agent, shownEffort)}
+            </span>
+          )}
+          {configurationEnabled === true && config.fast && (measurementOnly
+            ? <span style={{ width: 11, height: 11 }} className="shrink-0" />
+            : <SpeedIcon mode={config.fast} size={11} className="shrink-0" />)}
+        </>
+      );
+    }
+    if (activePluginQuickEffort) {
+      const shownPluginEffort = displayEffort ?? activePluginQuickEffort.effort;
+      return (
+        <>
+          {measurementOnly
+            ? <span className="h-3 w-3 shrink-0" />
+            : (activePluginQuickEffort.icon ?? pluginMark)}
+          {configurationEnabled === true && shownPluginEffort && (
+            <span className="truncate">{activePluginQuickEffort.labelOf(shownPluginEffort)}</span>
+          )}
+        </>
+      );
+    }
+    return pluginMark;
   };
   const routeDetails = (
     <span data-model-row-meta className="ml-auto flex shrink-0 items-center gap-2">
@@ -368,13 +419,21 @@ export function UnifiedModelRow({
           open={quickConfigOpen}
           tabIndex={tabIndex}
           title={tripleTitle}
-          aria-label={`${t('newChat.modelSelector.options')} · ${tripleTitle}`}
+          aria-label={tripleTitle ? `${t('newChat.modelSelector.options')} · ${tripleTitle}` : t('newChat.modelSelector.options')}
           data-unified-triple
           disabled={interactionDisabled}
           effortScrub={effortScrubCapable && quickEffortScrub && config ? {
             efforts: config.efforts,
             effort: config.effort,
             recommended: config.capability?.defaultEffort ?? null,
+            onEffortChange: quickEffortScrub.onEffortChange,
+            onScrubStart: (element, initialPos) => quickEffortScrub.onScrubStart(anchor, element, initialPos),
+            onScrubMove: quickEffortScrub.onScrubMove,
+            onScrubEnd: (outcome) => quickEffortScrub.onScrubEnd(anchor, outcome),
+          } : pluginEffortScrubCapable && quickEffortScrub && activePluginQuickEffort ? {
+            efforts: activePluginQuickEffort.efforts,
+            effort: activePluginQuickEffort.effort,
+            recommended: activePluginQuickEffort.recommended ?? null,
             onEffortChange: quickEffortScrub.onEffortChange,
             onScrubStart: (element, initialPos) => quickEffortScrub.onScrubStart(anchor, element, initialPos),
             onScrubMove: quickEffortScrub.onScrubMove,

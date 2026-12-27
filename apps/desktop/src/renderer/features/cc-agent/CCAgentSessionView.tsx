@@ -87,6 +87,13 @@ import {
   type PluginEngineSource,
 } from '@/lib/pluginEngineSelection';
 import { useRemoteProviderDisable } from '@/lib/remoteProviderDisable';
+import { useMekaProviderHubCatalog } from '@/hooks/useMekaProviderHubCatalog';
+import {
+  buildHydratedHubPluginEngineChoices,
+  managedMekaHubShareDeviceIds,
+  mergeHydratedHubPluginEngineChoices,
+  selectEagerRemotePluginEngineCatalogueKeys,
+} from '@/lib/mekaProviderHubModel';
 import {
   usePluginEngineChoiceLabel,
   type PluginEngineSessionPickerProps,
@@ -2609,6 +2616,33 @@ function CCAgentSessionContent({
     if (readPendingRemotePluginEngine) readDevicePluginEngines(pendingPluginEngineCatalogueKey);
   }, [readPendingRemotePluginEngine, pendingPluginEngineCatalogueKey, readDevicePluginEngines]);
   const remoteDisable = useRemoteProviderDisable();
+  const { catalog: mekaHubCatalog } = useMekaProviderHubCatalog();
+  const hydratedHubPluginEngines = useMemo(
+    () => (pluginEngineDeviceId ? [] : buildHydratedHubPluginEngineChoices(mekaHubCatalog)),
+    [pluginEngineDeviceId, mekaHubCatalog],
+  );
+  const managedHubShareDeviceIds = useMemo(
+    () => managedMekaHubShareDeviceIds(mekaHubCatalog),
+    [mekaHubCatalog],
+  );
+  const eagerSwitchPluginEngineCatalogueKeys = useMemo(
+    () =>
+      selectEagerRemotePluginEngineCatalogueKeys({
+        sources: switchPluginEngineDevices,
+        managedShareDeviceIds: managedHubShareDeviceIds,
+        activeDeviceIds: new Set(
+          [pluginEngineAgentDeviceId, pendingPluginEngineDeviceId].filter(
+            (id): id is string => Boolean(id),
+          ),
+        ),
+      }),
+    [
+      switchPluginEngineDevices,
+      managedHubShareDeviceIds,
+      pluginEngineAgentDeviceId,
+      pendingPluginEngineDeviceId,
+    ],
+  );
   const switchablePluginEngines = useMemo<readonly PluginEngineChoice[]>(() => {
     const remote = remotePluginEngineChoices(
       switchPluginEngineDevices,
@@ -2646,10 +2680,12 @@ function CCAgentSessionContent({
         });
       }
     }
-    return combined;
+    return hydratedHubPluginEngines.length > 0
+      ? mergeHydratedHubPluginEngineChoices(combined, hydratedHubPluginEngines)
+      : combined;
   }, [pluginEngineDeviceId, pluginEngineAgentDeviceId, pluginEngines, session?.providerId, pluginEngine,
     switchPluginEngineDevices, devicePluginEngines, localPluginEngines, pendingPluginEngineDeviceId, pluginEngineSwitchIntent?.providerId,
-    switchPluginEngineCatalogueKey, remoteDisable]);
+    switchPluginEngineCatalogueKey, remoteDisable, hydratedHubPluginEngines]);
   const controlledShareIds = useMemo(
     () =>
       remoteDeviceId
@@ -4505,16 +4541,16 @@ function CCAgentSessionContent({
     if (pluginEngineDeviceId) {
       refreshPluginEngineCatalogue?.();
       if (pluginEngineAgentDeviceId && !pluginEngineAgentIsThisComputer) refreshAgentPluginCatalogue();
-      readDevicePluginEngines();
+      for (const key of eagerSwitchPluginEngineCatalogueKeys) readDevicePluginEngines(key);
       return;
     }
     if (hasLocalSessionPluginEnginesRef.current) requestPluginEnginesRefresh();
-    readDevicePluginEngines();
+    for (const key of eagerSwitchPluginEngineCatalogueKeys) readDevicePluginEngines(key);
     if (pluginEngineAgentDeviceId && !pluginEngineAgentIsThisComputer && !activePluginEngineInDeviceList) {
       refreshAgentPluginCatalogue();
     }
   }, [pluginEngineDeviceId, refreshPluginEngineCatalogue, pluginEngineAgentDeviceId, pluginEngineAgentIsThisComputer,
-    refreshAgentPluginCatalogue, readDevicePluginEngines, activePluginEngineInDeviceList]);
+    refreshAgentPluginCatalogue, eagerSwitchPluginEngineCatalogueKeys, readDevicePluginEngines, activePluginEngineInDeviceList]);
   const pluginEngineSwitchPicker = useMemo<PluginEnginesPickerProps | undefined>(() => {
     if (!pluginEngineSwitchEligible || !session
       || (!pluginEngineTask && !pluginEngineDeviceId && switchablePluginEngines.length === 0 && switchPluginEngineDevices.length === 0)) {

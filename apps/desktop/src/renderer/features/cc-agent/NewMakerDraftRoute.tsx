@@ -18,6 +18,7 @@ import { PluginUiEnablePrompt } from '@/components/new-chat/PluginUiEnablePrompt
 import { askPluginModelRoute, usePluginModelsState, writePluginModelRouteNote } from './pluginModelRoute';
 import {
   requestPluginEnginesRefresh,
+  revalidateRemotePluginEngines,
   useDevicesPluginEngines,
   usePluginEngines,
   usePluginEnginesSettled,
@@ -459,9 +460,20 @@ import { matchNavigationCommandName, matchWindowSlashCommandName, tryHandleNavig
 import {
   useAgentCapabilities,
   evictDeviceCapabilities,
+  getCachedCapabilities,
   prefetchDeviceCapabilities,
   type AgentCapabilities,
 } from '@/hooks/useAgentCapabilities';
+import { useMekaProviderHubCatalog } from '@/hooks/useMekaProviderHubCatalog';
+import {
+  buildHydratedHubPluginEngineChoices,
+  isManagedByMekaHub,
+  managedMekaHubShareDeviceIds,
+  mergeHydratedHubPluginEngineChoices,
+  selectEagerRemotePluginEngineCatalogueKeys,
+  validateMekaHubDraftBeforeSend,
+  validateMekaHubPluginEngineDraftBeforeSend,
+} from '@/lib/mekaProviderHubModel';
 import { useProviders } from '@/hooks/useProviders';
 import { useAvailableAgents } from '@/hooks/useAvailableAgents';
 import {
@@ -497,6 +509,7 @@ import {
 } from '@cindy/model-providers';
 import { isSubscriptionDirectModel } from '../../../shared/subscriptionModels';
 import {
+  resolveDeviceCatalogDraftSeed,
   resolveDeviceLinkDraftDefaults,
   resolveDeviceLinkWorktreeEnabled,
   type DeviceLinkDraftSelection,
@@ -1538,6 +1551,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     : null;
   const { selection: mekaModelAllowlist, refresh: refreshMekaModelAllowlist } =
     useMekaModelAllowlist(mekaModelFilterScope);
+  const { catalog: mekaHubCatalog } = useMekaProviderHubCatalog();
   const {
     devices: providerShareDevices,
     pluginEngineDevices: sharedPluginEngineDevices = [],
@@ -1835,6 +1849,32 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     read: readDevicePluginEngines,
   } = useDevicesPluginEngines(pluginEngineDeviceIds);
   const remoteDisable = useRemoteProviderDisable();
+  const hydratedHubPluginEngines = useMemo(
+    () => (controlledPluginEnginesAllowed ? [] : buildHydratedHubPluginEngineChoices(mekaHubCatalog)),
+    [controlledPluginEnginesAllowed, mekaHubCatalog],
+  );
+  const managedHubShareDeviceIds = useMemo(
+    () => managedMekaHubShareDeviceIds(mekaHubCatalog),
+    [mekaHubCatalog],
+  );
+  const eagerPluginEngineCatalogueKeys = useMemo(
+    () =>
+      selectEagerRemotePluginEngineCatalogueKeys({
+        sources: pluginEngineDevices,
+        managedShareDeviceIds: managedHubShareDeviceIds,
+        activeDeviceIds: new Set(
+          [rememberedPluginEngineDeviceId, dlPluginEngine?.deviceId].filter(
+            (id): id is string => Boolean(id),
+          ),
+        ),
+      }),
+    [
+      pluginEngineDevices,
+      managedHubShareDeviceIds,
+      rememberedPluginEngineDeviceId,
+      dlPluginEngine?.deviceId,
+    ],
+  );
   const pluginEngineChoices = useMemo<readonly PluginEngineChoice[]>(() => {
     const remote = remotePluginEngineChoices(
       pluginEngineDevices,
@@ -1847,7 +1887,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       const own = controlledPluginCatalogue.engines ?? NO_PLUGIN_ENGINES;
       return remote.length ? [...own, ...remote] : own;
     }
-    return remote.length ? [...pluginEngineList, ...remote] : pluginEngineList;
+    const base = remote.length ? [...pluginEngineList, ...remote] : pluginEngineList;
+    return hydratedHubPluginEngines.length > 0
+      ? mergeHydratedHubPluginEngineChoices(base, hydratedHubPluginEngines)
+      : base;
   }, [
     controlledPluginEnginesAllowed,
     controlledPluginCatalogue.engines,
@@ -1855,6 +1898,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     pluginEngineDevices,
     devicePluginEngines,
     remoteDisable,
+    hydratedHubPluginEngines,
   ]);
   const rememberedPluginEngineDeviceListed = !!rememberedPluginEngineDeviceId
     && pluginEngineDeviceIds.includes(rememberedPluginEngineDeviceId);
@@ -1873,12 +1917,17 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const readPluginEngineCatalogues = useCallback(() => {
     if (controlledPluginEnginesAllowed) {
       controlledPluginRefresh();
-      readDevicePluginEngines();
+      for (const key of eagerPluginEngineCatalogueKeys) readDevicePluginEngines(key);
       return;
     }
     if (hasLocalPluginEnginesRef.current) requestPluginEnginesRefresh();
-    readDevicePluginEngines();
-  }, [controlledPluginEnginesAllowed, controlledPluginRefresh, readDevicePluginEngines]);
+    for (const key of eagerPluginEngineCatalogueKeys) readDevicePluginEngines(key);
+  }, [
+    controlledPluginEnginesAllowed,
+    controlledPluginRefresh,
+    eagerPluginEngineCatalogueKeys,
+    readDevicePluginEngines,
+  ]);
   const subscribePermissionOverride = useCallback(
     (listener: () => void) => subscribeDraftContent(NEW_MAKER_DRAFT_KEY, listener),
     [NEW_MAKER_DRAFT_KEY, dataOwnerId],
@@ -1923,8 +1972,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const pluginEnginesProps = useMemo(
     () => {
       if (!(
-        (pluginEnginesAllowed && (pluginEngineList.length || pluginEngineDevices.length || draft.pluginEngine
-          || pinnedRemotePluginEngine || localProviders.some(provider => provider.byokPluginModels?.length))) ||
+        (pluginEnginesAllowed && (pluginEngineList.length || pluginEngineDevices.length || pluginEngineChoices.length
+          || draft.pluginEngine || pinnedRemotePluginEngine || localProviders.some(provider => provider.byokPluginModels?.length))) ||
         controlledPluginEnginesAllowed
       )) {
         return undefined;
@@ -3070,6 +3119,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         capabilityAgentKind,
         agentCatalogProviders,
         catalogDeviceId,
+        { preserveExplicitModel: dlExplicitChoiceRef.current },
       );
     }
     return null;
@@ -3093,6 +3143,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
 
   const draftSeedSelection = useMemo(() => {
     if (!(usesDeviceCatalog && deviceLinkInitial?.model)) return null;
+    if (dlExplicitChoiceRef.current) {
+      return { model: deviceLinkInitial.model, effort: deviceLinkInitial.effort };
+    }
     const seedSources = chatEligibleSourcesForModel(
       filterHealthyDraftProviders(targetSelectableProviders, explicitDraftProviderId),
       deviceLinkInitial.model,
@@ -3120,6 +3173,48 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     deviceProvidersLoading,
     deviceProvidersUnsupported,
   ]);
+
+  const explicitDeviceModelUnavailable = useMemo(() => {
+    if (!(usesDeviceCatalog && deviceLinkInitial?.model && dlExplicitChoiceRef.current)) {
+      return false;
+    }
+    const seedSources = chatEligibleSourcesForModel(
+      filterHealthyDraftProviders(targetSelectableProviders, explicitDraftProviderId),
+      deviceLinkInitial.model,
+      capabilityAgentKind,
+    );
+    const seedRoutable =
+      seedSources.length > 0 ||
+      (explicitDraftProviderId != null &&
+        resolveDraftProviderForModel(
+          explicitDraftProviderId,
+          deviceLinkInitial.model,
+          targetSelectableProviders,
+          capabilityAgentKind,
+        ) != null);
+    return resolveDeviceCatalogDraftSeed({
+      usesDeviceCatalog,
+      deviceLinkInitial,
+      explicitChoice: true,
+      deviceProvidersLoading,
+      deviceProvidersUnsupported,
+      deviceProvidersError,
+      seedRoutable,
+    }).explicitModelUnavailable;
+  }, [
+    usesDeviceCatalog,
+    deviceLinkInitial,
+    targetSelectableProviders,
+    capabilityAgentKind,
+    explicitDraftProviderId,
+    deviceProvidersLoading,
+    deviceProvidersUnsupported,
+    deviceProvidersError,
+  ]);
+
+  const explicitDeviceModelIssueText = explicitDeviceModelUnavailable
+    ? t('ccAgent.draft.savedModel.model')
+    : null;
 
   const draftInitialModel = draftSeedSelection?.model ?? calibratedDraftModel;
 
@@ -4152,7 +4247,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       pluginModels,
       pluginEnginesAllowed,
       pluginEnginesLoaded: pluginEnginesSettled,
-      pluginEngines: pluginEngineList,
+      pluginEngines: pluginEngineChoices,
     }),
     [
       localProviders,
@@ -4169,7 +4264,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       pluginModels,
       pluginEnginesAllowed,
       pluginEnginesSettled,
-      pluginEngineList,
+      pluginEngineChoices,
     ],
   );
 
@@ -6536,6 +6631,42 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         }
       }
       const stillOnSubmittingPage = () => submittingPage !== null && activeDraftPage.current === submittingPage;
+      const pluginDeviceId = selection.engine.deviceId ?? null;
+      if (
+        pluginDeviceId &&
+        isManagedByMekaHub(mekaHubCatalog, {
+          deviceId: pluginDeviceId,
+          providerId: selection.engine.providerId,
+        })
+      ) {
+        const pluginCatalogKey = controlledPluginEnginesAllowed
+          ? (modelCatalogKey(pluginDeviceId, controlledModelRoute.catalogHostDeviceId) ?? pluginDeviceId)
+          : pluginDeviceId;
+        markSendInFlight(true);
+        try {
+          const preflight = await validateMekaHubPluginEngineDraftBeforeSend({
+            catalogKey: pluginCatalogKey,
+            providerId: selection.engine.providerId,
+            modelId: selection.modelId,
+            revalidateEngines: revalidateRemotePluginEngines,
+            isCurrent: () => isCurrentDataOwner() && stillOnSubmittingPage(),
+          });
+          if (!isCurrentDataOwner() || !stillOnSubmittingPage()) return false;
+          if (!preflight.ok) {
+            if (preflight.reason === 'superseded') return false;
+            const errorKey =
+              preflight.reason === 'timeout'
+                ? 'ccAgent.draft.mekaHub.preflightTimeout'
+                : preflight.reason === 'offline'
+                  ? 'ccAgent.draft.mekaHub.preflightOffline'
+                  : 'ccAgent.draft.mekaHub.preflightUnavailable';
+            toast.error(t(errorKey));
+            return false;
+          }
+        } finally {
+          markSendInFlight(false);
+        }
+      }
       const submission = captureNewTaskDraftSubmission(NEW_MAKER_DRAFT_KEY, isCurrentDataOwner, () => {
         clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY, { reason: 'sent' });
         if (stillOnSubmittingPage()) attachmentState.clearFiles();
@@ -7390,6 +7521,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       makeRemoteWorktreeProgress,
       resolveDetectedProjectWorktreeMode,
       createSessionRow,
+      mekaHubCatalog,
+      controlledPluginEnginesAllowed,
+      controlledModelRoute.catalogHostDeviceId,
       t,
     ],
   );
@@ -7467,6 +7601,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         toast.warning(localModelIssueText);
         return false;
       }
+      if (explicitDeviceModelIssueText) {
+        toast.warning(explicitDeviceModelIssueText);
+        return false;
+      }
       const pluginSourceRoute = resolveDraftPluginSourceRoute(modelGroupsConfig, {
         activeModelGroup,
         sourceRoutesImplicit,
@@ -7524,8 +7662,15 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         effectiveCollabEnabled && (isMekaDraft || (collabPolicyEligible && policyEnabled));
       const pluginModelAtSend = collabRequested ? null : activePluginModel;
       const chosenModelGroupAtSend = pluginModelAtSend ? null : pluginSourceRoute ?? (activePluginEngine ? null : activeModelGroup);
+      const isMekaHubShareDraft =
+        usesDeviceCatalog &&
+        !!catalogDeviceId &&
+        isManagedByMekaHub(mekaHubCatalog, {
+          deviceId: catalogDeviceId,
+          providerId: opts?.providerId ?? chatInitialProviderId ?? null,
+        });
       const draftCatalogReady = () => {
-        if (usesDeviceCatalog && remoteModelListStatus !== 'ready') {
+        if (usesDeviceCatalog && remoteModelListStatus !== 'ready' && !isMekaHubShareDraft) {
           if (remoteModelListStatus === 'error') {
             toast.error(t('newChat.modelSelector.remoteLoadFailed'));
           } else {
@@ -7536,6 +7681,40 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         return true;
       };
       if (!chosenModelGroupAtSend && !draftCatalogReady()) return false;
+      if (!chosenModelGroupAtSend && isMekaHubShareDraft && catalogDeviceId) {
+        const preflightPage = activeDraftPage.current;
+        markSendInFlight(true);
+        try {
+          const preflight = await validateMekaHubDraftBeforeSend({
+            catalogKey: catalogDeviceId,
+            agent: capabilityAgentKind,
+            providerId: opts?.providerId ?? chatInitialProviderId ?? null,
+            modelId: model,
+            prefetchProviders: prefetchDeviceProviders,
+            prefetchCapabilities: prefetchDeviceCapabilities,
+            readCachedCapabilities: getCachedCapabilities,
+          });
+          if (
+            !isDataOwnerGenerationCurrent(dataOwnerAtSend) ||
+            preflightPage === null ||
+            activeDraftPage.current !== preflightPage
+          ) {
+            return false;
+          }
+          if (!preflight.ok) {
+            const errorKey =
+              preflight.reason === 'timeout'
+                ? 'ccAgent.draft.mekaHub.preflightTimeout'
+                : preflight.reason === 'offline'
+                  ? 'ccAgent.draft.mekaHub.preflightOffline'
+                  : 'ccAgent.draft.mekaHub.preflightUnavailable';
+            toast.error(t(errorKey));
+            return false;
+          }
+        } finally {
+          markSendInFlight(false);
+        }
+      }
       if (isDeviceLinkDraft && remoteDraftState.status === 'error') {
         setRemoteDraftRetryEpoch((value) => value + 1);
         toast.error(t('ccAgent.draft.remoteDefaultsLoadFailed'));
@@ -9307,6 +9486,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       dlPluginEngine,
       dlModelGroup,
       localModelIssueText,
+      explicitDeviceModelIssueText,
+      mekaHubCatalog,
+      chatInitialProviderId,
       pendingWorkdirModelRestore,
       retryAvailableAgents,
       capabilityAgentKind,
@@ -11025,11 +11207,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                     onComposerVoiceBusyChange={onProvisionalVoiceBusyChange}
                     onComposerVoiceDetached={onProvisionalVoiceDetached}
                     disabled={sendInFlight}
-                    sendBlocked={directoryRecoverySelecting || wtCheckoutBusy || !!localModelIssueText ||
+                    sendBlocked={directoryRecoverySelecting || wtCheckoutBusy || !!localModelIssueText || !!explicitDeviceModelIssueText ||
                       (!!effectiveRemoteHostId && pendingWorkdirModelRestore && !retryAvailableAgents)}
-                    draftModelStatus={localModelIssueText}
-                    draftModelUnavailable={localModelIssue === 'source' || localModelIssue === 'engine' || localModelIssue === 'model'}
-                    preserveDraftModel={!!localModelIssue}
+                    draftModelStatus={localModelIssueText ?? explicitDeviceModelIssueText}
+                    draftModelUnavailable={localModelIssue === 'source' || localModelIssue === 'engine' || localModelIssue === 'model' || explicitDeviceModelUnavailable}
+                    preserveDraftModel={!!localModelIssue || explicitDeviceModelUnavailable}
                     settingsLocked={directoryRecoverySelecting}
                     onBeforeVoiceInputStart={handleBeforeVoiceInputStart}
                     externalDragOver={pageDragOver}

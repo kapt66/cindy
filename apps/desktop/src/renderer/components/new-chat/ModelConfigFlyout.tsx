@@ -34,6 +34,7 @@ export interface ModelConfigFlyoutProps {
   price: ModelPricePresentation | null;
   effortLabelOf: (agent: AgentKind, effort: Effort) => string;
   justFavorited?: boolean;
+  canFavorite?: boolean;
   disabled?: boolean;
   overlayContentClassName?: string;
   engineLocked?: boolean;
@@ -58,6 +59,7 @@ export function ModelConfigFlyout({
   price,
   effortLabelOf,
   justFavorited = false,
+  canFavorite = true,
   disabled = false,
   engineLocked = false,
   harnessOnly = false,
@@ -139,7 +141,7 @@ export function ModelConfigFlyout({
         >
           {displayName}
         </span>
-        {config && !harnessOnly && (
+        {config && !harnessOnly && canFavorite && (
           <button
             type="button"
             disabled={disabled}

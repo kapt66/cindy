@@ -285,6 +285,7 @@ export function useRemoteDraftSelection({
                 capabilityAgentKind,
                 cloudCatalog && deviceProvidersUnsupported ? undefined : agentCatalogProviders,
                 catalogDeviceId,
+                { preserveExplicitModel: dlExplicitChoiceRef.current },
               )
             : current,
         );
@@ -307,6 +308,7 @@ export function useRemoteDraftSelection({
         capabilityAgentKind,
         cloudCatalog && deviceProvidersUnsupported ? undefined : agentCatalogProviders,
         catalogDeviceId,
+        { preserveExplicitModel: dlExplicitChoiceRef.current },
       ),
     );
   }, [

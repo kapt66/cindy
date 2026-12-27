@@ -1128,6 +1128,7 @@ describe('new task model falls back when the seeded model is empty', () => {
     rememberedEffort?: Effort;
     pinnedProviderId?: string | null;
     providers?: ProviderView[];
+    explicitChoice?: boolean;
   }): { model: string; effort: Effort | null } {
     const agentCatalogProviders = options.providers ?? [
       providerWithEfforts(
@@ -1149,6 +1150,7 @@ describe('new task model falls back when the seeded model is empty', () => {
       {
         usesDeviceCatalog: true,
         deviceLinkInitial: options.deviceLinkInitial,
+        dlExplicitChoiceRef: { current: options.explicitChoice ?? false },
         agentCatalogProviders,
         targetSelectableProviders,
         capabilityAgentKind: 'pi',
@@ -1209,6 +1211,7 @@ describe('new task model falls back when the seeded model is empty', () => {
         id, displayName: id, efforts: [], defaultEffort: null,
       })), permissionModes: [], effortLevels: [] },
       capabilityAgentKind: 'codex', agentCatalogProviders: [], resolveDeviceLinkDraftDefaults,
+      dlExplicitChoiceRef: { current: false },
       deviceDraftDefaults: { model: 'saved', modelChosenByUser: true },
     })();
     expect(preview(false)).toBeNull();
@@ -1285,6 +1288,13 @@ describe('new task model falls back when the seeded model is empty', () => {
       localEffort: 'high',
       rememberedEffort: 'medium',
     })).toEqual({ model: 'shared-model', effort: 'medium' });
+  });
+
+  it('preserves explicit user choice even when the target catalog cannot route it', () => {
+    expect(initialModel({
+      deviceLinkInitial: { model: 'missing-model', effort: 'high' },
+      explicitChoice: true,
+    })).toEqual({ model: 'missing-model', effort: 'high' });
   });
 });
 

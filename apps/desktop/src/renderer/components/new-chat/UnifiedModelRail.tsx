@@ -45,7 +45,11 @@ import { formatQuotaResetCountdown, formatQuotaResetDuration } from '../status/u
 import { formatCompactTimeUntilReset } from '@/lib/compactQuotaCountdown';
 import { agentOptionOf } from './agentOptions';
 import { ProviderRailMark } from './UnifiedFlyoutHost';
+import { MekaProviderMark } from '@/components/icons/MekaProviderMark';
 import { RemoteSourceMark } from '@/components/icons/RemoteSourceMark';
+import { MEKA_MANAGED_MODEL_PROVIDER_ID } from '../../../shared/meka-model-supply-action';
+import type { MekaProviderHubCatalogSnapshot } from '../../../shared/mekaProviderHub';
+import { isManagedByMekaHub } from '@/lib/mekaProviderHubModel';
 import {
   engineOfAgentKind,
   railItemDeviceId,
@@ -73,10 +77,14 @@ export function UnifiedModelRail({
   pluginEngineTabs,
   modelGroupDeviceTabs,
   routeUsageMember,
+  hiddenShareIds,
+  mekaHubCatalog,
 }: {
   routeUsageMember?: (providerId: string) => { provider: ProviderView; agentDeviceId: string | null } | null;
   pluginEngineTabs?: readonly PluginEngineRailTab[];
   modelGroupDeviceTabs?: readonly DeviceModelGroupsRailTab[];
+  hiddenShareIds?: ReadonlySet<string>;
+  mekaHubCatalog?: MekaProviderHubCatalogSnapshot;
   items: readonly UnifiedRailItem[];
   active: UnifiedRailFilter;
   onSelect: (item: UnifiedRailItem) => void;
@@ -96,15 +104,46 @@ export function UnifiedModelRail({
   const { t } = useTranslation();
   const mixedOf = useMixedBalanceLookup();
   const activeKey = railItemKey(active);
+  const visibleItems = hiddenShareIds?.size || mekaHubCatalog
+    ? items.filter((item) => {
+        if (railItemKey(item) === activeKey) return true;
+        if (item.kind === 'remote-provider') {
+          if (
+            hiddenShareIds?.size &&
+            isProviderShareAgentDeviceId(item.deviceId) &&
+            hiddenShareIds.has(item.deviceId.slice('share:'.length))
+          ) {
+            return false;
+          }
+          if (
+            mekaHubCatalog &&
+            isManagedByMekaHub(mekaHubCatalog, {
+              deviceId: item.deviceId,
+              providerId: item.providerId,
+            })
+          ) {
+            return false;
+          }
+          return true;
+        }
+        if (item.kind === 'plugin-engine' && item.deviceId && mekaHubCatalog) {
+          return !isManagedByMekaHub(mekaHubCatalog, {
+            deviceId: item.deviceId,
+            providerId: item.providerId,
+          });
+        }
+        return true;
+      })
+    : items;
   return (
     <div
       className="flex min-h-0 w-12 shrink-0 flex-col items-center gap-0.5 overflow-x-hidden overflow-y-auto scrollbar-hide border-r border-[var(--model-dropdown-border)] px-1.5 py-2"
       onWheel={stopWheelPropagation}
     >
-      {items.map((item, index) => {
+      {visibleItems.map((item, index) => {
         const key = railItemKey(item);
         const isActive = activeKey === key;
-        const previous = index > 0 ? items[index - 1] : undefined;
+        const previous = index > 0 ? visibleItems[index - 1] : undefined;
         const itemDeviceId = railItemDeviceId(item);
         const routeItem = (candidate: UnifiedRailItem | undefined) => !!candidate && (
           (candidate.kind === 'model-groups' && !candidate.deviceId)
@@ -177,6 +216,16 @@ export function UnifiedModelRail({
           ? (routeMember.agentDeviceId ? remoteSources?.labelOf(routeMember.agentDeviceId, routeMember.provider.id) : undefined)
             ?? routeMember.provider.name
           : null;
+        const isMekaHubCollectionTab =
+          item.kind === 'provider' && item.providerId === MEKA_MANAGED_MODEL_PROVIDER_ID && !provider;
+        const mekaAssignedGroup = isMekaHubCollectionTab ? (mekaHubCatalog?.assignedGroup ?? null) : null;
+        const mekaHubGroupNote = isMekaHubCollectionTab
+          ? mekaAssignedGroup?.status === 'paused'
+            ? t('newChat.modelSelector.mekaHub.statusPaused')
+            : mekaHubCatalog?.status === 'ready' && !mekaAssignedGroup
+              ? t('newChat.modelSelector.mekaHub.unassignedGroupHint')
+              : undefined
+          : undefined;
         const label =
           item.kind === 'recent'
             ? t('newChat.modelSelector.unified.railRecent')
@@ -198,7 +247,9 @@ export function UnifiedModelRail({
                     ? (engineTab?.name ?? t('newChat.pluginEngines.genericName'))
                   : item.kind === 'remote-provider'
                     ? (remoteSources?.labelOf(item.deviceId, item.providerId) ?? item.providerId)
-                    : (remoteSources?.localProviderLabel ?? providerLabel)(item.providerId);
+                    : isMekaHubCollectionTab
+                      ? (mekaAssignedGroup ? `Cindy Meka · ${mekaAssignedGroup.name}` : 'Cindy Meka')
+                      : (remoteSources?.localProviderLabel ?? providerLabel)(item.providerId);
         const railMark = item.kind === 'recent' ? (
                 <History size={16} />
               ) : item.kind === 'favorites' ? (
@@ -233,6 +284,8 @@ export function UnifiedModelRail({
                 <RouteSourceMark markSize={16}>
                   <ProviderRailMark providerId={item.providerId} providers={railProviders} />
                 </RouteSourceMark>
+              ) : item.kind === 'provider' && item.providerId === MEKA_MANAGED_MODEL_PROVIDER_ID && !provider ? (
+                <MekaProviderMark size={16} />
               ) : item.kind === 'provider' ? (
                 <ProviderRailMark providerId={item.providerId} providers={railProviders} />
               ) : item.kind === 'remote-provider' ? (
@@ -278,7 +331,9 @@ export function UnifiedModelRail({
               accountIdentity={isSourceRoute ? undefined : accountIdentity}
               {...(routeMemberName
                 ? { groupNote: t('modelGroups.picker.quotaOf', { name: routeMemberName }) }
-                : groupNote ? { groupNote } : {})}
+                : mekaHubGroupNote
+                  ? { groupNote: mekaHubGroupNote }
+                  : groupNote ? { groupNote } : {})}
               selectedUpload={isActive && !!provider?.customIcon}
               isActive={isActive}
               itemKey={key}
