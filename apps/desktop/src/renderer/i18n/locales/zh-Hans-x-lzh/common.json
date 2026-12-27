@@ -5843,6 +5843,29 @@
         "statusUnknown": "暂未得连接之状",
         "needSignIn": "登入 Cindy 则自动连接",
         "needOrganization": "以组织账号登入则自动连接"
+      },
+      "mekaHub": {
+        "sharedTitle": "来自 Cindy Meka 之共享供应商",
+        "sharedDesc": "组织所分发之共享供应商，可径于 Cindy Meka 合集用之。",
+        "refreshCatalog": "刷新共享目录",
+        "sub2apiPausedNotice": "管事已止之官道模型：{{models}}",
+        "catalogError": "共享目录载入失利，官道仍可用。",
+        "emptyShared": "此号今无所分之共享供应商。",
+        "deviceMeta": "所出之器：{{device}}",
+        "noModelsInSource": "此源下无开放模型。",
+        "modelOpen": "开放",
+        "pluginKindBadge": "外接",
+        "retry": "重试",
+        "summaryOnline": "在线 {{count}}",
+        "summaryPaused": "已止 {{count}}",
+        "summaryIssue": "有异 {{count}}",
+        "diagnosticsTitle": "来源诊察",
+        "diagOffline": "共享之器今离线，待复在线后刷新重试。",
+        "diagPaused": "管事已止之，欲复则询管事。",
+        "diagPairing": "方自配对，稍顷刷新以观近况。",
+        "diagManualConflict": "与旧有手享相冲，先除手享再刷新重试。",
+        "diagClosed": "此共享来源已为管事所闭。",
+        "diagErrorOnly": "此来源报同步有异。"
       }
     },
     "experimental": {
@@ -11017,6 +11040,8 @@
         "workspaceDetail": "其发请求时，或由君亲择卷匣，或于确认卡上观完整路径后再决；其处置君所发之调用时，当前差事工作目录内之子卷匣可径用，不另确认。卷匣已有差事者径复用之，不重立。所立仅为空差事，不自行运行。",
         "mekaP4": "用此机 P4 工作区",
         "mekaP4Detail": "察差事工作区之改动，为获准之送审备置、暂搁或清理变更单。",
+        "mekaProviderHub": "理 Cindy Meka 供应商之共享",
+        "mekaProviderHubDetail": "览本机及同号在线器之可共享供应商，经 Cindy Meka 供应商中心供组织所用。",
         "sessionContext": "可知当前差事所用之案卷匣位置",
         "sessionContextDetail": "仅于其为当前差事效力时告以位置(差事编号与案卷匣路径)，不含文件内容，亦不因此得文件访问之权。",
         "liveScreen": "于手机或他电脑观并操器物之画面",
@@ -11376,6 +11401,7 @@
         "slotSkill": "Agent 技艺",
         "slotWorkspace": "工作区差事",
         "slotMekaP4": "Meka P4 工作区",
+        "slotMekaProviderHub": "Meka 供应商中心",
         "slotMcpr": "MCPRouter 能力网关",
         "slotReveal": "文件管理器定位"
       },
@@ -18802,6 +18828,25 @@
         "unknown": "此连未载档位之讯",
         "fixed": "定",
         "none": "无档可易"
+      },
+      "mekaHub": {
+        "officialSectionTitle": "Cindy Meka 官道",
+        "sharedSectionTitle": "共享供应商",
+        "engineSwitchAria": "切共享模型之引擎",
+        "statusReady": "可用",
+        "statusPairing": "配对中",
+        "statusPaused": "管事已止",
+        "statusOffline": "共享之器离线",
+        "statusManualConflict": "手享冲突待理",
+        "statusLocalOnly": "唯本机可用",
+        "statusClosed": "已闭",
+        "localWorkspaceOnlyHint": "共享供应商今唯支持于本机工作区用之",
+        "emptyForEngine": "此引擎下尚无可用模型",
+        "engineAcp": "外接机枢 (ACP)",
+        "assignedGroupLabel": "今属之组：{{name}}",
+        "unassignedGroupHint": "尚无模型分组，请禀执事于 PSB 后台分派",
+        "statusCannotSwitchEngine": "不可易枢",
+        "cannotSwitchEngineHint": "此席不可改易至此模型之机枢"
       }
     },
     "permissionSelector": {
@@ -21875,7 +21920,12 @@
       "remoteProjectBanner": "于 {{device}} 之 {{project}} 中新开差事",
       "remoteDialogueBanner": "于 {{device}} 上新开言谈（不系于案）",
       "agentDeviceBanner": "差事与卷留于此机，Agent 于 {{device}} 上行之",
-      "agentDeviceElsewhereBanner": "Agent 于 {{device}} 上行之"
+      "agentDeviceElsewhereBanner": "Agent 于 {{device}} 上行之",
+      "mekaHub": {
+        "preflightTimeout": "验共享模型逾时，请稍后再试。",
+        "preflightOffline": "共享之器今离线，请更择他模或稍后再试。",
+        "preflightUnavailable": "所择共享模型今不可用，请更择之。"
+      }
     },
     "jumpSession": {
       "emptyId": "请输欲往之差事 ID",

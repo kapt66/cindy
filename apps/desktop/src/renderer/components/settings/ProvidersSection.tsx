@@ -1,6 +1,10 @@
 import { PI_GOOGLE_AI_ULTRA_PROVIDER } from '../../../shared/piGoogleAiUltra';
 import type { ProviderErrorCode } from '../../../shared/providerErrors';
 import { MEKA_MANAGED_MODEL_PROVIDER_ID } from '../../../shared/meka-model-supply-action';
+import { useMekaProviderHubCatalog } from '@/hooks/useMekaProviderHubCatalog';
+import { isManagedByMekaHub, managedMekaHubShareIds } from '@/lib/mekaProviderHubModel';
+import { MekaProviderMark } from '@/components/icons/MekaProviderMark';
+import { MekaProviderHubDetailSection } from './MekaProviderHubDetailSection';
 import { Select } from '@/components/ui/select';
 import { duplicateSubscriptionProviders, listedSourceFolds, openRouterDiscoveryCatalogUrl } from '@cindy/model-providers';
 import { isProviderConnectionIcon, isProviderLogoKind } from '@cindy/model-providers/branding';
@@ -2359,6 +2363,63 @@ function CustomProviderHeader({
 }
 
 const CINDY_SIGNIN_ID = 'xd-signin';
+const MEKA_HUB_STANDALONE_ID = 'meka-provider-hub';
+
+function MekaHubStandaloneRow({
+  selected,
+  modelCount,
+  ready,
+  hasError,
+  onSelect,
+}: {
+  selected: boolean;
+  modelCount: number;
+  ready: boolean;
+  hasError: boolean;
+  onSelect: () => void;
+}) {
+  const { t } = useTranslation();
+  const title = 'Cindy Meka';
+  return (
+    <div
+      data-testid="meka-provider-hub-rail-entry"
+      data-listed-source={`local:${MEKA_MANAGED_MODEL_PROVIDER_ID}`}
+      className={cn(
+        'relative flex w-full items-center rounded-lg text-left transition-colors',
+        selected
+          ? 'bg-[var(--settings-menu-bg-selected)]'
+          : 'hover:bg-[var(--settings-menu-bg-hover)]',
+      )}
+    >
+      <Tip text={title} side="right" contentClassName="max-w-[360px] break-words">
+        <ProviderListEntry
+          data-settings-search-action="Select the provider whose details are displayed"
+          title={title}
+          icon={<MekaProviderMark size={14} />}
+          selected={selected}
+          onSelect={onSelect}
+          annotation={
+            modelCount > 0 ? (
+              <span
+                className="shrink-0 text-11 tabular-nums"
+                style={{ color: 'var(--text-tertiary)' }}
+              >
+                {t('settings.providers.models.modelCount', { count: modelCount })}
+              </span>
+            ) : undefined
+          }
+          statusColor={
+            hasError
+              ? 'var(--remote-status-failed)'
+              : ready
+                ? 'var(--remote-status-ready)'
+                : 'var(--border-default)'
+          }
+        />
+      </Tip>
+    </div>
+  );
+}
 
 function CindySigninRow({ selected, onSelect }: { selected: boolean; onSelect: () => void }) {
   const { t } = useTranslation();
@@ -2620,10 +2681,51 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     devices: controllableDevices,
     catalogs: remoteTaskCatalogs, groups: taskGroups,
   } = pageHooks.useOwnRemoteProviderList();
+  const {
+    catalog: mekaHubCatalog,
+    refreshing: mekaHubRefreshing,
+    refresh: refreshMekaHubCatalog,
+  } = useMekaProviderHubCatalog();
+  const hiddenReceivedShareIds = useMemo(() => {
+    if (target.kind !== 'local') return groupedShareIds;
+    const merged = new Set(groupedShareIds);
+    const receivedById = new Set<string>();
+    for (const share of receivedShares) {
+      receivedById.add(share.shareId);
+      if (
+        isManagedByMekaHub(mekaHubCatalog, {
+          deviceId: PROVIDER_SHARE_AGENT_DEVICE_PREFIX + share.shareId,
+          providerId: share.providerId,
+        })
+      ) {
+        merged.add(share.shareId);
+      }
+    }
+    for (const shareId of managedMekaHubShareIds(mekaHubCatalog)) {
+      if (!receivedById.has(shareId)) merged.add(shareId);
+    }
+    return merged.size === groupedShareIds.size ? groupedShareIds : merged;
+  }, [groupedShareIds, target.kind, receivedShares, mekaHubCatalog]);
   const offeredRemotePluginEngines = pageHooks.useOwnRemotePluginEngines(controllableDevices, can('otherDevices') && shareManageProviderId === null);
   const remoteDisable = pageHooks.useRemoteProviderDisable();
-  const ownRemoteProviders = useMemo(() => offeredRemoteProviders.map(entry => remoteDisable.isDisabled(entry.deviceId, entry.provider.id)
-    ? { ...entry, provider: { ...entry.provider, suspended: true } } : entry), [offeredRemoteProviders, remoteDisable]);
+  const ownRemoteProviders = useMemo(
+    () =>
+      offeredRemoteProviders
+        .filter(
+          (entry) =>
+            target.kind !== 'local' ||
+            !isManagedByMekaHub(mekaHubCatalog, {
+              deviceId: entry.deviceId,
+              providerId: entry.provider.id,
+            }),
+        )
+        .map((entry) =>
+          remoteDisable.isDisabled(entry.deviceId, entry.provider.id)
+            ? { ...entry, provider: { ...entry.provider, suspended: true } }
+            : entry,
+        ),
+    [offeredRemoteProviders, remoteDisable, target.kind, mekaHubCatalog],
+  );
   const selectedRemote = selectedRemoteKey
     ? ownRemoteProviders.find((entry) => entry.key === selectedRemoteKey) ?? null
     : null;
@@ -2638,12 +2740,20 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     : null;
   const remotePluginEngines = useMemo(
     () => offeredRemotePluginEngines
-      .filter((entry) => !isPureHostRoutedPluginEngine(entry.engine))
+      .filter(
+        (entry) =>
+          !isPureHostRoutedPluginEngine(entry.engine) &&
+          (target.kind !== 'local' ||
+            !isManagedByMekaHub(mekaHubCatalog, {
+              deviceId: entry.deviceId,
+              providerId: entry.engine.providerId,
+            })),
+      )
       .map((entry): OwnRemotePluginEngine =>
         remoteDisable.isDisabled(entry.deviceId, entry.engine.providerId)
           ? { ...entry, engine: { ...entry.engine, suspended: true } }
           : entry),
-    [offeredRemotePluginEngines, remoteDisable],
+    [offeredRemotePluginEngines, remoteDisable, target.kind, mekaHubCatalog],
   );
   const selectedRemoteEngine = selectedEngineKey
     ? remotePluginEngines.find((entry) => entry.key === selectedEngineKey) ?? null
@@ -2884,6 +2994,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
       if (ownerGeneration === null) return;
       if (
         selectedId !== CINDY_SIGNIN_ID &&
+        selectedId !== MEKA_HUB_STANDALONE_ID &&
         !listProviders.some((provider) => provider.id === selectedId) &&
         listProviders[0]
       ) {
@@ -3150,8 +3261,35 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   }, [loading, searchParams, setSearchParams, byId, listProviders, selectProvider]);
 
   const showCindySignin = !byId.has('xd');
+  const hasMekaManagedProvider = useMemo(
+    () => listProviders.some((p) => isMekaManagedSettingsProvider(p)),
+    [listProviders],
+  );
+  const hasMekaHubEntryContent =
+    target.kind === 'local' &&
+    (mekaHubCatalog.status === 'ready' ||
+      mekaHubCatalog.assignedGroup !== null ||
+      mekaHubCatalog.sharedSources.length > 0 ||
+      Boolean(mekaHubCatalog.error?.trim()));
+  const showStandaloneMekaHubRow = !hasMekaManagedProvider && hasMekaHubEntryContent;
+  const mekaHubVisibleModelCount = useMemo(
+    () =>
+      mekaHubCatalog.sharedSources
+        .filter((source) => source.sourceStatus !== 'closed')
+        .reduce(
+          (sum, source) =>
+            sum + source.models.filter((model) => model.effectiveStatus !== 'closed').length,
+          0,
+        ),
+    [mekaHubCatalog.sharedSources],
+  );
+  const mekaHubStandaloneActive =
+    showStandaloneMekaHubRow &&
+    (selectedId === MEKA_HUB_STANDALONE_ID ||
+      (selectedId == null && !showCindySignin && listProviders.length === 0));
   const cindySigninActive =
     showCindySignin &&
+    !mekaHubStandaloneActive &&
     (selectedId === CINDY_SIGNIN_ID || (selectedId == null && listProviders.length === 0));
 
   const defaultSelectedIdRef = useRef<string | null>(null);
@@ -3173,6 +3311,9 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
       : selected;
   }, [selectedId, listProviders, codexAuth.state, openaiPoolState, dataOwnerId]);
   const mekaManagedSelected = isMekaManagedSettingsProvider(effectiveSelected);
+  const mekaHubReadyForLocal =
+    target.kind === 'local' &&
+    (mekaHubCatalog.status === 'ready' || mekaHubCatalog.sharedSources.length > 0);
   const mekaSupplyStatusKey = !mekaManagedSelected || effectiveSelected?.suspended
     ? null
     : isInitializing || ownerBoundaryPending
@@ -3181,7 +3322,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
         ? 'settings.providers.mekaManaged.needSignIn'
         : user?.membershipKind === 'personal'
           ? 'settings.providers.mekaManaged.needOrganization'
-          : effectiveSelected?.connected
+          : effectiveSelected?.connected || mekaHubReadyForLocal
             ? null
             : effectiveSelected?.mekaSupplyUnavailableReason === 'identity-not-linked'
               ? 'remoteWorkspace.error.identityNotLinked'
@@ -3725,22 +3866,23 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     const remote = new Map<string, { providers: readonly ProviderView[] }>(remoteTaskCatalogs);
     for (const share of receivedShares) {
       const deviceId = PROVIDER_SHARE_AGENT_DEVICE_PREFIX + share.shareId;
-      if (!groupedShareIds.has(share.shareId) || share.shareId === railSelectedShareId) visible.add(providerTaskKey(deviceId, share.providerId));
+      if (!hiddenReceivedShareIds.has(share.shareId) || share.shareId === railSelectedShareId) visible.add(providerTaskKey(deviceId, share.providerId));
       const cached = taskShareProviderCatalogues.get(deviceId);
       if (cached) remote.set(deviceId, cached);
     }
     return { selfDeviceId: null, local: currentProviders, remote, shares: receivedShares, deviceNames: taskDeviceNames,
       engines, engineIdentities, visible, foldedInto: listedFolds.foldedInto, groupMembers: taskGroups.memberOf, sourceLabels: taskSourceLabels };
   }, [ordinaryLocalProviders, sharedLocalProviders, ordinaryRemoteProviders, sharedRemoteProviders, pluginEngines,
-    remotePluginEngines, allPluginEngines, offeredRemotePluginEngines, receivedShares, groupedShareIds, railSelectedShareId,
+    remotePluginEngines, allPluginEngines, offeredRemotePluginEngines, receivedShares, hiddenReceivedShareIds, railSelectedShareId,
     currentProviders, remoteTaskCatalogs, listedFolds, taskGroups, taskShareProviderCatalogues, taskEngineShareCatalogues, taskSourceLabels, taskDeviceNames]);
   const selectedTaskKey = selectedShare ? providerTaskKey(PROVIDER_SHARE_AGENT_DEVICE_PREFIX + selectedShare.shareId, selectedShare.providerId)
     : selectedRemote ? providerTaskKey(selectedRemote.deviceId, selectedRemote.provider.id)
     : selectedEngine ? providerTaskKey(null, selectedEngine.providerId)
     : selectedRemoteEngine ? providerTaskKey(selectedRemoteEngine.deviceId, selectedRemoteEngine.engine.providerId)
+    : mekaHubStandaloneActive ? ''
     : effectiveSelected ? providerTaskKey(null, localDuplicates.get(effectiveSelected.id) ?? effectiveSelected.id) : '';
   const selectedTaskUsage = pageHooks.useProviderTasksInUse(hideProviderSelection ? '' : selectedTaskKey, currentProviders, taskRouteIndex);
-  const selectedLocalId = !otherDeviceSelected && !cindySigninActive ? effectiveSelected?.id ?? null : null;
+  const selectedLocalId = !otherDeviceSelected && !cindySigninActive && !mekaHubStandaloneActive ? effectiveSelected?.id ?? null : null;
   const selectedEngineRailGroup = selectedEngine && !sharedEngines.some(engine => engine.key === selectedEngine.key)
     ? pluginEngineRailGroup(selectedEngine)
     : null;
@@ -3774,7 +3916,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
       renderItem={(provider, index) => (
         <ListRow
           provider={provider}
-          selected={!hideProviderSelection && !otherDeviceSelected && !cindySigninActive && (effectiveSelected?.id === provider.id || localDuplicates.get(effectiveSelected?.id ?? '') === provider.id)}
+          selected={!hideProviderSelection && !otherDeviceSelected && !cindySigninActive && !mekaHubStandaloneActive && (effectiveSelected?.id === provider.id || localDuplicates.get(effectiveSelected?.id ?? '') === provider.id)}
           reconnectRequired={
             (provider.id === 'openai' && openaiReconnectRequired) ||
             provider.openAiAccount?.reconnectRequired === true
@@ -3970,6 +4112,18 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                   }}
                 />
               )}
+              {showStandaloneMekaHubRow && (
+                <MekaHubStandaloneRow
+                  selected={!hideProviderSelection && mekaHubStandaloneActive && !otherDeviceSelected}
+                  modelCount={mekaHubVisibleModelCount}
+                  ready={mekaHubCatalog.status === 'ready'}
+                  hasError={Boolean(mekaHubCatalog.error?.trim())}
+                  onSelect={() => {
+                    setFocusedModel(null);
+                    selectProvider(MEKA_HUB_STANDALONE_ID);
+                  }}
+                />
+              )}
               {can('order') && (activeLocalProviders.length > 1 || sharedLocalProviders.length > 1) && (
                 <div className="select-none px-1.5 pb-1 pt-1">
                   <span className="text-11" style={{ color: 'var(--text-tertiary)' }}>
@@ -4003,7 +4157,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
               )}
               {can('shareReceived') && <ProviderShareReceivedRailGroup
                 selectedShareId={railSelectedShareId}
-                hiddenShareIds={groupedShareIds}
+                hiddenShareIds={hiddenReceivedShareIds}
                 onSelect={(shareId) => {
                   setFocusedModel(null);
                   selectShare(shareId);
@@ -4069,7 +4223,9 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                     ? `engine:${selectedEngine.key}`
                     : selectedRemoteEngine
                       ? `engine:${selectedRemoteEngine.key}`
-                      : effectiveSelected?.id
+                      : mekaHubStandaloneActive
+                        ? MEKA_HUB_STANDALONE_ID
+                        : effectiveSelected?.id
             }
             className="flex min-h-0 min-w-0 flex-1 flex-col"
           >
@@ -4127,6 +4283,29 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                     : undefined
                 }
               />
+            ) : mekaHubStandaloneActive ? (
+              <DetailHeader
+                icon={<MekaProviderMark size={18} />}
+                title="Cindy Meka"
+                subtitle={
+                  mekaHubCatalog.assignedGroup
+                    ? t('newChat.modelSelector.mekaHub.assignedGroupLabel', {
+                        name: mekaHubCatalog.assignedGroup.name,
+                      })
+                    : t('settings.providers.mekaHub.sharedDesc')
+                }
+                status={
+                  mekaHubCatalog.status === 'ready' && !mekaHubCatalog.error
+                    ? { kind: 'connected' }
+                    : undefined
+                }
+              >
+                <MekaProviderHubDetailSection
+                  catalog={mekaHubCatalog}
+                  refreshing={mekaHubRefreshing}
+                  onRefresh={refreshMekaHubCatalog}
+                />
+              </DetailHeader>
             ) : cindySigninActive ? (
               <div className="flex flex-1 flex-col items-center justify-center px-10 pb-14 pt-8 text-center">
                 <div
@@ -4324,6 +4503,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                     />
                   )}
                   {!effectiveSelected.suspended &&
+                    !(mekaManagedSelected && target.kind === 'local') &&
                     !selectedBorrowedModels &&
                     modelsProvider &&
                     (providerHasModels(modelsProvider) ||
@@ -4464,6 +4644,15 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                           />
                         )}
                       </div>
+                    )}
+                  {!effectiveSelected.suspended &&
+                    mekaManagedSelected &&
+                    target.kind === 'local' && (
+                      <MekaProviderHubDetailSection
+                        catalog={mekaHubCatalog}
+                        refreshing={mekaHubRefreshing}
+                        onRefresh={refreshMekaHubCatalog}
+                      />
                     )}
                   {can('localRuntimes') && effectiveSelected.id === MANAGED_OLLAMA_PROVIDER_ID && (
                     <OllamaProviderDetail onChanged={refetch} />

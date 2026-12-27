@@ -5843,6 +5843,29 @@
         "statusUnknown": "Estado da ligação indisponível",
         "needSignIn": "Inicie sessão no Cindy para estabelecer a ligação automaticamente",
         "needOrganization": "Utilize uma conta de organização para estabelecer a ligação automaticamente"
+      },
+      "mekaHub": {
+        "sharedTitle": "Fornecedores partilhados do Cindy Meka",
+        "sharedDesc": "Fontes partilhadas distribuídas pela sua organização e disponíveis na coleção Cindy Meka.",
+        "refreshCatalog": "Atualizar catálogo partilhado",
+        "sub2apiPausedNotice": "Modelos oficiais pausados: {{models}}",
+        "catalogError": "Não foi possível carregar o catálogo de fornecedores partilhados. Os modelos oficiais continuam disponíveis.",
+        "emptyShared": "Não existem fornecedores partilhados atribuídos à sua conta.",
+        "deviceMeta": "Dispositivo: {{device}}",
+        "noModelsInSource": "Sem modelos ativos nesta fonte.",
+        "modelOpen": "Aberto",
+        "pluginKindBadge": "Plugin",
+        "retry": "Tentar novamente",
+        "summaryOnline": "Online {{count}}",
+        "summaryPaused": "Em pausa {{count}}",
+        "summaryIssue": "Problemas {{count}}",
+        "diagnosticsTitle": "Diagnóstico das fontes",
+        "diagOffline": "O dispositivo partilhado está atualmente offline. Tente novamente quando voltar a ficar online.",
+        "diagPaused": "Colocado em pausa por um administrador. Contacte um administrador para retomar o acesso.",
+        "diagPairing": "O emparelhamento ainda está em curso. Atualize dentro de momentos para verificar o estado mais recente.",
+        "diagManualConflict": "Conflito com uma partilha manual existente. Remova primeiro a partilha manual e tente novamente.",
+        "diagClosed": "Esta fonte partilhada foi encerrada por um administrador.",
+        "diagErrorOnly": "Esta fonte comunicou um erro de sincronização."
       }
     },
     "experimental": {
@@ -11053,6 +11076,8 @@
         "workspaceDetail": "Quando o pede, escolhe a pasta ou vê o caminho completo num cartão de confirmação antes de decidir; enquanto processa uma chamada que iniciou, as subpastas dentro do diretório de trabalho da tarefa atual são usadas diretamente, sem um pedido adicional. As pastas que já têm uma tarefa são reutilizadas, e o que é criado é uma tarefa vazia — nada começa a ser executado por si só.",
         "mekaP4": "Usar a área de trabalho P4 local",
         "mekaP4Detail": "Inspeciona as alterações na área de trabalho da tarefa e prepara, guarda temporariamente ou limpa as listas de alterações para uma revisão autorizada.",
+        "mekaProviderHub": "Gerir partilha de fornecedores do Cindy Meka",
+        "mekaProviderHubDetail": "Ver fornecedores locais e remotos elegíveis da mesma conta e partilhá-los com a sua organização através do Cindy Meka Provider Hub.",
         "sessionContext": "Pode saber em que pasta de projeto está a trabalhar a tarefa atual",
         "sessionContextDetail": "Partilha apenas informações de localização (ID da tarefa e caminho da pasta do projeto) enquanto trabalha para a tarefa atual — sem conteúdo de ficheiros e sem conceder acesso a ficheiros.",
         "liveScreen": "Ver e controlar ecrãs de dispositivos no telemóvel ou noutros computadores",
@@ -11392,6 +11417,7 @@
         "slotSkill": "Skills do Agent",
         "slotWorkspace": "Tarefas da área de trabalho",
         "slotMekaP4": "Área de trabalho P4 do Meka",
+        "slotMekaProviderHub": "Meka Provider Hub",
         "slotMcpr": "MCPRouter capability gateway",
         "slotReveal": "File manager reveal"
       },
@@ -18829,6 +18855,25 @@
         "unknown": "Esta ligação não forneceu níveis de esforço.",
         "fixed": "Fixo",
         "none": "Sem níveis ajustáveis"
+      },
+      "mekaHub": {
+        "officialSectionTitle": "Canal oficial do Cindy Meka",
+        "sharedSectionTitle": "Fornecedores partilhados",
+        "engineSwitchAria": "Alternar motor para modelos partilhados",
+        "statusReady": "Disponível",
+        "statusPairing": "A emparelhar",
+        "statusPaused": "Pausado pelo administrador",
+        "statusOffline": "Dispositivo partilhado offline",
+        "statusManualConflict": "Conflito de partilha manual",
+        "statusLocalOnly": "Apenas espaço de trabalho local",
+        "statusClosed": "Fechado",
+        "localWorkspaceOnlyHint": "Os fornecedores partilhados estão disponíveis atualmente apenas em espaços de trabalho locais",
+        "emptyForEngine": "Sem modelos disponíveis para o motor atual",
+        "engineAcp": "Motores de plugin (ACP)",
+        "assignedGroupLabel": "Grupo: {{name}}",
+        "unassignedGroupHint": "Ainda não foi atribuído nenhum grupo de modelos. Peça a um administrador para atribuir um grupo no PSB.",
+        "statusCannotSwitchEngine": "Motor bloqueado",
+        "cannotSwitchEngineHint": "Esta tarefa não permite alternar para o motor deste modelo"
       }
     },
     "permissionSelector": {
@@ -21905,7 +21950,12 @@
       "remoteProjectBanner": "Nova tarefa em {{project}} no dispositivo {{device}}",
       "remoteDialogueBanner": "Nova conversa no dispositivo {{device}} (sem projeto)",
       "agentDeviceBanner": "A tarefa e os ficheiros permanecem neste computador — o Agent é executado no dispositivo {{device}}",
-      "agentDeviceElsewhereBanner": "O Agent é executado no dispositivo {{device}}"
+      "agentDeviceElsewhereBanner": "O Agent é executado no dispositivo {{device}}",
+      "mekaHub": {
+        "preflightTimeout": "Tempo limite excedido ao verificar o modelo partilhado. Tente novamente.",
+        "preflightOffline": "O dispositivo partilhado está offline. Escolha outro modelo ou tente novamente mais tarde.",
+        "preflightUnavailable": "O modelo partilhado selecionado já não está disponível. Escolha outro modelo."
+      }
     },
     "jumpSession": {
       "emptyId": "Introduza um ID de tarefa para aceder à tarefa",

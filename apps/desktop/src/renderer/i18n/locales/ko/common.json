@@ -5843,6 +5843,29 @@
         "statusUnknown": "연결 상태를 확인할 수 없음",
         "needSignIn": "자동으로 연결하려면 Cindy에 로그인하세요",
         "needOrganization": "자동으로 연결하려면 조직 계정을 사용하세요"
+      },
+      "mekaHub": {
+        "sharedTitle": "Cindy Meka 공유 제공자",
+        "sharedDesc": "조직에서 배포한 공유 제공자 소스로 Cindy Meka 컬렉션에서 바로 사용할 수 있습니다.",
+        "refreshCatalog": "공유 카탈로그 새로고침",
+        "sub2apiPausedNotice": "관리자가 일시 중지한 공식 모델: {{models}}",
+        "catalogError": "공유 제공자 카탈로그를 불러오지 못했습니다. 공식 모델은 계속 사용할 수 있습니다.",
+        "emptyShared": "현재 계정에 할당된 공유 제공자가 없습니다.",
+        "deviceMeta": "기기: {{device}}",
+        "noModelsInSource": "이 소스에 활성 모델이 없습니다.",
+        "modelOpen": "열림",
+        "pluginKindBadge": "플러그인",
+        "retry": "다시 시도",
+        "summaryOnline": "온라인 {{count}}",
+        "summaryPaused": "일시 중지 {{count}}",
+        "summaryIssue": "이상 {{count}}",
+        "diagnosticsTitle": "소스 진단",
+        "diagOffline": "공유 기기가 현재 오프라인입니다. 기기가 다시 온라인이 된 후 다시 시도하세요.",
+        "diagPaused": "관리자가 일시 중지했습니다. 액세스를 재개하려면 관리자에게 문의하세요.",
+        "diagPairing": "페어링이 진행 중입니다. 잠시 후 새로고침하여 최신 상태를 확인하세요.",
+        "diagManualConflict": "기존 수동 공유와 충돌합니다. 수동 공유를 먼저 제거한 뒤 다시 시도하세요.",
+        "diagClosed": "관리자가 이 공유 소스를 닫았습니다.",
+        "diagErrorOnly": "이 소스에서 동기화 오류가 보고되었습니다."
       }
     },
     "experimental": {
@@ -11051,6 +11074,8 @@
         "workspaceDetail": "요청 시 직접 폴더를 선택하거나 확인 카드에서 전체 경로를 본 뒤 허용 여부를 결정합니다. 사용자가 시작한 호출을 처리하는 동안에는 현재 작업의 작업 디렉터리 안의 하위 폴더는 추가 확인 없이 사용됩니다. 이미 작업이 있는 폴더는 재사용되어 중복 생성되지 않습니다. 만들어지는 것은 빈 작업뿐이며 스스로 실행을 시작하지 않습니다.",
         "mekaP4": "로컬 P4 워크스페이스 사용",
         "mekaP4Detail": "작업 워크스페이스의 변경을 확인하고, 승인된 검토를 위해 변경 목록을 준비하거나 셸브하거나 정리합니다.",
+        "mekaProviderHub": "Cindy Meka 제공자 공유 관리",
+        "mekaProviderHubDetail": "로컬 및 동일 계정의 원격 기기에서 공유 가능한 제공자를 확인하고 Cindy Meka Provider Hub를 통해 조직과 공유합니다.",
         "sessionContext": "현재 작업이 사용 중인 프로젝트 폴더 위치를 알 수 있습니다",
         "sessionContextDetail": "현재 작업을 위해 작동할 때만 위치 정보(작업 ID와 프로젝트 폴더 경로)를 전달합니다. 파일 내용은 포함되지 않으며 파일 접근 권한도 부여되지 않습니다.",
         "liveScreen": "휴대폰이나 다른 컴퓨터에서 기기 화면 보기 및 조작",
@@ -11390,6 +11415,7 @@
         "slotSkill": "Agent 스킬",
         "slotWorkspace": "워크스페이스 작업",
         "slotMekaP4": "Meka P4 워크스페이스",
+        "slotMekaProviderHub": "Meka Provider Hub",
         "slotMcpr": "MCPRouter capability gateway",
         "slotReveal": "파일 관리자에서 표시"
       },
@@ -18802,6 +18828,25 @@
         "unknown": "이 연결에서는 강도 단계 정보를 제공하지 않았습니다",
         "fixed": "고정",
         "none": "조절 가능한 단계 없음"
+      },
+      "mekaHub": {
+        "officialSectionTitle": "Cindy Meka 공식 채널",
+        "sharedSectionTitle": "공유 제공자",
+        "engineSwitchAria": "공유 모델 엔진 전환",
+        "statusReady": "사용 가능",
+        "statusPairing": "페어링 중",
+        "statusPaused": "관리자가 일시 중지함",
+        "statusOffline": "공유 기기 오프라인",
+        "statusManualConflict": "수동 공유 충돌",
+        "statusLocalOnly": "로컬 워크스페이스 전용",
+        "statusClosed": "닫힘",
+        "localWorkspaceOnlyHint": "공유 제공자는 현재 로컬 워크스페이스에서만 사용할 수 있습니다",
+        "emptyForEngine": "현재 엔진에서 사용할 수 있는 모델이 없습니다",
+        "engineAcp": "플러그인 엔진 (ACP)",
+        "assignedGroupLabel": "그룹: {{name}}",
+        "unassignedGroupHint": "아직 모델 그룹이 할당되지 않았습니다. 관리자에게 PSB 콘솔에서 그룹 할당을 요청하세요.",
+        "statusCannotSwitchEngine": "엔진 전환 불가",
+        "cannotSwitchEngineHint": "이 작업에서는 해당 모델의 엔진으로 전환할 수 없습니다"
       }
     },
     "permissionSelector": {
@@ -21875,7 +21920,12 @@
       "remoteProjectBanner": "{{device}}의 {{project}}에서 새 작업 만들기",
       "remoteDialogueBanner": "{{device}}에서 새 대화(프로젝트 없음)",
       "agentDeviceBanner": "작업과 파일은 이 컴퓨터에 남고, Agent는 {{device}}에서 실행됩니다",
-      "agentDeviceElsewhereBanner": "Agent는 {{device}}에서 실행됩니다"
+      "agentDeviceElsewhereBanner": "Agent는 {{device}}에서 실행됩니다",
+      "mekaHub": {
+        "preflightTimeout": "공유 모델 확인 시간이 초과되었습니다. 다시 시도해 주세요.",
+        "preflightOffline": "공유 기기가 현재 오프라인입니다. 다른 모델을 선택하거나 나중에 다시 시도해 주세요.",
+        "preflightUnavailable": "선택한 공유 모델을 더 이상 사용할 수 없습니다. 다른 모델을 선택해 주세요."
+      }
     },
     "jumpSession": {
       "emptyId": "이동할 sessionId를 입력하세요",

@@ -5833,6 +5833,29 @@
         "statusUnknown": "Connection status unavailable",
         "needSignIn": "Sign in to Cindy to connect automatically",
         "needOrganization": "Use an organization account to connect automatically"
+      },
+      "mekaHub": {
+        "sharedTitle": "Penyedia Bersama dari Cindy Meka",
+        "sharedDesc": "Sumber penyedia bersama yang dibagikan organisasi Anda dan tersedia di koleksi Cindy Meka.",
+        "refreshCatalog": "Muat Ulang Katalog Bersama",
+        "sub2apiPausedNotice": "Model resmi yang dijeda: {{models}}",
+        "catalogError": "Gagal memuat katalog penyedia bersama. Model resmi tetap tersedia.",
+        "emptyShared": "Belum ada penyedia bersama yang ditetapkan untuk akun Anda.",
+        "deviceMeta": "Perangkat: {{device}}",
+        "noModelsInSource": "Tidak ada model aktif di sumber ini.",
+        "modelOpen": "Terbuka",
+        "pluginKindBadge": "Plugin",
+        "retry": "Coba lagi",
+        "summaryOnline": "Daring {{count}}",
+        "summaryPaused": "Dijeda {{count}}",
+        "summaryIssue": "Kendala {{count}}",
+        "diagnosticsTitle": "Diagnostik Sumber",
+        "diagOffline": "Perangkat bersama sedang luring. Coba lagi setelah perangkat kembali daring.",
+        "diagPaused": "Dijeda oleh administrator. Hubungi administrator untuk melanjutkan akses.",
+        "diagPairing": "Pemasangan masih berlangsung. Muat ulang sesaat lagi untuk melihat status terbaru.",
+        "diagManualConflict": "Bentrok dengan berbagi manual yang sudah ada. Hapus berbagi manual terlebih dahulu lalu coba lagi.",
+        "diagClosed": "Sumber bersama ini telah ditutup oleh administrator.",
+        "diagErrorOnly": "Sumber ini melaporkan galat sinkronisasi."
       }
     },
     "experimental": {
@@ -11041,6 +11064,8 @@
         "workspaceDetail": "Saat Plugin meminta, kamu memilih foldernya sendiri atau melihat path lengkap di kartu konfirmasi sebelum memutuskan; selama Plugin menangani panggilan yang kamu mulai, subfolder di dalam direktori kerja tugas saat ini langsung dipakai tanpa konfirmasi tambahan. Folder yang sudah punya tugas dipakai ulang, dan yang dibuat hanyalah tugas kosong — tidak ada yang mulai berjalan sendiri.",
         "mekaP4": "Gunakan ruang kerja P4 lokal",
         "mekaP4Detail": "Periksa perubahan di ruang kerja tugas, lalu siapkan, simpan sementara, atau bersihkan daftar perubahan untuk peninjauan yang telah diizinkan.",
+        "mekaProviderHub": "Kelola berbagi penyedia Cindy Meka",
+        "mekaProviderHubDetail": "Lihat penyedia lokal dan perangkat jarak jauh dari akun yang sama yang memenuhi syarat, lalu bagikan ke organisasi melalui Cindy Meka Provider Hub.",
         "sessionContext": "Dapat mengetahui folder proyek mana yang sedang dipakai tugas saat ini",
         "sessionContextDetail": "Hanya membagikan fakta lokasi (ID tugas dan path folder proyek) selama Plugin bekerja untuk tugas saat ini — tanpa isi berkas, dan tanpa hak akses berkas.",
         "liveScreen": "Lihat dan kendalikan layar perangkat di ponsel atau komputer lain",
@@ -11380,6 +11405,7 @@
         "slotSkill": "Skill Agent",
         "slotWorkspace": "Tugas ruang kerja",
         "slotMekaP4": "Ruang kerja P4 Meka",
+        "slotMekaProviderHub": "Meka Provider Hub",
         "slotMcpr": "MCPRouter capability gateway",
         "slotReveal": "File manager reveal"
       },
@@ -18799,6 +18825,25 @@
         "unknown": "Koneksi ini tidak menyediakan informasi tingkat penalaran.",
         "fixed": "Tetap",
         "none": "Tidak ada tingkat yang dapat diubah"
+      },
+      "mekaHub": {
+        "officialSectionTitle": "Saluran Resmi Cindy Meka",
+        "sharedSectionTitle": "Penyedia Bersama",
+        "engineSwitchAria": "Ganti mesin untuk model bersama",
+        "statusReady": "Tersedia",
+        "statusPairing": "Memasangkan",
+        "statusPaused": "Dijeda oleh admin",
+        "statusOffline": "Perangkat bersama luring",
+        "statusManualConflict": "Konflik berbagi manual",
+        "statusLocalOnly": "Hanya ruang kerja lokal",
+        "statusClosed": "Ditutup",
+        "localWorkspaceOnlyHint": "Penyedia bersama saat ini hanya didukung di ruang kerja lokal",
+        "emptyForEngine": "Tidak ada model yang tersedia untuk mesin saat ini",
+        "engineAcp": "Mesin Plugin (ACP)",
+        "assignedGroupLabel": "Grup: {{name}}",
+        "unassignedGroupHint": "Belum ada grup model yang ditetapkan. Minta admin untuk menetapkan grup di konsol PSB.",
+        "statusCannotSwitchEngine": "Mesin terkunci",
+        "cannotSwitchEngineHint": "Tugas ini tidak mendukung pergantian ke mesin model ini"
       }
     },
     "permissionSelector": {
@@ -21872,7 +21917,12 @@
       "remoteProjectBanner": "Tugas baru di {{device}} dalam proyek {{project}}",
       "remoteDialogueBanner": "Tugas baru di {{device}} (tanpa proyek)",
       "agentDeviceBanner": "Tugas dan berkas tetap di komputer ini — Agent berjalan di {{device}}",
-      "agentDeviceElsewhereBanner": "Agent berjalan di {{device}}"
+      "agentDeviceElsewhereBanner": "Agent berjalan di {{device}}",
+      "mekaHub": {
+        "preflightTimeout": "Waktu verifikasi model bersama habis. Silakan coba lagi.",
+        "preflightOffline": "Perangkat bersama sedang luring. Pilih model lain atau coba lagi nanti.",
+        "preflightUnavailable": "Model bersama yang dipilih tidak lagi tersedia. Silakan pilih model lain."
+      }
     },
     "jumpSession": {
       "emptyId": "Masukkan ID tugas yang ingin dituju",

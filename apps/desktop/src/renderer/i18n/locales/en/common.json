@@ -5843,6 +5843,29 @@
         "statusUnknown": "Connection status unavailable",
         "needSignIn": "Sign in to Cindy to connect automatically",
         "needOrganization": "Use an organization account to connect automatically"
+      },
+      "mekaHub": {
+        "sharedTitle": "Shared Providers from Cindy Meka",
+        "sharedDesc": "Shared provider sources distributed by your organization and available in the Cindy Meka collection.",
+        "refreshCatalog": "Refresh Shared Catalog",
+        "sub2apiPausedNotice": "Paused official models: {{models}}",
+        "catalogError": "Could not load the shared provider catalog. Official models remain available.",
+        "emptyShared": "No shared providers are currently assigned to your account.",
+        "deviceMeta": "Device: {{device}}",
+        "noModelsInSource": "No active models in this source.",
+        "modelOpen": "Open",
+        "pluginKindBadge": "Plugin",
+        "retry": "Retry",
+        "summaryOnline": "Online {{count}}",
+        "summaryPaused": "Paused {{count}}",
+        "summaryIssue": "Issues {{count}}",
+        "diagnosticsTitle": "Source Diagnostics",
+        "diagOffline": "The shared device is currently offline. Retry after it comes back online.",
+        "diagPaused": "Paused by an administrator. Contact your administrator to resume access.",
+        "diagPairing": "Pairing is still in progress. Refresh in a moment to check the latest status.",
+        "diagManualConflict": "Conflicts with an existing manual share. Remove the manual share first, then retry.",
+        "diagClosed": "This shared source has been closed by an administrator.",
+        "diagErrorOnly": "This source reported a sync error."
       }
     },
     "experimental": {
@@ -11052,6 +11075,8 @@
         "workspaceDetail": "When it asks, you either pick the folder yourself or see the full path on a confirmation card before deciding; while it is handling a call you started, subfolders inside the current session's working directory are used directly without an extra prompt. Folders that already have a session are reused, and what gets created is an empty session — nothing starts running on its own.",
         "mekaP4": "Use the local P4 workspace",
         "mekaP4Detail": "Inspect changes in the session workspace and prepare, shelve, or clean up changelists for an authorized review.",
+        "mekaProviderHub": "Manage Cindy Meka provider sharing",
+        "mekaProviderHubDetail": "View eligible local and same-account remote providers and share them with your organization through Cindy Meka Provider Hub.",
         "sessionContext": "Can learn which project folder the current session is working in",
         "sessionContextDetail": "Shares only location facts (session ID and project folder path) while it works for the current session — no file contents, and no file access is granted.",
         "liveScreen": "View and control device screens on your phone or other computers",
@@ -11391,6 +11416,7 @@
         "slotSkill": "Agent skills",
         "slotWorkspace": "Workspace sessions",
         "slotMekaP4": "Meka P4 workspace",
+        "slotMekaProviderHub": "Meka Provider Hub",
         "slotMcpr": "MCPRouter capability gateway",
         "slotReveal": "File manager reveal"
       },
@@ -18814,6 +18840,25 @@
         "unknown": "This connection didn’t provide effort levels.",
         "fixed": "Fixed",
         "none": "No adjustable levels"
+      },
+      "mekaHub": {
+        "officialSectionTitle": "Cindy Meka Official Channel",
+        "sharedSectionTitle": "Shared Providers",
+        "engineSwitchAria": "Switch engine for shared models",
+        "statusReady": "Available",
+        "statusPairing": "Pairing",
+        "statusPaused": "Paused by admin",
+        "statusOffline": "Shared device offline",
+        "statusManualConflict": "Manual share conflict",
+        "statusLocalOnly": "Local workspace only",
+        "statusClosed": "Closed",
+        "localWorkspaceOnlyHint": "Shared providers are currently only available in local workspaces",
+        "emptyForEngine": "No models available for the current engine",
+        "engineAcp": "Plugin Engines (ACP)",
+        "assignedGroupLabel": "Group: {{name}}",
+        "unassignedGroupHint": "No model group assigned yet. Ask an admin to assign a group in PSB.",
+        "statusCannotSwitchEngine": "Engine locked",
+        "cannotSwitchEngineHint": "This session cannot switch to this model’s engine"
       }
     },
     "permissionSelector": {
@@ -21887,7 +21932,12 @@
       "remoteProjectBanner": "New session in {{project}} on {{device}}",
       "remoteDialogueBanner": "New session on {{device}} (no project)",
       "agentDeviceBanner": "Session and files stay on this computer — the Agent runs on {{device}}",
-      "agentDeviceElsewhereBanner": "The Agent runs on {{device}}"
+      "agentDeviceElsewhereBanner": "The Agent runs on {{device}}",
+      "mekaHub": {
+        "preflightTimeout": "Timed out verifying the shared model. Try again.",
+        "preflightOffline": "The shared device is currently offline. Choose another model or try again later.",
+        "preflightUnavailable": "The selected shared model is no longer available. Choose another model."
+      }
     },
     "jumpSession": {
       "emptyId": "Enter a session ID to jump to",

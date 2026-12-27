@@ -5843,6 +5843,29 @@
         "statusUnknown": "Estado de conexión no disponible",
         "needSignIn": "Inicia sesión en Cindy para conectarte automáticamente",
         "needOrganization": "Usa una cuenta de organización para conectarte automáticamente"
+      },
+      "mekaHub": {
+        "sharedTitle": "Proveedores compartidos de Cindy Meka",
+        "sharedDesc": "Fuentes compartidas distribuidas por tu organización y disponibles en la colección Cindy Meka.",
+        "refreshCatalog": "Actualizar catálogo compartido",
+        "sub2apiPausedNotice": "Modelos oficiales pausados: {{models}}",
+        "catalogError": "No se pudo cargar el catálogo de proveedores compartidos. Los modelos oficiales siguen disponibles.",
+        "emptyShared": "No hay proveedores compartidos asignados a tu cuenta.",
+        "deviceMeta": "Dispositivo: {{device}}",
+        "noModelsInSource": "No hay modelos activos en esta fuente.",
+        "modelOpen": "Abierto",
+        "pluginKindBadge": "Plugin",
+        "retry": "Reintentar",
+        "summaryOnline": "En línea {{count}}",
+        "summaryPaused": "En pausa {{count}}",
+        "summaryIssue": "Incidencias {{count}}",
+        "diagnosticsTitle": "Diagnóstico de fuentes",
+        "diagOffline": "El dispositivo compartido está sin conexión. Reintenta cuando vuelva a conectarse.",
+        "diagPaused": "Pausado por un administrador. Contacta con un administrador para reanudar el acceso.",
+        "diagPairing": "El emparejamiento sigue en curso. Actualiza en un momento para ver el estado más reciente.",
+        "diagManualConflict": "Conflicto con una compartición manual existente. Elimina primero la compartición manual y vuelve a intentarlo.",
+        "diagClosed": "Un administrador cerró esta fuente compartida.",
+        "diagErrorOnly": "Esta fuente informó de un error de sincronización."
       }
     },
     "experimental": {
@@ -11053,6 +11076,8 @@
         "workspaceDetail": "Cuando te lo pide, eliges la carpeta tú mismo o ves la ruta completa en una tarjeta de confirmación antes de decidir; mientras atiende una llamada que tú iniciaste, las subcarpetas dentro del directorio de trabajo de la tarea actual se usan directamente sin un aviso adicional. Las carpetas que ya tienen una tarea se reutilizan y lo que se crea es una tarea vacía: nada comienza a ejecutarse por sí solo.",
         "mekaP4": "Usar el espacio de trabajo P4 local",
         "mekaP4Detail": "Revisa los cambios del espacio de trabajo de la tarea y prepara, guarda temporalmente o limpia las listas de cambios para una revisión autorizada.",
+        "mekaProviderHub": "Gestionar uso compartido de proveedores de Cindy Meka",
+        "mekaProviderHubDetail": "Ver proveedores locales y remotos elegibles de la misma cuenta y compartirlos con tu organización mediante Cindy Meka Provider Hub.",
         "sessionContext": "Puede saber en qué carpeta de proyecto está trabajando la tarea actual",
         "sessionContextDetail": "Comparte solo datos de ubicación (ID de tarea y ruta de la carpeta del proyecto) mientras trabaja para la tarea actual; no incluye contenido de archivos ni concede acceso a archivos.",
         "liveScreen": "Ver y controlar pantallas de dispositivos en tu teléfono u otros ordenadores",
@@ -11392,6 +11417,7 @@
         "slotSkill": "Habilidades de Agent",
         "slotWorkspace": "Tareas del espacio de trabajo",
         "slotMekaP4": "Espacio de trabajo P4 de Meka",
+        "slotMekaProviderHub": "Meka Provider Hub",
         "slotMcpr": "MCPRouter capability gateway",
         "slotReveal": "File manager reveal"
       },
@@ -18829,6 +18855,25 @@
         "unknown": "Esta conexión no proporcionó niveles de intensidad.",
         "fixed": "Fijo",
         "none": "Sin niveles ajustables"
+      },
+      "mekaHub": {
+        "officialSectionTitle": "Canal oficial de Cindy Meka",
+        "sharedSectionTitle": "Proveedores compartidos",
+        "engineSwitchAria": "Cambiar motor de modelos compartidos",
+        "statusReady": "Disponible",
+        "statusPairing": "Emparejando",
+        "statusPaused": "Pausado por el administrador",
+        "statusOffline": "Dispositivo compartido sin conexión",
+        "statusManualConflict": "Conflicto de uso compartido manual",
+        "statusLocalOnly": "Solo espacio de trabajo local",
+        "statusClosed": "Cerrado",
+        "localWorkspaceOnlyHint": "Los proveedores compartidos solo están disponibles actualmente en espacios de trabajo locales",
+        "emptyForEngine": "No hay modelos disponibles para el motor actual",
+        "engineAcp": "Motores de plugins (ACP)",
+        "assignedGroupLabel": "Grupo: {{name}}",
+        "unassignedGroupHint": "Aún no tienes un grupo de modelos asignado. Pide a un administrador que te asigne uno en PSB.",
+        "statusCannotSwitchEngine": "Motor bloqueado",
+        "cannotSwitchEngineHint": "Esta tarea no permite cambiar al motor de este modelo"
       }
     },
     "permissionSelector": {
@@ -21905,7 +21950,12 @@
       "remoteProjectBanner": "Nueva tarea en {{project}} en {{device}}",
       "remoteDialogueBanner": "Nuevo chat en {{device}} (sin proyecto)",
       "agentDeviceBanner": "La tarea y los archivos permanecen en esta computadora; el Agent se ejecuta en {{device}}",
-      "agentDeviceElsewhereBanner": "El Agent se ejecuta en {{device}}"
+      "agentDeviceElsewhereBanner": "El Agent se ejecuta en {{device}}",
+      "mekaHub": {
+        "preflightTimeout": "Se agotó el tiempo al verificar el modelo compartido. Inténtalo de nuevo.",
+        "preflightOffline": "El dispositivo compartido está sin conexión. Elige otro modelo o inténtalo más tarde.",
+        "preflightUnavailable": "El modelo compartido seleccionado ya no está disponible. Elige otro modelo."
+      }
     },
     "jumpSession": {
       "emptyId": "Ingresa un sessionId para ir a esa tarea",

@@ -5843,6 +5843,29 @@
         "statusUnknown": "Verbindungsstatus nicht verfügbar",
         "needSignIn": "Melde dich bei Cindy an, um dich automatisch zu verbinden",
         "needOrganization": "Verwende ein Organisationskonto, um dich automatisch zu verbinden"
+      },
+      "mekaHub": {
+        "sharedTitle": "Geteilte Anbieter aus Cindy Meka",
+        "sharedDesc": "Von deiner Organisation bereitgestellte geteilte Anbieter, verfügbar in der Cindy Meka-Sammlung.",
+        "refreshCatalog": "Geteilten Katalog aktualisieren",
+        "sub2apiPausedNotice": "Pausierte offizielle Modelle: {{models}}",
+        "catalogError": "Der geteilte Anbieterkatalog konnte nicht geladen werden. Offizielle Modelle bleiben verfügbar.",
+        "emptyShared": "Deinem Konto sind derzeit keine geteilten Anbieter zugewiesen.",
+        "deviceMeta": "Gerät: {{device}}",
+        "noModelsInSource": "Keine aktiven Modelle in dieser Quelle.",
+        "modelOpen": "Offen",
+        "pluginKindBadge": "Plugin",
+        "retry": "Erneut versuchen",
+        "summaryOnline": "Online {{count}}",
+        "summaryPaused": "Pausiert {{count}}",
+        "summaryIssue": "Probleme {{count}}",
+        "diagnosticsTitle": "Quellendiagnose",
+        "diagOffline": "Das geteilte Gerät ist derzeit offline. Versuche es erneut, sobald es wieder online ist.",
+        "diagPaused": "Von der Administration pausiert. Wende dich an die Administration, um den Zugriff fortzusetzen.",
+        "diagPairing": "Die Kopplung läuft noch. Aktualisiere in einem Moment für den neuesten Status.",
+        "diagManualConflict": "Konflikt mit einer bestehenden manuellen Freigabe. Entferne diese zuerst und versuche es erneut.",
+        "diagClosed": "Diese geteilte Quelle wurde von der Administration geschlossen.",
+        "diagErrorOnly": "Diese Quelle hat einen Synchronisierungsfehler gemeldet."
       }
     },
     "experimental": {
@@ -11052,6 +11075,8 @@
         "workspaceDetail": "Bei einer Anfrage wählst du entweder selbst den Ordner aus oder siehst vor deiner Entscheidung den vollständigen Pfad auf einer Bestätigungskarte. Während es einen von dir gestarteten Aufruf bearbeitet, werden Unterordner im Arbeitsverzeichnis der aktuellen Aufgabe direkt ohne zusätzliche Rückfrage verwendet. Ordner, die bereits eine Aufgabe haben, werden wiederverwendet. Erstellt wird eine leere Aufgabe – nichts startet von selbst.",
         "mekaP4": "Lokalen P4-Arbeitsbereich verwenden",
         "mekaP4Detail": "Prüft Änderungen im Arbeitsbereich der Aufgabe und kann für eine autorisierte Prüfung Changelists vorbereiten, als Shelves ablegen oder bereinigen.",
+        "mekaProviderHub": "Cindy Meka Anbieterfreigabe verwalten",
+        "mekaProviderHubDetail": "Berechtigte lokale und entfernte Anbieter desselben Kontos anzeigen und über den Cindy Meka Provider Hub für Ihre Organisation freigeben.",
         "sessionContext": "Kann erfahren, in welchem Projektordner die aktuelle Aufgabe arbeitet",
         "sessionContextDetail": "Teilt nur Angaben zum Speicherort (Aufgaben-ID und Projektordnerpfad), während es für die aktuelle Aufgabe arbeitet – keine Dateiinhalte, und es wird kein Dateizugriff gewährt.",
         "liveScreen": "Geräte-Bildschirme auf dem Telefon oder anderen Computern ansehen und bedienen",
@@ -11391,6 +11416,7 @@
         "slotSkill": "Agent-Skills",
         "slotWorkspace": "Arbeitsbereichsaufgaben",
         "slotMekaP4": "Meka-P4-Arbeitsbereich",
+        "slotMekaProviderHub": "Meka Provider Hub",
         "slotMcpr": "MCPRouter capability gateway",
         "slotReveal": "File manager reveal"
       },
@@ -18814,6 +18840,25 @@
         "unknown": "Diese Verbindung stellt keine Stufeninformationen bereit.",
         "fixed": "Fest",
         "none": "Keine wählbaren Stufen"
+      },
+      "mekaHub": {
+        "officialSectionTitle": "Offizieller Cindy Meka-Kanal",
+        "sharedSectionTitle": "Geteilte Anbieter",
+        "engineSwitchAria": "Engine für geteilte Modelle wechseln",
+        "statusReady": "Verfügbar",
+        "statusPairing": "Wird gekoppelt",
+        "statusPaused": "Vom Admin pausiert",
+        "statusOffline": "Geteiltes Gerät offline",
+        "statusManualConflict": "Manueller Freigabekonflikt",
+        "statusLocalOnly": "Nur lokaler Arbeitsbereich",
+        "statusClosed": "Geschlossen",
+        "localWorkspaceOnlyHint": "Geteilte Anbieter werden derzeit nur in lokalen Arbeitsbereichen unterstützt",
+        "emptyForEngine": "Keine Modelle für die aktuelle Engine verfügbar",
+        "engineAcp": "Plugin-Engines (ACP)",
+        "assignedGroupLabel": "Gruppe: {{name}}",
+        "unassignedGroupHint": "Noch keine Modellgruppe zugewiesen. Bitte wende dich an einen Admin im PSB-Portal.",
+        "statusCannotSwitchEngine": "Engine gesperrt",
+        "cannotSwitchEngineHint": "Diese Aufgabe kann nicht zur Engine dieses Modells wechseln"
       }
     },
     "permissionSelector": {
@@ -21887,7 +21932,12 @@
       "remoteProjectBanner": "Neue Aufgabe in {{project}} auf {{device}}",
       "remoteDialogueBanner": "Neuer Chat auf {{device}} (kein Projekt)",
       "agentDeviceBanner": "Aufgabe und Dateien bleiben auf diesem Computer — der Agent läuft auf {{device}}",
-      "agentDeviceElsewhereBanner": "Der Agent läuft auf {{device}}"
+      "agentDeviceElsewhereBanner": "Der Agent läuft auf {{device}}",
+      "mekaHub": {
+        "preflightTimeout": "Zeitüberschreitung beim Prüfen des geteilten Modells. Bitte erneut versuchen.",
+        "preflightOffline": "Das geteilte Gerät ist derzeit offline. Wähle ein anderes Modell oder versuche es später erneut.",
+        "preflightUnavailable": "Das ausgewählte geteilte Modell ist nicht mehr verfügbar. Bitte wähle ein anderes Modell."
+      }
     },
     "jumpSession": {
       "emptyId": "Gib eine Aufgaben-ID ein, um zur Aufgabe zu springen",

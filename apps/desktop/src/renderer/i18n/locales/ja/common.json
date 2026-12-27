@@ -5843,6 +5843,29 @@
         "statusUnknown": "接続状況を確認できません",
         "needSignIn": "自動接続するには Cindy にログインしてください",
         "needOrganization": "自動接続するには組織アカウントを使用してください"
+      },
+      "mekaHub": {
+        "sharedTitle": "Cindy Meka の共有プロバイダー",
+        "sharedDesc": "組織から配布された共有プロバイダーで、Cindy Meka コレクションから利用できます。",
+        "refreshCatalog": "共有カタログを更新",
+        "sub2apiPausedNotice": "管理者により一時停止中の公式モデル: {{models}}",
+        "catalogError": "共有プロバイダーカタログを読み込めませんでした。公式モデルは引き続き利用できます。",
+        "emptyShared": "このアカウントに割り当てられた共有プロバイダーはありません。",
+        "deviceMeta": "デバイス: {{device}}",
+        "noModelsInSource": "このソースに有効なモデルはありません。",
+        "modelOpen": "公開",
+        "pluginKindBadge": "プラグイン",
+        "retry": "再試行",
+        "summaryOnline": "オンライン {{count}}",
+        "summaryPaused": "一時停止 {{count}}",
+        "summaryIssue": "異常 {{count}}",
+        "diagnosticsTitle": "ソース診断",
+        "diagOffline": "共有デバイスが現在オフラインです。オンライン復帰後に再試行してください。",
+        "diagPaused": "管理者により一時停止されています。再開するには管理者に連絡してください。",
+        "diagPairing": "ペアリング処理中です。しばらくしてから更新して最新状態を確認してください。",
+        "diagManualConflict": "既存の手動共有と競合しています。手動共有を削除してから再試行してください。",
+        "diagClosed": "この共有ソースは管理者によって閉じられました。",
+        "diagErrorOnly": "このソースで同期エラーが報告されました。"
       }
     },
     "experimental": {
@@ -11051,6 +11074,8 @@
         "workspaceDetail": "依頼があると、あなたが直接フォルダを選ぶか、確認カードでフルパスを見てから許可を決めます。あなたが開始した呼び出しの処理中は、現在のタスクの作業ディレクトリ内のサブフォルダは追加確認なしで使用されます。既にタスクがあるフォルダは再利用され、重複作成はされません。作成されるのは空のタスクだけで、勝手に実行が始まることはありません。",
         "mekaP4": "ローカルの P4 ワークスペースを使う",
         "mekaP4Detail": "タスクのワークスペースで変更を確認し、許可されたレビューに向けてチェンジリストを準備、シェルブ、または整理します。",
+        "mekaProviderHub": "Cindy Meka プロバイダー共有を管理",
+        "mekaProviderHubDetail": "ローカルおよび同一アカウントのリモートデバイス上の共有可能なプロバイダーを表示し、Cindy Meka Provider Hub を通じて組織と共有します。",
         "sessionContext": "現在のタスクが使用中のプロジェクトフォルダの場所を知ることができます",
         "sessionContextDetail": "現在のタスクのために動作するときだけ、場所の情報(タスク ID とプロジェクトフォルダのパス)を伝えます。ファイルの内容は含まれず、ファイルへのアクセス権も与えられません。",
         "liveScreen": "スマートフォンやほかのコンピューターでデバイス画面を表示・操作",
@@ -11390,6 +11415,7 @@
         "slotSkill": "Agent スキル",
         "slotWorkspace": "ワークスペースタスク",
         "slotMekaP4": "Meka P4 ワークスペース",
+        "slotMekaProviderHub": "Meka Provider Hub",
         "slotMcpr": "MCPRouter capability gateway",
         "slotReveal": "ファイルマネージャーで表示"
       },
@@ -18802,6 +18828,25 @@
         "unknown": "この接続では強度段階の情報が提供されていません",
         "fixed": "固定",
         "none": "切替可能な段階なし"
+      },
+      "mekaHub": {
+        "officialSectionTitle": "Cindy Meka 公式チャンネル",
+        "sharedSectionTitle": "共有プロバイダー",
+        "engineSwitchAria": "共有モデルのエンジンを切り替え",
+        "statusReady": "利用可能",
+        "statusPairing": "ペアリング中",
+        "statusPaused": "管理者により一時停止",
+        "statusOffline": "共有デバイスがオフライン",
+        "statusManualConflict": "手動共有の競合あり",
+        "statusLocalOnly": "ローカルワークスペース専用",
+        "statusClosed": "終了済み",
+        "localWorkspaceOnlyHint": "共有プロバイダーは現在ローカルワークスペースでのみ利用できます",
+        "emptyForEngine": "現在のエンジンで利用可能なモデルはありません",
+        "engineAcp": "プラグインエンジン (ACP)",
+        "assignedGroupLabel": "グループ: {{name}}",
+        "unassignedGroupHint": "モデルグループがまだ割り当てられていません。PSB管理画面で管理者に割り当てを依頼してください。",
+        "statusCannotSwitchEngine": "エンジン切替不可",
+        "cannotSwitchEngineHint": "このタスクではこのモデルのエンジンへ切り替えできません"
       }
     },
     "permissionSelector": {
@@ -21875,7 +21920,12 @@
       "remoteProjectBanner": "{{device}} の {{project}} で新しいタスクを作成",
       "remoteDialogueBanner": "{{device}} で新しい対話（プロジェクトなし）",
       "agentDeviceBanner": "タスクとファイルはこのパソコンに残り、Agent は {{device}} で実行されます",
-      "agentDeviceElsewhereBanner": "Agent は {{device}} で実行されます"
+      "agentDeviceElsewhereBanner": "Agent は {{device}} で実行されます",
+      "mekaHub": {
+        "preflightTimeout": "共有モデルの確認がタイムアウトしました。もう一度お試しください。",
+        "preflightOffline": "共有デバイスが現在オフラインです。別のモデルを選ぶか、後でもう一度お試しください。",
+        "preflightUnavailable": "選択した共有モデルは現在利用できません。別のモデルを選択してください。"
+      }
     },
     "jumpSession": {
       "emptyId": "移動先の sessionId を入力してください",

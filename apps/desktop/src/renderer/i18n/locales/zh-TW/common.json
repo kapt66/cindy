@@ -5843,6 +5843,29 @@
         "statusUnknown": "連線狀態暫不可用",
         "needSignIn": "登入 Cindy 後自動連線",
         "needOrganization": "使用組織帳號後自動連線"
+      },
+      "mekaHub": {
+        "sharedTitle": "來自 Cindy Meka 的共享供應商",
+        "sharedDesc": "組織分發的共享供應商來源，可在對話模型選擇器的 Cindy Meka 合集中直接使用。",
+        "refreshCatalog": "重新整理共享目錄",
+        "sub2apiPausedNotice": "已被管理員暫停的官方模型：{{models}}",
+        "catalogError": "共享供應商目錄載入失敗，官方通道仍可正常使用。",
+        "emptyShared": "目前帳號暫無指派的共享供應商。",
+        "deviceMeta": "來源裝置：{{device}}",
+        "noModelsInSource": "此來源下暫無開放模型。",
+        "modelOpen": "開放",
+        "pluginKindBadge": "插件",
+        "retry": "重試",
+        "summaryOnline": "線上 {{count}}",
+        "summaryPaused": "已暫停 {{count}}",
+        "summaryIssue": "異常 {{count}}",
+        "diagnosticsTitle": "來源狀態診斷",
+        "diagOffline": "共享裝置目前離線，待裝置重新上線後重新整理重試。",
+        "diagPaused": "已被管理員暫停，如需恢復請聯絡管理員。",
+        "diagPairing": "正在自動配對中，可稍後重新整理查看最新狀態。",
+        "diagManualConflict": "與現有手動共享衝突，先移除手動共享後再重新整理重試。",
+        "diagClosed": "此共享來源已被管理員關閉。",
+        "diagErrorOnly": "此來源回報了同步異常。"
       }
     },
     "experimental": {
@@ -11051,6 +11074,8 @@
         "workspaceDetail": "它發起請求時，由你親手選擇資料夾，或在確認卡上看到完整路徑後再決定；它正在處理你發起的呼叫時，目前任務工作目錄內的子資料夾可直接使用，不再單獨確認。資料夾已有任務時直接重複使用，不重複建立。建立的只是空任務，不會自動開始執行。",
         "mekaP4": "使用本機 P4 工作區",
         "mekaP4Detail": "讀取任務工作區的變更，並為已授權的送審準備、擱置或清理變更單。",
+        "mekaProviderHub": "管理 Cindy Meka 供應商共享",
+        "mekaProviderHubDetail": "檢視本機與同帳號線上裝置的可共享供應商，並透過 Cindy Meka 供應商中心向組織提供模型能力。",
         "sessionContext": "可獲知目前任務正在使用的專案資料夾位置",
         "sessionContextDetail": "只在它為目前任務工作時告知位置資訊（任務編號與專案資料夾路徑），不包含檔案內容，也不因此獲得檔案存取權。",
         "liveScreen": "在手機或其他電腦上檢視與操作裝置畫面",
@@ -11390,6 +11415,7 @@
         "slotSkill": "Agent 技能",
         "slotWorkspace": "工作區任務",
         "slotMekaP4": "Meka P4 工作區",
+        "slotMekaProviderHub": "Meka 供應商中心",
         "slotMcpr": "MCPRouter 能力閘道器",
         "slotReveal": "檔案管理器定位"
       },
@@ -18802,6 +18828,25 @@
         "unknown": "此連線未提供檔位資訊",
         "fixed": "固定",
         "none": "沒有可切換的檔位"
+      },
+      "mekaHub": {
+        "officialSectionTitle": "Cindy Meka 官方通道",
+        "sharedSectionTitle": "共享供應商",
+        "engineSwitchAria": "切換共享模型引擎",
+        "statusReady": "可用",
+        "statusPairing": "配對中",
+        "statusPaused": "管理員已暫停",
+        "statusOffline": "共享裝置離線",
+        "statusManualConflict": "手動分享衝突需處理",
+        "statusLocalOnly": "僅限本機工作區",
+        "statusClosed": "已關閉",
+        "localWorkspaceOnlyHint": "共享供應商目前僅支援在本機工作區使用",
+        "emptyForEngine": "目前引擎下暫無可用模型",
+        "engineAcp": "插件引擎 (ACP)",
+        "assignedGroupLabel": "目前分組：{{name}}",
+        "unassignedGroupHint": "尚未指派模型分組，請聯絡管理員在 PSB 後台指派分組",
+        "statusCannotSwitchEngine": "無法切換引擎",
+        "cannotSwitchEngineHint": "目前任務不支援切換至此模型的引擎"
       }
     },
     "permissionSelector": {
@@ -21875,7 +21920,12 @@
       "remoteProjectBanner": "在 {{device}} 的 {{project}} 中新建任務",
       "remoteDialogueBanner": "在 {{device}} 上新建對話（不繫結專案）",
       "agentDeviceBanner": "任務和檔案留在本機，Agent 在 {{device}} 上執行",
-      "agentDeviceElsewhereBanner": "Agent 在 {{device}} 上執行"
+      "agentDeviceElsewhereBanner": "Agent 在 {{device}} 上執行",
+      "mekaHub": {
+        "preflightTimeout": "驗證共享模型逾時，請稍後重試。",
+        "preflightOffline": "共享裝置目前離線，請改選其他模型或稍後重試。",
+        "preflightUnavailable": "所選共享模型目前已不可用（可能已暫停或撤回），請重新選擇模型。"
+      }
     },
     "jumpSession": {
       "emptyId": "請輸入要跳轉的任務 ID",

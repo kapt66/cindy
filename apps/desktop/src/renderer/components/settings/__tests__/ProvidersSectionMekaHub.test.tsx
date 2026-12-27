@@ -1,0 +1,500 @@
+// @vitest-environment jsdom
+
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import React from 'react';
+import { MemoryRouter } from 'react-router-dom';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ProviderView } from '@cindy/model-providers';
+import type { ProviderShareReceived } from '@cindy/device-link';
+import {
+  createEmptyMekaProviderHubCatalogSnapshot,
+  type MekaProviderHubCatalogSnapshot,
+} from '../../../../shared/mekaProviderHub';
+import type { PluginEngineView } from '../../../../shared/pluginEngines';
+import { __testing as mekaHubTesting } from '@/hooks/useMekaProviderHubCatalog';
+import { ProvidersSection } from '@/components/settings/ProvidersSection';
+import {
+  ProvidersPageSourceProvider,
+  type ProvidersPageHooks,
+  type ProvidersPageSource,
+  type ProvidersPageSourceApi,
+} from '@/components/settings/providersPageSource';
+import { ProviderShareSourceContext } from '@/features/provider-share/providerShareSource';
+import type { OwnRemoteProvider } from '@/components/settings/OwnRemoteProviders';
+import type { OwnRemotePluginEngine } from '@/components/settings/OwnRemotePluginEngines';
+
+vi.mock('react-i18next', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  Trans: ({ i18nKey }: { i18nKey: string }) => i18nKey,
+  useTranslation: () => ({
+    t: (key: string, params?: Record<string, unknown>) =>
+      params ? `${key}:${JSON.stringify(params)}` : key,
+    i18n: { language: 'zh-CN', resolvedLanguage: 'zh-CN' },
+  }),
+}));
+
+vi.mock('@/contexts/AuthContext', () => ({
+  useAuth: () => ({
+    mode: 'cloud',
+    user: { membershipKind: 'org' },
+    dataOwnerId: 'owner-1',
+    isInitializing: false,
+    ownerBoundaryPending: false,
+    exitLocalMode: vi.fn(),
+  }),
+}));
+
+vi.mock('@/components/ui/confirm-dialog-provider', () => ({
+  useOptionalConfirmDialog: () => null,
+  useConfirmDialog: () => ({ confirm: vi.fn(async () => false) }),
+}));
+
+vi.mock('@/lib/toast', () => ({
+  toast: { error: vi.fn(), success: vi.fn() },
+}));
+
+function inertApi(): ProvidersPageSourceApi {
+  const inert: unknown = new Proxy(function noop() {}, {
+    get: (_target, prop) => {
+      if (prop === Symbol.toPrimitive) return () => '';
+      if (prop === 'then') return undefined;
+      if (prop === 'listProviders') {
+        return () => Promise.resolve({ providers: [] });
+      }
+      return inert;
+    },
+    apply: () => inert,
+  });
+  return inert as ProvidersPageSourceApi;
+}
+
+function makeProvider(id: string, name: string, source: 'builtin' | 'user' = 'builtin'): ProviderView {
+  return {
+    id,
+    name,
+    source,
+    agents: ['codex'],
+    auth: { method: 'apiKey' },
+    routing: { codex: { upstream: 'https://example.com', authStrategy: 'api-key-header' } },
+    models: {
+      codex: [
+        {
+          id: `${id}-model`,
+          name: `${name} Model`,
+          contextWindow: 128_000,
+          efforts: [],
+          defaultEffort: null,
+        },
+      ],
+    },
+    connected: true,
+  } as unknown as ProviderView;
+}
+
+function makePluginEngine(key: string, providerId: string, name: string): PluginEngineView {
+  return {
+    key,
+    providerId,
+    ghostId: key.split(':')[0] ?? key,
+    harnessId: key.split(':')[1] ?? key,
+    name,
+    availability: { state: 'available' },
+    models: [{ id: `${key}-m1`, displayName: `${name} Model` }],
+    permissionModes: [{ id: 'ask' }],
+    defaultPermissionMode: 'ask',
+    remoteUse: { supported: true, enabled: true, shareSupported: true },
+  } as unknown as PluginEngineView;
+}
+
+function makeReceivedShare(shareId: string, providerId: string, providerLabel: string, ownerName: string): ProviderShareReceived {
+  return {
+    shareId,
+    providerId,
+    providerLabel,
+    hostDeviceId: `host-${shareId}`,
+    hostDeviceName: `${ownerName} Mac`,
+    hostOnline: true,
+    status: 'active',
+    owner: {
+      accountId: `acc-${shareId}`,
+      displayName: ownerName,
+    },
+    models: [],
+  } as unknown as ProviderShareReceived;
+}
+
+function renderProvidersSection(options: {
+  providers?: ProviderView[];
+  ownRemoteProviders?: OwnRemoteProvider[];
+  ownRemotePluginEngines?: OwnRemotePluginEngine[];
+  receivedShares?: ProviderShareReceived[];
+}) {
+  const providers = options.providers ?? [makeProvider('openai', 'OpenAI')];
+  const ownRemoteProviders = options.ownRemoteProviders ?? [];
+  const ownRemotePluginEngines = options.ownRemotePluginEngines ?? [];
+  const receivedShares = options.receivedShares ?? [];
+
+  const hooks = {
+    useProviders: () => ({
+      providers,
+      providerOrder: providers.map((p) => p.id),
+      ownerGeneration: 1,
+      loading: false,
+      error: null,
+      refetch: vi.fn(async () => undefined),
+      disabledProviders: {},
+      hiddenProviders: {},
+    }),
+    useCodexAuth: () => ({
+      state: { kind: 'unauthenticated' },
+      reconnectCredentialScope: undefined,
+      recoveryCheck: 'idle',
+      refresh: vi.fn(async () => undefined),
+      triggerLogin: vi.fn(async () => 'authenticated'),
+      cancelLogin: vi.fn(async () => undefined),
+      logout: vi.fn(async () => undefined),
+    }),
+    useApiKey: () => ({ key: '', hasSavedKey: false, clearKey: vi.fn(async () => true) }),
+    useModelAccessStatus: () => ({ state: 'ok', source: 'server', accountTier: null, endpoint: null }),
+    useModelGroups: () => ({ config: { routes: [] }, loaded: true, loadFailed: false }),
+    useProviderBorrow: () => ({ candidates: [], location: null, borrowed: null, borrowedCatalog: null }),
+    useLocalProviderGroupsState: () => ({ groups: {}, ready: true, failed: false, loading: false }),
+    usePluginEngines: () => [],
+    usePluginEnginesSettled: () => true,
+    useSharedTaskCatalogues: () => ({ taskShareProviderCatalogues: new Map(), taskEngineShareCatalogues: new Map() }),
+    useProviderTasksInUse: () => ({
+      rows: [],
+      summary: { counts: { running: 0, awaiting: 0, error: 0, idle: 0 }, total: 0, truncated: false, status: 'idle', count: 0 },
+    }),
+    useRemoteControlEnabled: () => true,
+    useCodexRateLimits: () => ({ snapshot: null, refresh: vi.fn() }),
+    useCodexRateLimitReset: () => ({ busy: false, canReset: false, canRetry: false, reset: vi.fn() }),
+    useProviderSubscriptionCard: () => null,
+    useOpenAiAccountGroup: () => ({ accounts: undefined, allocation: undefined, targets: undefined, readFailed: false, loading: false, refresh: vi.fn() }),
+    useProviderSharePendingRequests: () => [],
+    useProviderSharePendingReshares: () => [],
+    useProviderShareReceived: () => ({ received: receivedShares, loaded: true }),
+    useRemoteProviderDisable: () => ({
+      available: true,
+      isDisabled: () => false,
+      isHidden: () => false,
+      setDisabled: vi.fn(),
+      setHidden: vi.fn(),
+    }),
+    useProviderOAuthDeviceCode: () => ({
+      deviceCode: null,
+      browserUrl: null,
+      clearDeviceCode: vi.fn(),
+      beginOwnedLogin: vi.fn(),
+      cancelOwnedLogin: vi.fn(),
+    }),
+    useOwnRemoteProviderList: () => ({
+      entries: ownRemoteProviders,
+      catalogs: new Map(),
+      groups: { hidden: new Set(), groups: new Map(), memberOf: new Map() },
+      ownedShares: new Map(),
+      hiddenShareIds: new Set<string>(),
+      devices: [],
+    }),
+    useOwnRemotePluginEngines: () => ownRemotePluginEngines,
+    useModelAccessCreditUsageResult: () => ({ usage: null, loading: false, refresh: vi.fn() }),
+    useClaudeAccountUsageResult: () => ({ usage: null, unlimited: false, loading: false, refresh: vi.fn() }),
+    useXdAssetPrimaryAction: () => null,
+    useProviderLoginPrompt: () => null,
+  } as unknown as ProvidersPageHooks;
+
+  const source: ProvidersPageSource = {
+    target: { kind: 'local' },
+    api: inertApi(),
+    hooks,
+    can: () => true,
+  };
+
+  return render(
+    <MemoryRouter>
+      <ProviderShareSourceContext.Provider
+        value={{
+          received: { received: receivedShares, loaded: true, retryCatalogShareIds: new Set() },
+          command: vi.fn(async () => ({ ok: true })) as never,
+        }}
+      >
+        <ProvidersPageSourceProvider source={source}>
+          <ProvidersSection />
+        </ProvidersPageSourceProvider>
+      </ProviderShareSourceContext.Provider>
+    </MemoryRouter>,
+  );
+}
+
+describe('ProvidersSection Meka Provider Hub integration', () => {
+  const refreshCatalogMock = vi.fn();
+
+  beforeEach(() => {
+    mekaHubTesting.reset();
+    refreshCatalogMock.mockReset();
+    Object.assign(window, {
+      electronAPI: {
+        mekaProviderHub: {
+          getCatalog: vi.fn(async () => createEmptyMekaProviderHubCatalogSnapshot()),
+          refreshCatalog: refreshCatalogMock,
+          onCatalogChanged: () => () => {},
+        },
+        subscriptionAccounts: {
+          existingLogins: undefined,
+          list: vi.fn(async () => ({ accounts: [] })),
+          onChanged: () => () => {},
+        },
+        maker: {
+          onProvidersChanged: () => () => {},
+          usage: {
+            onModelPricingChanged: () => () => {},
+            getModelPricing: vi.fn(async () => ({})),
+            onReferenceModelPricingChanged: () => () => {},
+            getReferenceModelPricing: vi.fn(async () => ({})),
+          },
+        },
+      },
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    mekaHubTesting.reset();
+  });
+
+  it('shows standalone Cindy Meka entry when no Sub2API provider exists and wires MekaProviderHubDetailSection with onRefresh', () => {
+    const catalog: MekaProviderHubCatalogSnapshot = {
+      ...createEmptyMekaProviderHubCatalogSnapshot(),
+      status: 'ready',
+      fetchedAt: 1000,
+      assignedGroup: { groupId: 'g-eng', name: 'Engineering Pool', status: 'open' },
+      sharedSources: [
+        {
+          sourceId: 'mhs_1',
+          ownerPersonId: 1,
+          ownerName: 'Alice',
+          hostDeviceId: 'dev-alice',
+          hostDeviceName: 'Alice Mac',
+          localProviderId: 'anthropic',
+          providerName: 'Anthropic',
+          providerKind: 'api',
+          cindyShareId: 'sh-1',
+          deviceKey: 'share:sh-1',
+          bindMode: 'share',
+          membershipState: 'synced',
+          hostOnline: true,
+          sourceStatus: 'open',
+          models: [
+            {
+              modelId: 'm1',
+              modelKey: 'claude-sonnet-4-5',
+              displayName: 'Claude Sonnet 4.5',
+              agents: { 'claude-code': { wireModelId: 'claude-sonnet-4-5' } },
+              effectiveStatus: 'open',
+            },
+          ],
+        },
+      ],
+    };
+    mekaHubTesting.setSnapshot(catalog);
+    refreshCatalogMock.mockResolvedValue(catalog);
+
+    renderProvidersSection({ providers: [makeProvider('openai', 'OpenAI')] });
+
+    const entry = screen.getByTestId('meka-provider-hub-rail-entry');
+    expect(entry).toBeTruthy();
+    expect(within(entry).getByText('Cindy Meka')).toBeTruthy();
+    expect(screen.queryByText('newChat.modelSelector.mekaHub.collectionTitle')).toBeNull();
+
+    fireEvent.click(within(entry).getByRole('button'));
+
+    expect(screen.getAllByText('Cindy Meka').length).toBeGreaterThanOrEqual(2);
+    expect(screen.queryByText('newChat.modelSelector.mekaHub.collectionTitle')).toBeNull();
+    const detail = screen.getByTestId('meka-provider-hub-settings-section');
+    expect(detail).toBeTruthy();
+    expect(within(detail).getByText('Claude Sonnet 4.5')).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId('meka-provider-hub-refresh-button'));
+    expect(refreshCatalogMock).toHaveBeenCalledOnce();
+  });
+
+  it('shows standalone Cindy Meka entry for catalog error diagnostics and hides it when catalog is idle and empty', () => {
+    mekaHubTesting.setSnapshot({
+      ...createEmptyMekaProviderHubCatalogSnapshot(),
+      status: 'idle',
+    });
+    const { unmount } = renderProvidersSection({ providers: [makeProvider('openai', 'OpenAI')] });
+    expect(screen.queryByTestId('meka-provider-hub-rail-entry')).toBeNull();
+    unmount();
+
+    mekaHubTesting.setSnapshot({
+      ...createEmptyMekaProviderHubCatalogSnapshot(),
+      status: 'error',
+      error: 'PSB unreachable',
+    });
+    renderProvidersSection({ providers: [makeProvider('openai', 'OpenAI')] });
+
+    const entry = screen.getByTestId('meka-provider-hub-rail-entry');
+    fireEvent.click(within(entry).getByRole('button'));
+    expect(screen.getByTestId('meka-provider-hub-settings-section')).toBeTruthy();
+    expect(screen.getByText(/PSB unreachable/)).toBeTruthy();
+  });
+
+  it('hides only Meka Hub managed providers on own_device and received shares while keeping unmanaged private providers and manual_conflict shares', () => {
+    const catalog: MekaProviderHubCatalogSnapshot = {
+      ...createEmptyMekaProviderHubCatalogSnapshot(),
+      status: 'ready',
+      fetchedAt: 2000,
+      managedShareIds: ['sh-managed', 'sh-conflict'],
+      sharedSources: [
+        {
+          sourceId: 'mhs_own_provider',
+          ownerPersonId: 1,
+          ownerName: 'Self',
+          hostDeviceId: 'dev-own',
+          hostDeviceName: 'Studio Mac',
+          localProviderId: 'openai-managed',
+          providerName: 'OpenAI Managed',
+          providerKind: 'api',
+          cindyShareId: null,
+          deviceKey: 'dev-own',
+          bindMode: 'own_device',
+          membershipState: 'self_account',
+          hostOnline: true,
+          sourceStatus: 'open',
+          models: [
+            {
+              modelId: 'm1',
+              modelKey: 'gpt-5',
+              displayName: 'GPT-5',
+              agents: { codex: { wireModelId: 'gpt-5' } },
+              effectiveStatus: 'open',
+            },
+          ],
+        },
+        {
+          sourceId: 'mhs_own_plugin',
+          ownerPersonId: 1,
+          ownerName: 'Self',
+          hostDeviceId: 'dev-own',
+          hostDeviceName: 'Studio Mac',
+          localProviderId: 'acp-plugin:hub:agent',
+          providerName: 'Hub ACP Engine',
+          providerKind: 'plugin',
+          cindyShareId: null,
+          deviceKey: 'dev-own',
+          bindMode: 'own_device',
+          membershipState: 'self_account',
+          hostOnline: true,
+          sourceStatus: 'open',
+          models: [
+            {
+              modelId: 'm2',
+              modelKey: 'hub-acp-m1',
+              displayName: 'Hub ACP Model',
+              agents: { acp: { wireModelId: 'hub-acp-m1' } },
+              effectiveStatus: 'open',
+            },
+          ],
+        },
+        {
+          sourceId: 'mhs_share_managed',
+          ownerPersonId: 2,
+          ownerName: 'Alice',
+          hostDeviceId: 'dev-alice',
+          hostDeviceName: 'Alice Mac',
+          localProviderId: 'anthropic',
+          providerName: 'Alice Anthropic',
+          providerKind: 'api',
+          cindyShareId: 'sh-managed',
+          deviceKey: 'share:sh-managed',
+          bindMode: 'share',
+          membershipState: 'synced',
+          hostOnline: true,
+          sourceStatus: 'open',
+          models: [
+            {
+              modelId: 'm3',
+              modelKey: 'claude-sonnet-4-5',
+              displayName: 'Claude Sonnet 4.5',
+              agents: { 'claude-code': { wireModelId: 'claude-sonnet-4-5' } },
+              effectiveStatus: 'open',
+            },
+          ],
+        },
+        {
+          sourceId: 'mhs_share_conflict',
+          ownerPersonId: 3,
+          ownerName: 'Bob',
+          hostDeviceId: 'dev-bob',
+          hostDeviceName: 'Bob Mac',
+          localProviderId: 'gemini',
+          providerName: 'Bob Gemini',
+          providerKind: 'api',
+          cindyShareId: 'sh-conflict',
+          deviceKey: 'share:sh-conflict',
+          bindMode: 'share',
+          membershipState: 'manual_conflict',
+          hostOnline: true,
+          sourceStatus: 'open',
+          models: [],
+        },
+      ],
+    };
+    mekaHubTesting.setSnapshot(catalog);
+
+    const ownRemoteProviders: OwnRemoteProvider[] = [
+      {
+        key: 'dev-own:openai-managed',
+        deviceId: 'dev-own',
+        deviceName: 'Studio Mac',
+        provider: makeProvider('openai-managed', 'Managed Own OpenAI', 'user'),
+      },
+      {
+        key: 'dev-own:private-anthropic',
+        deviceId: 'dev-own',
+        deviceName: 'Studio Mac',
+        provider: makeProvider('private-anthropic', 'Private Own Anthropic', 'user'),
+      },
+    ];
+
+    const ownRemotePluginEngines: OwnRemotePluginEngine[] = [
+      {
+        key: 'dev-own:hub:agent',
+        deviceId: 'dev-own',
+        deviceName: 'Studio Mac',
+        engine: makePluginEngine('hub:agent', 'acp-plugin:hub:agent', 'Managed Hub ACP'),
+      },
+      {
+        key: 'dev-own:private:agent',
+        deviceId: 'dev-own',
+        deviceName: 'Studio Mac',
+        engine: makePluginEngine('private:agent', 'acp-plugin:private:agent', 'Private Remote ACP'),
+      },
+    ];
+
+    const receivedShares: ProviderShareReceived[] = [
+      makeReceivedShare('sh-managed', 'anthropic', 'Managed Shared Anthropic', 'Alice'),
+      makeReceivedShare('sh-conflict', 'gemini', 'Conflict Shared Gemini', 'Bob'),
+      makeReceivedShare('sh-manual', 'deepseek', 'Manual Shared DeepSeek', 'Carol'),
+    ];
+
+    renderProvidersSection({
+      providers: [makeProvider('openai', 'OpenAI')],
+      ownRemoteProviders,
+      ownRemotePluginEngines,
+      receivedShares,
+    });
+
+    const rail = screen.getByTestId('provider-list-scroll');
+    expect(within(rail).queryByText('Managed Own OpenAI')).toBeNull();
+    expect(within(rail).getByText('Private Own Anthropic')).toBeTruthy();
+
+    expect(within(rail).queryByText('Managed Hub ACP')).toBeNull();
+    expect(within(rail).getByText('Private Remote ACP')).toBeTruthy();
+
+    expect(within(rail).queryByText('Managed Shared Anthropic')).toBeNull();
+    expect(within(rail).getByText('Conflict Shared Gemini')).toBeTruthy();
+    expect(within(rail).getByText('Manual Shared DeepSeek')).toBeTruthy();
+  });
+});
