@@ -121,6 +121,7 @@ const mobileGuardInclude = [
 ];
 const desktopGuardInclude = [
   'src/main/__tests__/appDisplayVersionWiring.guard.test.ts',
+  'src/main/cindy-brain/__tests__/mainImportCycleGuard.guard.test.ts',
   'src/main/cindy-brain/__tests__/mekaAutoReviewModuleBoundaries.guard.test.ts',
   'src/main/cindy-brain/__tests__/pluginStorageLock.guard.test.ts',
   'src/main/discussion/__tests__/discussionDesktopWiring.test.ts',
