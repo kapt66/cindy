@@ -1085,6 +1085,7 @@ import { stopMekaModelFilters } from './maker-host/meka-model-filter.desktop.js'
 import { registerMekaModelSupplyIpc } from './maker-host/meka-model-supply-ipc.js';
 import { registerMekaProviderHubIpc } from './meka-provider-hub/ipc.js';
 import {
+  getMekaProviderHubService,
   reconcileMekaProviderHubOnFocus,
   reconcileMekaProviderHubOnNetworkRestored,
   startMekaProviderHubLifecycle,
@@ -1681,6 +1682,7 @@ import {
   reconcileGhostOauthAccountsForActiveOwner,
   readGitlabPluginToken,
   refreshGhostLocalization,
+  configureBrainMekaProviderHubService,
   registerGhostIpc,
   noteHostDelegatedGhostWindowFocus,
   setRemotePluginManagementServices,
@@ -4801,6 +4803,7 @@ setRemotePluginManagementServices({
     installedOperations: (items, controller, live) => getPluginMarketService().withInstalledOperationIds(items, controller, live),
   },
 });
+configureBrainMekaProviderHubService(getMekaProviderHubService);
 registerGhostIpc(() => hostGhostComposerRead, {
   sessionFocusDelegated: hostClientIpcInstalled, hostClientMode,
   hostToolReaders: {

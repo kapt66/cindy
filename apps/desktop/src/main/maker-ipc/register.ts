@@ -5811,7 +5811,12 @@ initGhostSetupCoordinator({
 });
 
 initializePluginOauthCards({
-  settings: remotePluginSettings,
+  settings: {
+    bind: action => remotePluginSettings.bind(action),
+    bindAuthorization: action => remotePluginSettings.bindAuthorization(action),
+    runAuthorization: action => remotePluginSettings.runAuthorization(action),
+    request: (peer, request) => remotePluginSettings.request(peer, request),
+  },
   bindConnection: bindGhostSetupConnectionAction,
   identity: currentOauthIdentityScope,
   loadKey: loadOauthSigningKey,

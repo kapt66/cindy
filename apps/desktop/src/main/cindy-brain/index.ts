@@ -850,7 +850,7 @@ import { GhostWorkspaceSlot, type WorkspaceSessionService } from './workspaceSlo
 import { createMcprReviewProvider } from '../meka-psb/mcprReviewProvider.js';
 import { dispatchMekaP4HostRequest, handleMekaP4ElectronRequest, isMekaNativeReviewOrigin, mekaReviewStartSession, readApprovedMekaP4Plugin, resolveMekaReviewOriginScope, type MekaP4HostRouteDeps, type MekaP4Run } from './mekaP4HostRoute.js';
 import { dispatchMekaProviderHubHostRequest, handleMekaProviderHubElectronRequest, readApprovedMekaProviderHubPlugin } from './mekaProviderHubHostRoute.js';
-import { getMekaProviderHubService } from '../meka-provider-hub/service.desktop.js';
+import type { getMekaProviderHubService } from '../meka-provider-hub/service.desktop.js';
 import type { MekaReviewOriginScope, MekaReviewPluginSnapshot } from './mekaP4Slot.js';
 import { MekaPersonPickerBridge } from './mekaPersonPickerBridge.js';
 import { MekaReviewActionConfirmBridge } from './mekaReviewActionConfirmBridge.js';
@@ -3575,7 +3575,30 @@ function readMekaProviderHubInstalledApproval(instance: string) {
   });
 }
 
+type MekaProviderHubDesktopService = ReturnType<typeof getMekaProviderHubService>;
+let mekaProviderHubServiceProvider: (() => MekaProviderHubDesktopService) | undefined;
 let stopMekaProviderHubPush: (() => void) | null = null;
+
+function requireMekaProviderHubService(): MekaProviderHubDesktopService {
+  if (!mekaProviderHubServiceProvider) {
+    throw Object.assign(new Error('Meka Provider Hub service is unavailable'), { code: 'MEKA_PROVIDER_HUB_UNAVAILABLE' });
+  }
+  return mekaProviderHubServiceProvider();
+}
+
+function attachMekaProviderHubPluginPush(): void {
+  stopMekaProviderHubPush?.();
+  stopMekaProviderHubPush = null;
+  if (!ipcRegistered || !mekaProviderHubServiceProvider) return;
+  stopMekaProviderHubPush = mekaProviderHubServiceProvider().onHubStateChanged((state) => {
+    broadcastMekaProviderHubStateToPlugins(state);
+  });
+}
+
+export function configureBrainMekaProviderHubService(provider: () => MekaProviderHubDesktopService): void {
+  mekaProviderHubServiceProvider = provider;
+  attachMekaProviderHubPluginPush();
+}
 
 function broadcastMekaProviderHubStateToPlugins(state: {
   hubEnabled: boolean;
@@ -3615,20 +3638,19 @@ function routeMekaProviderHubPluginRequest(instance: string, payload: unknown, s
     senderCurrent()
     && ghostOwnerScope.isCurrent(owner)
     && ghostOwnerScope.isStable(owner);
-  const service = getMekaProviderHubService();
   return dispatchMekaProviderHubHostRequest({
     approvedPlugin: key => readMekaProviderHubInstalledApproval(key),
     current,
-    getCapabilities: () => service.getCapabilities(),
-    listDevicesAndProviders: options => service.listDevicesAndProviders(options),
-    getHubState: () => service.getHubState(),
-    setHubEnabled: enabled => service.setHubEnabled(enabled),
-    setShareQuotaEnabled: enabled => service.setShareQuotaEnabled(enabled),
-    setProviderShare: input => service.setProviderShare(input),
-    removeSource: sourceId => service.removeSource(sourceId),
-    syncNow: () => service.syncNow(),
+    getCapabilities: () => requireMekaProviderHubService().getCapabilities(),
+    listDevicesAndProviders: options => requireMekaProviderHubService().listDevicesAndProviders(options),
+    getHubState: () => requireMekaProviderHubService().getHubState(),
+    setHubEnabled: enabled => requireMekaProviderHubService().setHubEnabled(enabled),
+    setShareQuotaEnabled: enabled => requireMekaProviderHubService().setShareQuotaEnabled(enabled),
+    setProviderShare: input => requireMekaProviderHubService().setProviderShare(input),
+    removeSource: sourceId => requireMekaProviderHubService().removeSource(sourceId),
+    syncNow: () => requireMekaProviderHubService().syncNow(),
     openPsbConsole: async () => {
-      const url = service.getPsbConsoleUrl();
+      const url = requireMekaProviderHubService().getPsbConsoleUrl();
       if (!url || !/^https:\/\//i.test(url)) {
         throw Object.assign(new Error('PSB console URL is unavailable'), { code: 'PSB_UNAVAILABLE' });
       }
@@ -11180,10 +11202,7 @@ export function registerGhostIpc(
   }, readTaskArchiveStatus);
   if (ipcRegistered) return;
   ipcRegistered = true;
-  stopMekaProviderHubPush?.();
-  stopMekaProviderHubPush = getMekaProviderHubService().onHubStateChanged((state) => {
-    broadcastMekaProviderHubStateToPlugins(state);
-  });
+  attachMekaProviderHubPluginPush();
   desktopPluginHostToolReaders = hostToolReaders;
   registerGhostPanelGuestRegistryIpc({
     ipcMain,
