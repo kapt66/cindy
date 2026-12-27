@@ -84,6 +84,7 @@ export function UnifiedModelRow({
   onPaymentRequired,
   sourceLabel,
   sourceNotice,
+  renderSourceDetails,
   measurementOnly = false,
   narrow = false,
   tabIndex = 0,
@@ -95,6 +96,7 @@ export function UnifiedModelRow({
   position?: { index: number; total: number } | undefined;
   sourceLabel?: string;
   sourceNotice?: string | undefined;
+  renderSourceDetails?: (narrowLayout: boolean) => ReactNode;
   entry: UnifiedModelEntry | BoundPluginDisplayEntry;
   anchor: UnifiedAnchor;
   config: UnifiedRowConfig | null;
@@ -321,7 +323,9 @@ export function UnifiedModelRow({
       </span>
     ) : null;
 
-  const sourceDetails = sourceLabel && config ? (
+  const sourceDetails = renderSourceDetails ? (
+    !measurementOnly && renderSourceDetails(narrowLayout)
+  ) : sourceLabel && config ? (
     !measurementOnly && (
       <ModelSourceDetails
         className={narrowLayout ? 'w-auto min-w-0 shrink pl-0 pt-0' : undefined}

@@ -3737,6 +3737,7 @@ function ModelSelectorContentView({
       ? {
           catalog: mekaHubCatalog,
           showCollectionTab: showMekaCollectionTab,
+          quotaEnabled: pickerOpen,
           managedShareIds: managedHubShareIds,
           isRemoteWorkspace: isMekaRemoteWorkspace,
           localOnly: mekaHubLocalOnly,

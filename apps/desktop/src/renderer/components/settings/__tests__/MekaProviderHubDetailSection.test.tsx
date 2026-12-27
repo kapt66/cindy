@@ -400,4 +400,192 @@ describe('MekaProviderHubDetailSection', () => {
       'newChat.modelSelector.mekaHub.statusPaused',
     ]);
   });
+
+  it('renders shared source quota cards with QuotaBar, disabled notice, and per-model remaining quota', () => {
+    const nowMs = Date.now();
+    const catalog: MekaProviderHubCatalogSnapshot = {
+      ...createEmptyMekaProviderHubCatalogSnapshot(),
+      status: 'ready',
+      fetchedAt: nowMs,
+      assignedGroup: { groupId: 'mhg_quota', name: 'Quota Pool', status: 'open' },
+      sharedSources: [
+        {
+          sourceId: 'src_q_openai',
+          ownerPersonId: 1,
+          ownerName: 'Alice',
+          hostDeviceId: 'dev-alice',
+          hostDeviceName: 'Alice Studio',
+          localProviderId: 'openai',
+          providerName: 'OpenAI',
+          providerKind: 'subscription',
+          cindyShareId: 'sh-q-openai',
+          deviceKey: 'share:sh-q-openai',
+          bindMode: 'share',
+          membershipState: 'synced',
+          hostOnline: true,
+          sourceStatus: 'open',
+          quotaSummary: {
+            state: 'available',
+            updatedAt: nowMs,
+            windows: [
+              {
+                kind: 'week',
+                label: null,
+                remainingPercent: 78,
+                resetsAt: new Date(nowMs + 3 * 24 * 60 * 60 * 1000).toISOString(),
+                windowMinutes: 10080,
+                models: [],
+              },
+            ],
+          },
+          models: [
+            {
+              modelId: 'm_q_gpt',
+              modelKey: 'gpt-5.4',
+              displayName: 'GPT-5.4',
+              agents: { codex: { wireModelId: 'gpt-5.4' } },
+              effectiveStatus: 'open',
+            },
+          ],
+        },
+        {
+          sourceId: 'src_q_disabled',
+          ownerPersonId: 2,
+          ownerName: 'Bob',
+          hostDeviceId: 'dev-bob',
+          hostDeviceName: 'Bob Mac',
+          localProviderId: 'anthropic',
+          providerName: 'Anthropic',
+          providerKind: 'subscription',
+          cindyShareId: 'sh-q-disabled',
+          deviceKey: 'share:sh-q-disabled',
+          bindMode: 'share',
+          membershipState: 'synced',
+          hostOnline: true,
+          sourceStatus: 'open',
+          quotaSummary: {
+            state: 'disabled',
+            updatedAt: nowMs,
+            windows: [],
+          },
+          models: [
+            {
+              modelId: 'm_q_claude',
+              modelKey: 'claude-sonnet-4-6',
+              displayName: 'Claude Sonnet 4.6',
+              agents: { 'claude-code': { wireModelId: 'claude-sonnet-4-6' } },
+              effectiveStatus: 'open',
+            },
+          ],
+        },
+      ],
+      managedShareIds: ['sh-q-openai', 'sh-q-disabled'],
+    };
+
+    render(
+      <MekaProviderHubDetailSection
+        catalog={catalog}
+        refreshing={false}
+        onRefresh={vi.fn()}
+      />,
+    );
+
+    const quotaSection = screen.getByTestId('meka-provider-hub-source-quotas');
+    expect(quotaSection).toBeTruthy();
+
+    const cards = screen.getAllByTestId('meka-provider-hub-source-quota-card');
+    expect(cards).toHaveLength(2);
+    expect(cards[0]!.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow')).toBe('78');
+    expect(screen.getByTestId('meka-provider-hub-source-quota-disabled').textContent).toBe(
+      'providerShare.insights.notShared',
+    );
+    expect(cards[1]!.querySelector('[role="progressbar"]')).toBeNull();
+
+    const modelQuotas = screen.getAllByTestId('meka-provider-hub-settings-model-quota');
+    expect(modelQuotas).toHaveLength(1);
+    expect(modelQuotas[0]!.textContent).toContain('78%');
+  });
+
+  it('omits disabled quota cards for paused, offline, or closed sources', () => {
+    const nowMs = Date.now();
+    const disabledSummary = {
+      state: 'disabled' as const,
+      updatedAt: nowMs,
+      windows: [],
+    };
+    const catalog: MekaProviderHubCatalogSnapshot = {
+      ...createEmptyMekaProviderHubCatalogSnapshot(),
+      status: 'ready',
+      fetchedAt: nowMs,
+      assignedGroup: { groupId: 'mhg_non_ready', name: 'Mixed Pool', status: 'open' },
+      sharedSources: [
+        {
+          sourceId: 'src_paused_disabled',
+          ownerPersonId: 1,
+          ownerName: 'Alice',
+          hostDeviceId: 'dev-a',
+          hostDeviceName: 'Alice Mac',
+          localProviderId: 'openai',
+          providerName: 'OpenAI',
+          providerKind: 'subscription',
+          cindyShareId: 'sh-paused-d',
+          deviceKey: 'share:sh-paused-d',
+          bindMode: 'share',
+          membershipState: 'synced',
+          hostOnline: true,
+          sourceStatus: 'paused',
+          quotaSummary: disabledSummary,
+          models: [],
+        },
+        {
+          sourceId: 'src_offline_disabled',
+          ownerPersonId: 2,
+          ownerName: 'Bob',
+          hostDeviceId: 'dev-b',
+          hostDeviceName: 'Bob PC',
+          localProviderId: 'anthropic',
+          providerName: 'Anthropic',
+          providerKind: 'subscription',
+          cindyShareId: 'sh-offline-d',
+          deviceKey: 'share:sh-offline-d',
+          bindMode: 'share',
+          membershipState: 'synced',
+          hostOnline: false,
+          sourceStatus: 'open',
+          quotaSummary: disabledSummary,
+          models: [],
+        },
+        {
+          sourceId: 'src_closed_disabled',
+          ownerPersonId: 3,
+          ownerName: 'Cara',
+          hostDeviceId: 'dev-c',
+          hostDeviceName: 'Cara Mini',
+          localProviderId: 'xai',
+          providerName: 'xAI',
+          providerKind: 'subscription',
+          cindyShareId: 'sh-closed-d',
+          deviceKey: 'share:sh-closed-d',
+          bindMode: 'share',
+          membershipState: 'synced',
+          hostOnline: true,
+          sourceStatus: 'closed',
+          quotaSummary: disabledSummary,
+          models: [],
+        },
+      ],
+      managedShareIds: ['sh-paused-d', 'sh-offline-d', 'sh-closed-d'],
+    };
+
+    render(
+      <MekaProviderHubDetailSection
+        catalog={catalog}
+        refreshing={false}
+        onRefresh={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByTestId('meka-provider-hub-source-quotas')).toBeNull();
+    expect(screen.queryByTestId('meka-provider-hub-source-quota-disabled')).toBeNull();
+  });
 });

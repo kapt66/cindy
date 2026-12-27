@@ -69,11 +69,12 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { favoritesSyncFailureI18nKey } from './favoritesSyncFailure';
 import { mekaFavoriteHasCandidate, type MekaPickerContains } from '@/lib/mekaModelAllowlist';
 import { MEKA_MANAGED_MODEL_PROVIDER_ID } from '../../../shared/meka-model-supply-action';
-import type {
-  MekaHubAgent,
-  MekaProviderHubCatalogSnapshot,
-  MekaProviderHubSharedModel,
-  MekaProviderHubSharedSource,
+import {
+  createEmptyMekaProviderHubCatalogSnapshot,
+  type MekaHubAgent,
+  type MekaProviderHubCatalogSnapshot,
+  type MekaProviderHubSharedModel,
+  type MekaProviderHubSharedSource,
 } from '../../../shared/mekaProviderHub';
 import {
   clearMekaHubSelectionOrigin,
@@ -81,6 +82,17 @@ import {
   markSelectedFromMekaHub,
   useMekaHubSelectionOrigin,
 } from '@/hooks/useMekaProviderHubCatalog';
+import {
+  formatMekaHubQuotaCompactWindow,
+  formatMekaHubQuotaWindowLine,
+  resolveMekaHubModelQuota,
+  summarizeMekaHubQuotas,
+  useMekaHubSourceQuotas,
+  type MekaHubQuotasRollup,
+  type ResolvedMekaHubModelQuota,
+} from '@/hooks/useMekaHubSourceQuotas';
+import { QUOTA_TEXT_COLOR_CLASSES } from '@/components/status/QuotaBar';
+import { Tip } from '@/components/ui/tooltip';
 import {
   collectMekaHubBrandsFromProjectedRows,
   encodeMekaHubRecentProviderId,
@@ -219,7 +231,157 @@ const ROUTE_ALL = ':all';
 const ROUTE_GROUPS = ':groups';
 const MODEL_BRAND_TABS_FROM = 3;
 const MEKA_HUB_BRAND_TABS_MIN_ROWS = 10;
+const EMPTY_MEKA_HUB_CATALOG = createEmptyMekaProviderHubCatalogSnapshot();
 const noop = (): void => {};
+
+function MekaHubRowSourceDetails({
+  label,
+  quota,
+  nowMs,
+  narrowLayout,
+}: {
+  label: string;
+  quota: ResolvedMekaHubModelQuota | null;
+  nowMs: number;
+  narrowLayout: boolean;
+}) {
+  const { t } = useTranslation();
+  const compact = quota ? formatMekaHubQuotaCompactWindow(quota.primary, nowMs, t) : null;
+  const detailLines = quota
+    ? quota.windows.map((window) => formatMekaHubQuotaWindowLine(window, nowMs, t))
+    : [];
+  const titleText = detailLines.length > 0 ? [label, ...detailLines].join(' · ') : label;
+  const exhaustedOrLimited = Boolean(quota && (quota.isExhausted || quota.isShortTermLimited));
+  const percentColorClass = quota
+    ? exhaustedOrLimited
+      ? 'text-[var(--text-tertiary)]'
+      : QUOTA_TEXT_COLOR_CLASSES[quota.severity]
+    : undefined;
+  return (
+    <div
+      data-model-source-details
+      data-meka-hub-quota-percent={quota && !quota.resetPending ? String(quota.remainingPercent) : undefined}
+      title={titleText}
+      className={cn(
+        'flex w-0 min-w-full items-center gap-1 whitespace-nowrap pl-[26px] pt-px text-12 font-normal leading-[1.4] text-[var(--text-secondary)]',
+        narrowLayout && 'w-auto min-w-0 shrink pl-0 pt-0',
+      )}
+    >
+      <span className="min-w-0 truncate">{label}</span>
+      {compact ? (
+        <>
+          <span aria-hidden className="shrink-0">
+            ·
+          </span>
+          <span
+            data-meka-hub-row-quota
+            className={cn(
+              'shrink-0 tabular-nums',
+              exhaustedOrLimited ? 'text-[var(--text-tertiary)]' : 'text-[var(--text-secondary)]',
+            )}
+          >
+            {compact.countdown}
+            {compact.percentage !== null ? (
+              <>
+                {' '}
+                <span className={percentColorClass}>{compact.percentage}</span>
+              </>
+            ) : null}
+          </span>
+        </>
+      ) : null}
+    </div>
+  );
+}
+
+function MekaHubGroupQuotaSummary({
+  rollup,
+  nowMs,
+}: {
+  rollup: MekaHubQuotasRollup | null;
+  nowMs: number;
+}) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  if (!rollup || !rollup.hasAnyQuota) return null;
+
+  const sourcePercents = rollup.sources
+    .map((entry) => entry.primary?.remainingPercent)
+    .filter((value): value is number => typeof value === 'number');
+  const compactText =
+    sourcePercents.length === 1
+      ? `${sourcePercents[0]}%`
+      : sourcePercents.length > 1 && sourcePercents.length <= 3
+        ? sourcePercents.map((value) => `${value}%`).join(' · ')
+        : rollup.hasExhausted
+          ? t('quotaCard.exhausted')
+          : rollup.lowestRemainingPercent !== null
+            ? `${rollup.lowestRemainingPercent}%`
+            : t('providerShare.insights.quotaTitle');
+  const compactColorClass = rollup.hasExhausted
+    ? 'text-[var(--quota-bar-crit)]'
+    : rollup.hasLowWarning
+      ? 'text-[var(--quota-bar-warn)]'
+      : 'text-[var(--text-secondary)]';
+
+  const details = (
+    <div className="space-y-2">
+      {rollup.sources.map((entry) => (
+        <div key={entry.source.sourceId} className="space-y-0.5">
+          <div className="font-medium">
+            {[entry.source.providerName, entry.source.ownerName].filter(Boolean).join(' · ')}
+          </div>
+          {entry.windows.map((window, index) => (
+            <div
+              key={index}
+              className={
+                window.isExhausted
+                  ? 'opacity-70'
+                  : window.severity !== 'normal'
+                    ? QUOTA_TEXT_COLOR_CLASSES[window.severity]
+                    : undefined
+              }
+            >
+              {formatMekaHubQuotaWindowLine(window, nowMs, t)}
+            </div>
+          ))}
+        </div>
+      ))}
+    </div>
+  );
+
+  const ariaLabel = rollup.sources
+    .map((entry) =>
+      entry.primary
+        ? [entry.source.providerName, formatMekaHubQuotaWindowLine(entry.primary, nowMs, t)]
+            .filter(Boolean)
+            .join(' · ')
+        : null,
+    )
+    .filter(Boolean)
+    .join(' · ');
+
+  return (
+    <Tip
+      text={details}
+      side="bottom"
+      controlledOpen={open || undefined}
+      onOpenChange={setOpen}
+      contentClassName="max-w-[320px] break-words"
+    >
+      <button
+        type="button"
+        data-meka-hub-group-quota
+        aria-expanded={open}
+        aria-label={ariaLabel || t('providerShare.insights.quotaTitle')}
+        onClick={() => setOpen((value) => !value)}
+        className="ml-auto flex min-w-0 items-center justify-end gap-x-1 rounded-full text-12 font-normal text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+      >
+        <span className={cn('tabular-nums', compactColorClass)}>{compactText}</span>
+      </button>
+    </Tip>
+  );
+}
 function boundPluginDisplayEntry(providerId: string, modelId: string, model?: CatalogModel): BoundPluginDisplayEntry {
   return {
     providerId,
@@ -293,6 +455,7 @@ export interface UnifiedModelPanelProps {
   mekaHub?: {
     catalog: MekaProviderHubCatalogSnapshot;
     showCollectionTab: boolean;
+    quotaEnabled?: boolean;
     managedShareIds: ReadonlySet<string>;
     isRemoteWorkspace: boolean;
     localOnly?: boolean;
@@ -622,6 +785,30 @@ function UnifiedModelPanelContent({
   const effectiveMekaOriginScopeKey = mekaHub?.showCollectionTab
     ? (mekaHub.originScopeKey === undefined ? 'draft' : mekaHub.originScopeKey)
     : null;
+  const mekaHubQuotas = useMekaHubSourceQuotas({
+    catalog: mekaHub?.catalog ?? EMPTY_MEKA_HUB_CATALOG,
+    enabled: Boolean(mekaHub?.showCollectionTab && (mekaHub.quotaEnabled ?? true)),
+    localProviders: remoteSources?.localProviders ?? providers,
+    remoteGroups: remoteSources?.groups,
+  });
+  const mekaHubQuotaRollup = useMemo(
+    () =>
+      mekaHub?.showCollectionTab
+        ? summarizeMekaHubQuotas(
+            mekaHub.catalog.sharedSources,
+            mekaHubQuotas.quotaBySourceId,
+            mekaHubQuotas.nowMs,
+            mekaHub.catalog.assignedGroup?.status ?? null,
+          )
+        : null,
+    [
+      mekaHub?.catalog.assignedGroup?.status,
+      mekaHub?.catalog.sharedSources,
+      mekaHub?.showCollectionTab,
+      mekaHubQuotas.nowMs,
+      mekaHubQuotas.quotaBySourceId,
+    ],
+  );
   const { visiblePluginEngines, hiddenLocalPluginEngines } = useMemo(() => {
     const visible: PluginEngineChoice[] = [];
     const hidden: PluginEngineChoice[] = [];
@@ -3641,6 +3828,19 @@ function UnifiedModelPanelContent({
       ? 'Cindy Meka'
       : (remoteSources?.labelOf(rowDeviceId, row.entry.providerId) ?? row.entry.providerId);
     const config = resolveFavoriteRowConfig({ entry: row.entry, item: favorite, agentFastModeCapable });
+    const managedHubQuota =
+      managedHubRow && !row.unavailable
+        ? resolveMekaHubModelQuota(
+            mekaHubQuotas.quotaBySourceId.get(managedHubRow.source.sourceId),
+            {
+              wireModelId: config.wireModelId ?? managedHubRow.entry.modelId,
+              modelKey: managedHubRow.model.modelKey,
+              displayName: managedHubRow.model.displayName,
+              isAcp: false,
+              nowMs: mekaHubQuotas.nowMs,
+            },
+          )
+        : null;
     const key = anchorKey(row.anchor);
     const rowElement = (
       <UnifiedModelRow
@@ -3657,6 +3857,18 @@ function UnifiedModelPanelContent({
             ? t('newChat.modelSelector.unified.remoteFavoriteUnavailable', { source: label })
             : label
         }
+        {...(isManagedHubDeviceFavorite && !row.unavailable
+          ? {
+              renderSourceDetails: (narrowLayout: boolean) => (
+                <MekaHubRowSourceDetails
+                  label={label}
+                  quota={managedHubQuota}
+                  nowMs={mekaHubQuotas.nowMs}
+                  narrowLayout={narrowLayout}
+                />
+              ),
+            }
+          : {})}
         sourceNotice={remoteSources?.homeUnavailableReasonOf?.(rowDeviceId, row.entry.providerId)}
         selected={false}
         active={false}
@@ -3905,6 +4117,12 @@ function UnifiedModelPanelContent({
               {t('newChat.modelSelector.mekaHub.statusPaused')}
             </Badge>
           ) : null}
+          {!section.mekaHubGroup.paused ? (
+            <MekaHubGroupQuotaSummary
+              rollup={mekaHubQuotaRollup}
+              nowMs={mekaHubQuotas.nowMs}
+            />
+          ) : null}
         </div>
       );
     }
@@ -4081,8 +4299,18 @@ function UnifiedModelPanelContent({
     const starHandler = canStar
       ? () => (isFavRow ? removeMekaFavorite(row) : addMekaFavorite(row))
       : undefined;
+    const sourceQuotaSummary = mekaHubQuotas.quotaBySourceId.get(meta.source.sourceId);
 
     if (meta.kind === 'acp') {
+      const acpQuota = selectionUnavailable
+        ? null
+        : resolveMekaHubModelQuota(sourceQuotaSummary, {
+            wireModelId: meta.pluginRow.id,
+            modelKey: meta.model.modelKey,
+            displayName: meta.model.displayName,
+            isAcp: true,
+            nowMs: mekaHubQuotas.nowMs,
+          });
       const acpEffort = mekaAcpEffortOf(row);
       const acpCustomizable = !recentRow && meta.selectable && (
         configurationEnabled === true &&
@@ -4131,6 +4359,14 @@ function UnifiedModelPanelContent({
             : {})}
           sourceLabel={displaySourceLabel}
           sourceNotice={notice}
+          renderSourceDetails={(narrowLayout) => (
+            <MekaHubRowSourceDetails
+              label={displaySourceLabel}
+              quota={acpQuota}
+              nowMs={mekaHubQuotas.nowMs}
+              narrowLayout={narrowLayout}
+            />
+          )}
           selected={!measurementOnly && isMekaRowSelected(row)}
           active={!measurementOnly && sameAnchor(flyAnchor, row.anchor)}
           isFavoriteRow={isFavRow}
@@ -4163,6 +4399,15 @@ function UnifiedModelPanelContent({
     }
 
     const config = mekaBuiltinConfigOf(row);
+    const builtinQuota = selectionUnavailable
+      ? null
+      : resolveMekaHubModelQuota(sourceQuotaSummary, {
+          wireModelId: config.wireModelId ?? row.entry.modelId,
+          modelKey: meta.model.modelKey,
+          displayName: meta.model.displayName,
+          isAcp: false,
+          nowMs: mekaHubQuotas.nowMs,
+        });
     const priceDisplay = meta.sourceDeviceId === null ? priceDisplayOf(row.entry, config) : null;
     const builtinCustomizable = !!configurationEnabled && !recentRow && meta.selectable;
     return (
@@ -4177,6 +4422,14 @@ function UnifiedModelPanelContent({
         config={config}
         sourceLabel={displaySourceLabel}
         sourceNotice={notice}
+        renderSourceDetails={(narrowLayout) => (
+          <MekaHubRowSourceDetails
+            label={displaySourceLabel}
+            quota={builtinQuota}
+            nowMs={mekaHubQuotas.nowMs}
+            narrowLayout={narrowLayout}
+          />
+        )}
         selected={!measurementOnly && isMekaRowSelected(row)}
         active={!measurementOnly && sameAnchor(flyAnchor, row.anchor)}
         isFavoriteRow={isFavRow}
@@ -4547,6 +4800,7 @@ function UnifiedModelPanelContent({
         {...(routeUsageMember ? { routeUsageMember } : {})}
         {...(mekaHub?.managedShareIds.size ? { hiddenShareIds: mekaHub.managedShareIds } : {})}
         {...(mekaHub?.showCollectionTab ? { mekaHubCatalog: mekaHub.catalog } : {})}
+        {...(mekaHubQuotaRollup ? { mekaHubQuotaRollup, mekaHubQuotaNowMs: mekaHubQuotas.nowMs } : {})}
         items={railItems}
         active={effectiveRail}
         onSelect={handleRailSelect}

@@ -17,6 +17,10 @@ import { ModelSelector } from '../ModelSelector';
 import { UnifiedModelPanel } from '../UnifiedModelPanel';
 import { UnifiedModelRail } from '../UnifiedModelRail';
 import {
+  resetMekaHubSourceQuotasCacheForTest,
+  summarizeMekaHubQuotas,
+} from '@/hooks/useMekaHubSourceQuotas';
+import {
   __testing as hubCatalogTesting,
   getMekaHubSelectionOrigin,
   markSelectedFromMekaHub,
@@ -2716,5 +2720,276 @@ describe('Cindy Meka native UnifiedModelPanel pipeline', () => {
     expect(quickBtnInTab).toBeTruthy();
     fireEvent.click(quickBtnInTab!);
     expect(document.querySelector('[data-row-quick-menu]')).toBeTruthy();
+  });
+
+  it('renders inline remaining quota on builtin OpenAI and ACP Antigravity rows, group header summary, and rail alert dot without progress bar', async () => {
+    resetMekaHubSourceQuotasCacheForTest();
+    const nowMs = Date.now();
+    const openAiSource = makeSharedSource({
+      sourceId: 'mhs_quota_openai',
+      ownerName: 'Alice',
+      localProviderId: 'openai',
+      providerName: 'OpenAI',
+      providerKind: 'subscription',
+      cindyShareId: 'sh-quota-openai',
+      deviceKey: 'share:sh-quota-openai',
+      quotaSummary: {
+        state: 'available',
+        updatedAt: nowMs,
+        windows: [
+          {
+            kind: 'session',
+            label: null,
+            remainingPercent: 15,
+            resetsAt: new Date(nowMs + 3 * 60 * 60 * 1000).toISOString(),
+            windowMinutes: 300,
+            models: [],
+          },
+          {
+            kind: 'week',
+            label: null,
+            remainingPercent: 82,
+            resetsAt: new Date(nowMs + 4 * 24 * 60 * 60 * 1000).toISOString(),
+            windowMinutes: 10080,
+            models: [],
+          },
+        ],
+      },
+      models: [
+        {
+          modelId: 'm_gpt',
+          modelKey: 'gpt-5.4',
+          displayName: 'GPT-5.4',
+          agents: { codex: { wireModelId: 'gpt-5.4' } },
+          effectiveStatus: 'open',
+        },
+      ],
+    });
+    const antigravitySource = makeSharedSource({
+      sourceId: 'mhs_quota_ag',
+      ownerName: 'Bob',
+      localProviderId: 'plugin-engine:antigravity',
+      providerName: 'Google Gemini',
+      providerKind: 'plugin',
+      cindyShareId: 'sh-quota-ag',
+      deviceKey: 'share:sh-quota-ag',
+      quotaSummary: {
+        state: 'available',
+        updatedAt: nowMs,
+        windows: [
+          {
+            kind: 'pool',
+            label: 'Gemini',
+            remainingPercent: 100,
+            resetsAt: new Date(nowMs + 4 * 60 * 60 * 1000).toISOString(),
+            windowMinutes: 300,
+            models: ['gemini-3.5-pro'],
+          },
+        ],
+      },
+      models: [
+        {
+          modelId: 'm_gem',
+          modelKey: 'gemini-3.5-pro',
+          displayName: 'Gemini 3.5 Pro',
+          agents: { acp: { wireModelId: 'gemini-3.5-pro' } },
+          effectiveStatus: 'open',
+        },
+      ],
+    });
+    const catalog = makeCatalog({
+      assignedGroup: { groupId: 'g1', name: 'Default', status: 'open' },
+      sharedSources: [openAiSource, antigravitySource],
+      managedShareIds: ['sh-quota-openai', 'sh-quota-ag'],
+    });
+
+    render(
+      <UnifiedModelPanel
+        providers={[]}
+        agents={['claude-code', 'codex', 'pi']}
+        scope="draft"
+        isVisible={() => true}
+        sourceVersion="v-quota-ui"
+        query=""
+        selected={{ providerId: null, modelId: '' }}
+        liveAgentKind="codex"
+        agentFastModeCapable={() => false}
+        priceOf={() => null}
+        providerLabel={(id) => (id === 'meka' ? 'Cindy Meka' : id)}
+        effortLabelOf={(_agent, value) => value}
+        onSelect={vi.fn()}
+        panelElement={null}
+        mekaHub={{
+          catalog,
+          showCollectionTab: true,
+          managedShareIds: new Set(['sh-quota-openai', 'sh-quota-ag']),
+          isRemoteWorkspace: false,
+          currentAgent: 'codex',
+          activeSelectedViaHub: true,
+          activeSelection: {
+            deviceId: 'share:sh-quota-openai',
+            providerId: 'openai',
+            modelId: 'gpt-5.4',
+            agent: 'codex',
+          },
+          onSelectSharedModel: vi.fn().mockResolvedValue(true),
+          onSelectPluginEngine: vi.fn().mockResolvedValue(true),
+        }}
+      />,
+    );
+
+    const listbox = screen.getByRole('listbox');
+    const openaiDetails = within(listbox).getByText('Cindy Meka · OpenAI').closest('[data-model-source-details]') as HTMLElement;
+    expect(openaiDetails).toBeTruthy();
+    expect(openaiDetails.textContent).toContain('82%');
+    expect(openaiDetails.querySelector('[data-meka-hub-row-quota]')?.className).toContain('shrink-0');
+    expect(openaiDetails.getAttribute('title')).toContain('quotaCard.remainingPercent');
+
+    const agDetails = within(listbox).getByText('Cindy Meka · Google Gemini').closest('[data-model-source-details]') as HTMLElement;
+    expect(agDetails).toBeTruthy();
+    expect(agDetails.textContent).toContain('100%');
+    expect(agDetails.querySelector('[data-meka-hub-row-quota]')?.className).toContain('shrink-0');
+
+    const groupHeader = screen.getByTestId('meka-hub-assigned-group-header');
+    const groupQuotaBtn = groupHeader.querySelector('[data-meka-hub-group-quota]') as HTMLButtonElement;
+    expect(groupQuotaBtn).toBeTruthy();
+    expect(groupQuotaBtn.textContent).toBe('15% · 100%');
+    expect(groupQuotaBtn.getAttribute('aria-label')).toContain('OpenAI');
+    expect(groupQuotaBtn.getAttribute('aria-label')).toContain('Google Gemini');
+
+    const mekaRailBtn = document.querySelector('[data-rail-item="provider:meka"]') as HTMLButtonElement;
+    expect(mekaRailBtn).toBeTruthy();
+    expect(mekaRailBtn.querySelector('[data-weekly-remaining]')?.getAttribute('data-weekly-remaining')).toBe('15');
+    expect(mekaRailBtn.querySelector('[data-meka-hub-quota-alert="low"]')).toBeTruthy();
+    expect(mekaRailBtn.getAttribute('aria-description')).toContain('OpenAI');
+    expect(mekaRailBtn.getAttribute('aria-description')).toContain('Google Gemini');
+
+    const rollup = summarizeMekaHubQuotas(
+      [openAiSource, antigravitySource],
+      new Map([
+        ['mhs_quota_openai', openAiSource.quotaSummary!],
+        ['mhs_quota_ag', antigravitySource.quotaSummary!],
+      ]),
+      nowMs,
+    );
+    expect(rollup.hasLowWarning).toBe(true);
+  });
+
+  it('shows numeric group header percentages and native bottom 3px rail progress bar in healthy multi-source state', () => {
+    resetMekaHubSourceQuotasCacheForTest();
+    const nowMs = Date.now();
+    const openAiSource = makeSharedSource({
+      sourceId: 'mhs_healthy_openai',
+      ownerName: 'Alice',
+      localProviderId: 'openai',
+      providerName: 'OpenAI',
+      providerKind: 'subscription',
+      cindyShareId: 'sh-healthy-openai',
+      deviceKey: 'share:sh-healthy-openai',
+      quotaSummary: {
+        state: 'available',
+        updatedAt: nowMs,
+        windows: [
+          {
+            kind: 'week',
+            label: null,
+            remainingPercent: 91,
+            resetsAt: new Date(nowMs + 4 * 24 * 60 * 60 * 1000).toISOString(),
+            windowMinutes: 10080,
+            models: [],
+          },
+        ],
+      },
+      models: [
+        {
+          modelId: 'm_gpt_h',
+          modelKey: 'gpt-5.4',
+          displayName: 'GPT-5.4',
+          agents: { codex: { wireModelId: 'gpt-5.4' } },
+          effectiveStatus: 'open',
+        },
+      ],
+    });
+    const antigravitySource = makeSharedSource({
+      sourceId: 'mhs_healthy_ag',
+      ownerName: 'Bob',
+      localProviderId: 'plugin-engine:antigravity',
+      providerName: 'Antigravity',
+      providerKind: 'plugin',
+      cindyShareId: 'sh-healthy-ag',
+      deviceKey: 'share:sh-healthy-ag',
+      quotaSummary: {
+        state: 'available',
+        updatedAt: nowMs,
+        windows: [
+          {
+            kind: 'pool',
+            label: 'Gemini Models · weekly',
+            remainingPercent: 87.5,
+            resetsAt: new Date(nowMs + 3 * 24 * 60 * 60 * 1000).toISOString(),
+            windowMinutes: 10080,
+            models: ['gemini-3.5-pro'],
+          },
+        ],
+      },
+      models: [
+        {
+          modelId: 'm_gem_h',
+          modelKey: 'gemini-3.5-pro',
+          displayName: 'Gemini 3.5 Pro',
+          agents: { acp: { wireModelId: 'gemini-3.5-pro' } },
+          effectiveStatus: 'open',
+        },
+      ],
+    });
+    const catalog = makeCatalog({
+      assignedGroup: { groupId: 'g1', name: 'Default', status: 'open' },
+      sharedSources: [openAiSource, antigravitySource],
+      managedShareIds: ['sh-healthy-openai', 'sh-healthy-ag'],
+    });
+
+    render(
+      <UnifiedModelPanel
+        providers={[]}
+        agents={['claude-code', 'codex', 'pi']}
+        scope="draft"
+        isVisible={() => true}
+        sourceVersion="v-quota-healthy"
+        query=""
+        selected={{ providerId: null, modelId: '' }}
+        liveAgentKind="codex"
+        agentFastModeCapable={() => false}
+        priceOf={() => null}
+        providerLabel={(id) => (id === 'meka' ? 'Cindy Meka' : id)}
+        effortLabelOf={(_agent, value) => value}
+        onSelect={vi.fn()}
+        panelElement={null}
+        mekaHub={{
+          catalog,
+          showCollectionTab: true,
+          managedShareIds: new Set(['sh-healthy-openai', 'sh-healthy-ag']),
+          isRemoteWorkspace: false,
+          currentAgent: 'codex',
+          activeSelectedViaHub: true,
+          activeSelection: {
+            deviceId: 'share:sh-healthy-openai',
+            providerId: 'openai',
+            modelId: 'gpt-5.4',
+            agent: 'codex',
+          },
+          onSelectSharedModel: vi.fn().mockResolvedValue(true),
+          onSelectPluginEngine: vi.fn().mockResolvedValue(true),
+        }}
+      />,
+    );
+
+    const groupQuotaBtn = screen
+      .getByTestId('meka-hub-assigned-group-header')
+      .querySelector('[data-meka-hub-group-quota]') as HTMLButtonElement;
+    expect(groupQuotaBtn.textContent).toBe('91% · 88%');
+
+    const mekaRailBtn = document.querySelector('[data-rail-item="provider:meka"]') as HTMLButtonElement;
+    expect(mekaRailBtn.querySelector('[data-weekly-remaining]')?.getAttribute('data-weekly-remaining')).toBe('88');
+    expect(mekaRailBtn.querySelector('[data-meka-hub-quota-alert]')).toBeNull();
   });
 });

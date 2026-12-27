@@ -4304,6 +4304,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                   catalog={mekaHubCatalog}
                   refreshing={mekaHubRefreshing}
                   onRefresh={refreshMekaHubCatalog}
+                  localProviders={providers}
                 />
               </DetailHeader>
             ) : cindySigninActive ? (
@@ -4652,6 +4653,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                         catalog={mekaHubCatalog}
                         refreshing={mekaHubRefreshing}
                         onRefresh={refreshMekaHubCatalog}
+                        localProviders={providers}
                       />
                     )}
                   {can('localRuntimes') && effectiveSelected.id === MANAGED_OLLAMA_PROVIDER_ID && (

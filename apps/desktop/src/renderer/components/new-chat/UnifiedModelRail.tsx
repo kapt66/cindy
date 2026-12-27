@@ -51,6 +51,10 @@ import { MEKA_MANAGED_MODEL_PROVIDER_ID } from '../../../shared/meka-model-suppl
 import type { MekaProviderHubCatalogSnapshot } from '../../../shared/mekaProviderHub';
 import { isManagedByMekaHub } from '@/lib/mekaProviderHubModel';
 import {
+  formatMekaHubQuotaWindowLine,
+  type MekaHubQuotasRollup,
+} from '@/hooks/useMekaHubSourceQuotas';
+import {
   engineOfAgentKind,
   railItemDeviceId,
   railItemKey,
@@ -79,12 +83,16 @@ export function UnifiedModelRail({
   routeUsageMember,
   hiddenShareIds,
   mekaHubCatalog,
+  mekaHubQuotaRollup,
+  mekaHubQuotaNowMs,
 }: {
   routeUsageMember?: (providerId: string) => { provider: ProviderView; agentDeviceId: string | null } | null;
   pluginEngineTabs?: readonly PluginEngineRailTab[];
   modelGroupDeviceTabs?: readonly DeviceModelGroupsRailTab[];
   hiddenShareIds?: ReadonlySet<string>;
   mekaHubCatalog?: MekaProviderHubCatalogSnapshot;
+  mekaHubQuotaRollup?: MekaHubQuotasRollup | null;
+  mekaHubQuotaNowMs?: number;
   items: readonly UnifiedRailItem[];
   active: UnifiedRailFilter;
   onSelect: (item: UnifiedRailItem) => void;
@@ -226,6 +234,31 @@ export function UnifiedModelRail({
               ? t('newChat.modelSelector.mekaHub.unassignedGroupHint')
               : undefined
           : undefined;
+        const mekaHubQuotaLines = isMekaHubCollectionTab && mekaHubQuotaRollup?.hasAnyQuota
+          ? mekaHubQuotaRollup.sources
+              .map((entry) => {
+                if (!entry.primary) return null;
+                const line = formatMekaHubQuotaWindowLine(
+                  entry.primary,
+                  mekaHubQuotaNowMs ?? Date.now(),
+                  t,
+                );
+                return [entry.source.providerName, line].filter(Boolean).join(' · ');
+              })
+              .filter((line): line is string => Boolean(line))
+          : undefined;
+        const mekaHubQuotaAlert: 'exhausted' | 'low' | null =
+          isMekaHubCollectionTab && mekaHubQuotaRollup
+            ? mekaHubQuotaRollup.hasExhausted
+              ? 'exhausted'
+              : mekaHubQuotaRollup.hasLowWarning
+                ? 'low'
+                : null
+            : null;
+        const mekaHubLowestRemaining: number | null =
+          isMekaHubCollectionTab && mekaHubQuotaRollup?.hasAnyQuota
+            ? mekaHubQuotaRollup.lowestRemainingPercent
+            : null;
         const label =
           item.kind === 'recent'
             ? t('newChat.modelSelector.unified.railRecent')
@@ -321,7 +354,7 @@ export function UnifiedModelRail({
               shareDeviceId={
                 routeMember
                   ? routeMemberShare
-                  : (item.kind === 'provider' || item.kind === 'remote-provider') &&
+                  : (item.kind === 'provider' || item.kind === 'remote-provider' || item.kind === 'plugin-engine') &&
                       isProviderShareAgentDeviceId(usageDeviceId)
                     ? usageDeviceId
                     : null
@@ -334,6 +367,9 @@ export function UnifiedModelRail({
                 : mekaHubGroupNote
                   ? { groupNote: mekaHubGroupNote }
                   : groupNote ? { groupNote } : {})}
+              {...(mekaHubQuotaLines?.length ? { mekaHubTooltipLines: mekaHubQuotaLines } : {})}
+              {...(mekaHubQuotaAlert ? { mekaHubQuotaAlert } : {})}
+              {...(mekaHubLowestRemaining !== null ? { mekaHubLowestRemaining } : {})}
               selectedUpload={isActive && !!provider?.customIcon}
               isActive={isActive}
               itemKey={key}
@@ -375,6 +411,9 @@ interface RailButtonProps {
   pluginEngine?: { key: string; deviceId: string | null; providerId: string; accountPool: boolean };
   usageDeviceId: string | null;
   shareDeviceId?: string | null;
+  mekaHubTooltipLines?: string[];
+  mekaHubQuotaAlert?: 'exhausted' | 'low' | null;
+  mekaHubLowestRemaining?: number | null;
   children: ReactNode;
 }
 
@@ -595,6 +634,9 @@ function RailButtonView({
   pluginWarning,
   pluginResetSoon = false,
   pluginTooltipLines,
+  mekaHubTooltipLines,
+  mekaHubQuotaAlert = null,
+  mekaHubLowestRemaining = null,
   mixed,
 }: RailButtonProps & {
   quota?: ReturnType<typeof useProviderWeeklyQuota>;
@@ -608,7 +650,13 @@ function RailButtonView({
   const { t } = useTranslation();
   const mark = useSelectedSourceIconScheme(selectedUpload);
   const nowMs = pool?.now ?? Date.now();
-  const quota = mixed?.left != null ? { usedPercent: 100 - mixed.left, resetsAt: null } : ownQuota;
+  const quota =
+    mixed?.left != null
+      ? { usedPercent: 100 - mixed.left, resetsAt: null }
+      : ownQuota ??
+        (mekaHubLowestRemaining !== null
+          ? { usedPercent: 100 - mekaHubLowestRemaining, resetsAt: null }
+          : undefined);
   const remaining = quota ? Math.round(100 - quota.usedPercent) : null;
   const cycleRemaining =
     mixed?.left != null
@@ -666,7 +714,7 @@ function RailButtonView({
   const warningText = pool?.warningLabel ?? pluginWarning?.label ?? null;
   const description = mixed
     ? mixedBalanceDescription(mixed, t)
-    : [note, ...(showZhipuPlan ? [zhipuPlanLabel, ...(zhipuLines ?? [])] : [quotaLabel]), ...(!pool?.hasAccountDetails ? [warningText] : []), ...(accountLines ?? []), ...(pluginTooltipLines ?? [])].filter(Boolean).join(' · ');
+    : [note, ...(mekaHubTooltipLines?.length ? [] : showZhipuPlan ? [zhipuPlanLabel, ...(zhipuLines ?? [])] : [quotaLabel]), ...(!pool?.hasAccountDetails ? [warningText] : []), ...(accountLines ?? []), ...(pluginTooltipLines ?? []), ...(mekaHubTooltipLines ?? [])].filter(Boolean).join(' · ');
   const tooltip = mixed ? (
     <MixedBalanceDetails balance={mixed} title={displayLabel} />
   ) : pool && (pool.hasAccountDetails || pool.warning) ? (
@@ -681,6 +729,14 @@ function RailButtonView({
         <div key={index}>{line}</div>
       ))}
       {pluginResetSoon && <div className="text-11">{t('subscriptionAccounts.quotaResetHint')}</div>}
+    </div>
+  ) : mekaHubTooltipLines?.length ? (
+    <div className="space-y-1">
+      <div>{displayLabel}</div>
+      {note && <div>{note}</div>}
+      {mekaHubTooltipLines.map((line, index) => (
+        <div key={index}>{line}</div>
+      ))}
     </div>
   ) : showZhipuPlan ? (
     <>
@@ -726,6 +782,15 @@ function RailButtonView({
           <span aria-hidden data-pool-reset-soon="" className="pointer-events-none absolute right-0.5 top-0.5 flex">
             <QuotaLeftPie percent={mixedExpiringLeft} size={QUOTA_PIE_SIZE.corner} />
           </span>
+        ) : mekaHubQuotaAlert ? (
+          <span
+            aria-hidden
+            data-meka-hub-quota-alert={mekaHubQuotaAlert}
+            className={cn(
+              'pointer-events-none absolute right-0.5 top-0.5 h-1.5 w-1.5 rounded-full',
+              mekaHubQuotaAlert === 'exhausted' ? 'bg-[var(--quota-bar-crit)]' : 'bg-[var(--warning-fg)]',
+            )}
+          />
         ) : (warning?.kind === 'low' || !!resetSoonCount) && (
           <span
             aria-hidden

@@ -1,18 +1,34 @@
 import { useMemo, useState } from 'react';
 import { AlertTriangle, RefreshCw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { formatContextWindow } from '@cindy/model-providers';
+import { formatContextWindow, type ProviderView } from '@cindy/model-providers';
 import type {
   MekaHubAgent,
+  MekaHubQuotaSummary,
   MekaProviderHubCatalogSnapshot,
   MekaProviderHubSharedModel,
   MekaProviderHubSharedSource,
 } from '../../../shared/mekaProviderHub';
 import { ModelIconMark } from '@/components/new-chat/ModelIconMark';
+import { QUOTA_TEXT_COLOR_CLASSES, QuotaBar } from '@/components/status/QuotaBar';
+import {
+  formatQuotaResetAt,
+  formatQuotaResetCountdown,
+} from '@/components/status/usageCardModel';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { SearchInput } from '@/components/ui/search-input';
+import {
+  formatMekaHubQuotaCompactWindow,
+  formatMekaHubQuotaWindowLine,
+  formatMekaHubQuotaWindowTitle,
+  resolveMekaHubModelQuota,
+  summarizeMekaHubQuotas,
+  useMekaHubSourceQuotas,
+  type MekaHubResolvedQuotaWindow,
+} from '@/hooks/useMekaHubSourceQuotas';
 import { localizedBrandName } from '@/lib/modelDisplayNames';
+import { cn } from '@/lib/utils';
 import {
   ALL_MEKA_HUB_AGENTS,
   evaluateMekaHubModelSelectable,
@@ -121,18 +137,64 @@ interface SourceDiagnosticItem {
   errorDetail: string | null;
 }
 
+interface SourceQuotaCardItem {
+  source: MekaProviderHubSharedSource;
+  summary: MekaHubQuotaSummary;
+  windows: readonly MekaHubResolvedQuotaWindow[];
+}
+
 export function MekaProviderHubDetailSection({
   catalog,
   refreshing,
   onRefresh,
+  localProviders,
+  remoteGroups,
 }: {
   catalog: MekaProviderHubCatalogSnapshot;
   refreshing: boolean;
   onRefresh: () => void | Promise<unknown>;
+  localProviders?: readonly ProviderView[];
+  remoteGroups?: readonly { deviceId: string; providers: readonly ProviderView[] }[];
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [query, setQuery] = useState('');
   const groupStatus = catalog.assignedGroup?.status ?? null;
+  const { quotaBySourceId, nowMs } = useMekaHubSourceQuotas({
+    catalog,
+    enabled: true,
+    localProviders,
+    remoteGroups,
+  });
+
+  const sourceQuotaCards = useMemo<SourceQuotaCardItem[]>(() => {
+    const rollup = summarizeMekaHubQuotas(
+      catalog.sharedSources,
+      quotaBySourceId,
+      nowMs,
+      groupStatus,
+    );
+    const rollupBySourceId = new Map(rollup.sources.map((item) => [item.source.sourceId, item]));
+    const cards: SourceQuotaCardItem[] = [];
+    const seen = new Set<string>();
+    for (const source of catalog.sharedSources) {
+      if (seen.has(source.sourceId)) continue;
+      seen.add(source.sourceId);
+      if (evaluateMekaHubSharedSourceState(source, { groupStatus }).kind !== 'ready') {
+        continue;
+      }
+      const summary = quotaBySourceId.get(source.sourceId);
+      if (!summary) continue;
+      if (summary.state === 'disabled') {
+        cards.push({ source, summary, windows: [] });
+        continue;
+      }
+      const resolved = rollupBySourceId.get(source.sourceId);
+      if (resolved && resolved.windows.length > 0) {
+        cards.push({ source, summary, windows: resolved.windows });
+      }
+    }
+    return cards;
+  }, [catalog.sharedSources, groupStatus, nowMs, quotaBySourceId]);
 
   const sourceSummary = useMemo(() => {
     let onlineCount = 0;
@@ -316,6 +378,111 @@ export function MekaProviderHubDetailSection({
           {t('settings.providers.mekaHub.refreshCatalog')}
         </Button>
       </div>
+
+      {sourceQuotaCards.length > 0 ? (
+        <div
+          data-testid="meka-provider-hub-source-quotas"
+          className="flex flex-col gap-2 rounded-lg border px-3 py-2.5 text-12"
+          style={{ borderColor: 'var(--settings-theme-card-border)' }}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-medium text-[var(--text-primary)]">
+              {t('providerShare.insights.quotaTitle')}
+            </span>
+          </div>
+          <div className="flex flex-col gap-2">
+            {sourceQuotaCards.map(({ source, summary, windows }) => {
+              const updatedText =
+                summary.state === 'available' && summary.updatedAt > 0
+                  ? formatQuotaResetAt(
+                      summary.updatedAt / 1000,
+                      nowMs,
+                      i18n?.resolvedLanguage ?? i18n?.language,
+                    )
+                  : null;
+              return (
+                <div
+                  key={source.sourceId}
+                  data-testid="meka-provider-hub-source-quota-card"
+                  data-meka-hub-source-id={source.sourceId}
+                  className="flex flex-col gap-1.5 rounded-md border px-2.5 py-2"
+                  style={{ borderColor: 'var(--settings-theme-card-border)' }}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                    <span className="truncate font-medium text-[var(--text-primary)]">
+                      {[source.providerName, source.ownerName, source.hostDeviceName]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </span>
+                    {updatedText ? (
+                      <span className="text-11 text-[var(--text-tertiary)] tabular-nums">
+                        {t('providerShare.insights.updated', { time: updatedText })}
+                      </span>
+                    ) : null}
+                  </div>
+                  {summary.state === 'disabled' ? (
+                    <span
+                      data-testid="meka-provider-hub-source-quota-disabled"
+                      className="text-11 text-[var(--text-tertiary)]"
+                    >
+                      {t('providerShare.insights.notShared')}
+                    </span>
+                  ) : (
+                    <div className="flex flex-col gap-1.5">
+                      {windows.map((window, index) => {
+                        const title = formatMekaHubQuotaWindowTitle(window, t);
+                        const resetText = formatQuotaResetCountdown(window.resetsAtSec, nowMs, t);
+                        const percentText = window.resetPending
+                          ? t('quotaCard.resetPending')
+                          : window.isExhausted
+                            ? t('quotaCard.exhausted')
+                            : t('quotaCard.remainingPercent', {
+                                percent: window.remainingPercent,
+                              });
+                        return (
+                          <div
+                            key={`${source.sourceId}:${index}`}
+                            className="flex flex-col gap-1"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-1.5 text-11">
+                              <span className="truncate text-[var(--text-secondary)]">
+                                {title}
+                              </span>
+                              <span className="flex items-center gap-1.5 tabular-nums">
+                                <span
+                                  className={cn(
+                                    window.isExhausted
+                                      ? 'text-[var(--text-tertiary)]'
+                                      : QUOTA_TEXT_COLOR_CLASSES[window.severity] ??
+                                          'text-[var(--text-primary)]',
+                                  )}
+                                >
+                                  {percentText}
+                                </span>
+                                {resetText ? (
+                                  <span className="text-[var(--text-tertiary)]">
+                                    · {resetText}
+                                  </span>
+                                ) : null}
+                              </span>
+                            </div>
+                            <QuotaBar
+                              usedPercent={window.usedPercent}
+                              showRemaining
+                              severity={window.severity}
+                              ariaLabel={title}
+                            />
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      ) : null}
 
       {catalogErrorText ? (
         <div
@@ -542,6 +709,55 @@ export function MekaProviderHubDetailSection({
                             .join(' / ')}
                         </span>
                       ) : null}
+                      {(() => {
+                        if (!evaluation.selectable) return null;
+                        const modelQuota = resolveMekaHubModelQuota(
+                          quotaBySourceId.get(source.sourceId),
+                          {
+                            wireModelId: wireIds[0] ?? model.modelKey,
+                            modelKey: model.modelKey,
+                            displayName: model.displayName,
+                            isAcp: source.providerKind === 'plugin',
+                            nowMs,
+                          },
+                        );
+                        if (!modelQuota) return null;
+                        const compact = formatMekaHubQuotaCompactWindow(
+                          modelQuota.primary,
+                          nowMs,
+                          t,
+                        );
+                        const titleText = modelQuota.windows
+                          .map((window) => formatMekaHubQuotaWindowLine(window, nowMs, t))
+                          .join(' · ');
+                        const muted = modelQuota.isExhausted || modelQuota.isShortTermLimited;
+                        return (
+                          <span
+                            data-testid="meka-provider-hub-settings-model-quota"
+                            title={titleText}
+                            className={cn(
+                              'truncate tabular-nums',
+                              muted ? 'text-[var(--text-tertiary)]' : 'text-[var(--text-secondary)]',
+                            )}
+                          >
+                            {compact.countdown}
+                            {compact.percentage !== null ? (
+                              <>
+                                {' '}
+                                <span
+                                  className={
+                                    muted
+                                      ? 'text-[var(--text-tertiary)]'
+                                      : QUOTA_TEXT_COLOR_CLASSES[modelQuota.severity]
+                                  }
+                                >
+                                  {compact.percentage}
+                                </span>
+                              </>
+                            ) : null}
+                          </span>
+                        );
+                      })()}
                     </div>
                   </div>
                 </div>
