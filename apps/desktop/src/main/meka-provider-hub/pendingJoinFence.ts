@@ -364,13 +364,18 @@ export function createPendingJoinFenceEngine(port: MekaProviderHubStatePort) {
     personId: number;
     openModelKeys: string[];
     syncedWireModels: string[];
+    preserveJobIds?: ReadonlySet<string>;
     now?: number;
   }): Promise<void> {
     const genKey = memberGenerationKey(input.shareId, input.memberId, input.joinedAt);
     await port.update((current) => {
       const nextInvites: Record<string, MekaHubPendingInvite> = {};
       for (const [jobId, invite] of Object.entries(current.pendingInvites)) {
-        if (invite.shareId === input.shareId && invite.targetPersonId === input.personId) {
+        if (
+          invite.shareId === input.shareId
+          && invite.targetPersonId === input.personId
+          && !input.preserveJobIds?.has(jobId)
+        ) {
           continue;
         }
         nextInvites[jobId] = invite;

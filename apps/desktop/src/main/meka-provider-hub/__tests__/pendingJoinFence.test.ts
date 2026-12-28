@@ -191,6 +191,70 @@ describe('Pending-Join Fence & fail-closed isProviderShareMemberReady', () => {
     expect(fence.isMemberAllowedByFence('sh-1', 'manual-1', '2026-01-02T00:00:00.000Z')).toBe(false);
   });
 
+  it('respects preserveJobIds in markPsbMemberConfigured while clearing other invites for the same share and person', async () => {
+    const { port, getState } = memoryStatePort({
+      ...createDefaultMekaProviderHubState(),
+      manualMemberGenerations: [memberGenerationKey('sh-1', 'manual-1', '2025-12-01T00:00:00.000Z')],
+      pendingInvites: {
+        mhp_preserve: {
+          jobId: 'mhp_preserve',
+          sourceId: 'mhs_1',
+          hostDeviceId: 'dev-local',
+          localProviderId: 'anthropic',
+          shareId: 'sh-1',
+          linkId: '1'.repeat(64),
+          targetPersonId: 42,
+          expiresAt: Date.now() + 60_000,
+          createdAt: Date.now(),
+          state: 'link_used_unclaimed',
+        },
+        mhp_clear: {
+          jobId: 'mhp_clear',
+          sourceId: 'mhs_1',
+          hostDeviceId: 'dev-local',
+          localProviderId: 'anthropic',
+          shareId: 'sh-1',
+          linkId: '2'.repeat(64),
+          targetPersonId: 42,
+          expiresAt: Date.now() + 60_000,
+          createdAt: Date.now(),
+          state: 'active',
+        },
+        mhp_other_person: {
+          jobId: 'mhp_other_person',
+          sourceId: 'mhs_1',
+          hostDeviceId: 'dev-local',
+          localProviderId: 'anthropic',
+          shareId: 'sh-1',
+          linkId: '3'.repeat(64),
+          targetPersonId: 99,
+          expiresAt: Date.now() + 60_000,
+          createdAt: Date.now(),
+          state: 'active',
+        },
+      },
+    });
+    const fence = createPendingJoinFenceEngine(port);
+
+    await fence.markPsbMemberConfigured({
+      shareId: 'sh-1',
+      memberId: 'manual-1',
+      joinedAt: '2025-12-01T00:00:00.000Z',
+      sourceId: 'mhs_1',
+      personId: 42,
+      openModelKeys: ['claude-sonnet-4'],
+      syncedWireModels: ['claude-sonnet-4'],
+      preserveJobIds: new Set(['mhp_preserve']),
+    });
+
+    const state = getState()!;
+    expect(state.pendingInvites['mhp_preserve']?.state).toBe('link_used_unclaimed');
+    expect(state.pendingInvites['mhp_clear']).toBeUndefined();
+    expect(state.pendingInvites['mhp_other_person']?.state).toBe('active');
+    expect(state.manualMemberGenerations).not.toContain(memberGenerationKey('sh-1', 'manual-1', '2025-12-01T00:00:00.000Z'));
+    expect(state.psbMemberPolicies[memberGenerationKey('sh-1', 'manual-1', '2025-12-01T00:00:00.000Z')]?.ready).toBe(true);
+  });
+
   it('classifies concurrent manual join into manualMemberGenerations only when L_psb is still in share.links', async () => {
     const { port, getState } = memoryStatePort();
     const fence = createPendingJoinFenceEngine(port);

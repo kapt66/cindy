@@ -1270,14 +1270,29 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
             await setRemoteModelAccess(invite.hostDeviceId, invite.localProviderId, [], unknown.memberId);
           }
         }
-        reports.push({
-          sourceId: invite.sourceId,
-          personId: invite.targetPersonId,
-          cindyShareId: invite.shareId,
-          state: 'manual_conflict',
-          syncedModels: [],
-          lastError: truncateLastError('ambiguous_unknown_members'),
-        });
+        const alreadyReconciledHealthy =
+          reports.some(
+            (report) =>
+              report.sourceId === invite.sourceId
+              && report.personId === invite.targetPersonId
+              && (report.state === 'synced' || report.state === 'paused'),
+          )
+          || Object.values(freshState.psbMemberPolicies).some(
+            (policy) =>
+              policy.shareId === invite.shareId
+              && policy.personId === invite.targetPersonId
+              && policy.ready === true,
+          );
+        if (!alreadyReconciledHealthy) {
+          reports.push({
+            sourceId: invite.sourceId,
+            personId: invite.targetPersonId,
+            cindyShareId: invite.shareId,
+            state: 'manual_conflict',
+            syncedModels: [],
+            lastError: truncateLastError('ambiguous_unknown_members'),
+          });
+        }
       }
     }
     if (unclaimedClearedJobIds.length > 0) {
@@ -1454,6 +1469,66 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
     }
   }
 
+  async function revokeUnusedPendingInvitesForMember(input: {
+    share: ProviderShareOwned;
+    member: ProviderShareOwned['members'][number];
+    personId: number;
+    isLocalTarget: boolean;
+    hostDeviceId: string;
+  }): Promise<Set<string>> {
+    const preserveJobIds = new Set<string>();
+    const currentState = deps.statePort.read();
+    if (!currentState) return preserveJobIds;
+    const genKey = memberGenerationKey(input.share.shareId, input.member.memberId, input.member.joinedAt);
+    const manualSet = new Set(currentState.manualMemberGenerations);
+    const isPreExistingMember =
+      manualSet.has(genKey) || Object.hasOwn(currentState.psbMemberPolicies, genKey);
+    const matchingInvites = Object.values(currentState.pendingInvites).filter(
+      (invite) => invite.shareId === input.share.shareId && invite.targetPersonId === input.personId,
+    );
+    for (const invite of matchingInvites) {
+      if (invite.state === 'link_used_unclaimed') {
+        if (isPreExistingMember) {
+          preserveJobIds.add(invite.jobId);
+        }
+        continue;
+      }
+      if (invite.state !== 'active') continue;
+      if (
+        Array.isArray(input.share.links)
+        && !input.share.links.some((link) => link.linkId === invite.linkId)
+      ) {
+        if (isPreExistingMember && hasUnknownActiveMemberOnShare(input.share, currentState, manualSet)) {
+          await deps.fence.handleInviteRevokeResult(invite.jobId, 'used');
+          preserveJobIds.add(invite.jobId);
+        }
+        continue;
+      }
+      try {
+        if (input.isLocalTarget) {
+          await deps.localShare.revokeLink(invite.linkId);
+        } else {
+          await runManagement(
+            deps.remoteInvoke,
+            input.hostDeviceId,
+            { action: 'manage-share', command: { action: 'revoke-link', linkId: invite.linkId } },
+            deps.remoteInvoke,
+          );
+        }
+      } catch (error) {
+        if (isLinkUsedError(error)) {
+          if (isPreExistingMember) {
+            await deps.fence.handleInviteRevokeResult(invite.jobId, 'used');
+            preserveJobIds.add(invite.jobId);
+          }
+        } else if (!isLinkExpiredError(error) && !isIgnorableRevokeError(error)) {
+          preserveJobIds.add(invite.jobId);
+        }
+      }
+    }
+    return preserveJobIds;
+  }
+
   async function reconcileLocalDesiredMembership(
     desired: PsbHubDesiredMembership,
     localProviders: readonly ProviderView[],
@@ -1470,11 +1545,11 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
           (desired.cindyShareId ? item.shareId === desired.cindyShareId : item.providerId === desired.localProviderId),
       );
       const member = share?.members.find((entry) => entry.memberId === desired.cindyMemberId);
-      if (!share || !member) {
+      if (!share || !member || (member.status as string) === 'removed') {
         return {
           sourceId: desired.sourceId,
           personId: desired.personId,
-          cindyShareId: desired.cindyShareId,
+          cindyShareId: share?.shareId ?? desired.cindyShareId,
           cindyMemberId: desired.cindyMemberId,
           state: 'removed',
           syncedModels: [],
@@ -1495,10 +1570,17 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
         });
         return null;
       }
+      await deps.localShare.setModelAccess(desired.localProviderId, expanded, member.memberId);
       if (member.status === 'paused') {
         await deps.localShare.setMember(member.memberId, 'resume');
       }
-      await deps.localShare.setModelAccess(desired.localProviderId, expanded, member.memberId);
+      const preserveJobIds = await revokeUnusedPendingInvitesForMember({
+        share,
+        member,
+        personId: desired.personId,
+        isLocalTarget: true,
+        hostDeviceId: desired.hostDeviceId,
+      });
       await deps.fence.markPsbMemberConfigured({
         shareId: share.shareId,
         memberId: member.memberId,
@@ -1507,6 +1589,7 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
         personId: desired.personId,
         openModelKeys: desired.openModelKeys,
         syncedWireModels: expanded,
+        preserveJobIds,
         now: now(),
       });
       deps.localShare.notifyMemberReady(desired.localProviderId);
@@ -1605,23 +1688,42 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
     const pluginEngine = remotePluginEnginesByDevice
       .get(desired.hostDeviceId)
       ?.find((item) => item.providerId === desired.localProviderId);
-    let ownedShares = remoteOwnedByDevice.get(desired.hostDeviceId) ?? (await fetchRemoteOwnedShares(desired.hostDeviceId)) ?? [];
-    let share = ownedShares.find(
+    let ownedShares: ProviderShareOwned[] | null =
+      remoteOwnedByDevice.get(desired.hostDeviceId) ?? (await fetchRemoteOwnedShares(desired.hostDeviceId));
+    if (ownedShares !== null) {
+      remoteOwnedByDevice.set(desired.hostDeviceId, ownedShares);
+    }
+    let share = ownedShares?.find(
       (item) => desired.cindyShareId ? item.shareId === desired.cindyShareId : item.providerId === desired.localProviderId,
     );
 
     if (desired.desiredAction === 'keep') {
+      if (ownedShares === null) {
+        return null;
+      }
       let member = share?.members.find((entry) => entry.memberId === desired.cindyMemberId);
       if (!share || !member) {
         const refreshed = await fetchRemoteOwnedShares(desired.hostDeviceId);
-        if (refreshed) {
-          ownedShares = refreshed;
-          remoteOwnedByDevice.set(desired.hostDeviceId, refreshed);
-          share = ownedShares.find(
-            (item) => desired.cindyShareId ? item.shareId === desired.cindyShareId : item.providerId === desired.localProviderId,
-          );
-          member = share?.members.find((entry) => entry.memberId === desired.cindyMemberId);
+        if (refreshed === null) {
+          return null;
         }
+        ownedShares = refreshed;
+        remoteOwnedByDevice.set(desired.hostDeviceId, refreshed);
+        share = ownedShares.find(
+          (item) => desired.cindyShareId ? item.shareId === desired.cindyShareId : item.providerId === desired.localProviderId,
+        );
+        member = share?.members.find((entry) => entry.memberId === desired.cindyMemberId);
+      }
+      if (!share || !member || (member.status as string) === 'removed') {
+        return {
+          sourceId: desired.sourceId,
+          personId: desired.personId,
+          cindyShareId: share?.shareId ?? desired.cindyShareId,
+          cindyMemberId: desired.cindyMemberId,
+          state: 'removed',
+          syncedModels: [],
+          lastError: 'member_not_found',
+        };
       }
       const expanded = expandAllowedWireModelsForTarget(
         provider,
@@ -1638,7 +1740,8 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
         });
         return null;
       }
-      if (member?.status === 'paused') {
+      await setRemoteModelAccess(desired.hostDeviceId, desired.localProviderId, expanded, desired.cindyMemberId);
+      if (member.status === 'paused') {
         await runManagement(
           deps.remoteInvoke,
           desired.hostDeviceId,
@@ -1646,7 +1749,6 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
           deps.remoteInvoke,
         );
       }
-      await setRemoteModelAccess(desired.hostDeviceId, desired.localProviderId, expanded, desired.cindyMemberId);
       if (provider || pluginEngine) {
         const psbMemberIds = new Set(
           desiredForSource.map((item) => item.cindyMemberId).filter((id): id is string => Boolean(id)),
@@ -1677,24 +1779,30 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
         },
         deps.remoteInvoke,
       ).catch(() => undefined);
-      if (share && member) {
-        await deps.fence.markPsbMemberConfigured({
-          shareId: share.shareId,
-          memberId: member.memberId,
-          joinedAt: member.joinedAt,
-          sourceId: desired.sourceId,
-          personId: desired.personId,
-          openModelKeys: desired.openModelKeys,
-          syncedWireModels: expanded,
-          now: now(),
-        });
-      }
+      const preserveJobIds = await revokeUnusedPendingInvitesForMember({
+        share,
+        member,
+        personId: desired.personId,
+        isLocalTarget: false,
+        hostDeviceId: desired.hostDeviceId,
+      });
+      await deps.fence.markPsbMemberConfigured({
+        shareId: share.shareId,
+        memberId: member.memberId,
+        joinedAt: member.joinedAt,
+        sourceId: desired.sourceId,
+        personId: desired.personId,
+        openModelKeys: desired.openModelKeys,
+        syncedWireModels: expanded,
+        preserveJobIds,
+        now: now(),
+      });
       return {
         sourceId: desired.sourceId,
         personId: desired.personId,
-        cindyShareId: share?.shareId ?? desired.cindyShareId,
+        cindyShareId: share.shareId,
         cindyMemberId: desired.cindyMemberId,
-        memberJoinedAt: parseJoinedAtMs(member?.joinedAt) ?? desired.memberJoinedAt,
+        memberJoinedAt: parseJoinedAtMs(member.joinedAt) ?? desired.memberJoinedAt,
         state: 'synced',
         syncedModels: expanded,
         lastError: null,
@@ -1732,6 +1840,10 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
       } catch (error) {
         const code = readErrorCode(error);
         if (code !== 'NOT_FOUND') throw error;
+      }
+      const shareIdForPolicy = share?.shareId ?? desired.cindyShareId;
+      if (shareIdForPolicy) {
+        await deps.fence.removePsbMemberPolicy(shareIdForPolicy, desired.cindyMemberId);
       }
       return {
         sourceId: desired.sourceId,
@@ -2193,6 +2305,11 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
     });
 
     const activeJobIds = new Set(syncResult.pendingInviteJobs.map((job) => job.jobId));
+    for (const desired of syncResult.desiredMemberships) {
+      if (desired.pendingPairingJobId) {
+        activeJobIds.add(desired.pendingPairingJobId);
+      }
+    }
     const reports: PsbHubReconcileReportItem[] = [];
     const tightenedRemoteSources = new Set<string>();
 

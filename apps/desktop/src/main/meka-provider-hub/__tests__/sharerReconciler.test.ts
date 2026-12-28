@@ -1956,6 +1956,9 @@ describe('sharerReconciler local and remote safety invariants', () => {
       getCatalog: vi.fn(),
       getPendingPairings: vi.fn(),
       claimPairingJob: vi.fn(),
+      adoptMembership: vi.fn(),
+      retryMembershipConflict: vi.fn(),
+      resetCooldowns: vi.fn(),
       syncSources,
       getMySources: vi.fn(async () => ({ ok: true as const, sources: [] })),
       toggleSourceShare: vi.fn(async () => ({ ok: true as const, sourceId: 'mhs_1', shareEnabled: true, revision: 1 })),
@@ -2038,6 +2041,9 @@ describe('sharerReconciler local and remote safety invariants', () => {
       getCatalog: vi.fn(),
       getPendingPairings: vi.fn(),
       claimPairingJob: vi.fn(),
+      adoptMembership: vi.fn(),
+      retryMembershipConflict: vi.fn(),
+      resetCooldowns: vi.fn(),
       syncSources: vi.fn(async (payload) => {
         syncedPayloads.push(payload);
         return {
@@ -2161,6 +2167,9 @@ describe('sharerReconciler local and remote safety invariants', () => {
       getCatalog: vi.fn(),
       getPendingPairings: vi.fn(),
       claimPairingJob: vi.fn(),
+      adoptMembership: vi.fn(),
+      retryMembershipConflict: vi.fn(),
+      resetCooldowns: vi.fn(),
       syncSources: vi.fn(async () => ({
         ok: true as const,
         syncedAt: currentTime,
@@ -2230,6 +2239,9 @@ describe('sharerReconciler local and remote safety invariants', () => {
         getCatalog: vi.fn(),
         getPendingPairings: vi.fn(),
         claimPairingJob: vi.fn(),
+      adoptMembership: vi.fn(),
+      retryMembershipConflict: vi.fn(),
+      resetCooldowns: vi.fn(),
         syncSources,
         getMySources: vi.fn(async () => ({ ok: true as const, sources: [] })),
         toggleSourceShare: vi.fn(),
@@ -2316,6 +2328,9 @@ describe('sharerReconciler local and remote safety invariants', () => {
       getCatalog: vi.fn(),
       getPendingPairings: vi.fn(),
       claimPairingJob: vi.fn(),
+      adoptMembership: vi.fn(),
+      retryMembershipConflict: vi.fn(),
+      resetCooldowns: vi.fn(),
       syncSources: vi.fn(async () => ({
         ok: true as const,
         syncedAt: currentTime - 60_000,
@@ -2640,6 +2655,9 @@ describe('Meka Provider Hub shareQuotaEnabled and sanitized quota reporting', ()
       getCatalog: vi.fn(),
       getPendingPairings: vi.fn(),
       claimPairingJob: vi.fn(),
+      adoptMembership: vi.fn(),
+      retryMembershipConflict: vi.fn(),
+      resetCooldowns: vi.fn(),
       syncSources: vi.fn(async (payload) => {
         syncedPayloads.push(payload);
         return {
@@ -2905,6 +2923,9 @@ describe('Meka Provider Hub shareQuotaEnabled and sanitized quota reporting', ()
       getCatalog: vi.fn(),
       getPendingPairings: vi.fn(),
       claimPairingJob: vi.fn(),
+      adoptMembership: vi.fn(),
+      retryMembershipConflict: vi.fn(),
+      resetCooldowns: vi.fn(),
       syncSources: vi.fn(),
       getMySources,
       toggleSourceShare: vi.fn(),
@@ -3092,6 +3113,9 @@ describe('Meka Provider Hub high-concurrency resilience fixes', () => {
       getCatalog: vi.fn(),
       getPendingPairings: vi.fn(),
       claimPairingJob: vi.fn(),
+      adoptMembership: vi.fn(),
+      retryMembershipConflict: vi.fn(),
+      resetCooldowns: vi.fn(),
       syncSources: vi.fn(async () => ({
         ok: true as const,
         syncedAt: nowMs,
@@ -3219,6 +3243,9 @@ describe('Meka Provider Hub high-concurrency resilience fixes', () => {
       getCatalog: vi.fn(),
       getPendingPairings: vi.fn(),
       claimPairingJob: vi.fn(),
+      adoptMembership: vi.fn(),
+      retryMembershipConflict: vi.fn(),
+      resetCooldowns: vi.fn(),
       syncSources: vi.fn(async () => ({
         ok: true as const,
         syncedAt: nowMs,
@@ -3387,6 +3414,9 @@ describe('Meka Provider Hub high-concurrency resilience fixes', () => {
       getCatalog: vi.fn(),
       getPendingPairings: vi.fn(),
       claimPairingJob: vi.fn(),
+      adoptMembership: vi.fn(),
+      retryMembershipConflict: vi.fn(),
+      resetCooldowns: vi.fn(),
       syncSources: vi.fn(async () => ({
         ok: true as const,
         syncedAt: nowMs,
@@ -3541,6 +3571,9 @@ describe('Meka Provider Hub high-concurrency resilience fixes', () => {
         getCatalog: vi.fn(),
         getPendingPairings: vi.fn(),
         claimPairingJob: vi.fn(),
+      adoptMembership: vi.fn(),
+      retryMembershipConflict: vi.fn(),
+      resetCooldowns: vi.fn(),
         syncSources: vi.fn(async () => ({
           ok: true as const,
           syncedAt: nowMs,
@@ -3605,5 +3638,712 @@ describe('Meka Provider Hub high-concurrency resilience fixes', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('preserves invite_issued job IDs from desiredMemberships.pendingPairingJobId during cleanupExpiredInvites', async () => {
+    const nowMs = 1_700_000_500_000;
+    const { port, getState } = createMemoryPort({
+      ...createDefaultMekaProviderHubState(),
+      hubEnabled: true,
+      selectedSources: { [sourceSelectionKey('dev-local', 'anthropic')]: true },
+      pendingInvites: {
+        mhp_issued_live: {
+          jobId: 'mhp_issued_live',
+          sourceId: 'mhs_1',
+          hostDeviceId: 'dev-local',
+          localProviderId: 'anthropic',
+          shareId: 'sh-1',
+          linkId: 'a'.repeat(64),
+          targetPersonId: 11,
+          expiresAt: nowMs + 60_000,
+          createdAt: nowMs - 5_000,
+          state: 'active',
+        },
+        mhp_cancelled: {
+          jobId: 'mhp_cancelled',
+          sourceId: 'mhs_1',
+          hostDeviceId: 'dev-local',
+          localProviderId: 'anthropic',
+          shareId: 'sh-1',
+          linkId: 'b'.repeat(64),
+          targetPersonId: 12,
+          expiresAt: nowMs + 60_000,
+          createdAt: nowMs - 5_000,
+          state: 'active',
+        },
+      },
+    });
+    const fence = createPendingJoinFenceEngine(port);
+    const revokeLink = vi.fn(async () => undefined);
+    const revokePairingJob = vi.fn(async () => ({ ok: true as const, jobId: '', state: 'revoked' as const }));
+    const psb: MekaProviderHubPsbClient = {
+      getCatalog: vi.fn(),
+      getPendingPairings: vi.fn(),
+      claimPairingJob: vi.fn(),
+      adoptMembership: vi.fn(),
+      retryMembershipConflict: vi.fn(),
+      resetCooldowns: vi.fn(),
+      syncSources: vi.fn(async () => ({
+        ok: true as const,
+        syncedAt: nowMs,
+        sources: [],
+        desiredMemberships: [
+          {
+            sourceId: 'mhs_1',
+            hostDeviceId: 'dev-local',
+            localProviderId: 'anthropic',
+            cindyShareId: 'sh-1',
+            personId: 11,
+            personName: 'Alice',
+            cindyMemberId: null,
+            memberJoinedAt: null,
+            state: 'invite_issued' as const,
+            desiredAction: 'need_invite' as const,
+            openModelKeys: ['claude-sonnet-4'],
+            openWireModels: { 'claude-code': ['claude-sonnet-4'] },
+            pendingPairingJobId: 'mhp_issued_live',
+          },
+        ],
+        pendingInviteJobs: [],
+      })),
+      getMySources: vi.fn(async () => ({ ok: true as const, sources: [] })),
+      toggleSourceShare: vi.fn(),
+      deleteSource: vi.fn(),
+      reportMembershipReconcile: vi.fn(async () => ({ ok: true as const, updated: 0 })),
+      reportSharerQuota: vi.fn(async () => ({ supported: true as const, updated: 0 })),
+      submitPairingInvite: vi.fn(),
+      revokePairingJob,
+    };
+
+    const reconciler = createSharerReconciler({
+      statePort: port,
+      fence,
+      psb,
+      getAuthScope: () => ({ dataOwnerId: 'owner-1', authRealm: 'cn' }),
+      getLocalDevice: () => ({ deviceId: 'dev-local', deviceName: 'Local', remoteControlReady: true }),
+      listLocalProviders: async () => [makeProvider()],
+      listRemoteDevices: async () => [],
+      remoteInvoke: vi.fn(),
+      localShare: {
+        getOwnedSnapshot: () => [
+          {
+            shareId: 'sh-1',
+            providerId: 'anthropic',
+            providerLabel: 'Anthropic',
+            hostDeviceId: 'dev-local',
+            createdAt: '2026-01-01T00:00:00.000Z',
+            members: [],
+            requests: [],
+            links: [
+              { linkId: 'a'.repeat(64), createdAt: '2026-01-01T00:00:00.000Z', expiresAt: new Date(nowMs + 60_000).toISOString() },
+              { linkId: 'b'.repeat(64), createdAt: '2026-01-01T00:00:00.000Z', expiresAt: new Date(nowMs + 60_000).toISOString() },
+            ],
+          },
+        ],
+        refreshHost: async () => undefined,
+        createSilentLink: vi.fn(),
+        revokeLink,
+        setMember: vi.fn(),
+        setModelAccess: vi.fn(),
+        notifyMemberReady: vi.fn(),
+      },
+      now: () => nowMs,
+    });
+
+    await reconciler.syncNow();
+    expect(revokeLink).toHaveBeenCalledTimes(1);
+    expect(revokeLink).toHaveBeenCalledWith('b'.repeat(64));
+    expect(getState().pendingInvites['mhp_issued_live']?.state).toBe('active');
+    expect(getState().pendingInvites['mhp_cancelled']).toBeUndefined();
+  });
+
+  it('safely revokes unused invite links when adopting a pre-existing manual member and preserves fence on LINK_USED or transient errors', async () => {
+    const nowMs = 1_700_000_600_000;
+    const manualKey1 = memberGenerationKey('sh-1', 'mem-manual-1', '2025-12-01T00:00:00.000Z');
+    const manualKey2 = memberGenerationKey('sh-1', 'mem-manual-2', '2025-12-02T00:00:00.000Z');
+    const manualKey3 = memberGenerationKey('sh-1', 'mem-manual-3', '2025-12-03T00:00:00.000Z');
+    const { port, getState } = createMemoryPort({
+      ...createDefaultMekaProviderHubState(),
+      hubEnabled: true,
+      selectedSources: { [sourceSelectionKey('dev-local', 'anthropic')]: true },
+      manualMemberGenerations: [manualKey1, manualKey2, manualKey3],
+      pendingInvites: {
+        mhp_unused_ok: {
+          jobId: 'mhp_unused_ok',
+          sourceId: 'mhs_1',
+          hostDeviceId: 'dev-local',
+          localProviderId: 'anthropic',
+          shareId: 'sh-1',
+          linkId: '1'.repeat(64),
+          targetPersonId: 101,
+          expiresAt: nowMs + 60_000,
+          createdAt: nowMs - 1_000,
+          state: 'active',
+        },
+        mhp_link_used: {
+          jobId: 'mhp_link_used',
+          sourceId: 'mhs_1',
+          hostDeviceId: 'dev-local',
+          localProviderId: 'anthropic',
+          shareId: 'sh-1',
+          linkId: '2'.repeat(64),
+          targetPersonId: 102,
+          expiresAt: nowMs + 60_000,
+          createdAt: nowMs - 1_000,
+          state: 'active',
+        },
+        mhp_transient_err: {
+          jobId: 'mhp_transient_err',
+          sourceId: 'mhs_1',
+          hostDeviceId: 'dev-local',
+          localProviderId: 'anthropic',
+          shareId: 'sh-1',
+          linkId: '3'.repeat(64),
+          targetPersonId: 103,
+          expiresAt: nowMs + 60_000,
+          createdAt: nowMs - 1_000,
+          state: 'active',
+        },
+      },
+    });
+    const fence = createPendingJoinFenceEngine(port);
+    let strangerJoined = false;
+    const revokedLinks: string[] = [];
+    const modelAccessWrites: Array<{ providerId: string; models: string[] | null; memberId?: string }> = [];
+    const reportedBatches: Array<Parameters<MekaProviderHubPsbClient['reportMembershipReconcile']>[0]> = [];
+    const revokeLink = vi.fn(async (linkId: string) => {
+      revokedLinks.push(linkId);
+      if (linkId === '2'.repeat(64)) {
+        strangerJoined = true;
+        throw Object.assign(new Error('used'), { code: 'PROVIDER_SHARE_LINK_USED' });
+      }
+      if (linkId === '3'.repeat(64)) {
+        throw new Error('ETIMEDOUT');
+      }
+    });
+    const psb: MekaProviderHubPsbClient = {
+      getCatalog: vi.fn(),
+      getPendingPairings: vi.fn(),
+      claimPairingJob: vi.fn(),
+      adoptMembership: vi.fn(),
+      retryMembershipConflict: vi.fn(),
+      resetCooldowns: vi.fn(),
+      syncSources: vi.fn(async () => ({
+        ok: true as const,
+        syncedAt: nowMs,
+        sources: [],
+        desiredMemberships: [
+          {
+            sourceId: 'mhs_1',
+            hostDeviceId: 'dev-local',
+            localProviderId: 'anthropic',
+            cindyShareId: 'sh-1',
+            personId: 101,
+            personName: 'Manual 1',
+            cindyMemberId: 'mem-manual-1',
+            memberJoinedAt: 1_700_000_000_000,
+            state: 'guest_joined' as const,
+            desiredAction: 'keep' as const,
+            openModelKeys: ['claude-sonnet-4'],
+            openWireModels: { 'claude-code': ['claude-sonnet-4'] },
+            pendingPairingJobId: null,
+          },
+          {
+            sourceId: 'mhs_1',
+            hostDeviceId: 'dev-local',
+            localProviderId: 'anthropic',
+            cindyShareId: 'sh-1',
+            personId: 102,
+            personName: 'Manual 2',
+            cindyMemberId: 'mem-manual-2',
+            memberJoinedAt: 1_700_000_000_000,
+            state: 'guest_joined' as const,
+            desiredAction: 'keep' as const,
+            openModelKeys: ['claude-sonnet-4'],
+            openWireModels: { 'claude-code': ['claude-sonnet-4'] },
+            pendingPairingJobId: null,
+          },
+          {
+            sourceId: 'mhs_1',
+            hostDeviceId: 'dev-local',
+            localProviderId: 'anthropic',
+            cindyShareId: 'sh-1',
+            personId: 103,
+            personName: 'Manual 3',
+            cindyMemberId: 'mem-manual-3',
+            memberJoinedAt: 1_700_000_000_000,
+            state: 'guest_joined' as const,
+            desiredAction: 'keep' as const,
+            openModelKeys: ['claude-sonnet-4'],
+            openWireModels: { 'claude-code': ['claude-sonnet-4'] },
+            pendingPairingJobId: null,
+          },
+        ],
+        pendingInviteJobs: [],
+      })),
+      getMySources: vi.fn(async () => ({ ok: true as const, sources: [] })),
+      toggleSourceShare: vi.fn(),
+      deleteSource: vi.fn(),
+      reportMembershipReconcile: vi.fn(async (reports) => {
+        reportedBatches.push(reports);
+        return { ok: true as const, updated: reports.length };
+      }),
+      reportSharerQuota: vi.fn(async () => ({ supported: true as const, updated: 0 })),
+      submitPairingInvite: vi.fn(),
+      revokePairingJob: vi.fn(async () => ({ ok: true as const, jobId: '', state: 'revoked' as const })),
+    };
+
+    const reconciler = createSharerReconciler({
+      statePort: port,
+      fence,
+      psb,
+      getAuthScope: () => ({ dataOwnerId: 'owner-1', authRealm: 'cn' }),
+      getLocalDevice: () => ({ deviceId: 'dev-local', deviceName: 'Local', remoteControlReady: true }),
+      listLocalProviders: async () => [makeProvider()],
+      listRemoteDevices: async () => [],
+      remoteInvoke: vi.fn(),
+      localShare: {
+        getOwnedSnapshot: () => [
+          {
+            shareId: 'sh-1',
+            providerId: 'anthropic',
+            providerLabel: 'Anthropic',
+            hostDeviceId: 'dev-local',
+            createdAt: '2026-01-01T00:00:00.000Z',
+            members: [
+              { memberId: 'mem-manual-1', displayName: 'Manual 1', avatarUrl: null, region: 'cn', status: 'active', joinedAt: '2025-12-01T00:00:00.000Z' },
+              { memberId: 'mem-manual-2', displayName: 'Manual 2', avatarUrl: null, region: 'cn', status: 'active', joinedAt: '2025-12-02T00:00:00.000Z' },
+              { memberId: 'mem-manual-3', displayName: 'Manual 3', avatarUrl: null, region: 'cn', status: 'active', joinedAt: '2025-12-03T00:00:00.000Z' },
+              ...(strangerJoined
+                ? [{ memberId: 'mem-stranger', displayName: 'Stranger', avatarUrl: null, region: 'cn' as const, status: 'active' as const, joinedAt: '2026-01-05T00:00:00.000Z' }]
+                : []),
+            ],
+            requests: [],
+            links: [
+              { linkId: '1'.repeat(64), createdAt: '2026-01-01T00:00:00.000Z', expiresAt: new Date(nowMs + 60_000).toISOString() },
+              ...(strangerJoined
+                ? []
+                : [{ linkId: '2'.repeat(64), createdAt: '2026-01-01T00:00:00.000Z', expiresAt: new Date(nowMs + 60_000).toISOString() }]),
+              { linkId: '3'.repeat(64), createdAt: '2026-01-01T00:00:00.000Z', expiresAt: new Date(nowMs + 60_000).toISOString() },
+            ],
+          },
+        ],
+        refreshHost: async () => undefined,
+        createSilentLink: vi.fn(),
+        revokeLink,
+        setMember: vi.fn(),
+        setModelAccess: vi.fn(async (providerId: string, models: string[] | null, memberId?: string) => {
+          modelAccessWrites.push({ providerId, models, memberId });
+        }),
+        notifyMemberReady: vi.fn(),
+      },
+      now: () => nowMs,
+    });
+
+    await reconciler.syncNow();
+    expect(revokedLinks).toContain('1'.repeat(64));
+    expect(revokedLinks).toContain('2'.repeat(64));
+    expect(revokedLinks).toContain('3'.repeat(64));
+    const finalState = getState();
+    expect(finalState.pendingInvites['mhp_unused_ok']).toBeUndefined();
+    expect(finalState.pendingInvites['mhp_link_used']?.state).toBe('link_used_unclaimed');
+    expect(finalState.pendingInvites['mhp_transient_err']?.state).toBe('active');
+    expect(finalState.psbMemberPolicies[manualKey1]?.ready).toBe(true);
+    expect(finalState.psbMemberPolicies[manualKey2]?.ready).toBe(true);
+    expect(finalState.psbMemberPolicies[manualKey3]?.ready).toBe(true);
+    expect(fence.isMemberAllowedByFence('sh-1', 'mem-stranger', '2026-01-05T00:00:00.000Z')).toBe(false);
+    expect(modelAccessWrites).toContainEqual({
+      providerId: 'anthropic',
+      models: [],
+      memberId: 'mem-stranger',
+    });
+    expect(reportedBatches).toHaveLength(1);
+    const person102Reports = reportedBatches[0]!.filter((r) => r.personId === 102);
+    expect(person102Reports).toHaveLength(1);
+    expect(person102Reports[0]?.state).toBe('synced');
+    expect(reportedBatches[0]!.some((r) => r.state === 'manual_conflict')).toBe(false);
+  });
+
+  it('writes narrowed setModelAccess before resuming paused members on both local and remote keep paths', async () => {
+    const nowMs = 1_700_000_700_000;
+    const localCallOrder: string[] = [];
+    const remoteCallOrder: string[] = [];
+    const { port } = createMemoryPort({
+      ...createDefaultMekaProviderHubState(),
+      hubEnabled: true,
+      selectedSources: {
+        [sourceSelectionKey('dev-local', 'anthropic')]: true,
+        [sourceSelectionKey('dev-remote', 'openai')]: true,
+      },
+    });
+    const fence = createPendingJoinFenceEngine(port);
+    const remoteProvider = makeProvider({ id: 'openai', name: 'OpenAI', remoteInvocationEnabled: true });
+    const remoteInvoke = vi.fn(async (_deviceId: string, channel: string) => {
+      if (channel === 'maker:provider:list') {
+        return { ok: true as const, result: { providers: [remoteProvider] } };
+      }
+      return { ok: true as const, result: [] };
+    });
+    const invokeManagement = vi.fn(async (_invoke: unknown, _deviceId: string, request: unknown) => {
+      const cmd = (request as { command: { action: string; memberId?: string; status?: string } }).command;
+      if (cmd.action === 'owned') {
+        return {
+          ready: true,
+          shares: [
+            {
+              shareId: 'sh-remote',
+              providerId: 'openai',
+              providerLabel: 'OpenAI',
+              hostDeviceId: 'dev-remote',
+              createdAt: '2026-01-01T00:00:00.000Z',
+              members: [
+                { memberId: 'mem-remote-paused', displayName: 'Paused Remote', avatarUrl: null, region: 'cn', status: 'paused', joinedAt: '2026-01-01T00:00:00.000Z' },
+              ],
+              requests: [],
+              links: [],
+            },
+          ],
+        };
+      }
+      if (cmd.action === 'set-model-access' && cmd.memberId === 'mem-remote-paused') {
+        remoteCallOrder.push('set-model-access');
+      }
+      if (cmd.action === 'set-member' && cmd.memberId === 'mem-remote-paused' && cmd.status === 'resume') {
+        remoteCallOrder.push('resume');
+      }
+      if (cmd.action === 'get-model-access') {
+        return { models: null, providerModels: null };
+      }
+      return { ok: true };
+    });
+
+    const psb: MekaProviderHubPsbClient = {
+      getCatalog: vi.fn(),
+      getPendingPairings: vi.fn(),
+      claimPairingJob: vi.fn(),
+      adoptMembership: vi.fn(),
+      retryMembershipConflict: vi.fn(),
+      resetCooldowns: vi.fn(),
+      syncSources: vi.fn(async () => ({
+        ok: true as const,
+        syncedAt: nowMs,
+        sources: [],
+        desiredMemberships: [
+          {
+            sourceId: 'mhs_local',
+            hostDeviceId: 'dev-local',
+            localProviderId: 'anthropic',
+            cindyShareId: 'sh-local',
+            personId: 1,
+            personName: 'Paused Local',
+            cindyMemberId: 'mem-local-paused',
+            memberJoinedAt: nowMs,
+            state: 'paused' as const,
+            desiredAction: 'keep' as const,
+            openModelKeys: ['claude-sonnet-4'],
+            openWireModels: { 'claude-code': ['claude-sonnet-4'] },
+            pendingPairingJobId: null,
+          },
+          {
+            sourceId: 'mhs_remote',
+            hostDeviceId: 'dev-remote',
+            localProviderId: 'openai',
+            cindyShareId: 'sh-remote',
+            personId: 2,
+            personName: 'Paused Remote',
+            cindyMemberId: 'mem-remote-paused',
+            memberJoinedAt: nowMs,
+            state: 'paused' as const,
+            desiredAction: 'keep' as const,
+            openModelKeys: ['claude-sonnet-4'],
+            openWireModels: { 'claude-code': ['claude-sonnet-4'] },
+            pendingPairingJobId: null,
+          },
+        ],
+        pendingInviteJobs: [],
+      })),
+      getMySources: vi.fn(async () => ({ ok: true as const, sources: [] })),
+      toggleSourceShare: vi.fn(),
+      deleteSource: vi.fn(),
+      reportMembershipReconcile: vi.fn(async () => ({ ok: true as const, updated: 2 })),
+      reportSharerQuota: vi.fn(async () => ({ supported: true as const, updated: 0 })),
+      submitPairingInvite: vi.fn(),
+      revokePairingJob: vi.fn(),
+    };
+
+    const reconciler = createSharerReconciler({
+      statePort: port,
+      fence,
+      psb,
+      getAuthScope: () => ({ dataOwnerId: 'owner-1', authRealm: 'cn' }),
+      getLocalDevice: () => ({ deviceId: 'dev-local', deviceName: 'Local', remoteControlReady: true }),
+      listLocalProviders: async () => [makeProvider()],
+      listRemoteDevices: async () => [
+        {
+          deviceId: 'dev-remote',
+          name: 'Remote',
+          online: true,
+          platform: 'linux',
+          isSelf: false,
+          remoteControlEnabled: true,
+          controlEnabled: true,
+        } as never,
+      ],
+      remoteInvoke: remoteInvoke as never,
+      invokeManagement: invokeManagement as never,
+      localShare: {
+        getOwnedSnapshot: () => [
+          {
+            shareId: 'sh-local',
+            providerId: 'anthropic',
+            providerLabel: 'Anthropic',
+            hostDeviceId: 'dev-local',
+            createdAt: '2026-01-01T00:00:00.000Z',
+            members: [
+              { memberId: 'mem-local-paused', displayName: 'Paused Local', avatarUrl: null, region: 'cn', status: 'paused', joinedAt: '2026-01-01T00:00:00.000Z' },
+            ],
+            requests: [],
+            links: [],
+          },
+        ],
+        refreshHost: async () => undefined,
+        createSilentLink: vi.fn(),
+        revokeLink: vi.fn(),
+        setMember: vi.fn(async (_memberId: string, status: string) => {
+          localCallOrder.push(status);
+        }),
+        setModelAccess: vi.fn(async () => {
+          localCallOrder.push('set-model-access');
+        }),
+        notifyMemberReady: vi.fn(),
+      },
+      now: () => nowMs,
+    });
+
+    await reconciler.syncNow();
+    expect(localCallOrder).toEqual(['set-model-access', 'resume']);
+    expect(remoteCallOrder).toEqual(['set-model-access', 'resume']);
+  });
+
+  it('skips remote keep when owned refresh fails (unreachable), reports member_not_found when confirmed missing, and removes policy on remote remove', async () => {
+    const nowMs = 1_700_000_800_000;
+    const remotePolicyKey = memberGenerationKey('sh-remote-remove', 'mem-rm', '2026-01-01T00:00:00.000Z');
+    const { port, getState } = createMemoryPort({
+      ...createDefaultMekaProviderHubState(),
+      hubEnabled: true,
+      selectedSources: {
+        [sourceSelectionKey('dev-unreachable', 'openai')]: true,
+        [sourceSelectionKey('dev-missing', 'openai')]: true,
+      },
+      psbMemberPolicies: {
+        [remotePolicyKey]: {
+          shareId: 'sh-remote-remove',
+          memberId: 'mem-rm',
+          joinedAt: '2026-01-01T00:00:00.000Z',
+          sourceId: 'mhs_missing',
+          personId: 3,
+          ready: true,
+          openModelKeys: ['claude-sonnet-4'],
+          syncedWireModels: ['claude-sonnet-4'],
+          updatedAt: nowMs - 10_000,
+        },
+      },
+    });
+    const fence = createPendingJoinFenceEngine(port);
+    const remoteProvider = makeProvider({ id: 'openai', name: 'OpenAI', remoteInvocationEnabled: true });
+    let unreachableOwnedCalls = 0;
+    const remoteModelAccessWrites: string[] = [];
+
+    const remoteInvoke = vi.fn(async (_deviceId: string, channel: string) => {
+      if (channel === 'maker:provider:list') {
+        return { ok: true as const, result: { providers: [remoteProvider] } };
+      }
+      return { ok: true as const, result: [] };
+    });
+    const invokeManagement = vi.fn(async (_invoke: unknown, deviceId: string, request: unknown) => {
+      const cmd = (request as { command: { action: string; memberId?: string } }).command;
+      if (cmd.action === 'owned') {
+        if (deviceId === 'dev-unreachable') {
+          unreachableOwnedCalls += 1;
+          if (unreachableOwnedCalls === 1) {
+            return {
+              ready: true,
+              shares: [
+                {
+                  shareId: 'sh-unreachable',
+                  providerId: 'openai',
+                  providerLabel: 'OpenAI',
+                  hostDeviceId: 'dev-unreachable',
+                  createdAt: '2026-01-01T00:00:00.000Z',
+                  members: [],
+                  requests: [],
+                  links: [],
+                },
+              ],
+            };
+          }
+          throw new Error('timeout');
+        }
+        return {
+          ready: true,
+          shares: [
+            {
+              shareId: 'sh-remote-remove',
+              providerId: 'openai',
+              providerLabel: 'OpenAI',
+              hostDeviceId: 'dev-missing',
+              createdAt: '2026-01-01T00:00:00.000Z',
+              members: [],
+              requests: [],
+              links: [],
+            },
+          ],
+        };
+      }
+      if (cmd.action === 'set-model-access') {
+        remoteModelAccessWrites.push(`${deviceId}:${cmd.memberId ?? 'provider'}`);
+      }
+      return { ok: true };
+    });
+
+    const reportedBatches: Array<Parameters<MekaProviderHubPsbClient['reportMembershipReconcile']>[0]> = [];
+    const psb: MekaProviderHubPsbClient = {
+      getCatalog: vi.fn(),
+      getPendingPairings: vi.fn(),
+      claimPairingJob: vi.fn(),
+      adoptMembership: vi.fn(),
+      retryMembershipConflict: vi.fn(),
+      resetCooldowns: vi.fn(),
+      syncSources: vi.fn(async () => ({
+        ok: true as const,
+        syncedAt: nowMs,
+        sources: [],
+        desiredMemberships: [
+          {
+            sourceId: 'mhs_unreachable',
+            hostDeviceId: 'dev-unreachable',
+            localProviderId: 'openai',
+            cindyShareId: 'sh-unreachable',
+            personId: 1,
+            personName: 'Ghost Unreachable',
+            cindyMemberId: 'mem-unreachable',
+            memberJoinedAt: nowMs,
+            state: 'guest_joined' as const,
+            desiredAction: 'keep' as const,
+            openModelKeys: ['claude-sonnet-4'],
+            openWireModels: { 'claude-code': ['claude-sonnet-4'] },
+            pendingPairingJobId: null,
+          },
+          {
+            sourceId: 'mhs_missing',
+            hostDeviceId: 'dev-missing',
+            localProviderId: 'openai',
+            cindyShareId: 'sh-remote-remove',
+            personId: 2,
+            personName: 'Missing Member',
+            cindyMemberId: 'mem-gone',
+            memberJoinedAt: nowMs,
+            state: 'guest_joined' as const,
+            desiredAction: 'keep' as const,
+            openModelKeys: ['claude-sonnet-4'],
+            openWireModels: { 'claude-code': ['claude-sonnet-4'] },
+            pendingPairingJobId: null,
+          },
+          {
+            sourceId: 'mhs_missing',
+            hostDeviceId: 'dev-missing',
+            localProviderId: 'openai',
+            cindyShareId: 'sh-remote-remove',
+            personId: 3,
+            personName: 'Removed Member',
+            cindyMemberId: 'mem-rm',
+            memberJoinedAt: nowMs,
+            state: 'removing' as const,
+            desiredAction: 'remove' as const,
+            openModelKeys: [],
+            openWireModels: {},
+            pendingPairingJobId: null,
+          },
+        ],
+        pendingInviteJobs: [],
+      })),
+      getMySources: vi.fn(async () => ({ ok: true as const, sources: [] })),
+      toggleSourceShare: vi.fn(),
+      deleteSource: vi.fn(),
+      reportMembershipReconcile: vi.fn(async (reports) => {
+        reportedBatches.push(reports);
+        return { ok: true as const, updated: reports.length };
+      }),
+      reportSharerQuota: vi.fn(async () => ({ supported: true as const, updated: 0 })),
+      submitPairingInvite: vi.fn(),
+      revokePairingJob: vi.fn(),
+    };
+
+    const reconciler = createSharerReconciler({
+      statePort: port,
+      fence,
+      psb,
+      getAuthScope: () => ({ dataOwnerId: 'owner-1', authRealm: 'cn' }),
+      getLocalDevice: () => ({ deviceId: 'dev-local', deviceName: 'Local', remoteControlReady: true }),
+      listLocalProviders: async () => [],
+      listRemoteDevices: async () => [
+        {
+          deviceId: 'dev-unreachable',
+          name: 'Unreachable Remote',
+          online: true,
+          platform: 'linux',
+          isSelf: false,
+          remoteControlEnabled: true,
+          controlEnabled: true,
+        } as never,
+        {
+          deviceId: 'dev-missing',
+          name: 'Missing Member Remote',
+          online: true,
+          platform: 'linux',
+          isSelf: false,
+          remoteControlEnabled: true,
+          controlEnabled: true,
+        } as never,
+      ],
+      remoteInvoke: remoteInvoke as never,
+      invokeManagement: invokeManagement as never,
+      localShare: {
+        getOwnedSnapshot: () => [],
+        refreshHost: async () => undefined,
+        createSilentLink: vi.fn(),
+        revokeLink: vi.fn(),
+        setMember: vi.fn(),
+        setModelAccess: vi.fn(),
+        notifyMemberReady: vi.fn(),
+      },
+      now: () => nowMs,
+    });
+
+    await reconciler.syncNow();
+
+    expect(reportedBatches).toHaveLength(1);
+    expect(reportedBatches[0]).toEqual([
+      {
+        sourceId: 'mhs_missing',
+        personId: 2,
+        cindyShareId: 'sh-remote-remove',
+        cindyMemberId: 'mem-gone',
+        state: 'removed',
+        syncedModels: [],
+        lastError: 'member_not_found',
+      },
+      {
+        sourceId: 'mhs_missing',
+        personId: 3,
+        cindyShareId: 'sh-remote-remove',
+        cindyMemberId: 'mem-rm',
+        state: 'removed',
+        syncedModels: [],
+        lastError: null,
+      },
+    ]);
+    expect(remoteModelAccessWrites).toEqual(['dev-missing:mem-rm']);
+    expect(getState().psbMemberPolicies[remotePolicyKey]).toBeUndefined();
   });
 });
