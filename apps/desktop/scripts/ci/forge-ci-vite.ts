@@ -15,6 +15,12 @@ import {
   type ConfigEnv,
   type UserConfig,
 } from 'vite';
+import {
+  evaluateForgeViteCache,
+  storeForgeViteCache,
+  tryRestoreForgeViteCache,
+} from './forge-vite-cache-core.mjs';
+import type { ForgeViteBuildCacheOptions } from './forge-vite-cache';
 
 export const VITE_CONCURRENCY_ENV = 'CINDY_VITE_CONCURRENCY';
 
@@ -42,6 +48,9 @@ export interface ForgeVitePackagingOptions {
   availableParallelism?: () => number;
   loadConfig?: ViteConfigFileLoader;
   targetResolvers?: Partial<ViteTargetConfigResolvers>;
+  platform?: string;
+  isProd?: boolean;
+  viteCache?: ForgeViteBuildCacheOptions;
 }
 
 interface ListrTaskLike {
@@ -378,11 +387,37 @@ export function serializeCiVitePackaging(
             );
           }
 
+          const pluginInternal = plugin as unknown as {
+            isProd?: boolean;
+            projectDir?: string;
+            baseDir?: string;
+            config?: VitePluginConfig;
+          };
+          const cacheDesktopRoot = options?.viteCache?.desktopRoot ?? pluginInternal.projectDir;
+          const cacheBaseDir =
+            pluginInternal.baseDir ??
+            (cacheDesktopRoot ? path.join(cacheDesktopRoot, '.vite') : undefined);
+          const effectiveCacheEnv = options?.viteCache?.env ?? options?.env ?? process.env;
+          const cacheEvaluation = evaluateForgeViteCache({
+            ...options?.viteCache,
+            env: effectiveCacheEnv,
+            platform: options?.viteCache?.platform ?? options?.platform,
+            isProd: options?.viteCache?.isProd ?? options?.isProd ?? true,
+            serialCiVite: enabled,
+            desktopRoot: cacheDesktopRoot,
+          });
+          if (cacheEvaluation.eligible && cacheBaseDir) {
+            if (tryRestoreForgeViteCache(cacheBaseDir, cacheEvaluation.descriptor, options?.viteCache)) {
+              pluginInternal.isProd = true;
+              return undefined;
+            }
+          }
+
           const concurrency = resolveViteBuildConcurrency(options);
           const runPooled = createConcurrencyLimiter(concurrency);
           const runHeavy = createConcurrencyLimiter(1, { yieldAfterTask: true });
           const mainBuildIndices = new Set<number>();
-          const buildEntries = (plugin as { config?: VitePluginConfig }).config?.build;
+          const buildEntries = pluginInternal.config?.build;
           if (Array.isArray(buildEntries)) {
             buildEntries
               .filter((entry) => Boolean(entry?.config))
@@ -431,6 +466,35 @@ export function serializeCiVitePackaging(
               const wrappedGroups = Array.isArray(groupTasks)
                 ? groupTasks.map((entry, groupIndex) => wrapGroupTask(entry, groupIndex))
                 : groupTasks;
+              if (cacheEvaluation.eligible && cacheBaseDir) {
+                return Reflect.apply(task.newListr, task, [
+                  [
+                    {
+                      title: 'Building Vite targets...',
+                      task: (_outerCtx: unknown, outerSubtask: unknown) => {
+                        if (!isListrWrapperLike(outerSubtask)) return undefined;
+                        return Reflect.apply(outerSubtask.newListr, outerSubtask, [
+                          wrappedGroups,
+                          groupOptions,
+                        ]);
+                      },
+                    },
+                    {
+                      title: 'Saving Vite build cache...',
+                      task: () => {
+                        storeForgeViteCache(cacheBaseDir, cacheEvaluation.descriptor, {
+                          env: effectiveCacheEnv,
+                          maxBytes: options?.viteCache?.maxBytes,
+                          maxEntries: options?.viteCache?.maxEntries,
+                          requiredArtifacts: options?.viteCache?.requiredArtifacts,
+                          logger: options?.viteCache?.logger,
+                        });
+                      },
+                    },
+                  ],
+                  { concurrent: false },
+                ]);
+              }
               return Reflect.apply(task.newListr, task, [wrappedGroups, groupOptions]);
             }),
             args,

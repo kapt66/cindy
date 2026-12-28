@@ -2809,7 +2809,10 @@ const config: ForgeConfig = {
           config: 'vite.renderer.config.ts',
         },
       ],
-    }), serialCiVite)]),
+    }), serialCiVite, {
+      platform: requestedTargetPlatform(),
+      isProd: !isDev,
+    })]),
     ...(isDev
       ? []
       : [
