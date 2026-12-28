@@ -1,7 +1,7 @@
 import type { PsbRemoteWorkspace } from '../../shared/psb-remote-workspace.js';
+import { ownerScopedUserDataPath } from '../appSessionState.js';
 import { createLogger } from '../logger.js';
 import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
-import { userDataPath } from '../userDataPath.js';
 import {
   createPsbAdminRecentWorkspaceStore,
   normalizePsbAdminRecentState,
@@ -22,7 +22,7 @@ function createRecentWorkspaceIo(): PsbAdminRecentWorkspaceIo {
     workspaceSnapshots: [],
   };
   const file = createOverrideSettingsFile<PsbAdminRecentWorkspaceFile>({
-    filePath: () => userDataPath(PSB_ADMIN_RECENT_WORKSPACE_FILE),
+    filePath: () => ownerScopedUserDataPath(PSB_ADMIN_RECENT_WORKSPACE_FILE),
     defaults,
     normalize: (raw) => {
       const state = normalizePsbAdminRecentState(raw);
@@ -65,6 +65,10 @@ let storeSingleton: PsbAdminRecentWorkspaceStore | null = null;
 export function getPsbAdminRecentWorkspaceStore(): PsbAdminRecentWorkspaceStore {
   if (!storeSingleton) storeSingleton = createPsbAdminRecentWorkspaceStore(createRecentWorkspaceIo());
   return storeSingleton;
+}
+
+export function disposePsbAdminRecentWorkspaceStore(): void {
+  storeSingleton = null;
 }
 
 export type PsbWorkspaceObservation = Pick<

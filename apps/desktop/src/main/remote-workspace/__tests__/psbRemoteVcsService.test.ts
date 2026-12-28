@@ -494,4 +494,24 @@ describe('PSB 会话工作区上下文缓存与冷启动单飞解析', () => {
     expect(queryResult).toMatchObject({ ok: true, action: 'info', depotRoot: '//saga2/main' });
     service.dispose();
   });
+
+  it('silently clears cached vcsNotices on app session invalidation without broadcasting to the next owner', async () => {
+    const harness = createHarness([
+      () => jsonResponse(200, { data: { workspace: workspaceRow(), vcs: ADVISORY_VCS } }),
+    ]);
+    await harness.service.occupyWorkspace('ws-1');
+    expect(harness.service.readWorkspaceVcsNotice('ws-1')).toMatchObject({ code: 'WORKSPACE_VCS_DIRTY' });
+    expect(harness.emitted).toHaveLength(1);
+    expect(harness.cleared).toHaveLength(0);
+
+    const releaseBoundary = beginAppSessionBoundary();
+    try {
+      expect(harness.service.readWorkspaceVcsNotice('ws-1')).toBeNull();
+      expect(harness.emitted).toHaveLength(1);
+      expect(harness.cleared).toHaveLength(0);
+    } finally {
+      releaseBoundary();
+      harness.service.dispose();
+    }
+  });
 });

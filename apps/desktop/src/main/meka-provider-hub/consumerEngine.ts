@@ -99,6 +99,7 @@ const CLEAR_LAST_ADOPTED_STATES = new Set<MekaHubMembershipState>([
 export function createMekaProviderHubConsumerEngine(deps: ConsumerEngineDeps) {
   const now = () => deps.now?.() ?? Date.now();
   const isReceivedSharesConfirmed = () => deps.isReceivedSharesConfirmed?.() ?? false;
+  let sessionGeneration = 0;
   let snapshot: MekaProviderHubCatalogSnapshot = createEmptyMekaProviderHubCatalogSnapshot();
   let lastSerialized = JSON.stringify(snapshot);
   let inflight: Promise<MekaProviderHubCatalogSnapshot> | null = null;
@@ -108,6 +109,10 @@ export function createMekaProviderHubConsumerEngine(deps: ConsumerEngineDeps) {
   const adoptCooldownBySource = new Map<string, number>();
   const retryCooldownBySource = new Map<string, number>();
   const lastAdoptedKeyBySource = new Map<string, string>();
+
+  function isCurrentGen(gen: number): boolean {
+    return gen === sessionGeneration;
+  }
 
   function buildCatalogSnapshot(catalog: PsbHubCatalogResponse): MekaProviderHubCatalogSnapshot {
     return {
@@ -126,7 +131,8 @@ export function createMekaProviderHubConsumerEngine(deps: ConsumerEngineDeps) {
     };
   }
 
-  function publish(next: MekaProviderHubCatalogSnapshot): void {
+  function publish(next: MekaProviderHubCatalogSnapshot, expectedGen?: number): void {
+    if (expectedGen !== undefined && expectedGen !== sessionGeneration) return;
     snapshot = next;
     const serialized = JSON.stringify(next);
     if (serialized !== lastSerialized) {
@@ -135,13 +141,14 @@ export function createMekaProviderHubConsumerEngine(deps: ConsumerEngineDeps) {
     }
   }
 
-  async function processPendingPairing(job: PsbHubPendingPairingItem): Promise<boolean> {
-    if (claimingJobs.has(job.jobId)) return false;
+  async function processPendingPairing(job: PsbHubPendingPairingItem, gen: number): Promise<boolean> {
+    if (!isCurrentGen(gen) || claimingJobs.has(job.jobId)) return false;
     claimingJobs.add(job.jobId);
     try {
       const preMatched = findMatchingReceivedShare(deps.getReceivedShares(), job);
       if (preMatched?.memberId) {
         await deps.refreshReceivedShares('psb-hub-adopt-verify').catch(() => undefined);
+        if (!isCurrentGen(gen)) return false;
         const verified = findMatchingReceivedShare(deps.getReceivedShares(), job);
         if (verified?.memberId) {
           try {
@@ -154,6 +161,7 @@ export function createMekaProviderHubConsumerEngine(deps: ConsumerEngineDeps) {
             });
             return true;
           } catch (claimError) {
+            if (!isCurrentGen(gen)) return false;
             deps.warn?.('Failed to claim pre-matched PSB provider share adoption', {
               jobId: job.jobId,
               sourceId: job.sourceId,
@@ -164,9 +172,12 @@ export function createMekaProviderHubConsumerEngine(deps: ConsumerEngineDeps) {
         }
       }
 
+      if (!isCurrentGen(gen)) return false;
       const state = await deps.sendSilentShareRequest(job.inviteUrl);
+      if (!isCurrentGen(gen)) return false;
       if (state.status === 'approved') {
         await deps.refreshReceivedShares('psb-hub-join').catch(() => undefined);
+        if (!isCurrentGen(gen)) return false;
         const receivedShares = deps.getReceivedShares();
         const matched =
           findMatchingReceivedShare(receivedShares, job)
@@ -191,8 +202,10 @@ export function createMekaProviderHubConsumerEngine(deps: ConsumerEngineDeps) {
       }
       return false;
     } catch (error) {
+      if (!isCurrentGen(gen)) return false;
       if (isAlreadyMemberError(error)) {
         await deps.refreshReceivedShares('psb-hub-already-member').catch(() => undefined);
+        if (!isCurrentGen(gen)) return false;
         const matched = findMatchingReceivedShare(deps.getReceivedShares(), job);
         if (matched?.memberId) {
           try {
@@ -205,6 +218,7 @@ export function createMekaProviderHubConsumerEngine(deps: ConsumerEngineDeps) {
             });
             return true;
           } catch (claimError) {
+            if (!isCurrentGen(gen)) return false;
             deps.warn?.('Failed to claim in-place PSB provider share adoption', {
               jobId: job.jobId,
               sourceId: job.sourceId,
@@ -230,15 +244,18 @@ export function createMekaProviderHubConsumerEngine(deps: ConsumerEngineDeps) {
       }).catch(() => undefined);
       return false;
     } finally {
-      claimingJobs.delete(job.jobId);
+      if (isCurrentGen(gen)) {
+        claimingJobs.delete(job.jobId);
+      }
     }
   }
 
-  async function runRefresh(): Promise<MekaProviderHubCatalogSnapshot> {
+  async function runRefresh(gen: number): Promise<MekaProviderHubCatalogSnapshot> {
+    if (!isCurrentGen(gen)) return snapshot;
     const scope = deps.getAuthScope();
     if (!scope) {
       const empty = createEmptyMekaProviderHubCatalogSnapshot();
-      publish(empty);
+      publish(empty, gen);
       return empty;
     }
     const accountHash = computeMekaHubAccountHash(scope.authRealm, scope.dataOwnerId);
@@ -247,24 +264,29 @@ export function createMekaProviderHubConsumerEngine(deps: ConsumerEngineDeps) {
         cindyAccountHash: accountHash,
         authRealm: scope.authRealm,
       });
+      if (!isCurrentGen(gen)) return snapshot;
       for (const job of pending.jobs) {
+        if (!isCurrentGen(gen)) return snapshot;
         if (job.expiresAt <= now()) continue;
-        await processPendingPairing(job);
+        await processPendingPairing(job, gen);
       }
     } catch (error) {
+      if (!isCurrentGen(gen)) return snapshot;
       deps.warn?.('Failed to poll pending PSB pairings', {
         error: error instanceof Error ? error.message : String(error),
       });
     }
 
+    if (!isCurrentGen(gen)) return snapshot;
     try {
       const catalog = await deps.psb.getCatalog({
         cindyAccountHash: accountHash,
         authRealm: scope.authRealm,
         ...(scope.deviceId ? { deviceId: scope.deviceId } : {}),
       });
+      if (!isCurrentGen(gen)) return snapshot;
       let next = buildCatalogSnapshot(catalog);
-      publish(next);
+      publish(next, gen);
 
       for (const source of next.sharedSources) {
         if (CLEAR_LAST_ADOPTED_STATES.has(source.membershipState)) {
@@ -310,6 +332,7 @@ export function createMekaProviderHubConsumerEngine(deps: ConsumerEngineDeps) {
         if (needsPreAdoptRefresh && currentNow - lastPreAdoptRefreshAt >= PRE_ADOPT_REFRESH_COOLDOWN_MS) {
           lastPreAdoptRefreshAt = currentNow;
           await deps.refreshReceivedShares('psb-hub-pre-adopt').catch(() => undefined);
+          if (!isCurrentGen(gen)) return snapshot;
         }
 
         const receivedShares = deps.getReceivedShares();
@@ -319,6 +342,7 @@ export function createMekaProviderHubConsumerEngine(deps: ConsumerEngineDeps) {
         let catalogNeedsReload = false;
 
         for (const source of eligibleCandidates) {
+          if (!isCurrentGen(gen)) return snapshot;
           const matched = findMatchingReceivedShare(receivedShares, source);
           if (matched?.memberId && source.cindyShareId) {
             if (!adoptSupported) continue;
@@ -341,6 +365,7 @@ export function createMekaProviderHubConsumerEngine(deps: ConsumerEngineDeps) {
                 cindyAccountHash: accountHash,
                 authRealm: scope.authRealm,
               });
+              if (!isCurrentGen(gen)) return snapshot;
               if (!res.supported) {
                 adoptSupported = false;
                 continue;
@@ -350,6 +375,7 @@ export function createMekaProviderHubConsumerEngine(deps: ConsumerEngineDeps) {
                 catalogNeedsReload = true;
               }
             } catch (error) {
+              if (!isCurrentGen(gen)) return snapshot;
               const code = readErrorCode(error);
               deps.warn?.('Failed to adopt existing received share for PSB hub source', {
                 sourceId: source.sourceId,
@@ -373,6 +399,7 @@ export function createMekaProviderHubConsumerEngine(deps: ConsumerEngineDeps) {
                 cindyAccountHash: accountHash,
                 authRealm: scope.authRealm,
               });
+              if (!isCurrentGen(gen)) return snapshot;
               if (!res.supported) {
                 retrySupported = false;
                 continue;
@@ -381,6 +408,7 @@ export function createMekaProviderHubConsumerEngine(deps: ConsumerEngineDeps) {
                 catalogNeedsReload = true;
               }
             } catch (error) {
+              if (!isCurrentGen(gen)) return snapshot;
               const code = readErrorCode(error);
               deps.warn?.('Failed to retry manual_conflict for PSB hub source', {
                 sourceId: source.sourceId,
@@ -392,20 +420,23 @@ export function createMekaProviderHubConsumerEngine(deps: ConsumerEngineDeps) {
         }
 
         if (catalogNeedsReload) {
+          if (!isCurrentGen(gen)) return snapshot;
           try {
             const reloadedCatalog = await deps.psb.getCatalog({
               cindyAccountHash: accountHash,
               authRealm: scope.authRealm,
               ...(scope.deviceId ? { deviceId: scope.deviceId } : {}),
             });
+            if (!isCurrentGen(gen)) return snapshot;
             next = buildCatalogSnapshot(reloadedCatalog);
-            publish(next);
+            publish(next, gen);
             for (const source of next.sharedSources) {
               if (CLEAR_LAST_ADOPTED_STATES.has(source.membershipState)) {
                 lastAdoptedKeyBySource.delete(source.sourceId);
               }
             }
           } catch (error) {
+            if (!isCurrentGen(gen)) return snapshot;
             deps.warn?.('Failed to reload PSB catalog after membership adoption or conflict retry', {
               error: error instanceof Error ? error.message : String(error),
             });
@@ -413,6 +444,7 @@ export function createMekaProviderHubConsumerEngine(deps: ConsumerEngineDeps) {
         }
       }
 
+      if (!isCurrentGen(gen)) return snapshot;
       const receivedShareIds = new Set(deps.getReceivedShares().map((item) => item.shareId));
       const hasMissingSyncedShare = next.sharedSources.some(
         (source) =>
@@ -428,8 +460,9 @@ export function createMekaProviderHubConsumerEngine(deps: ConsumerEngineDeps) {
         lastMissingShareRefreshAt = now();
         await deps.refreshReceivedShares('psb-hub-synced-missing').catch(() => undefined);
       }
-      return next;
+      return isCurrentGen(gen) ? next : snapshot;
     } catch (error) {
+      if (!isCurrentGen(gen)) return snapshot;
       const message = error instanceof Error ? error.message : String(error);
       const next: MekaProviderHubCatalogSnapshot = {
         ...snapshot,
@@ -437,20 +470,26 @@ export function createMekaProviderHubConsumerEngine(deps: ConsumerEngineDeps) {
         error: message,
         assignedGroup: snapshot.assignedGroup ?? null,
       };
-      publish(next);
+      publish(next, gen);
       return next;
     }
   }
 
   function refresh(): Promise<MekaProviderHubCatalogSnapshot> {
     if (inflight) return inflight;
-    inflight = runRefresh().finally(() => {
-      inflight = null;
+    const gen = sessionGeneration;
+    const run = runRefresh(gen).finally(() => {
+      if (inflight === run) {
+        inflight = null;
+      }
     });
-    return inflight;
+    inflight = run;
+    return run;
   }
 
   function clear(): void {
+    sessionGeneration += 1;
+    inflight = null;
     claimingJobs.clear();
     adoptCooldownBySource.clear();
     retryCooldownBySource.clear();

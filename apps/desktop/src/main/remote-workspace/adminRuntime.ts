@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto';
 
+import { activeOwnerScopeKey, onAppSessionInvalidated } from '../appSessionState.js';
 import { getSessionRowSnapshot } from '../localDb/sessionDispatchSnapshot.js';
 import { createLogger } from '../logger.js';
 import {
   PSB_ADMIN_RECENT_WORKSPACE_FILE,
+  disposePsbAdminRecentWorkspaceStore,
   getPsbAdminRecentWorkspaceStore,
 } from './adminRecentRuntime.js';
 import {
@@ -56,14 +58,28 @@ function createDefaultDeps(): PsbWorkspaceAdminServiceDeps {
 }
 
 let adminSingleton: PsbWorkspaceAdminService | null = null;
+let adminScopeKey: string | null = null;
 
 export function getPsbWorkspaceAdminService(): PsbWorkspaceAdminService {
-  if (!adminSingleton) adminSingleton = createPsbWorkspaceAdminService(createDefaultDeps());
+  const scopeKey = activeOwnerScopeKey();
+  if (adminSingleton && adminScopeKey !== scopeKey) {
+    disposePsbWorkspaceAdminService();
+  }
+  if (!adminSingleton) {
+    adminSingleton = createPsbWorkspaceAdminService(createDefaultDeps());
+    adminScopeKey = scopeKey;
+  }
   return adminSingleton;
 }
 
 export function disposePsbWorkspaceAdminService(): void {
   const current = adminSingleton;
   adminSingleton = null;
+  adminScopeKey = null;
   current?.dispose();
+  disposePsbAdminRecentWorkspaceStore();
 }
+
+onAppSessionInvalidated(() => {
+  disposePsbWorkspaceAdminService();
+});

@@ -231,6 +231,17 @@ describe('createWorkspaceVcsNoticeCache：有界 + 清除', () => {
     expect(cache.clear(WORKSPACE_ID)).toBe(false);
     expect(cache.read(WORKSPACE_ID)).toBeNull();
   });
+
+  it('clearAll 静默清空全部条目用于切号隔离', () => {
+    const cache = createWorkspaceVcsNoticeCache();
+    cache.remember('ws-a', advisory(), 'occupy');
+    cache.remember('ws-b', advisory(), 'ensure');
+    expect(cache.size()).toBe(2);
+    cache.clearAll();
+    expect(cache.size()).toBe(0);
+    expect(cache.read('ws-a')).toBeNull();
+    expect(cache.read('ws-b')).toBeNull();
+  });
 });
 
 describe('isAllowedPsbRemoteActionPath：拼 URL 前的第二道兜底', () => {

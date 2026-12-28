@@ -809,4 +809,83 @@ describe('consumerEngine silent pairing, manual_conflict, and Sub2API fault isol
     await consumer.refresh();
     expect(retryMembershipConflict).toHaveBeenCalledTimes(2);
   });
+
+  it('prevents an in-flight Account A refresh from overwriting Account B catalog or clearing Account B inflight after clear()', async () => {
+    let resolveCatalogA!: (value: unknown) => void;
+    let resolveCatalogB!: (value: unknown) => void;
+    let callCount = 0;
+    const getCatalog = vi.fn(() => {
+      callCount += 1;
+      if (callCount === 1) {
+        return new Promise((resolve) => { resolveCatalogA = resolve; });
+      }
+      return new Promise((resolve) => { resolveCatalogB = resolve; });
+    });
+    const adoptMembership = vi.fn();
+    const onCatalogChanged = vi.fn();
+    let currentOwner = 'owner-a';
+
+    const psb = {
+      getPendingPairings: vi.fn(async () => ({ ok: true as const, jobs: [] })),
+      claimPairingJob: vi.fn(),
+      adoptMembership,
+      retryMembershipConflict: vi.fn(),
+      resetCooldowns: vi.fn(),
+      getCatalog,
+    } as unknown as MekaProviderHubPsbClient;
+
+    const consumer = createMekaProviderHubConsumerEngine({
+      psb,
+      getAuthScope: () => ({ dataOwnerId: currentOwner, authRealm: 'cn', deviceId: 'dev-1' }),
+      sendSilentShareRequest: vi.fn(),
+      getReceivedShares: () => [],
+      refreshReceivedShares: vi.fn(async () => undefined),
+      onCatalogChanged,
+      now: () => 5_000,
+    });
+
+    const refreshA = consumer.refresh();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    currentOwner = 'owner-b';
+    consumer.clear();
+
+    const refreshB1 = consumer.refresh();
+    const refreshB2 = consumer.refresh();
+    expect(refreshB2).toBe(refreshB1);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    resolveCatalogA({
+      ok: true,
+      generatedAt: 5_000,
+      assignedGroup: { groupId: 'grp-a', name: 'Group A', status: 'open' },
+      sub2apiPolicy: { models: ['model-a'] },
+      sharedSources: [],
+      managedShareIds: ['share-a'],
+    });
+    await refreshA;
+
+    expect(consumer.getCatalog().status).toBe('idle');
+    expect(consumer.getCatalog().managedShareIds).toEqual([]);
+    expect(consumer.refresh()).toBe(refreshB1);
+
+    resolveCatalogB({
+      ok: true,
+      generatedAt: 6_000,
+      assignedGroup: { groupId: 'grp-b', name: 'Group B', status: 'open' },
+      sub2apiPolicy: { models: ['model-b'] },
+      sharedSources: [],
+      managedShareIds: ['share-b'],
+    });
+    await refreshB1;
+
+    expect(consumer.getCatalog()).toMatchObject({
+      status: 'ready',
+      assignedGroup: { groupId: 'grp-b', name: 'Group B', status: 'open' },
+      managedShareIds: ['share-b'],
+    });
+    expect(adoptMembership).not.toHaveBeenCalled();
+  });
 });

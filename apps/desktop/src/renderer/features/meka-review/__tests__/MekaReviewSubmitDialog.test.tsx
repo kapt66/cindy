@@ -28,7 +28,11 @@ import { TASK_TIMEOUT_MS } from '../asyncTasks';
 import { openMekaReviewDialog } from '../openMekaReviewDialog';
 import { setActiveMekaReviewSession } from '../activeMekaReviewSession';
 import {
-  readReviewSubmitSessionDraft, REVIEW_SUBMIT_SESSION_DRAFT_KEY, saveReviewSubmitSessionDraft,
+  clearReviewSubmitSessionDrafts,
+  readReviewSubmitSessionDraft,
+  REVIEW_SUBMIT_SESSION_DRAFT_KEY,
+  reviewSubmitSessionDraftStorageKey,
+  saveReviewSubmitSessionDraft,
   __testing as draftTesting,
 } from '../reviewSubmitSessionDraft';
 
@@ -1059,7 +1063,7 @@ describe('MekaReviewSubmitDialog', () => {
       expect.objectContaining({ repoKey: project.repoKey, remoteProjectId: projectId, description: '说明内容' }),
       expect.objectContaining({ repoKey: child.repoKey, remoteProjectId: projectId, description: '说明内容' }),
     ] }));
-    const stored = JSON.parse(localStorage.getItem(REVIEW_SUBMIT_SESSION_DRAFT_KEY)!);
+    const stored = JSON.parse(localStorage.getItem(reviewSubmitSessionDraftStorageKey(collab.email))!);
     expect(stored).toEqual([[
       JSON.stringify([collab.email, 'session-1', 'local']),
       { jira, analysisHint: '检查仓库范围', reviewers: [reviewerOptions.items[0]] },
@@ -2000,7 +2004,7 @@ describe('MekaReviewSubmitDialog', () => {
     await user.click(screen.getByRole('button', { name: '更换' }));
     await user.click(await screen.findByRole('option', { name: /SAGA2-102/ }));
     expect(screen.getByRole('textbox', { name: 'AI 分析提示' })).toHaveProperty('value', '');
-    expect(readReviewSubmitSessionDraft(JSON.stringify([collab.email, 'session-1', 'local']))).toEqual({
+    expect(readReviewSubmitSessionDraft(JSON.stringify([collab.email, 'session-1', 'local']), collab.email)).toEqual({
       jira: otherJira, analysisHint: '', reviewers: [reviewerOptions.items[0]],
     });
     expect(bridge.cancel).toHaveBeenCalledExactlyOnceWith({ requestId: bridge.analyzeScope.mock.calls[1][0].requestId });
@@ -2211,12 +2215,12 @@ describe('MekaReviewSubmitDialog', () => {
   it.each(['{broken', JSON.stringify([[JSON.stringify([collab.email, 'session-1', 'local']), {
     jira: { ...jira, status: 12 }, analysisHint: '无效草稿', reviewers: [],
   }]])])('ignores damaged storage and persists a new draft', async (raw) => {
-    localStorage.setItem(REVIEW_SUBMIT_SESSION_DRAFT_KEY, raw);
+    localStorage.setItem(reviewSubmitSessionDraftStorageKey(collab.email), raw);
     const { user } = renderDialog();
     await screen.findByText('GameDepot');
     expect(screen.queryByRole('textbox', { name: 'AI 分析提示' })).toBeNull();
     await selectJira(user);
-    expect(readReviewSubmitSessionDraft(JSON.stringify([collab.email, 'session-1', 'local']))).toEqual({ jira, analysisHint: '' });
+    expect(readReviewSubmitSessionDraft(JSON.stringify([collab.email, 'session-1', 'local']), collab.email)).toEqual({ jira, analysisHint: '' });
   });
 
   it('restores a cancelled dialog from memory when storage writes are blocked and remembers explicit reviewer clearing', async () => {
@@ -2242,26 +2246,26 @@ describe('MekaReviewSubmitDialog', () => {
     await selectLocalFile(user);
     expect(reopened.getByRole('textbox', { name: '提交概览' })).toHaveProperty('value', '');
     expect(reopened.getByRole('textbox', { name: '详细说明' })).toHaveProperty('value', '');
-    expect(readReviewSubmitSessionDraft(JSON.stringify([collab.email, 'session-1', 'local']))?.reviewers).toEqual([]);
+    expect(readReviewSubmitSessionDraft(JSON.stringify([collab.email, 'session-1', 'local']), collab.email)?.reviewers).toEqual([]);
     expect(setItem).toHaveBeenCalled();
   });
 
   it('evicts the least recently used draft after fifty sessions', async () => {
     const scope = (index: number) => JSON.stringify([collab.email, 'session-' + index, 'local']);
     const draft = { jira, analysisHint: '' };
-    for (let index = 1; index <= 50; index++) saveReviewSubmitSessionDraft(scope(index), draft);
+    for (let index = 1; index <= 50; index++) saveReviewSubmitSessionDraft(scope(index), draft, collab.email);
     const view = render(<MekaReviewSubmitDialog open sessionId="session-1" onClose={vi.fn()} />);
     await screen.findByText(jira.summary);
     view.unmount();
-    saveReviewSubmitSessionDraft(scope(51), draft);
+    saveReviewSubmitSessionDraft(scope(51), draft, collab.email);
     draftTesting.reset();
-    expect(readReviewSubmitSessionDraft(scope(1))).toEqual(draft);
-    expect(readReviewSubmitSessionDraft(scope(2))).toBeUndefined();
-    expect(readReviewSubmitSessionDraft(scope(51))).toEqual(draft);
-    expect(JSON.parse(localStorage.getItem(REVIEW_SUBMIT_SESSION_DRAFT_KEY)!)).toHaveLength(50);
-    saveReviewSubmitSessionDraft(scope(51), { analysisHint: '' });
+    expect(readReviewSubmitSessionDraft(scope(1), collab.email)).toEqual(draft);
+    expect(readReviewSubmitSessionDraft(scope(2), collab.email)).toBeUndefined();
+    expect(readReviewSubmitSessionDraft(scope(51), collab.email)).toEqual(draft);
+    expect(JSON.parse(localStorage.getItem(reviewSubmitSessionDraftStorageKey(collab.email))!)).toHaveLength(50);
+    saveReviewSubmitSessionDraft(scope(51), { analysisHint: '' }, collab.email);
     draftTesting.reset();
-    expect(readReviewSubmitSessionDraft(scope(51))).toBeUndefined();
+    expect(readReviewSubmitSessionDraft(scope(51), collab.email)).toBeUndefined();
   });
 
   it('persists and restores non-program and discipline-less reviewers in session drafts', async () => {
@@ -2274,12 +2278,34 @@ describe('MekaReviewSubmitDialog', () => {
         { id: '5', name: '林美', email: 'art@example.com' },
       ],
     };
-    saveReviewSubmitSessionDraft(scope, draft);
+    saveReviewSubmitSessionDraft(scope, draft, collab.email);
     draftTesting.reset();
-    expect(readReviewSubmitSessionDraft(scope)).toEqual(draft);
+    expect(readReviewSubmitSessionDraft(scope, collab.email)).toEqual(draft);
     render(<MekaReviewSubmitDialog open sessionId="session-1" onClose={vi.fn()} />);
     expect(await screen.findByRole('button', { name: /丁宁/ })).toBeTruthy();
     expect(screen.getByRole('button', { name: /林美/ })).toBeTruthy();
+  });
+
+  it('isolates session drafts physically by ownerId in localStorage and clears per owner without affecting others', () => {
+    const sharedScope = JSON.stringify(['shared', 'session-1', 'local']);
+    const draftA = { jira, analysisHint: 'account-a hint' };
+    const draftB = { jira: otherJira, analysisHint: 'account-b hint' };
+    saveReviewSubmitSessionDraft(sharedScope, draftA, 'owner-a');
+    saveReviewSubmitSessionDraft(sharedScope, draftB, 'owner-b');
+
+    expect(localStorage.getItem(`${REVIEW_SUBMIT_SESSION_DRAFT_KEY}:owner-a`)).toContain('account-a hint');
+    expect(localStorage.getItem(`${REVIEW_SUBMIT_SESSION_DRAFT_KEY}:owner-b`)).toContain('account-b hint');
+    expect(localStorage.getItem(REVIEW_SUBMIT_SESSION_DRAFT_KEY)).toBeNull();
+
+    draftTesting.reset();
+    expect(readReviewSubmitSessionDraft(sharedScope, 'owner-a')).toEqual(draftA);
+    expect(readReviewSubmitSessionDraft(sharedScope, 'owner-b')).toEqual(draftB);
+    expect(readReviewSubmitSessionDraft(sharedScope)).toBeUndefined();
+
+    clearReviewSubmitSessionDrafts('owner-a');
+    expect(localStorage.getItem(`${REVIEW_SUBMIT_SESSION_DRAFT_KEY}:owner-a`)).toBeNull();
+    expect(readReviewSubmitSessionDraft(sharedScope, 'owner-a')).toBeUndefined();
+    expect(readReviewSubmitSessionDraft(sharedScope, 'owner-b')).toEqual(draftB);
   });
 
   it('loads collaboration details for the app-level host outside the layout provider', async () => {

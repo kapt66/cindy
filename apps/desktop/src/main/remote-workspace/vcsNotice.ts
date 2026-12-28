@@ -196,6 +196,7 @@ export interface WorkspaceVcsNoticeCache {
   readEntry(workspaceId: string): WorkspaceVcsNoticeEntry | null;
   findAction(workspaceId: string, kind: WorkspaceVcsActionKind): WorkspaceVcsAction | null;
   clear(workspaceId: string): boolean;
+  clearAll(): void;
   size(): number;
 }
 
@@ -255,6 +256,9 @@ export function createWorkspaceVcsNoticeCache(
     },
     clear(workspaceId) {
       return entries.delete(workspaceId.trim());
+    },
+    clearAll() {
+      entries.clear();
     },
     size() {
       return entries.size;

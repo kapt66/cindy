@@ -139,6 +139,10 @@ export async function applyMekaSkillReleaseVersion(
 export class MekaSkillSourceManager {
   private readonly grants = new Map<string, SourceGrant>();
 
+  clear(): void {
+    this.grants.clear();
+  }
+
   private pruneExpired(now = Date.now()): void {
     for (const [sourceId, grant] of this.grants) {
       if (grant.expiresAt <= now) this.grants.delete(sourceId);

@@ -1073,7 +1073,7 @@ import { registerModelVisibilityOwnerClaimIpc } from './maker-host/model-visibil
 import { registerRemotePrecreatedWorktreeLedgerIpc } from './remotePrecreatedWorktreeLedger';
 import { registerTerminalHandlers } from './maker-ipc/terminal-handlers';
 import { registerLocalThemesIpc } from './local-themes/register';
-import { registerMekaSettingsIpc } from './meka-settings/ipc';
+import { disposeMekaSettingsServices, registerMekaSettingsIpc } from './meka-settings/ipc';
 import { registerPsbRemoteIpc } from './remote-workspace/ipc';
 import { registerMekaWorkspaceGitReviewIpc } from './meka-psb/mekaWorkspaceGitReview.js';
 import { registerMekaWorkspaceReviewIpc } from './meka-psb/mekaWorkspaceReviewIpc.js';
@@ -1100,6 +1100,7 @@ import {
   stopMekaSupplyLifecycle,
 } from './maker-host/meka-model-supply.desktop.js';
 import { startMekaSessionPromptSource } from './maker-host/meka-session-prompts.desktop.js';
+import { disposePsbWorkspaceAdminService } from './remote-workspace/adminRuntime';
 import { disposePsbRemoteService, getPsbRemoteService } from './remote-workspace/index';
 import { registerCindyFileIpc } from './cindy-files/register';
 import {
@@ -4172,7 +4173,9 @@ let desktopTurn: ReturnType<typeof createDesktopTurnProvisioner> | undefined;
 async function teardownAuthAccountBoundary(reason: string): Promise<void> {
   schedulerStartupRetry.cancel();
   remoteDesktopViewerWindows.reset();
+  disposePsbWorkspaceAdminService();
   disposePsbRemoteService();
+  disposeMekaSettingsServices();
   deviceTerminalWindows.reset();
   cloudLoginWindowLifecycle.reset();
   const blockingFailures: unknown[] = [];

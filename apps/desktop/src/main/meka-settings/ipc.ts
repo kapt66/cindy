@@ -10,12 +10,37 @@ import {
   cancelMekaRouterLogin,
   completeMekaRouterLogin,
   markMekaRouterLoginPresented,
+  resetMekaRouterLoginWindow,
 } from './routerLoginWindow.js';
+import {
+  activeOwnerScopeKey,
+  dataOwnerStorageKey,
+  getActiveAppSession,
+  isAppSessionBoundaryPending,
+  ownerScopedUserDataPath,
+} from '../appSessionState.js';
+import { createLogger } from '../logger.js';
+import { inspectSettingsJson } from '../maker-host/inspect-settings-json.js';
+import { hasLegacyOwnerNamespaceClaim } from '../ownerNamespaceMigration.js';
 import { isMainShellWindowUrl } from '../cindy-brain/scheduleSlot.js';
 import { isTrustedAppRendererWindow, assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { isRemoteProjectBackend } from './remoteProjectBackend.js';
 import { requireObject, requireString, throwIpcError } from '../utils/ipcValidate.js';
 import type { MekaP4Settings } from '../../shared/meka-settings.js';
+
+const log = createLogger('meka-settings/ipc');
+const MEKA_SETTINGS_FILE = 'meka-assistant-settings.json';
+const MEKA_SETTINGS_LEGACY_OWNER_MARKER = 'meka-settings-legacy-owner.json';
+const MEKA_LEGACY_SECRET_KEYS = [
+  'meka.router.sessionToken',
+  'meka.router.clientKey',
+  'meka.router.password',
+  'meka.mekadesign.url',
+] as const;
+const MEKA_LEGACY_MIGRATION_FILES: readonly string[] = [
+  MEKA_SETTINGS_FILE,
+  ...MEKA_LEGACY_SECRET_KEYS.flatMap((key) => [`${key}.enc`, `${key}.plain`]),
+];
 
 export const MEKA_SETTINGS_CHANNELS = {
   GET_P4: 'meka-settings:get-p4',
@@ -42,7 +67,104 @@ export const MEKA_SETTINGS_CHANNELS = {
 } as const;
 
 let routerSingleton: MekaRouterService | null = null;
+let routerScopeKey: string | null = null;
 let p4Singleton: MekaP4SettingsService | null = null;
+let p4ScopeKey: string | null = null;
+
+function readLegacyMekaSettingsOwnerKey(userDataPath: string): string | null | undefined {
+  const result = inspectSettingsJson(
+    path.join(userDataPath, MEKA_SETTINGS_LEGACY_OWNER_MARKER),
+    (raw) => raw.ownerKey,
+    4096,
+  );
+  if (result.status !== 'ready') {
+    log.warn('invalid Meka settings legacy owner marker; refusing legacy migration');
+    return null;
+  }
+  if (result.missing) return undefined;
+  return typeof result.value === 'string' && result.value ? result.value : null;
+}
+
+function claimLegacyMekaSettingsOwnership(
+  userDataPath: string,
+  ownerKey: string,
+  dataOwnerId: string,
+): boolean {
+  if (!hasLegacyOwnerNamespaceClaim(dataOwnerId)) return false;
+  const existing = readLegacyMekaSettingsOwnerKey(userDataPath);
+  if (existing !== undefined) return existing === ownerKey;
+  const markerPath = path.join(userDataPath, MEKA_SETTINGS_LEGACY_OWNER_MARKER);
+  try {
+    fs.mkdirSync(path.dirname(markerPath), { recursive: true });
+    fs.writeFileSync(markerPath, JSON.stringify({ ownerKey }, null, 2), {
+      encoding: 'utf-8',
+      flag: 'wx',
+    });
+    return true;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'EEXIST') {
+      return readLegacyMekaSettingsOwnerKey(userDataPath) === ownerKey;
+    }
+    log.warn('failed to claim Meka settings legacy storage', {
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return false;
+  }
+}
+
+function migrateLegacyMekaSettingsIfClaimed(scopedDir: string): void {
+  if (isAppSessionBoundaryPending()) return;
+  const session = getActiveAppSession();
+  if (session.mode !== 'cloud' || !session.dataOwnerId) return;
+  if (!hasLegacyOwnerNamespaceClaim(session.dataOwnerId)) return;
+  const userDataDir = app.getPath('userData');
+  if (path.resolve(scopedDir) === path.resolve(userDataDir)) return;
+  const presentLegacyFiles = MEKA_LEGACY_MIGRATION_FILES.filter((fileName) =>
+    fs.existsSync(path.join(userDataDir, fileName)),
+  );
+  if (presentLegacyFiles.length === 0) return;
+  const ownerKey = dataOwnerStorageKey(session.dataOwnerId);
+  if (!claimLegacyMekaSettingsOwnership(userDataDir, ownerKey, session.dataOwnerId)) return;
+  try {
+    fs.mkdirSync(scopedDir, { recursive: true });
+  } catch (err) {
+    log.warn('failed to prepare owner-scoped Meka settings directory', {
+      ownerKey,
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return;
+  }
+  for (const fileName of presentLegacyFiles) {
+    const legacyPath = path.join(userDataDir, fileName);
+    const scopedPath = path.join(scopedDir, fileName);
+    try {
+      if (!fs.existsSync(legacyPath)) continue;
+      if (!fs.existsSync(scopedPath)) {
+        try {
+          fs.renameSync(legacyPath, scopedPath);
+        } catch (renameErr) {
+          if ((renameErr as NodeJS.ErrnoException).code !== 'EXDEV') throw renameErr;
+          fs.copyFileSync(legacyPath, scopedPath, fs.constants.COPYFILE_EXCL);
+          fs.unlinkSync(legacyPath);
+        }
+      } else {
+        fs.unlinkSync(legacyPath);
+      }
+    } catch (err) {
+      log.warn('failed to migrate legacy Meka settings file', {
+        ownerKey,
+        fileName,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+}
+
+function resolveMekaSettingsScopedDir(): string {
+  const scopedDir = path.dirname(ownerScopedUserDataPath(MEKA_SETTINGS_FILE));
+  migrateLegacyMekaSettingsIfClaimed(scopedDir);
+  return scopedDir;
+}
 
 function createEncryptedVault(userDataPath: string) {
   const secretPath = (key: string, extension: 'enc' | 'plain') =>
@@ -91,22 +213,35 @@ function createEncryptedVault(userDataPath: string) {
 }
 
 export function getMekaRouterService(): MekaRouterService {
-  if (routerSingleton) return routerSingleton;
-  const userDataPath = app.getPath('userData');
+  const scopeKey = activeOwnerScopeKey();
+  if (routerSingleton && routerScopeKey === scopeKey) return routerSingleton;
+  const scopedDir = resolveMekaSettingsScopedDir();
   routerSingleton = createMekaRouterService({
-    configPath: path.join(userDataPath, 'meka-assistant-settings.json'),
-    vault: createEncryptedVault(userDataPath),
+    configPath: path.join(scopedDir, MEKA_SETTINGS_FILE),
+    vault: createEncryptedVault(scopedDir),
     fetchImpl: net.fetch as unknown as FetchLike,
   });
+  routerScopeKey = scopeKey;
   return routerSingleton;
 }
 
 export function getMekaP4SettingsService(): MekaP4SettingsService {
-  if (p4Singleton) return p4Singleton;
+  const scopeKey = activeOwnerScopeKey();
+  if (p4Singleton && p4ScopeKey === scopeKey) return p4Singleton;
+  const scopedDir = resolveMekaSettingsScopedDir();
   p4Singleton = createMekaP4SettingsService({
-    configPath: path.join(app.getPath('userData'), 'meka-assistant-settings.json'),
+    configPath: path.join(scopedDir, MEKA_SETTINGS_FILE),
   });
+  p4ScopeKey = scopeKey;
   return p4Singleton;
+}
+
+export function disposeMekaSettingsServices(): void {
+  routerSingleton = null;
+  routerScopeKey = null;
+  p4Singleton = null;
+  p4ScopeKey = null;
+  resetMekaRouterLoginWindow();
 }
 
 function broadcastP4Settings(settings: MekaP4Settings): MekaP4Settings {
@@ -118,37 +253,39 @@ function broadcastP4Settings(settings: MekaP4Settings): MekaP4Settings {
 }
 
 export function registerMekaSettingsIpc(
-  service: MekaP4SettingsService = getMekaP4SettingsService(),
+  serviceOverride?: MekaP4SettingsService,
 ): void {
+  const resolveP4 = () => serviceOverride ?? getMekaP4SettingsService();
+  const resolveRouter = () => getMekaRouterService();
+
   ipcMain.handle(MEKA_SETTINGS_CHANNELS.GET_P4, (event) => {
     assertTrustedAppRendererEvent(event);
-    return service.get();
+    return resolveP4().get();
   });
   ipcMain.handle(MEKA_SETTINGS_CHANNELS.SET_P4_ROOT, async (event, directoryPath: unknown) => {
     assertTrustedAppRendererEvent(event);
-    return broadcastP4Settings(await service.setP4RootPath(requireString(directoryPath, 'directoryPath')));
+    return broadcastP4Settings(await resolveP4().setP4RootPath(requireString(directoryPath, 'directoryPath')));
   });
   ipcMain.handle(MEKA_SETTINGS_CHANNELS.SET_LOCAL_SERVER_PATH, async (event, directoryPath: unknown) => {
     assertTrustedAppRendererEvent(event);
     if (directoryPath !== null && typeof directoryPath !== 'string') throwIpcError('INVALID_PARAMS', 'directoryPath must be a string or null');
-    return broadcastP4Settings(await service.setLocalServerPath(directoryPath));
+    return broadcastP4Settings(await resolveP4().setLocalServerPath(directoryPath));
   });
   ipcMain.handle(MEKA_SETTINGS_CHANNELS.SET_REMOTE_PROJECT_BACKEND, async (event, backend: unknown) => {
     assertTrustedAppRendererEvent(event);
     if (!isRemoteProjectBackend(backend)) throwIpcError('INVALID_PARAMS', 'Invalid remote project backend');
-    return broadcastP4Settings(await service.setRemoteProjectBackend(backend));
+    return broadcastP4Settings(await resolveP4().setRemoteProjectBackend(backend));
   });
   ipcMain.handle(MEKA_SETTINGS_CHANNELS.SET_REVERT_P4_AFTER_SHELVE, async (event, enabled: unknown) => {
     assertTrustedAppRendererEvent(event);
     if (typeof enabled !== 'boolean') throwIpcError('INVALID_PARAMS', 'enabled must be a boolean');
-    return broadcastP4Settings(await service.setRevertP4AfterShelve(enabled));
+    return broadcastP4Settings(await resolveP4().setRevertP4AfterShelve(enabled));
   });
 
-  const router = getMekaRouterService();
-  ipcMain.handle(MEKA_SETTINGS_CHANNELS.ROUTER_GET, () => router.getSettings());
+  ipcMain.handle(MEKA_SETTINGS_CHANNELS.ROUTER_GET, () => resolveRouter().getSettings());
   ipcMain.handle(MEKA_SETTINGS_CHANNELS.ROUTER_CONNECT, async (_event, input: unknown) => {
     const body = requireObject(input);
-    await router.connect(
+    await resolveRouter().connect(
       requireString(body.routerUrl, 'routerUrl'),
       requireString(body.username, 'username'),
       requireString(body.password, 'password'),
@@ -157,7 +294,7 @@ export function registerMekaSettingsIpc(
   });
   ipcMain.handle(MEKA_SETTINGS_CHANNELS.ROUTER_REGISTER, async (_event, input: unknown) => {
     const body = requireObject(input);
-    await router.register(
+    await resolveRouter().register(
       requireString(body.routerUrl, 'routerUrl'),
       requireString(body.username, 'username'),
       requireString(body.password, 'password'),
@@ -183,31 +320,31 @@ export function registerMekaSettingsIpc(
     }
     throwIpcError('INVALID_PARAMS', 'state must be presented or cancelled');
   });
-  ipcMain.handle(MEKA_SETTINGS_CHANNELS.ROUTER_DISCONNECT, () => router.disconnect());
-  ipcMain.handle(MEKA_SETTINGS_CHANNELS.ROUTER_LIST_TOOLS, () => router.listToolsAndRoutes());
+  ipcMain.handle(MEKA_SETTINGS_CHANNELS.ROUTER_DISCONNECT, () => resolveRouter().disconnect());
+  ipcMain.handle(MEKA_SETTINGS_CHANNELS.ROUTER_LIST_TOOLS, () => resolveRouter().listToolsAndRoutes());
   ipcMain.handle(MEKA_SETTINGS_CHANNELS.ROUTER_SET_ROUTE, (_event, input: unknown) => {
     const body = requireObject(input);
     if (typeof body.enabled !== 'boolean') throwIpcError('INVALID_PARAMS', 'enabled required');
-    return router.setRoute(requireString(body.routeId, 'routeId'), body.enabled);
+    return resolveRouter().setRoute(requireString(body.routeId, 'routeId'), body.enabled);
   });
   ipcMain.handle(MEKA_SETTINGS_CHANNELS.DESIGN_CONNECT, (_event, endpoint: unknown) =>
-    router.connectMekaDesign(requireString(endpoint, 'endpoint')),
+    resolveRouter().connectMekaDesign(requireString(endpoint, 'endpoint')),
   );
   ipcMain.handle(MEKA_SETTINGS_CHANNELS.DESIGN_USE_ROUTER, (_event, conflictId: unknown) =>
-    router.useMekaDesignFromRouter(requireString(conflictId, 'conflictId')),
+    resolveRouter().useMekaDesignFromRouter(requireString(conflictId, 'conflictId')),
   );
-  ipcMain.handle(MEKA_SETTINGS_CHANNELS.DESIGN_DISCONNECT, () => router.disconnectMekaDesign());
-  ipcMain.handle(MEKA_SETTINGS_CHANNELS.ROUTER_LIST_INSTANCES, () => router.listInstances());
-  ipcMain.handle(MEKA_SETTINGS_CHANNELS.ROUTER_LIST_TEMPLATES, () => router.listTemplates());
+  ipcMain.handle(MEKA_SETTINGS_CHANNELS.DESIGN_DISCONNECT, () => resolveRouter().disconnectMekaDesign());
+  ipcMain.handle(MEKA_SETTINGS_CHANNELS.ROUTER_LIST_INSTANCES, () => resolveRouter().listInstances());
+  ipcMain.handle(MEKA_SETTINGS_CHANNELS.ROUTER_LIST_TEMPLATES, () => resolveRouter().listTemplates());
   ipcMain.handle(MEKA_SETTINGS_CHANNELS.ROUTER_CREATE_INSTANCE, (_event, input: unknown) => {
     const body = requireObject(input);
-    return router.createInstance(
+    return resolveRouter().createInstance(
       requireString(body.templateId, 'templateId'),
       requireString(body.name, 'name'),
     );
   });
   ipcMain.handle(MEKA_SETTINGS_CHANNELS.PROJECT_GET_BINDINGS, (_event, projectId: unknown) =>
-    router.listProjectBindings(requireString(projectId, 'projectId')),
+    resolveRouter().listProjectBindings(requireString(projectId, 'projectId')),
   );
   ipcMain.handle(MEKA_SETTINGS_CHANNELS.PROJECT_SET_BINDINGS, (_event, input: unknown) => {
     const body = requireObject(input);
@@ -217,6 +354,6 @@ export function registerMekaSettingsIpc(
     ) {
       throwIpcError('INVALID_PARAMS', 'instanceIds must be a string array');
     }
-    return router.setProjectBindings(requireString(body.projectId, 'projectId'), body.instanceIds);
+    return resolveRouter().setProjectBindings(requireString(body.projectId, 'projectId'), body.instanceIds);
   });
 }

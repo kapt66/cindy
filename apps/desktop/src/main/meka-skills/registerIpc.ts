@@ -6,6 +6,7 @@ import type {
   MekaSkillPublishRequest,
 } from '../../shared/mekaSkillMarket.js';
 import { isIpcError } from '../../shared/ipc-errors.js';
+import { onAppSessionInvalidated } from '../appSessionState.js';
 import { createLogger } from '../logger.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { requireString, throwIpcError } from '../utils/ipcValidate.js';
@@ -138,6 +139,9 @@ export function registerMekaSkillIpc(): void {
   registered = true;
   const service = new MekaSkillMarketService();
   const sourceManager = new MekaSkillSourceManager();
+  onAppSessionInvalidated(() => {
+    sourceManager.clear();
+  });
 
   ipcMain.handle('meka-skills:snapshot', (event, query: unknown) => {
     assertTrustedAppRendererEvent(event);

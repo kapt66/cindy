@@ -23,6 +23,7 @@ import {
   MEKA_ROUTER_OPEN_LOGIN_CHANNEL,
   openMekaRouterLoginWindow,
   requestMekaRouterLogin,
+  resetMekaRouterLoginWindow,
 } from '../routerLoginWindow.js';
 
 function fakeWindow(
@@ -146,5 +147,25 @@ describe('MCPRouter login window presenter', () => {
       opened: false,
       outcome: 'unavailable',
     });
+  });
+
+  it('cancels an in-flight login wait and clears its timer when resetMekaRouterLoginWindow runs', async () => {
+    vi.useFakeTimers();
+    try {
+      const main = fakeWindow();
+      electron.getAllWindows.mockReturnValue([main]);
+      trusted.mockReturnValue(true);
+
+      const pending = requestMekaRouterLogin(300_000);
+      const request = main.webContents.send.mock.calls[0]?.[1] as { requestId: string };
+      expect(markMekaRouterLoginPresented(request.requestId)).toBe(true);
+      expect(resetMekaRouterLoginWindow()).toBe(true);
+      expect(resetMekaRouterLoginWindow()).toBe(false);
+
+      await expect(pending).resolves.toEqual({ opened: true, outcome: 'cancelled' });
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -279,11 +279,18 @@ export function MekaReviewSubmitDialog(props: MekaReviewSubmitDialogProps): JSX.
   if (!props.open) return null;
   const ownerId = owner.dataOwnerId ?? user?.id ?? (user?.email?.trim().toLowerCase() || 'default');
   const scope = JSON.stringify([ownerId, props.sessionId, props.deviceId ?? 'local']);
-  return <OpenMekaReviewSubmitDialog key={scope} {...props} draftScope={props.sessionId ? scope : undefined} />;
+  return (
+    <OpenMekaReviewSubmitDialog
+      key={scope}
+      {...props}
+      draftScope={props.sessionId ? scope : undefined}
+      draftOwnerId={ownerId}
+    />
+  );
 }
 
-function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted, onOpenDiagnostics, draftScope }:
-  MekaReviewSubmitDialogProps & { draftScope?: string }): JSX.Element {
+function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted, onOpenDiagnostics, draftScope, draftOwnerId }:
+  MekaReviewSubmitDialogProps & { draftScope?: string; draftOwnerId: string }): JSX.Element {
   const { t } = useTranslation();
   const api = window.electronAPI?.mekaReviewSubmit;
   const bridge = useMemo<MekaReviewSubmitBridge | undefined>(() => {
@@ -351,7 +358,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
   const [receipt, setReceipt] = useState<MekaReviewSubmitReceipt & { request: MekaReviewSubmitBatchRequest }>();
   const collabEmails = useCollabReviewerEmails(sessionId);
   const [sessionDraft, setSessionDraft] = useState<ReviewSubmitSessionDraft>(() =>
-    (draftScope ? readReviewSubmitSessionDraft(draftScope) : undefined) ?? { analysisHint: '' });
+    (draftScope ? readReviewSubmitSessionDraft(draftScope, draftOwnerId) : undefined) ?? { analysisHint: '' });
   const { jira, analysisHint, reviewers: reviewerSelection } = sessionDraft;
   const jiraScope = useRef({ key: jira?.key });
   const [reviewChoices, setReviewChoices] = useState(() => new Map<string, string | null>());
@@ -455,8 +462,8 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
   const reviewers = reviewerSelection ?? defaultReviewers;
   const rememberedReviewers = reviewerSelection ?? (defaultReviewers.length ? defaultReviewers : undefined);
   useEffect(() => {
-    if (draftScope) saveReviewSubmitSessionDraft(draftScope, { jira, analysisHint, reviewers: rememberedReviewers });
-  }, [draftScope, jira, analysisHint, rememberedReviewers]);
+    if (draftScope) saveReviewSubmitSessionDraft(draftScope, { jira, analysisHint, reviewers: rememberedReviewers }, draftOwnerId);
+  }, [draftOwnerId, draftScope, jira, analysisHint, rememberedReviewers]);
 
   const updateRepo = useCallback((candidate: MekaReviewCandidateRepo) => {
     const key = repoIdentity(candidate);

@@ -273,8 +273,11 @@ export function createPsbRemoteService(deps: PsbRemoteServiceDeps): PsbRemoteSer
     workspaceContextInFlight.clear();
   }
 
+  const vcsNotices = createWorkspaceVcsNoticeCache();
+
   const mekaStopTaskInvalidation = onAppSessionInvalidated(() => {
     clearWorkspaceContexts();
+    vcsNotices.clearAll();
     mekaTaskStream.dispose();
   });
 
@@ -300,8 +303,6 @@ export function createPsbRemoteService(deps: PsbRemoteServiceDeps): PsbRemoteSer
   }, (path, signal) => api.streamRemoteProjectArtifact(path, signal, captureProjectScope()));
 
   const streamListeners = new Set<(event: PsbStreamEvent) => void>();
-
-  const vcsNotices = createWorkspaceVcsNoticeCache();
 
   function clearWorkspaceVcsNotice(workspaceId: string): void {
     const entry = vcsNotices.readEntry(workspaceId);

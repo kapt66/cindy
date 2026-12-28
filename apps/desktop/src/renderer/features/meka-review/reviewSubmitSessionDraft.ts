@@ -39,9 +39,27 @@ export interface ReviewSubmitSessionDraft {
 }
 
 type Drafts = Map<string, ReviewSubmitSessionDraft>;
+interface DraftCacheEntry {
+  raw: string | null;
+  drafts: Drafts;
+  pendingWrite: boolean;
+}
 const entrySchema = z.tuple([z.string().min(1), draftSchema]);
-let cache: { raw: string | null; drafts: Drafts } = { raw: null, drafts: new Map() };
-let pendingWrite = false;
+const caches = new Map<string, DraftCacheEntry>();
+
+export function reviewSubmitSessionDraftStorageKey(ownerId?: string | null): string {
+  const normalized = typeof ownerId === 'string' ? ownerId.trim() : '';
+  return normalized ? `${REVIEW_SUBMIT_SESSION_DRAFT_KEY}:${normalized}` : REVIEW_SUBMIT_SESSION_DRAFT_KEY;
+}
+
+function getCacheEntry(storageKey: string): DraftCacheEntry {
+  let entry = caches.get(storageKey);
+  if (!entry) {
+    entry = { raw: null, drafts: new Map(), pendingWrite: false };
+    caches.set(storageKey, entry);
+  }
+  return entry;
+}
 
 function decodeDrafts(raw: string | null): Drafts {
   const drafts: Drafts = new Map();
@@ -58,25 +76,39 @@ function decodeDrafts(raw: string | null): Drafts {
   return drafts;
 }
 
-function readDrafts(): Drafts {
-  if (!pendingWrite) {
+function readDrafts(ownerId?: string | null): Drafts {
+  const storageKey = reviewSubmitSessionDraftStorageKey(ownerId);
+  const entry = getCacheEntry(storageKey);
+  if (!entry.pendingWrite) {
     try {
-      const raw = localStorage.getItem(REVIEW_SUBMIT_SESSION_DRAFT_KEY);
-      if (raw !== cache.raw) cache = { raw, drafts: decodeDrafts(raw) };
+      const raw = localStorage.getItem(storageKey);
+      if (raw !== entry.raw) {
+        entry.raw = raw;
+        entry.drafts = decodeDrafts(raw);
+      }
     } catch {
     }
   }
-  return cache.drafts;
+  return entry.drafts;
 }
 
-export function readReviewSubmitSessionDraft(scope: string): ReviewSubmitSessionDraft | undefined {
-  return readDrafts().get(scope);
+export function readReviewSubmitSessionDraft(
+  scope: string,
+  ownerId?: string | null,
+): ReviewSubmitSessionDraft | undefined {
+  return readDrafts(ownerId).get(scope);
 }
 
-export function saveReviewSubmitSessionDraft(scope: string, draft: ReviewSubmitSessionDraft): void {
+export function saveReviewSubmitSessionDraft(
+  scope: string,
+  draft: ReviewSubmitSessionDraft,
+  ownerId?: string | null,
+): void {
   const parsed = draftSchema.safeParse(draft);
   if (!parsed.success) return;
-  const drafts = new Map(readDrafts());
+  const storageKey = reviewSubmitSessionDraftStorageKey(ownerId);
+  const entry = getCacheEntry(storageKey);
+  const drafts = new Map(readDrafts(ownerId));
   const existed = drafts.delete(scope);
   if (draft.jira || draft.analysisHint || draft.reviewers !== undefined) {
     drafts.set(scope, parsed.data);
@@ -89,19 +121,28 @@ export function saveReviewSubmitSessionDraft(scope: string, draft: ReviewSubmitS
     drafts.delete(drafts.keys().next().value!);
     raw = JSON.stringify([...drafts]);
   }
-  if (raw === cache.raw && !pendingWrite) return;
-  cache = { raw, drafts };
+  if (raw === entry.raw && !entry.pendingWrite) return;
+  entry.raw = raw;
+  entry.drafts = drafts;
   try {
-    localStorage.setItem(REVIEW_SUBMIT_SESSION_DRAFT_KEY, raw);
-    pendingWrite = false;
+    localStorage.setItem(storageKey, raw);
+    entry.pendingWrite = false;
   } catch {
-    pendingWrite = true;
+    entry.pendingWrite = true;
+  }
+}
+
+export function clearReviewSubmitSessionDrafts(ownerId?: string | null): void {
+  const storageKey = reviewSubmitSessionDraftStorageKey(ownerId);
+  caches.delete(storageKey);
+  try {
+    localStorage.removeItem(storageKey);
+  } catch {
   }
 }
 
 export const __testing = {
   reset(): void {
-    cache = { raw: null, drafts: new Map() };
-    pendingWrite = false;
+    caches.clear();
   },
 };

@@ -89,3 +89,7 @@ export function cancelMekaRouterLogin(requestId: string): boolean {
 export function completeMekaRouterLogin(): boolean {
   return finishPendingLogin('connected');
 }
+
+export function resetMekaRouterLoginWindow(): boolean {
+  return finishPendingLogin('cancelled');
+}

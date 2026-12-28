@@ -4346,4 +4346,105 @@ describe('Meka Provider Hub high-concurrency resilience fixes', () => {
     expect(remoteModelAccessWrites).toEqual(['dev-missing:mem-rm']);
     expect(getState().psbMemberPolicies[remotePolicyKey]).toBeUndefined();
   });
+
+  it('prevents an in-flight Account A syncNow from writing into Account B state or clearing Account B inflight after clear()', async () => {
+    const { port } = createMemoryPort({
+      ...createDefaultMekaProviderHubState(),
+      hubEnabled: true,
+      selectedSources: { 'dev-local::anthropic': true },
+    });
+    const fence = createPendingJoinFenceEngine(port);
+    let resolveSyncA!: (value: unknown) => void;
+    let resolveSyncB!: (value: unknown) => void;
+    let syncCall = 0;
+    const syncSources = vi.fn(() => {
+      syncCall += 1;
+      if (syncCall === 1) {
+        return new Promise((resolve) => { resolveSyncA = resolve; });
+      }
+      if (syncCall === 2) {
+        return new Promise((resolve) => { resolveSyncB = resolve; });
+      }
+      return Promise.resolve({
+        ok: true,
+        syncedAt: 22_222,
+        desiredMemberships: [],
+        pendingInviteJobs: [],
+      });
+    });
+    const reportSharerQuota = vi.fn(async () => ({ supported: true as const }));
+    const reportMembershipReconcile = vi.fn(async () => undefined);
+    const getMySources = vi.fn(async () => ({ ok: true as const, sources: [] }));
+    let currentOwner = 'owner-a';
+
+    const psb = {
+      getMySources,
+      syncSources,
+      reportMembershipReconcile,
+      reportSharerQuota,
+      submitPairingInvite: vi.fn(),
+      revokePairingJob: vi.fn(),
+      toggleSourceShare: vi.fn(),
+      deleteSource: vi.fn(),
+    } as unknown as MekaProviderHubPsbClient;
+
+    const reconciler = createSharerReconciler({
+      statePort: port,
+      fence,
+      psb,
+      getAuthScope: () => ({ dataOwnerId: currentOwner, authRealm: 'cn' }),
+      getLocalDevice: () => ({ deviceId: 'dev-local', deviceName: 'Local PC', remoteControlReady: true }),
+      listLocalProviders: async () => [makeProvider({ id: 'anthropic', name: 'Anthropic' })],
+      listRemoteDevices: async () => [],
+      remoteInvoke: vi.fn(),
+      localShare: {
+        getOwnedSnapshot: () => [],
+        refreshHost: vi.fn(async () => undefined),
+        createSilentLink: vi.fn(),
+        revokeLink: vi.fn(),
+        setMember: vi.fn(),
+        setModelAccess: vi.fn(),
+        notifyMemberReady: vi.fn(),
+      },
+      now: () => 10_000,
+    });
+
+    const syncA = reconciler.syncNow();
+    await vi.waitFor(() => expect(syncSources).toHaveBeenCalledTimes(1));
+
+    currentOwner = 'owner-b';
+    reconciler.clear();
+    expect(reconciler.getHubState(null).syncing).toBe(false);
+    expect(reconciler.getHubState(null).lastSyncAt).toBeNull();
+
+    const syncB1 = reconciler.syncNow();
+    const syncB2 = reconciler.syncNow();
+    expect(syncB2).toBe(syncB1);
+    await vi.waitFor(() => expect(syncSources).toHaveBeenCalledTimes(2));
+
+    resolveSyncA({
+      ok: true,
+      syncedAt: 11_111,
+      desiredMemberships: [],
+      pendingInviteJobs: [],
+    });
+    await syncA;
+
+    expect(reconciler.getHubState(null).lastSyncAt).toBeNull();
+    expect(reconciler.getHubState(null).syncing).toBe(true);
+    expect(reportSharerQuota).not.toHaveBeenCalled();
+    expect(reportMembershipReconcile).not.toHaveBeenCalled();
+    expect(reconciler.syncNow()).toBe(syncB1);
+
+    resolveSyncB({
+      ok: true,
+      syncedAt: 22_222,
+      desiredMemberships: [],
+      pendingInviteJobs: [],
+    });
+    await syncB1;
+
+    expect(reconciler.getHubState(null).lastSyncAt).toBe(22_222);
+    expect(reconciler.getHubState(null).syncing).toBe(false);
+  });
 });

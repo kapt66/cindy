@@ -3,10 +3,14 @@ import os from 'node:os';
 import path from 'node:path';
 import matter from 'gray-matter';
 import JSZip from 'jszip';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { pack } from '../../skillhub/zipPacker';
-import { applyMekaSkillReleaseVersion, inspectMekaSkillSource } from '../sourceManager';
+import {
+  applyMekaSkillReleaseVersion,
+  inspectMekaSkillSource,
+  MekaSkillSourceManager,
+} from '../sourceManager';
 
 const roots: string[] = [];
 
@@ -94,5 +98,28 @@ describe('inspectMekaSkillSource', () => {
     await expect(inspectMekaSkillSource(root)).rejects.toMatchObject({
       code: 'INVALID_PARAMS',
     });
+  });
+
+  it('clears cached package grants immediately when clear() is called', () => {
+    const manager = new MekaSkillSourceManager();
+    const internalGrants = (manager as unknown as { grants: Map<string, unknown> }).grants;
+    internalGrants.set('source-1', {
+      ownerId: 'owner-a',
+      generation: 1,
+      expiresAt: Date.now() + 60_000,
+      packageBytes: Buffer.alloc(16),
+      preview: {
+        sourceId: 'source-1',
+        directoryPath: '/tmp/skill',
+        name: 'skill',
+        description: 'desc',
+        fileCount: 1,
+        packageSizeBytes: 16,
+      },
+    });
+    expect(internalGrants.size).toBe(1);
+    manager.clear();
+    expect(internalGrants.size).toBe(0);
+    vi.restoreAllMocks();
   });
 });
