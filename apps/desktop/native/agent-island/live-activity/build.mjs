@@ -1,12 +1,12 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { ensureNodeGypHeaders } from '../../build-mac-addon.mjs';
+import { withMacNativeBuildCacheSync } from '../../../scripts/ci/macos-native-build-cache-core.mjs';
 
 const source = path.dirname(fileURLToPath(import.meta.url));
-const require = createRequire(path.join(source, '../../../package.json'));
 const MIN_SDK = [27, 3];
 const DEPLOYMENT_TARGET = 'arm64-apple-macos27.3';
 const MODULE_NAME = 'CindyAgentActivity';
@@ -32,17 +32,6 @@ export function agentActivityBuildSkipReason(arch = process.arch) {
   return null;
 }
 
-function nodeApiHeaders() {
-  const headers = path.join(os.homedir(), 'Library/Caches/node-gyp', process.versions.node, 'include/node');
-  if (!fs.existsSync(path.join(headers, 'node_api.h'))) {
-    const rebuild = createRequire(require.resolve('@electron/rebuild'));
-    execFileSync(process.execPath, [rebuild.resolve('node-gyp/bin/node-gyp.js'), 'install', '--ensure'], {
-      stdio: 'inherit',
-    });
-  }
-  return headers;
-}
-
 function swiftc(args) {
   execFileSync('xcrun', ['swiftc', '-module-name', MODULE_NAME, '-target', DEPLOYMENT_TARGET, '-O', ...args], {
     stdio: 'inherit',
@@ -56,33 +45,64 @@ export function buildAgentActivityAddon(output, arch = process.arch) {
     log(`addon skipped: ${skip}`);
     return false;
   }
-  const headers = nodeApiHeaders();
-  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-agent-activity-'));
-  try {
-    const shim = path.join(work, 'addon.o');
-    execFileSync(
-      'xcrun',
-      [
-        'clang++', '-std=c++17', '-c', '-arch', 'arm64', '-mmacosx-version-min=27.3',
-        '-I', headers, path.join(source, 'addon.mm'), '-o', shim,
+  withMacNativeBuildCacheSync(
+    {
+      targetId: 'agent-activity-addon',
+      arch: 'arm64',
+      deploymentTarget: '27.3',
+      includeNodeVersion: true,
+      compilerFlags: [
+        'clang++',
+        '-std=c++17',
+        '-arch',
+        'arm64',
+        '-mmacosx-version-min=27.3',
+        'swiftc',
+        '-module-name',
+        MODULE_NAME,
+        '-target',
+        DEPLOYMENT_TARGET,
+        '-O',
+        '-emit-library',
       ],
-      { stdio: 'inherit' },
-    );
-    const built = path.join(work, 'cindy-agent-activity.node');
-    swiftc([
-      '-emit-library',
-      path.join(source, 'CindyAgentActivityAttributes.swift'),
-      path.join(source, 'CindyAgentActivityController.swift'),
-      shim,
-      '-Xlinker', '-undefined', '-Xlinker', 'dynamic_lookup',
-      '-o', built,
-    ]);
-    execFileSync('codesign', ['--force', '--sign', '-', built], { stdio: 'inherit' });
-    fs.mkdirSync(path.dirname(output), { recursive: true });
-    fs.copyFileSync(built, output);
-  } finally {
-    fs.rmSync(work, { recursive: true, force: true });
-  }
+      inputPaths: [
+        path.join(source, 'addon.mm'),
+        path.join(source, 'CindyAgentActivityAttributes.swift'),
+        path.join(source, 'CindyAgentActivityController.swift'),
+        fileURLToPath(import.meta.url),
+      ],
+      outputs: [{ type: 'file', path: output, macho: true }],
+    },
+    () => {
+      const headers = ensureNodeGypHeaders();
+      const work = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-agent-activity-'));
+      try {
+        const shim = path.join(work, 'addon.o');
+        execFileSync(
+          'xcrun',
+          [
+            'clang++', '-std=c++17', '-c', '-arch', 'arm64', '-mmacosx-version-min=27.3',
+            '-I', headers, path.join(source, 'addon.mm'), '-o', shim,
+          ],
+          { stdio: 'inherit' },
+        );
+        const built = path.join(work, 'cindy-agent-activity.node');
+        swiftc([
+          '-emit-library',
+          path.join(source, 'CindyAgentActivityAttributes.swift'),
+          path.join(source, 'CindyAgentActivityController.swift'),
+          shim,
+          '-Xlinker', '-undefined', '-Xlinker', 'dynamic_lookup',
+          '-o', built,
+        ]);
+        execFileSync('codesign', ['--force', '--sign', '-', built], { stdio: 'inherit' });
+        fs.mkdirSync(path.dirname(output), { recursive: true });
+        fs.copyFileSync(built, output);
+      } finally {
+        fs.rmSync(work, { recursive: true, force: true });
+      }
+    },
+  );
   log(`addon -> ${output}`);
   return true;
 }
@@ -157,35 +177,91 @@ function writeSilentAlertSound(resources) {
   }
 }
 
-export function installAgentActivityExtension(appPath, arch = process.arch) {
-  const skip = agentActivityBuildSkipReason(arch);
+export function installAgentActivityExtension(appPath, arch = process.arch, deps = {}) {
+  const skipFn = deps.skipReason ?? agentActivityBuildSkipReason;
+  const skip = skipFn(arch);
+  const logger = deps.log ?? log;
   if (skip) {
-    log(`extension skipped: ${skip}`);
+    logger(`extension skipped: ${skip}`);
     return false;
   }
   const addon = path.join(appPath, 'Contents/Resources', AGENT_ACTIVITY_ADDON_RELATIVE_PATH);
   if (!fs.existsSync(addon)) {
-    log('extension skipped: addon was not packaged');
+    logger('extension skipped: addon was not packaged');
     return false;
   }
   const helper = path.join(appPath, 'Contents/Resources', ISLAND_HELPER_RELATIVE_PATH);
   if (!fs.existsSync(helper)) throw new Error(`[agent-activity] island helper missing at ${helper}`);
+  const readPlist = deps.plistBuddy ?? plistBuddy;
+  const writePlist = deps.plistSet ?? plistSet;
+  const runCodesign =
+    deps.codesign ??
+    ((entitlementsPath, targetAppex) => {
+      execFileSync(
+        'codesign',
+        ['--force', '--sign', '-', '--entitlements', entitlementsPath, targetAppex],
+        { stdio: 'inherit' },
+      );
+    });
+  const writeSound = deps.writeSilentAlertSound ?? writeSilentAlertSound;
+  const sourceRoot = deps.sourceRoot ?? source;
   const appPlist = path.join(appPath, 'Contents/Info.plist');
-  const appId = plistBuddy(appPlist, 'Print :CFBundleIdentifier');
-  const shortVersion = plistBuddy(appPlist, 'Print :CFBundleShortVersionString');
-  const bundleVersion = plistBuddy(appPlist, 'Print :CFBundleVersion');
+  const appId = readPlist(appPlist, 'Print :CFBundleIdentifier');
+  const shortVersion = readPlist(appPlist, 'Print :CFBundleShortVersionString');
+  const bundleVersion = readPlist(appPlist, 'Print :CFBundleVersion');
   const appex = path.join(appPath, 'Contents/PlugIns', `${EXTENSION_NAME}.appex`);
   fs.rmSync(appex, { recursive: true, force: true });
-  fs.mkdirSync(path.join(appex, 'Contents/MacOS'), { recursive: true });
-  swiftc([
-    '-parse-as-library',
-    '-application-extension',
-    path.join(source, 'CindyAgentActivityAttributes.swift'),
-    path.join(source, 'CindyAgentActivityWidget.swift'),
-    '-Xlinker', '-e', '-Xlinker', '_NSExtensionMain',
-    '-o', path.join(appex, 'Contents/MacOS', EXTENSION_NAME),
-  ]);
-  compileMascotAssets(path.join(appex, 'Contents/Resources'), helper);
+  const binaryPath = path.join(appex, 'Contents/MacOS', EXTENSION_NAME);
+  const appexResources = path.join(appex, 'Contents/Resources');
+  const entitlementsPath = path.join(sourceRoot, 'extension.entitlements');
+
+  const buildPayload =
+    deps.buildUnsignedPayload ??
+    (() => {
+      fs.mkdirSync(path.join(appex, 'Contents/MacOS'), { recursive: true });
+      swiftc([
+        '-parse-as-library',
+        '-application-extension',
+        path.join(sourceRoot, 'CindyAgentActivityAttributes.swift'),
+        path.join(sourceRoot, 'CindyAgentActivityWidget.swift'),
+        '-Xlinker', '-e', '-Xlinker', '_NSExtensionMain',
+        '-o', binaryPath,
+      ]);
+      compileMascotAssets(appexResources, helper);
+    });
+
+  withMacNativeBuildCacheSync(
+    {
+      ...(deps.cacheOptions ?? {}),
+      targetId: 'agent-activity-appex-payload',
+      arch: 'arm64',
+      deploymentTarget: '27.3',
+      compilerFlags: [
+        'swiftc',
+        '-module-name',
+        MODULE_NAME,
+        '-target',
+        DEPLOYMENT_TARGET,
+        '-O',
+        '-parse-as-library',
+        '-application-extension',
+        'actool',
+      ],
+      inputPaths: [
+        { path: helper, label: 'island-helper-binary' },
+        path.join(sourceRoot, 'CindyAgentActivityAttributes.swift'),
+        path.join(sourceRoot, 'CindyAgentActivityWidget.swift'),
+        entitlementsPath,
+        fileURLToPath(import.meta.url),
+      ],
+      outputs: [
+        { type: 'file', path: binaryPath, macho: true, mode: 0o755 },
+        { type: 'dir', path: appexResources },
+      ],
+    },
+    buildPayload,
+  );
+
   fs.writeFileSync(
     path.join(appex, 'Contents/Info.plist'),
     `<?xml version="1.0" encoding="UTF-8"?>
@@ -211,14 +287,10 @@ export function installAgentActivityExtension(appPath, arch = process.arch) {
 </plist>
 `,
   );
-  execFileSync(
-    'codesign',
-    ['--force', '--sign', '-', '--entitlements', path.join(source, 'extension.entitlements'), appex],
-    { stdio: 'inherit' },
-  );
-  writeSilentAlertSound(path.join(appPath, 'Contents/Resources'));
-  plistSet(appPlist, 'NSSupportsLiveActivities', 'bool', 'true');
-  log(`extension -> ${appex} (${appId}.agent-activity)`);
+  runCodesign(entitlementsPath, appex);
+  writeSound(path.join(appPath, 'Contents/Resources'));
+  writePlist(appPlist, 'NSSupportsLiveActivities', 'bool', 'true');
+  logger(`extension -> ${appex} (${appId}.agent-activity)`);
   return true;
 }
 

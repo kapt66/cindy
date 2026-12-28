@@ -132,6 +132,7 @@ export const CROSS_APP_DESKTOP_TO_REMOTE_DAEMON_PATTERNS = Object.freeze([
 	"apps/desktop/src/shared/logRetention.ts",
 	"apps/desktop/src/shared/mainLogRecordFormat.ts",
 	"apps/desktop/src/shared/remoteDesktop*.ts",
+	"apps/desktop/scripts/ci/macos-native-build-cache-core.mjs",
 	"apps/desktop/tsconfig.json",
 ]);
 

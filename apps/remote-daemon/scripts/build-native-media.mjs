@@ -3,6 +3,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  createNativeBuildPool,
+  resolveMacNativeBuildConcurrency,
+  runBufferedCommand,
+  withMacNativeBuildCache,
+} from '../../desktop/scripts/ci/macos-native-build-cache-core.mjs';
 
 export function resolveNativeMediaCargoTarget(
   platform = process.platform,
@@ -205,8 +211,9 @@ function isMainModule() {
   }
 }
 
-function main() {
-  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+async function main() {
+  const scriptPath = fileURLToPath(import.meta.url);
+  const root = path.resolve(path.dirname(scriptPath), '..');
   const repoRoot = path.resolve(root, '../..');
   const desktopNativeDir = path.join(repoRoot, 'apps', 'desktop', 'native', 'remote-desktop');
   const nativeMediaDir = path.join(root, 'native-media');
@@ -240,68 +247,172 @@ function main() {
   if (process.platform !== 'win32') fs.chmodSync(dest, 0o755);
 
   if (process.platform === 'darwin') {
-    const { swiftTarget } = macNativeMediaTargets(arch);
+    const { deploymentTarget, swiftTarget } = macNativeMediaTargets(arch);
     const macSrc = path.join(root, 'native-macos', 'cindy-macos-h264-capture.m');
+    const h264Header = path.join(root, 'native-macos', 'H264StreamLifetime.h');
     const macDest = path.join(outNativeDir, 'cindy-macos-h264-capture');
-    execFileSync(
-      'xcrun',
-      macH264CaptureClangArgs(arch, macSrc, macDest),
-      { stdio: 'inherit' },
-    );
-    fs.chmodSync(macDest, 0o755);
-
     const viewerDisplaySrc = path.join(desktopNativeDir, 'macos-viewer-display.m');
     const viewerDisplayDest = path.join(outNativeDir, 'cindy-viewer-display');
-    execFileSync(
-      'xcrun',
-      macViewerDisplayClangArgs(arch, viewerDisplaySrc, viewerDisplayDest),
-      { stdio: 'inherit' },
+    const menuSrc = path.join(root, 'native-macos/RemoteDesktopMenu.swift');
+    const menuDest = path.join(outNativeDir, 'cindy-remote-desktop-menu');
+    const caller = path.join(
+      repoRoot,
+      'packages/remote-credentials-native/Sources/DesktopNativeCaller/DesktopNativeCaller.swift',
     );
-    fs.chmodSync(viewerDisplayDest, 0o755);
+    const recoveryKeySrc = path.join(root, 'native-macos/RecoveryKey.swift');
+    const recoveryKeyDest = path.join(outNativeDir, 'cindy-recovery-key');
+    const inputSrc = path.join(desktopNativeDir, 'macos-input.swift');
+    const inputInfoPlist = path.join(desktopNativeDir, 'macos-input-Info.plist');
+    const inputDest = path.join(outNativeDir, 'cindy-macos-desktop-input');
+    const extraEnv = { MACOSX_DEPLOYMENT_TARGET: process.env.MACOSX_DEPLOYMENT_TARGET };
+    const pool = createNativeBuildPool(resolveMacNativeBuildConcurrency());
 
-    execFileSync('xcrun', ['swiftc', ...swiftTarget, path.join(root, 'native-macos/RemoteDesktopMenu.swift'),
-      '-o', path.join(outNativeDir, 'cindy-remote-desktop-menu')], { stdio: 'inherit' });
-
-    const inputBuild = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-daemon-input-build-'));
-    try {
-      const caller = path.join(
-        repoRoot,
-        'packages/remote-credentials-native/Sources/DesktopNativeCaller/DesktopNativeCaller.swift',
-      );
-      const input = path.join(desktopNativeDir, 'macos-input.swift');
-      const mainSwift = path.join(inputBuild, 'main.swift');
-      const inputDest = path.join(outNativeDir, 'cindy-macos-desktop-input');
-      fs.copyFileSync(path.join(root, 'native-macos/RecoveryKey.swift'), mainSwift);
-      execFileSync('xcrun', ['swiftc', ...swiftTarget, '-D', 'DESKTOP_INPUT_REMOTE_DAEMON', caller, mainSwift,
-        '-o', path.join(outNativeDir, 'cindy-recovery-key')], { stdio: 'inherit' });
-      fs.writeFileSync(
-        mainSwift,
-        [caller, input].map((file) => fs.readFileSync(file, 'utf8')).join('\n'),
-      );
-      execFileSync(
-        'xcrun',
-        [
-          'swiftc',
-          ...swiftTarget,
-          '-D', 'DESKTOP_INPUT_REMOTE_DAEMON',
-          mainSwift,
-          '-Xlinker',
-          '-sectcreate',
-          '-Xlinker',
-          '__TEXT',
-          '-Xlinker',
-          '__info_plist',
-          '-Xlinker',
-          path.join(desktopNativeDir, 'macos-input-Info.plist'),
-          '-o',
-          inputDest,
-        ],
-        { stdio: 'inherit' },
-      );
-      fs.chmodSync(inputDest, 0o755);
-    } finally {
-      fs.rmSync(inputBuild, { recursive: true, force: true });
-    }
+    await Promise.all([
+      pool(() =>
+        withMacNativeBuildCache(
+          {
+            targetId: 'remote-daemon-h264-capture',
+            arch,
+            deploymentTarget,
+            compilerFlags: macH264CaptureClangArgs(arch, '<src>', '<dest>'),
+            extraEnv,
+            inputPaths: [macSrc, h264Header, scriptPath],
+            outputs: [{ type: 'file', path: macDest, macho: true, mode: 0o755 }],
+          },
+          async () => {
+            await runBufferedCommand('xcrun', macH264CaptureClangArgs(arch, macSrc, macDest), {
+              label: 'remote-daemon:h264-capture',
+            });
+            fs.chmodSync(macDest, 0o755);
+          },
+        ),
+      ),
+      pool(() =>
+        withMacNativeBuildCache(
+          {
+            targetId: 'remote-daemon-viewer-display',
+            arch,
+            deploymentTarget,
+            compilerFlags: macViewerDisplayClangArgs(arch, '<src>', '<dest>'),
+            extraEnv,
+            inputPaths: [viewerDisplaySrc, scriptPath],
+            outputs: [{ type: 'file', path: viewerDisplayDest, macho: true, mode: 0o755 }],
+          },
+          async () => {
+            await runBufferedCommand(
+              'xcrun',
+              macViewerDisplayClangArgs(arch, viewerDisplaySrc, viewerDisplayDest),
+              { label: 'remote-daemon:viewer-display' },
+            );
+            fs.chmodSync(viewerDisplayDest, 0o755);
+          },
+        ),
+      ),
+      pool(() =>
+        withMacNativeBuildCache(
+          {
+            targetId: 'remote-daemon-menu',
+            arch,
+            deploymentTarget,
+            compilerFlags: ['swiftc', ...swiftTarget],
+            extraEnv,
+            inputPaths: [menuSrc, scriptPath],
+            outputs: [{ type: 'file', path: menuDest, macho: true, mode: 0o755 }],
+          },
+          async () => {
+            await runBufferedCommand('xcrun', ['swiftc', ...swiftTarget, menuSrc, '-o', menuDest], {
+              label: 'remote-daemon:menu',
+            });
+            fs.chmodSync(menuDest, 0o755);
+          },
+        ),
+      ),
+      pool(() =>
+        withMacNativeBuildCache(
+          {
+            targetId: 'remote-daemon-recovery-key',
+            arch,
+            deploymentTarget,
+            compilerFlags: ['swiftc', ...swiftTarget, '-D', 'DESKTOP_INPUT_REMOTE_DAEMON'],
+            extraEnv,
+            inputPaths: [caller, recoveryKeySrc, scriptPath],
+            outputs: [{ type: 'file', path: recoveryKeyDest, macho: true, mode: 0o755 }],
+          },
+          async () => {
+            const recoveryBuild = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-daemon-recovery-build-'));
+            try {
+              const mainSwift = path.join(recoveryBuild, 'main.swift');
+              fs.copyFileSync(recoveryKeySrc, mainSwift);
+              await runBufferedCommand(
+                'xcrun',
+                ['swiftc', ...swiftTarget, '-D', 'DESKTOP_INPUT_REMOTE_DAEMON', caller, mainSwift, '-o', recoveryKeyDest],
+                { label: 'remote-daemon:recovery-key' },
+              );
+              fs.chmodSync(recoveryKeyDest, 0o755);
+            } finally {
+              fs.rmSync(recoveryBuild, { recursive: true, force: true });
+            }
+          },
+        ),
+      ),
+      pool(() =>
+        withMacNativeBuildCache(
+          {
+            targetId: 'remote-daemon-desktop-input',
+            arch,
+            deploymentTarget,
+            compilerFlags: [
+              'swiftc',
+              ...swiftTarget,
+              '-D',
+              'DESKTOP_INPUT_REMOTE_DAEMON',
+              '-Xlinker',
+              '-sectcreate',
+              '-Xlinker',
+              '__TEXT',
+              '-Xlinker',
+              '__info_plist',
+            ],
+            extraEnv,
+            inputPaths: [caller, inputSrc, inputInfoPlist, scriptPath],
+            outputs: [{ type: 'file', path: inputDest, macho: true, mode: 0o755 }],
+          },
+          async () => {
+            const inputBuild = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-daemon-input-build-'));
+            try {
+              const mainSwift = path.join(inputBuild, 'main.swift');
+              fs.writeFileSync(
+                mainSwift,
+                [caller, inputSrc].map((file) => fs.readFileSync(file, 'utf8')).join('\n'),
+              );
+              await runBufferedCommand(
+                'xcrun',
+                [
+                  'swiftc',
+                  ...swiftTarget,
+                  '-D', 'DESKTOP_INPUT_REMOTE_DAEMON',
+                  mainSwift,
+                  '-Xlinker',
+                  '-sectcreate',
+                  '-Xlinker',
+                  '__TEXT',
+                  '-Xlinker',
+                  '__info_plist',
+                  '-Xlinker',
+                  inputInfoPlist,
+                  '-o',
+                  inputDest,
+                ],
+                { label: 'remote-daemon:desktop-input' },
+              );
+              fs.chmodSync(inputDest, 0o755);
+            } finally {
+              fs.rmSync(inputBuild, { recursive: true, force: true });
+            }
+          },
+        ),
+      ),
+    ]);
   }
 
   if (plan.launcher) {
@@ -357,5 +468,5 @@ function main() {
 }
 
 if (isMainModule()) {
-  main();
+  await main();
 }

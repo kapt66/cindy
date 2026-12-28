@@ -1,6 +1,7 @@
 import { computeDirSha256Sync } from './release-digest.mjs';
 import { desktopDaemonTarget, macDaemonNode } from './desktop-target.mjs';
 import { resolveNativeMediaCargoTarget } from './build-native-media.mjs';
+import { withMacNativeBuildCacheSync } from '../../desktop/scripts/ci/macos-native-build-cache-core.mjs';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -193,11 +194,31 @@ if (process.platform === 'darwin') {
     fs.writeFileSync(path.join(directory, 'InfoPlist.strings'),
       `"CFBundleDisplayName" = "${name}";\n"CFBundleName" = "${name}";\n`);
   }
-  const iconSet = path.join(resources, 'RemoteDesktop.iconset');
-  execFileSync('xcrun', ['swift', path.join(root, 'native-macos/PermissionIcon.swift'),
-    path.join(root, '../desktop/resources/icon.icns'), iconSet], { stdio: 'inherit' });
-  execFileSync('iconutil', ['-c', 'icns', iconSet], { stdio: 'inherit' });
-  fs.rmSync(iconSet, { recursive: true });
+  const permissionIconScript = path.join(root, 'native-macos/PermissionIcon.swift');
+  const sourceIconIcns = path.join(root, '../desktop/resources/icon.icns');
+  const remoteDesktopIcns = path.join(resources, 'RemoteDesktop.icns');
+  withMacNativeBuildCacheSync(
+    {
+      targetId: 'remote-daemon-permission-icon',
+      arch: 'universal',
+      deploymentTarget: 'none',
+      compilerFlags: ['swift', 'PermissionIcon.swift', 'iconutil', '-c', 'icns'],
+      inputPaths: [permissionIconScript, sourceIconIcns, fileURLToPath(import.meta.url)],
+      outputs: [{ type: 'file', path: remoteDesktopIcns, macho: false }],
+    },
+    () => {
+      const iconSet = path.join(resources, 'RemoteDesktop.iconset');
+      fs.rmSync(iconSet, { recursive: true, force: true });
+      try {
+        execFileSync('xcrun', ['swift', permissionIconScript, sourceIconIcns, iconSet], {
+          stdio: 'inherit',
+        });
+        execFileSync('iconutil', ['-c', 'icns', iconSet], { stdio: 'inherit' });
+      } finally {
+        fs.rmSync(iconSet, { recursive: true, force: true });
+      }
+    },
+  );
 
   fs.copyFileSync(wasm, path.join(contentsDir, 'Resources', 'core.wasm'));
   const launcherDest = path.join(macOsDir, 'CindyRemoteDaemon');

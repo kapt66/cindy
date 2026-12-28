@@ -1,4 +1,5 @@
 import { execSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import { createRequire } from 'node:module';
 import * as os from 'node:os';
@@ -11,6 +12,14 @@ import { FusesPlugin } from '@electron-forge/plugin-fuses';
 import { VitePlugin } from '@electron-forge/plugin-vite';
 import { serializeCiVitePackaging } from './scripts/ci/forge-ci-vite';
 import { rebuildOrRestoreBetterSqlite3 } from './scripts/ci/better-sqlite3-rebuild-cache';
+import {
+  acquireSwiftPmScratchLock,
+  createNativeBuildPool,
+  resolveMacNativeBuildConcurrency,
+  resolveSwiftPmScratchBaseDir,
+  runBufferedCommand,
+  withMacNativeBuildCache,
+} from './scripts/ci/macos-native-build-cache';
 import {
   resolveWindowsCargoExecutable,
   resolveWindowsCargoTargetDir,
@@ -582,6 +591,39 @@ async function applyMacUniqueExecutableUuid(buildPath: string, platform: string)
   }
 }
 
+function ensureMacNodeGypHeaders(): void {
+  if (process.platform !== 'darwin') return;
+  const headers = path.join(
+    os.homedir(),
+    'Library',
+    'Caches',
+    'node-gyp',
+    process.versions.node,
+    'include',
+    'node',
+  );
+  if (fs.existsSync(path.join(headers, 'node_api.h'))) return;
+  const rebuildRequire = createRequire(_require.resolve('@electron/rebuild'));
+  const result = spawnSync(
+    process.execPath,
+    [rebuildRequire.resolve('node-gyp/bin/node-gyp.js'), 'install', '--ensure'],
+    { stdio: 'inherit' },
+  );
+  if (result.error || result.status !== 0) {
+    throw new Error('[forge] node-gyp header prewarm failed');
+  }
+}
+
+async function runMacBuildScriptAsync(
+  scriptRelPath: string,
+  args: string[],
+  label: string,
+): Promise<void> {
+  await runBufferedCommand(process.execPath, [path.join(__dirname, scriptRelPath), ...args], {
+    label,
+  });
+}
+
 function runAgentActivityBuild(args: string[]): void {
   const result = spawnSync(
     process.execPath,
@@ -837,47 +879,41 @@ function swiftArchLabel(arch: ForgeArch, deploymentTarget: string): string {
     .join('+');
 }
 
-function compileCObjectForTarget(
+async function compileCObjectForTargetAsync(
   src: string,
   dest: string,
   target: string,
   extraArgs: string[],
   label: string,
-): void {
-  const r = spawnSync('clang', ['-c', src, '-target', target, ...extraArgs, '-o', dest], {
-    stdio: 'inherit',
+): Promise<void> {
+  await runBufferedCommand('clang', ['-c', src, '-target', target, ...extraArgs, '-o', dest], {
+    label,
   });
-  if (r.error) throw new Error(`[forge] clang spawn failed for ${label}: ${r.error.message}`);
-  if (r.status !== 0)
-    throw new Error(`[forge] clang failed for ${label} (${target}) with exit code ${r.status}`);
 }
 
-function runSwiftcForTarget(
+async function runSwiftcForTargetAsync(
   src: string,
   dest: string,
   target: string,
   extraArgs: string[],
   label: string,
-): void {
-  const r = spawnSync('swiftc', ['-target', target, src, ...extraArgs, '-o', dest], {
-    stdio: 'inherit',
+): Promise<void> {
+  await runBufferedCommand('swiftc', ['-target', target, src, ...extraArgs, '-o', dest], {
+    label,
   });
-  if (r.error) throw new Error(`[forge] swiftc spawn failed for ${label}: ${r.error.message}`);
-  if (r.status !== 0)
-    throw new Error(`[forge] swiftc failed for ${label} (${target}) with exit code ${r.status}`);
 }
 
-function buildSwiftHelperForForgeArch(
+async function buildSwiftHelperForForgeArchAsync(
   src: string,
   dest: string,
   arch: ForgeArch,
   deploymentTarget: string,
   extraArgs: string[],
   label: string,
-): void {
+): Promise<void> {
   const targets = swiftTargetTriplesForForgeArch(arch, deploymentTarget);
   if (targets.length === 1) {
-    runSwiftcForTarget(src, dest, targets[0], extraArgs, label);
+    await runSwiftcForTargetAsync(src, dest, targets[0], extraArgs, label);
     return;
   }
 
@@ -886,13 +922,10 @@ function buildSwiftHelperForForgeArch(
     path.join(tempDir, `${path.basename(dest)}-${target.split('-')[0]}`),
   );
   try {
-    targets.forEach((target, index) =>
-      runSwiftcForTarget(src, outputs[index], target, extraArgs, label),
-    );
-    const r = spawnSync('lipo', ['-create', ...outputs, '-output', dest], { stdio: 'inherit' });
-    if (r.error) throw new Error(`[forge] lipo spawn failed for ${label}: ${r.error.message}`);
-    if (r.status !== 0)
-      throw new Error(`[forge] lipo failed for ${label} with exit code ${r.status}`);
+    for (let index = 0; index < targets.length; index += 1) {
+      await runSwiftcForTargetAsync(src, outputs[index], targets[index], extraArgs, label);
+    }
+    await runBufferedCommand('lipo', ['-create', ...outputs, '-output', dest], { label });
   } finally {
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
@@ -1038,177 +1071,6 @@ function buildRemoteDesktopInput(platform: ForgePlatform, arch: ForgeArch): void
     } finally {
       fs.rmSync(temporary, { recursive: true, force: true });
     }
-  } else if (process.platform === 'darwin' && isMacForgePlatform(platform)) {
-    const dest = path.join(destDir, 'cindy-macos-desktop-input');
-    const inputBuild = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-input-build-'));
-    try {
-      const main = path.join(inputBuild, 'main.swift');
-      const caller = fs.readFileSync(
-        path.resolve(
-          __dirname,
-          '../../packages/remote-credentials-native/Sources/DesktopNativeCaller/DesktopNativeCaller.swift',
-        ),
-        'utf8',
-      );
-      fs.writeFileSync(
-        main,
-        caller +
-          '\n' +
-          fs.readFileSync(
-            path.join(__dirname, 'native', 'remote-desktop', 'macos-input.swift'),
-            'utf8',
-          ),
-      );
-      buildSwiftHelperForForgeArch(
-        main,
-        dest,
-        arch,
-        MACOS_REMOTE_DESKTOP_INPUT_DEPLOYMENT_TARGET,
-        [
-          '-Xlinker', '-sectcreate', '-Xlinker', '__TEXT', '-Xlinker', '__info_plist',
-          '-Xlinker', path.join(__dirname, 'native', 'remote-desktop', 'macos-input-Info.plist'),
-        ],
-        'remote desktop input',
-      );
-    } finally {
-      fs.rmSync(inputBuild, { recursive: true, force: true });
-    }
-    fs.chmodSync(dest, 0o755);
-    const credentialBuild = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-credential-build-'));
-    try {
-      const root = path.resolve(__dirname, '../../packages/remote-credentials-native');
-      const outputs: string[] = [];
-      for (const target of swiftTargetTriplesForForgeArch(arch, 'macos12.0')) {
-        const args = [
-          'build',
-          '--package-path',
-          root,
-          '-c',
-          'release',
-          '--product',
-          'cindy-macos-remote-credentials',
-          '--triple',
-          target,
-          '--scratch-path',
-          path.join(credentialBuild, target),
-        ];
-        const compiled = spawnSync('swift', args, { stdio: 'inherit' });
-        if (compiled.error || compiled.status !== 0)
-          throw new Error('Remote credentials native build failed');
-        const location = spawnSync('swift', [...args, '--show-bin-path'], { encoding: 'utf8' });
-        if (location.error || location.status !== 0)
-          throw new Error('Remote credentials output unavailable');
-        outputs.push(path.join(location.stdout.trim(), 'cindy-macos-remote-credentials'));
-        fs.cpSync(
-          path.join(location.stdout.trim(), 'CindyRemoteCredentials_CindyRemoteCredentials.bundle'),
-          path.join(destDir, 'CindyRemoteCredentials_CindyRemoteCredentials.bundle'),
-          { recursive: true },
-        );
-      }
-      const credential = path.join(destDir, 'cindy-macos-remote-credentials');
-      if (outputs.length === 1) fs.copyFileSync(outputs[0], credential);
-      else {
-        const result = spawnSync('lipo', ['-create', ...outputs, '-output', credential], {
-          stdio: 'inherit',
-        });
-        if (result.error || result.status !== 0)
-          throw new Error('Remote credentials universal build failed');
-      }
-      fs.chmodSync(credential, 0o755);
-    } finally {
-      fs.rmSync(credentialBuild, { recursive: true, force: true });
-    }
-    const capture = path.join(destDir, 'cindy-macos-desktop-capture');
-    const captureArch =
-      arch === 'universal'
-        ? ['-arch', 'arm64', '-arch', 'x86_64']
-        : ['-arch', arch === 'arm64' ? 'arm64' : 'x86_64'];
-    const viewerDisplay = path.join(destDir, 'cindy-viewer-display');
-    const displayBuild = spawnSync(
-      'xcrun',
-      [
-        'clang',
-        path.join(__dirname, 'native', 'remote-desktop', 'macos-viewer-display.m'),
-        ...captureArch,
-        '-mmacosx-version-min=10.15',
-        '-fobjc-arc',
-        '-fblocks',
-        '-O2',
-        '-framework',
-        'Foundation',
-        '-framework',
-        'CoreGraphics',
-        '-o',
-        viewerDisplay,
-      ],
-      { stdio: 'inherit' },
-    );
-    if (displayBuild.error || displayBuild.status !== 0)
-      throw new Error('Remote desktop display build failed');
-    fs.chmodSync(viewerDisplay, 0o755);
-    const result = spawnSync(
-      'xcrun',
-      [
-        'clang',
-        path.join(__dirname, 'native', 'remote-desktop', 'macos-capture.m'),
-        ...captureArch,
-        '-mmacosx-version-min=10.15',
-        '-fobjc-arc',
-        '-fblocks',
-        '-O2',
-        '-framework',
-        'Foundation',
-        '-framework',
-        'AppKit',
-        '-framework',
-        'CoreGraphics',
-        '-framework',
-        'CoreImage',
-        '-framework',
-        'IOSurface',
-        '-framework',
-        'ImageIO',
-        '-framework',
-        'IOKit',
-        '-weak_framework',
-        'ScreenCaptureKit',
-        '-framework',
-        'CoreAudio',
-        '-framework',
-        'CoreMedia',
-        '-framework',
-        'CoreVideo',
-        '-o',
-        capture,
-      ],
-      { stdio: 'inherit' },
-    );
-    if (result.error || result.status !== 0) throw new Error('Remote desktop capture build failed');
-    fs.chmodSync(capture, 0o755);
-    const aiVirtualDisplay = path.join(destDir, 'cindy-ai-virtual-display');
-    const aiVirtualDisplayResult = spawnSync(
-      'xcrun',
-      [
-        'clang',
-        path.join(__dirname, 'native', 'remote-desktop', 'macos-ai-virtual-display.m'),
-        ...captureArch,
-        '-mmacosx-version-min=10.15',
-        '-fobjc-arc',
-        '-O2',
-        '-framework',
-        'Foundation',
-        '-framework',
-        'CoreGraphics',
-        '-framework',
-        'ApplicationServices',
-        '-o',
-        aiVirtualDisplay,
-      ],
-      { stdio: 'inherit' },
-    );
-    if (aiVirtualDisplayResult.error || aiVirtualDisplayResult.status !== 0)
-      throw new Error('AI virtual display helper build failed');
-    fs.chmodSync(aiVirtualDisplay, 0o755);
   } else if (process.platform === 'win32' && platform === 'win32') {
     if (arch !== 'x64' && arch !== 'arm64')
       throw new Error('Unsupported Windows desktop architecture');
@@ -1272,6 +1134,321 @@ function buildRemoteDesktopInput(platform: ForgePlatform, arch: ForgeArch): void
       fs.copyFileSync(path.join(output, artifact), path.join(destDir, destination));
     }
   }
+}
+
+async function buildMacRemoteDesktopInputBinary(arch: ForgeArch): Promise<void> {
+  const destDir = path.join(__dirname, 'resources', 'tools', 'remote-desktop');
+  fs.mkdirSync(destDir, { recursive: true });
+  const dest = path.join(destDir, 'cindy-macos-desktop-input');
+  const callerPath = path.resolve(
+    __dirname,
+    '../../packages/remote-credentials-native/Sources/DesktopNativeCaller/DesktopNativeCaller.swift',
+  );
+  const inputPath = path.join(__dirname, 'native', 'remote-desktop', 'macos-input.swift');
+  const infoPlistPath = path.join(__dirname, 'native', 'remote-desktop', 'macos-input-Info.plist');
+  await withMacNativeBuildCache(
+    {
+      targetId: 'macos-desktop-input-app',
+      arch,
+      deploymentTarget: MACOS_REMOTE_DESKTOP_INPUT_DEPLOYMENT_TARGET,
+      compilerFlags: [
+        'swiftc',
+        '-Xlinker',
+        '-sectcreate',
+        '-Xlinker',
+        '__TEXT',
+        '-Xlinker',
+        '__info_plist',
+      ],
+      inputPaths: [callerPath, inputPath, infoPlistPath],
+      outputs: [{ type: 'file', path: dest, macho: true, mode: 0o755 }],
+    },
+    async () => {
+      const inputBuild = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-input-build-'));
+      try {
+        const main = path.join(inputBuild, 'main.swift');
+        const caller = fs.readFileSync(callerPath, 'utf8');
+        fs.writeFileSync(main, `${caller}\n${fs.readFileSync(inputPath, 'utf8')}`);
+        await buildSwiftHelperForForgeArchAsync(
+          main,
+          dest,
+          arch,
+          MACOS_REMOTE_DESKTOP_INPUT_DEPLOYMENT_TARGET,
+          [
+            '-Xlinker',
+            '-sectcreate',
+            '-Xlinker',
+            '__TEXT',
+            '-Xlinker',
+            '__info_plist',
+            '-Xlinker',
+            infoPlistPath,
+          ],
+          'remote desktop input',
+        );
+      } finally {
+        fs.rmSync(inputBuild, { recursive: true, force: true });
+      }
+      fs.chmodSync(dest, 0o755);
+    },
+  );
+}
+
+async function buildMacRemoteCredentialsBinary(arch: ForgeArch): Promise<void> {
+  const destDir = path.join(__dirname, 'resources', 'tools', 'remote-desktop');
+  fs.mkdirSync(destDir, { recursive: true });
+  const root = path.resolve(__dirname, '../../packages/remote-credentials-native');
+  const packageSwift = path.join(root, 'Package.swift');
+  const packageResolved = path.join(root, 'Package.resolved');
+  const sourcesDir = path.join(root, 'Sources');
+  const credential = path.join(destDir, 'cindy-macos-remote-credentials');
+  const bundleDest = path.join(destDir, 'CindyRemoteCredentials_CindyRemoteCredentials.bundle');
+  await withMacNativeBuildCache(
+    {
+      targetId: 'macos-remote-credentials',
+      arch,
+      deploymentTarget: 'macos12.0',
+      compilerFlags: ['swift', 'build', '-c', 'release', '--product', 'cindy-macos-remote-credentials'],
+      inputPaths: [packageSwift, packageResolved, sourcesDir],
+      outputs: [
+        { type: 'file', path: credential, macho: true, mode: 0o755 },
+        { type: 'dir', path: bundleDest },
+      ],
+    },
+    async () => {
+      const packageResolvedDigest = createHash('sha256')
+        .update(fs.readFileSync(packageResolved))
+        .digest('hex');
+      const scratchBase = resolveSwiftPmScratchBaseDir();
+      const stageDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-credential-stage-'));
+      try {
+        const stagedOutputs: string[] = [];
+        for (const target of swiftTargetTriplesForForgeArch(arch, 'macos12.0')) {
+          const persistentScratch = path.join(scratchBase, 'remote-credentials', target);
+          const lock = acquireSwiftPmScratchLock(persistentScratch);
+          try {
+            const baseArgs = [
+              'build',
+              '--package-path',
+              root,
+              '-c',
+              'release',
+              '--product',
+              'cindy-macos-remote-credentials',
+              '--triple',
+              target,
+              '--scratch-path',
+              lock.scratchDir,
+            ];
+            const markerPath = path.join(lock.scratchDir, '.package-resolved.sha256');
+            let previousDigest = '';
+            try {
+              previousDigest = fs.readFileSync(markerPath, 'utf8').trim();
+            } catch {
+            }
+            const canDisableAutoResolution =
+              !lock.isFallback &&
+              fs.existsSync(path.join(lock.scratchDir, 'checkouts', 'JOSESwift')) &&
+              previousDigest === packageResolvedDigest;
+            try {
+              await runBufferedCommand(
+                'swift',
+                canDisableAutoResolution
+                  ? [...baseArgs, '--disable-automatic-resolution']
+                  : baseArgs,
+                { label: `remote-credentials:${target}` },
+              );
+            } catch (error) {
+              if (!canDisableAutoResolution) throw error;
+              fs.rmSync(lock.scratchDir, { recursive: true, force: true });
+              fs.mkdirSync(lock.scratchDir, { recursive: true });
+              await runBufferedCommand('swift', baseArgs, {
+                label: `remote-credentials:${target}:retry`,
+              });
+            }
+            if (!lock.isFallback) {
+              try {
+                fs.writeFileSync(markerPath, `${packageResolvedDigest}\n`, 'utf8');
+              } catch {
+              }
+            }
+            const location = await runBufferedCommand(
+              'swift',
+              [...baseArgs, '--show-bin-path'],
+              {
+                label: `remote-credentials:${target}:bin-path`,
+                suppressOutputOnSuccess: true,
+              },
+            );
+            const binDir = location.stdout.trim();
+            const stagedBin = path.join(stageDir, `cindy-macos-remote-credentials-${target}`);
+            fs.copyFileSync(path.join(binDir, 'cindy-macos-remote-credentials'), stagedBin);
+            stagedOutputs.push(stagedBin);
+            fs.rmSync(bundleDest, { recursive: true, force: true });
+            fs.cpSync(
+              path.join(binDir, 'CindyRemoteCredentials_CindyRemoteCredentials.bundle'),
+              bundleDest,
+              { recursive: true },
+            );
+          } finally {
+            lock.release();
+          }
+        }
+        if (stagedOutputs.length === 1) {
+          fs.copyFileSync(stagedOutputs[0], credential);
+        } else {
+          await runBufferedCommand('lipo', ['-create', ...stagedOutputs, '-output', credential], {
+            label: 'remote-credentials:lipo',
+          });
+        }
+        fs.chmodSync(credential, 0o755);
+      } finally {
+        fs.rmSync(stageDir, { recursive: true, force: true });
+      }
+    },
+  );
+}
+
+async function buildMacRemoteDesktopViewerDisplay(arch: ForgeArch): Promise<void> {
+  const destDir = path.join(__dirname, 'resources', 'tools', 'remote-desktop');
+  fs.mkdirSync(destDir, { recursive: true });
+  const src = path.join(__dirname, 'native', 'remote-desktop', 'macos-viewer-display.m');
+  const dest = path.join(destDir, 'cindy-viewer-display');
+  const captureArch =
+    arch === 'universal'
+      ? ['-arch', 'arm64', '-arch', 'x86_64']
+      : ['-arch', arch === 'arm64' ? 'arm64' : 'x86_64'];
+  const flags = [
+    'clang',
+    ...captureArch,
+    '-mmacosx-version-min=10.15',
+    '-fobjc-arc',
+    '-fblocks',
+    '-O2',
+    '-framework',
+    'Foundation',
+    '-framework',
+    'CoreGraphics',
+  ];
+  await withMacNativeBuildCache(
+    {
+      targetId: 'macos-viewer-display-desktop',
+      arch,
+      deploymentTarget: '10.15',
+      compilerFlags: flags,
+      inputPaths: [src],
+      outputs: [{ type: 'file', path: dest, macho: true, mode: 0o755 }],
+    },
+    async () => {
+      await runBufferedCommand(
+        'xcrun',
+        ['clang', src, ...flags.slice(1), '-o', dest],
+        { label: 'remote-desktop:viewer-display' },
+      );
+      fs.chmodSync(dest, 0o755);
+    },
+  );
+}
+
+async function buildMacRemoteDesktopCapture(arch: ForgeArch): Promise<void> {
+  const destDir = path.join(__dirname, 'resources', 'tools', 'remote-desktop');
+  fs.mkdirSync(destDir, { recursive: true });
+  const src = path.join(__dirname, 'native', 'remote-desktop', 'macos-capture.m');
+  const dest = path.join(destDir, 'cindy-macos-desktop-capture');
+  const captureArch =
+    arch === 'universal'
+      ? ['-arch', 'arm64', '-arch', 'x86_64']
+      : ['-arch', arch === 'arm64' ? 'arm64' : 'x86_64'];
+  const flags = [
+    'clang',
+    ...captureArch,
+    '-mmacosx-version-min=10.15',
+    '-fobjc-arc',
+    '-fblocks',
+    '-O2',
+    '-framework',
+    'Foundation',
+    '-framework',
+    'AppKit',
+    '-framework',
+    'CoreGraphics',
+    '-framework',
+    'CoreImage',
+    '-framework',
+    'IOSurface',
+    '-framework',
+    'ImageIO',
+    '-framework',
+    'IOKit',
+    '-weak_framework',
+    'ScreenCaptureKit',
+    '-framework',
+    'CoreAudio',
+    '-framework',
+    'CoreMedia',
+    '-framework',
+    'CoreVideo',
+  ];
+  await withMacNativeBuildCache(
+    {
+      targetId: 'macos-desktop-capture',
+      arch,
+      deploymentTarget: '10.15',
+      compilerFlags: flags,
+      inputPaths: [src],
+      outputs: [{ type: 'file', path: dest, macho: true, mode: 0o755 }],
+    },
+    async () => {
+      await runBufferedCommand(
+        'xcrun',
+        ['clang', src, ...flags.slice(1), '-o', dest],
+        { label: 'remote-desktop:capture' },
+      );
+      fs.chmodSync(dest, 0o755);
+    },
+  );
+}
+
+async function buildMacRemoteDesktopAiVirtualDisplay(arch: ForgeArch): Promise<void> {
+  const destDir = path.join(__dirname, 'resources', 'tools', 'remote-desktop');
+  fs.mkdirSync(destDir, { recursive: true });
+  const src = path.join(__dirname, 'native', 'remote-desktop', 'macos-ai-virtual-display.m');
+  const dest = path.join(destDir, 'cindy-ai-virtual-display');
+  const captureArch =
+    arch === 'universal'
+      ? ['-arch', 'arm64', '-arch', 'x86_64']
+      : ['-arch', arch === 'arm64' ? 'arm64' : 'x86_64'];
+  const flags = [
+    'clang',
+    ...captureArch,
+    '-mmacosx-version-min=10.15',
+    '-fobjc-arc',
+    '-O2',
+    '-framework',
+    'Foundation',
+    '-framework',
+    'CoreGraphics',
+    '-framework',
+    'ApplicationServices',
+  ];
+  await withMacNativeBuildCache(
+    {
+      targetId: 'macos-ai-virtual-display',
+      arch,
+      deploymentTarget: '10.15',
+      compilerFlags: flags,
+      inputPaths: [src],
+      outputs: [{ type: 'file', path: dest, macho: true, mode: 0o755 }],
+    },
+    async () => {
+      await runBufferedCommand(
+        'xcrun',
+        ['clang', src, ...flags.slice(1), '-o', dest],
+        { label: 'remote-desktop:ai-virtual-display' },
+      );
+      fs.chmodSync(dest, 0o755);
+    },
+  );
 }
 
 function buildWindowsGamepadHelper(platform: ForgePlatform, arch: ForgeArch): void {
@@ -1347,6 +1524,30 @@ function stageAgentNetNative(platform: ForgePlatform, arch: ForgeArch): void {
   const reason = result.error?.message ?? `exited ${result.status}`;
   if (required) throw new Error(`[forge] Agent-Net native engine build failed (${target}): ${reason}`);
   console.warn(`[forge:prePackage] Agent-Net native engine not built for ${target} (${reason}); the worker uses WASM`);
+}
+
+async function stageAgentNetNativeAsync(platform: ForgePlatform, arch: ForgeArch): Promise<void> {
+  const dest = path.join(__dirname, 'resources', 'agent-net', 'cindy-agent-net.node');
+  fs.rmSync(dest, { force: true });
+  const required = platform === 'win32' || process.env.CINDY_REQUIRE_AGENT_NET_NATIVE === '1';
+  const target = AGENT_NET_NATIVE_TARGETS[`${platform}-${arch}`];
+  if (!target) {
+    if (required) throw new Error(`[forge] No Agent-Net native engine target for ${platform}-${arch}`);
+    console.warn(`[forge:prePackage] Agent-Net native engine: no target for ${platform}-${arch}; the worker uses WASM`);
+    return;
+  }
+  try {
+    await runBufferedCommand(
+      process.execPath,
+      [path.join(__dirname, '..', '..', 'packages', 'agent-net-native', 'node', 'build.mjs'), '--target', target, '--out', dest],
+      { label: 'agent-net-native' },
+    );
+  } catch (error) {
+    fs.rmSync(dest, { force: true });
+    const reason = error instanceof Error ? error.message : String(error);
+    if (required) throw new Error(`[forge] Agent-Net native engine build failed (${target}): ${reason}`);
+    console.warn(`[forge:prePackage] Agent-Net native engine not built for ${target} (${reason}); the worker uses WASM`);
+  }
 }
 
 function buildWindowsAtomicRenameHelper(platform: ForgePlatform, arch: ForgeArch): void {
@@ -1430,23 +1631,36 @@ function buildWindowsInputHelper(
   fs.copyFileSync(path.join(targetDir, target, 'release', name), path.join(dest, name));
 }
 
+async function buildMacRegionScreenshotHelper(arch: ForgeArch): Promise<void> {
+  const dest = path.join(__dirname, 'resources', 'tools', 'region-screenshot');
+  const src = path.join(__dirname, 'native', 'region-screenshot', 'macos-snapshot.swift');
+  fs.mkdirSync(dest, { recursive: true });
+  const output = path.join(dest, 'cindy-macos-screenshot-snapshot');
+  await withMacNativeBuildCache(
+    {
+      targetId: 'macos-region-screenshot-helper',
+      arch,
+      deploymentTarget: MACOS_REGION_SCREENSHOT_HELPER_DEPLOYMENT_TARGET,
+      compilerFlags: ['swiftc', '-O'],
+      inputPaths: [src],
+      outputs: [{ type: 'file', path: output, macho: true, mode: 0o755 }],
+    },
+    async () => {
+      await buildSwiftHelperForForgeArchAsync(
+        src,
+        output,
+        arch,
+        MACOS_REGION_SCREENSHOT_HELPER_DEPLOYMENT_TARGET,
+        ['-O'],
+        'region screenshot snapshot helper',
+      );
+      fs.chmodSync(output, 0o755);
+    },
+  );
+}
+
 function buildRegionScreenshotHelper(platform: ForgePlatform, arch: ForgeArch): void {
   const dest = path.join(__dirname, 'resources', 'tools', 'region-screenshot');
-  if (process.platform === 'darwin' && isMacForgePlatform(platform)) {
-    const src = path.join(__dirname, 'native', 'region-screenshot', 'macos-snapshot.swift');
-    fs.mkdirSync(dest, { recursive: true });
-    const output = path.join(dest, 'cindy-macos-screenshot-snapshot');
-    buildSwiftHelperForForgeArch(
-      src,
-      output,
-      arch,
-      MACOS_REGION_SCREENSHOT_HELPER_DEPLOYMENT_TARGET,
-      ['-O'],
-      'region screenshot snapshot helper',
-    );
-    fs.chmodSync(output, 0o755);
-    return;
-  }
   if (process.platform === 'linux' && platform === 'linux') {
     if (arch !== process.arch) {
       throw new Error('Linux region screenshot helper requires a native architecture build');
@@ -1507,7 +1721,7 @@ function buildRegionScreenshotHelper(platform: ForgePlatform, arch: ForgeArch): 
   fs.copyFileSync(path.join(targetDir, target, 'release', name), path.join(dest, name));
 }
 
-function buildMacXboxGamepadHelper(platform: ForgePlatform, arch: ForgeArch): void {
+async function buildMacXboxGamepadHelper(platform: ForgePlatform, arch: ForgeArch): Promise<void> {
   if (process.platform !== 'darwin' || !isMacForgePlatform(platform)) return;
   const src = path.join(__dirname, 'native', 'xbox-gamepad', 'macos-xbox-gamepad-helper.swift');
   const switch2UsbC = path.join(__dirname, 'native', 'xbox-gamepad', 'switch2_usb.c');
@@ -1521,45 +1735,57 @@ function buildMacXboxGamepadHelper(platform: ForgePlatform, arch: ForgeArch): vo
     throw new Error(`[forge] Switch 2 USB helper source missing at ${switch2UsbC}`);
   }
   fs.mkdirSync(destDir, { recursive: true });
-  const targets = swiftTargetTriplesForForgeArch(arch, MACOS_XBOX_GAMEPAD_HELPER_DEPLOYMENT_TARGET);
-  const compileOne = (output: string, target: string, objectDir: string): void => {
-    const object = path.join(objectDir, `switch2_usb-${target.split('-')[0]}.o`);
-    compileCObjectForTarget(switch2UsbC, object, target, [], 'Xbox gamepad helper C');
-    runSwiftcForTarget(
-      src,
-      output,
-      target,
-      [
-        object,
-        '-import-objc-header',
-        switch2UsbH,
-        '-framework',
-        'GameController',
-        '-framework',
-        'IOKit',
-      ],
-      'Xbox gamepad helper',
-    );
-  };
-  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-xbox-gamepad-helper-'));
-  try {
-    if (targets.length === 1) {
-      compileOne(dest, targets[0], tempDir);
-    } else {
-      const outputs = targets.map((target) =>
-        path.join(tempDir, `${path.basename(dest)}-${target.split('-')[0]}`),
-      );
-      targets.forEach((target, index) => compileOne(outputs[index], target, tempDir));
-      const r = spawnSync('lipo', ['-create', ...outputs, '-output', dest], { stdio: 'inherit' });
-      if (r.error)
-        throw new Error(`[forge] lipo spawn failed for Xbox gamepad helper: ${r.error.message}`);
-      if (r.status !== 0)
-        throw new Error(`[forge] lipo failed for Xbox gamepad helper with exit code ${r.status}`);
-    }
-  } finally {
-    fs.rmSync(tempDir, { recursive: true, force: true });
-  }
-  fs.chmodSync(dest, 0o755);
+  await withMacNativeBuildCache(
+    {
+      targetId: 'macos-xbox-gamepad-helper',
+      arch,
+      deploymentTarget: MACOS_XBOX_GAMEPAD_HELPER_DEPLOYMENT_TARGET,
+      compilerFlags: ['clang', '-c', 'swiftc', '-framework', 'GameController', '-framework', 'IOKit'],
+      inputPaths: [src, switch2UsbC, switch2UsbH],
+      outputs: [{ type: 'file', path: dest, macho: true, mode: 0o755 }],
+    },
+    async () => {
+      const targets = swiftTargetTriplesForForgeArch(arch, MACOS_XBOX_GAMEPAD_HELPER_DEPLOYMENT_TARGET);
+      const compileOne = async (output: string, target: string, objectDir: string): Promise<void> => {
+        const object = path.join(objectDir, `switch2_usb-${target.split('-')[0]}.o`);
+        await compileCObjectForTargetAsync(switch2UsbC, object, target, [], 'Xbox gamepad helper C');
+        await runSwiftcForTargetAsync(
+          src,
+          output,
+          target,
+          [
+            object,
+            '-import-objc-header',
+            switch2UsbH,
+            '-framework',
+            'GameController',
+            '-framework',
+            'IOKit',
+          ],
+          'Xbox gamepad helper',
+        );
+      };
+      const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-xbox-gamepad-helper-'));
+      try {
+        if (targets.length === 1) {
+          await compileOne(dest, targets[0], tempDir);
+        } else {
+          const outputs = targets.map((target) =>
+            path.join(tempDir, `${path.basename(dest)}-${target.split('-')[0]}`),
+          );
+          for (let index = 0; index < targets.length; index += 1) {
+            await compileOne(outputs[index], targets[index], tempDir);
+          }
+          await runBufferedCommand('lipo', ['-create', ...outputs, '-output', dest], {
+            label: 'Xbox gamepad helper lipo',
+          });
+        }
+      } finally {
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      }
+      fs.chmodSync(dest, 0o755);
+    },
+  );
 }
 
 function buildLinuxXboxGamepadHelper(platform: ForgePlatform, arch: ForgeArch): void {
@@ -1584,7 +1810,10 @@ function buildLinuxXboxGamepadHelper(platform: ForgePlatform, arch: ForgeArch): 
   }
 }
 
-function buildMacVoiceInputTextInsertionHelper(platform: ForgePlatform, arch: ForgeArch): void {
+async function buildMacVoiceInputTextInsertionHelper(
+  platform: ForgePlatform,
+  arch: ForgeArch,
+): Promise<void> {
   if (process.platform !== 'darwin' || !isMacForgePlatform(platform)) return;
   const src = path.join(__dirname, 'native', 'voice-input', 'macos-text-insertion-helper.swift');
   const destDir = path.join(__dirname, 'resources', 'tools', 'voice-input');
@@ -1593,25 +1822,37 @@ function buildMacVoiceInputTextInsertionHelper(platform: ForgePlatform, arch: Fo
     throw new Error(`[forge] macOS voice input text insertion helper source missing at ${src}`);
   }
   fs.mkdirSync(destDir, { recursive: true });
-  buildSwiftHelperForForgeArch(
-    src,
-    dest,
-    arch,
-    MACOS_VOICE_HELPER_DEPLOYMENT_TARGET,
-    [],
-    'voice input text insertion helper',
+  await withMacNativeBuildCache(
+    {
+      targetId: 'macos-voice-text-insertion-helper',
+      arch,
+      deploymentTarget: MACOS_VOICE_HELPER_DEPLOYMENT_TARGET,
+      compilerFlags: ['swiftc'],
+      inputPaths: [src],
+      outputs: [{ type: 'file', path: dest, macho: true, mode: 0o755 }],
+    },
+    async () => {
+      await buildSwiftHelperForForgeArchAsync(
+        src,
+        dest,
+        arch,
+        MACOS_VOICE_HELPER_DEPLOYMENT_TARGET,
+        [],
+        'voice input text insertion helper',
+      );
+      fs.chmodSync(dest, 0o755);
+    },
   );
-  fs.chmodSync(dest, 0o755);
   const sizeMb = (fs.statSync(dest).size / (1024 * 1024)).toFixed(2);
   console.log(
     `[forge:prePackage] macOS voice input text insertion helper (${swiftArchLabel(arch, MACOS_VOICE_HELPER_DEPLOYMENT_TARGET)}) -> ${dest} (${sizeMb} MB)`,
   );
 }
 
-function buildMacVoiceInputModifierShortcutListener(
+async function buildMacVoiceInputModifierShortcutListener(
   platform: ForgePlatform,
   arch: ForgeArch,
-): void {
+): Promise<void> {
   if (process.platform !== 'darwin' || !isMacForgePlatform(platform)) return;
   const src = path.join(
     __dirname,
@@ -1627,25 +1868,37 @@ function buildMacVoiceInputModifierShortcutListener(
     );
   }
   fs.mkdirSync(destDir, { recursive: true });
-  buildSwiftHelperForForgeArch(
-    src,
-    dest,
-    arch,
-    MACOS_VOICE_HELPER_DEPLOYMENT_TARGET,
-    [],
-    'voice input modifier shortcut listener',
+  await withMacNativeBuildCache(
+    {
+      targetId: 'macos-voice-modifier-shortcut-listener',
+      arch,
+      deploymentTarget: MACOS_VOICE_HELPER_DEPLOYMENT_TARGET,
+      compilerFlags: ['swiftc'],
+      inputPaths: [src],
+      outputs: [{ type: 'file', path: dest, macho: true, mode: 0o755 }],
+    },
+    async () => {
+      await buildSwiftHelperForForgeArchAsync(
+        src,
+        dest,
+        arch,
+        MACOS_VOICE_HELPER_DEPLOYMENT_TARGET,
+        [],
+        'voice input modifier shortcut listener',
+      );
+      fs.chmodSync(dest, 0o755);
+    },
   );
-  fs.chmodSync(dest, 0o755);
   const sizeMb = (fs.statSync(dest).size / (1024 * 1024)).toFixed(2);
   console.log(
     `[forge:prePackage] macOS voice input modifier shortcut listener (${swiftArchLabel(arch, MACOS_VOICE_HELPER_DEPLOYMENT_TARGET)}) -> ${dest} (${sizeMb} MB)`,
   );
 }
 
-function buildMacVoiceInputSpeechRecognitionHelper(
+async function buildMacVoiceInputSpeechRecognitionHelper(
   platform: ForgePlatform,
   arch: ForgeArch,
-): void {
+): Promise<void> {
   if (process.platform !== 'darwin' || !isMacForgePlatform(platform)) return;
   const src = path.join(
     __dirname,
@@ -1661,25 +1914,38 @@ function buildMacVoiceInputSpeechRecognitionHelper(
     );
   }
   fs.mkdirSync(destDir, { recursive: true });
-  buildSwiftHelperForForgeArch(
-    src,
-    dest,
-    arch,
-    MACOS_SPEECH_HELPER_DEPLOYMENT_TARGET,
-    [
-      '-O',
-      '-framework',
-      'Foundation',
-      '-framework',
-      'Speech',
-      '-framework',
-      'AVFoundation',
-      '-framework',
-      'CoreMedia',
-    ],
-    'voice input speech recognition helper',
+  const extraArgs = [
+    '-O',
+    '-framework',
+    'Foundation',
+    '-framework',
+    'Speech',
+    '-framework',
+    'AVFoundation',
+    '-framework',
+    'CoreMedia',
+  ];
+  await withMacNativeBuildCache(
+    {
+      targetId: 'macos-voice-speech-recognition-helper',
+      arch,
+      deploymentTarget: MACOS_SPEECH_HELPER_DEPLOYMENT_TARGET,
+      compilerFlags: ['swiftc', ...extraArgs],
+      inputPaths: [src],
+      outputs: [{ type: 'file', path: dest, macho: true, mode: 0o755 }],
+    },
+    async () => {
+      await buildSwiftHelperForForgeArchAsync(
+        src,
+        dest,
+        arch,
+        MACOS_SPEECH_HELPER_DEPLOYMENT_TARGET,
+        extraArgs,
+        'voice input speech recognition helper',
+      );
+      fs.chmodSync(dest, 0o755);
+    },
   );
-  fs.chmodSync(dest, 0o755);
   const sizeMb = (fs.statSync(dest).size / (1024 * 1024)).toFixed(2);
   console.log(
     `[forge:prePackage] macOS voice input speech recognition helper (${swiftArchLabel(arch, MACOS_SPEECH_HELPER_DEPLOYMENT_TARGET)}) -> ${dest} (${sizeMb} MB)`,
@@ -1764,7 +2030,7 @@ function buildWindowsVoiceInputFunctionKeyListener(
   );
 }
 
-function buildMacAgentIslandHelper(platform: ForgePlatform, arch: ForgeArch): void {
+async function buildMacAgentIslandHelper(platform: ForgePlatform, arch: ForgeArch): Promise<void> {
   if (process.platform !== 'darwin' || !isMacForgePlatform(platform)) return;
   const src = path.join(__dirname, 'native', 'agent-island', 'macos-agent-island-helper.swift');
   const gifSrc = path.join(__dirname, 'native', 'agent-island', 'running-agent.gif');
@@ -1788,27 +2054,42 @@ function buildMacAgentIslandHelper(platform: ForgePlatform, arch: ForgeArch): vo
     throw new Error(`[forge] macOS agent island mascots missing at ${mascotsSrc}`);
   }
   fs.mkdirSync(destDir, { recursive: true });
-  buildSwiftHelperForForgeArch(
-    src,
-    dest,
-    arch,
-    MACOS_AGENT_ISLAND_HELPER_DEPLOYMENT_TARGET,
-    ['-O'],
-    'agent island helper',
+  await withMacNativeBuildCache(
+    {
+      targetId: 'macos-agent-island-helper',
+      arch,
+      deploymentTarget: MACOS_AGENT_ISLAND_HELPER_DEPLOYMENT_TARGET,
+      compilerFlags: ['swiftc', '-O'],
+      inputPaths: [src],
+      outputs: [{ type: 'file', path: dest, macho: true, mode: 0o755 }],
+    },
+    async () => {
+      await buildSwiftHelperForForgeArchAsync(
+        src,
+        dest,
+        arch,
+        MACOS_AGENT_ISLAND_HELPER_DEPLOYMENT_TARGET,
+        ['-O'],
+        'agent island helper',
+      );
+      fs.chmodSync(dest, 0o755);
+    },
   );
   fs.copyFileSync(gifSrc, gifDest);
   fs.rmSync(soundsDest, { recursive: true, force: true });
   fs.cpSync(soundsSrc, soundsDest, { recursive: true });
   fs.rmSync(mascotsDest, { recursive: true, force: true });
   fs.cpSync(mascotsSrc, mascotsDest, { recursive: true });
-  fs.chmodSync(dest, 0o755);
   const sizeMb = (fs.statSync(dest).size / (1024 * 1024)).toFixed(2);
   console.log(
     `[forge:prePackage] macOS agent island helper (${swiftArchLabel(arch, MACOS_AGENT_ISLAND_HELPER_DEPLOYMENT_TARGET)}) -> ${dest} (${sizeMb} MB)`,
   );
 }
 
-function buildMacComputerPermissionGuideHelper(platform: ForgePlatform, arch: ForgeArch): void {
+async function buildMacComputerPermissionGuideHelper(
+  platform: ForgePlatform,
+  arch: ForgeArch,
+): Promise<void> {
   if (process.platform !== 'darwin' || !isMacForgePlatform(platform)) return;
   const src = path.join(
     __dirname,
@@ -1822,22 +2103,37 @@ function buildMacComputerPermissionGuideHelper(platform: ForgePlatform, arch: Fo
     throw new Error(`[forge] macOS computer permission guide helper source missing at ${src}`);
   }
   fs.mkdirSync(destDir, { recursive: true });
-  buildSwiftHelperForForgeArch(
-    src,
-    dest,
-    arch,
-    MACOS_COMPUTER_PERMISSION_GUIDE_HELPER_DEPLOYMENT_TARGET,
-    ['-O'],
-    'computer permission guide helper',
+  await withMacNativeBuildCache(
+    {
+      targetId: 'macos-computer-permission-guide-helper',
+      arch,
+      deploymentTarget: MACOS_COMPUTER_PERMISSION_GUIDE_HELPER_DEPLOYMENT_TARGET,
+      compilerFlags: ['swiftc', '-O'],
+      inputPaths: [src],
+      outputs: [{ type: 'file', path: dest, macho: true, mode: 0o755 }],
+    },
+    async () => {
+      await buildSwiftHelperForForgeArchAsync(
+        src,
+        dest,
+        arch,
+        MACOS_COMPUTER_PERMISSION_GUIDE_HELPER_DEPLOYMENT_TARGET,
+        ['-O'],
+        'computer permission guide helper',
+      );
+      fs.chmodSync(dest, 0o755);
+    },
   );
-  fs.chmodSync(dest, 0o755);
   const sizeMb = (fs.statSync(dest).size / (1024 * 1024)).toFixed(2);
   console.log(
     `[forge:prePackage] macOS computer permission guide helper (${swiftArchLabel(arch, MACOS_COMPUTER_PERMISSION_GUIDE_HELPER_DEPLOYMENT_TARGET)}) -> ${dest} (${sizeMb} MB)`,
   );
 }
 
-function buildMacSessionDragReleaseHelper(platform: ForgePlatform, arch: ForgeArch): void {
+async function buildMacSessionDragReleaseHelper(
+  platform: ForgePlatform,
+  arch: ForgeArch,
+): Promise<void> {
   if (process.platform !== 'darwin' || !isMacForgePlatform(platform)) return;
   const src = path.join(
     __dirname,
@@ -1851,22 +2147,34 @@ function buildMacSessionDragReleaseHelper(platform: ForgePlatform, arch: ForgeAr
     throw new Error(`[forge] macOS session drag release helper source missing at ${src}`);
   }
   fs.mkdirSync(destDir, { recursive: true });
-  buildSwiftHelperForForgeArch(
-    src,
-    dest,
-    arch,
-    MACOS_SESSION_DRAG_RELEASE_HELPER_DEPLOYMENT_TARGET,
-    ['-O'],
-    'session drag release helper',
+  await withMacNativeBuildCache(
+    {
+      targetId: 'macos-session-drag-release-helper',
+      arch,
+      deploymentTarget: MACOS_SESSION_DRAG_RELEASE_HELPER_DEPLOYMENT_TARGET,
+      compilerFlags: ['swiftc', '-O'],
+      inputPaths: [src],
+      outputs: [{ type: 'file', path: dest, macho: true, mode: 0o755 }],
+    },
+    async () => {
+      await buildSwiftHelperForForgeArchAsync(
+        src,
+        dest,
+        arch,
+        MACOS_SESSION_DRAG_RELEASE_HELPER_DEPLOYMENT_TARGET,
+        ['-O'],
+        'session drag release helper',
+      );
+      fs.chmodSync(dest, 0o755);
+    },
   );
-  fs.chmodSync(dest, 0o755);
   const sizeMb = (fs.statSync(dest).size / (1024 * 1024)).toFixed(2);
   console.log(
     `[forge:prePackage] macOS session drag release helper (${swiftArchLabel(arch, MACOS_SESSION_DRAG_RELEASE_HELPER_DEPLOYMENT_TARGET)}) -> ${dest} (${sizeMb} MB)`,
   );
 }
 
-function buildMacMenubarHelper(platform: ForgePlatform, arch: ForgeArch): void {
+async function buildMacMenubarHelper(platform: ForgePlatform, arch: ForgeArch): Promise<void> {
   if (process.platform !== 'darwin' || !isMacForgePlatform(platform)) return;
   const srcDir = path.join(__dirname, 'native', 'menubar');
   const src = path.join(srcDir, 'macos-menubar-helper.swift');
@@ -1888,21 +2196,46 @@ function buildMacMenubarHelper(platform: ForgePlatform, arch: ForgeArch): void {
     }
   }
   fs.mkdirSync(destDir, { recursive: true });
+  const infoPlistTemplatePath = path.join(srcDir, 'Info.plist');
   const infoPlistPath = `${dest}.Info.plist`;
-  const infoPlist = fs.readFileSync(path.join(srcDir, 'Info.plist'), 'utf8')
+  const infoPlist = fs.readFileSync(infoPlistTemplatePath, 'utf8')
     .replace('$(PRODUCT_BUNDLE_IDENTIFIER)', `${CINDY_APP_ID}.menubar`);
   fs.writeFileSync(infoPlistPath, infoPlist, 'utf8');
-  buildSwiftHelperForForgeArch(
-    src,
-    dest,
-    arch,
-    MACOS_MENUBAR_HELPER_DEPLOYMENT_TARGET,
-    ['-O', '-parse-as-library',
-      '-Xlinker', '-sectcreate', '-Xlinker', '__TEXT', '-Xlinker', '__info_plist', '-Xlinker', infoPlistPath],
-    'menu bar helper',
+  await withMacNativeBuildCache(
+    {
+      targetId: 'macos-menubar-helper',
+      arch,
+      deploymentTarget: MACOS_MENUBAR_HELPER_DEPLOYMENT_TARGET,
+      compilerFlags: [
+        'swiftc',
+        '-O',
+        '-parse-as-library',
+        '-Xlinker',
+        '-sectcreate',
+        '-Xlinker',
+        '__TEXT',
+        '-Xlinker',
+        '__info_plist',
+      ],
+      extraEnv: { CINDY_APP_ID },
+      extraData: { infoPlist },
+      inputPaths: [src, infoPlistTemplatePath],
+      outputs: [{ type: 'file', path: dest, macho: true, mode: 0o755 }],
+    },
+    async () => {
+      await buildSwiftHelperForForgeArchAsync(
+        src,
+        dest,
+        arch,
+        MACOS_MENUBAR_HELPER_DEPLOYMENT_TARGET,
+        ['-O', '-parse-as-library',
+          '-Xlinker', '-sectcreate', '-Xlinker', '__TEXT', '-Xlinker', '__info_plist', '-Xlinker', infoPlistPath],
+        'menu bar helper',
+      );
+      fs.chmodSync(dest, 0o755);
+    },
   );
   for (const asset of assets) fs.copyFileSync(path.join(srcDir, asset), path.join(destDir, asset));
-  fs.chmodSync(dest, 0o755);
   const sizeMb = (fs.statSync(dest).size / (1024 * 1024)).toFixed(2);
   console.log(
     `[forge:prePackage] macOS menu bar helper (${swiftArchLabel(arch, MACOS_MENUBAR_HELPER_DEPLOYMENT_TARGET)}) -> ${dest} (${sizeMb} MB)`,
@@ -2131,8 +2464,6 @@ const config: ForgeConfig = {
       stageAndroidPlatformTools(targetPlatform, targetArch);
       stageP4Cli(targetPlatform, targetArch);
       buildWindowsVoiceInputFunctionKeyListener(targetPlatform, targetArch);
-      buildMacVoiceInputTextInsertionHelper(platform, arch);
-      buildMacXboxGamepadHelper(platform, arch);
       buildWindowsGamepadHelper(platform, arch);
       buildLinuxXboxGamepadHelper(platform, arch);
       buildWindowsAtomicRenameHelper(platform, arch);
@@ -2141,62 +2472,74 @@ const config: ForgeConfig = {
         buildWindowsDirectoryPin(path.join(__dirname, 'resources/tools/windows-directory-pin/directory_pin.node'), arch);
       }
       buildWindowsTaskbarAddon(platform, arch);
-      stageAgentNetNative(platform, arch);
-      if (platform === 'darwin') {
-        const desktopBlurBuild = spawnSync(
-          process.execPath,
-          [path.join(__dirname, 'native/desktop-blur/build.mjs'),
-            path.join(__dirname, 'resources/tools/desktop-blur/cindy-desktop-blur.node'), arch],
-          { stdio: 'inherit' },
-        );
-        if (desktopBlurBuild.error || desktopBlurBuild.status !== 0)
-          throw new Error('Native desktop blur build failed');
-        const loginItemBuild = spawnSync(process.execPath, [
-          path.join(__dirname, 'native/login-item/build.mjs'),
-          path.join(__dirname, 'resources/tools/login-item/cindy-login-item.node'), arch,
-        ], { stdio: 'inherit' });
-        if (loginItemBuild.error || loginItemBuild.status !== 0)
-          throw new Error('Native login item build failed');
-        const trackpadBuild = spawnSync(
-          process.execPath,
-          [
-            path.join(__dirname, 'native/trackpad/build.mjs'),
-            path.join(__dirname, 'resources/tools/trackpad/cindy-trackpad.node'),
-            arch,
-          ],
-          { stdio: 'inherit' },
-        );
-        if (trackpadBuild.error || trackpadBuild.status !== 0)
-          throw new Error('Native trackpad build failed');
-        const macCaptureBuild = spawnSync(
-          process.execPath,
-          [path.join(__dirname, 'native/remote-desktop/build-macos-gpu.mjs'),
-            path.join(__dirname, 'resources/tools/remote-desktop/cindy-macos-gpu.node'), arch],
-          { stdio: 'inherit' },
-        );
-        if (macCaptureBuild.error || macCaptureBuild.status !== 0)
-          throw new Error('Mac desktop texture capture build failed');
-        runAgentActivityBuild([
-          'addon',
-          path.join(__dirname, 'resources/tools/agent-island/cindy-agent-activity.node'),
-          arch,
-        ]);
-        runDesktopWidgetsBuild([
-          'addon',
-          path.join(__dirname, 'resources/tools/desktop-widgets/cindy-desktop-widgets.node'),
-          arch,
-        ]);
-      }
-      buildMacVoiceInputModifierShortcutListener(platform, arch);
-      buildMacVoiceInputSpeechRecognitionHelper(platform, arch);
       buildLinuxVoiceInputHelper(platform);
       stageLinuxWaylandShortcutsHelper(platform);
-      buildMacAgentIslandHelper(platform, arch);
-      buildMacComputerPermissionGuideHelper(platform, arch);
-      buildMacSessionDragReleaseHelper(platform, arch);
-      buildMacMenubarHelper(platform, arch);
       buildRemoteDesktopInput(platform, arch);
       buildRegionScreenshotHelper(platform, arch);
+      if (process.platform === 'darwin' && isMacForgePlatform(platform)) {
+        ensureMacNodeGypHeaders();
+        const pool = createNativeBuildPool(resolveMacNativeBuildConcurrency());
+        const macNativeTasks: Array<() => Promise<void>> = [
+          () => stageAgentNetNativeAsync(platform, arch),
+          () => buildMacVoiceInputTextInsertionHelper(platform, arch),
+          () => buildMacXboxGamepadHelper(platform, arch),
+          () => buildMacVoiceInputModifierShortcutListener(platform, arch),
+          () => buildMacVoiceInputSpeechRecognitionHelper(platform, arch),
+          () => buildMacAgentIslandHelper(platform, arch),
+          () => buildMacComputerPermissionGuideHelper(platform, arch),
+          () => buildMacSessionDragReleaseHelper(platform, arch),
+          () => buildMacMenubarHelper(platform, arch),
+          () => buildMacRemoteDesktopInputBinary(arch),
+          () => buildMacRemoteCredentialsBinary(arch),
+          () => buildMacRemoteDesktopViewerDisplay(arch),
+          () => buildMacRemoteDesktopCapture(arch),
+          () => buildMacRemoteDesktopAiVirtualDisplay(arch),
+          () => buildMacRegionScreenshotHelper(arch),
+        ];
+        if (platform === 'darwin') {
+          macNativeTasks.push(
+            () =>
+              runMacBuildScriptAsync(
+                'native/desktop-blur/build.mjs',
+                [path.join(__dirname, 'resources/tools/desktop-blur/cindy-desktop-blur.node'), arch],
+                'desktop-blur',
+              ),
+            () =>
+              runMacBuildScriptAsync(
+                'native/login-item/build.mjs',
+                [path.join(__dirname, 'resources/tools/login-item/cindy-login-item.node'), arch],
+                'login-item',
+              ),
+            () =>
+              runMacBuildScriptAsync(
+                'native/trackpad/build.mjs',
+                [path.join(__dirname, 'resources/tools/trackpad/cindy-trackpad.node'), arch],
+                'trackpad',
+              ),
+            () =>
+              runMacBuildScriptAsync(
+                'native/remote-desktop/build-macos-gpu.mjs',
+                [path.join(__dirname, 'resources/tools/remote-desktop/cindy-macos-gpu.node'), arch],
+                'macos-gpu',
+              ),
+            () =>
+              runMacBuildScriptAsync(
+                'native/agent-island/live-activity/build.mjs',
+                ['addon', path.join(__dirname, 'resources/tools/agent-island/cindy-agent-activity.node'), arch],
+                'agent-activity-addon',
+              ),
+            () =>
+              runMacBuildScriptAsync(
+                'native/desktop-widgets/build.mjs',
+                ['addon', path.join(__dirname, 'resources/tools/desktop-widgets/cindy-desktop-widgets.node'), arch],
+                'desktop-widgets-addon',
+              ),
+          );
+        }
+        await Promise.all(macNativeTasks.map((task) => pool(task)));
+      } else {
+        stageAgentNetNative(platform, arch);
+      }
     },
     postPackage: async (_forgeConfig, opts) => {
       try {
@@ -2217,7 +2560,7 @@ const config: ForgeConfig = {
             opts.platform,
           );
           console.log('[forge:postPackage] verified bundled Meka resource tree');
-          signPackagedWindowsBinaries(buildPath, {
+          await signPackagedWindowsBinaries(buildPath, {
             executableName: CINDY_EXE,
             platform: opts.platform,
             signCmd: opts.platform === 'win32' ? resolveWindowsSignCommand() : undefined,
