@@ -75,13 +75,27 @@ describe('remote-codex-exec-server-support (P1-1 & P1-2 fail-closed alignment)',
     expect(modelGroupMcprErr.supported).toBe(false);
   });
 
-  it('rejects Windows PSB nodes and offline PSB nodes and aligns auto-review client list check fail-closed', async () => {
+  it('rejects Windows PSB nodes and offline PSB nodes while allowing Linux nodes with window-management capability', async () => {
+    const linuxClientWithWindowManagement = {
+      id: 'linux-wm',
+      online: true,
+      platform: 'linux',
+      capabilities: { windows: true, codexExecServer: true },
+    };
+    const windowsClient = {
+      id: 'win',
+      online: true,
+      platform: 'win32',
+      capabilities: { windows: true, codexExecServer: true },
+    };
+
     expect(hasCapableOnlinePsbCodexExecServerClient([])).toBe(false);
     expect(hasCapableOnlinePsbCodexExecServerClient([
       { id: 'old', online: true, platform: 'linux', capabilities: {} },
     ])).toBe(false);
+    expect(hasCapableOnlinePsbCodexExecServerClient([windowsClient])).toBe(false);
     expect(hasCapableOnlinePsbCodexExecServerClient([
-      { id: 'win', online: true, platform: 'win32', capabilities: { windows: true, codexExecServer: true } },
+      { id: 'win-only-platform', online: true, platform: 'win32', capabilities: { codexExecServer: true } },
     ])).toBe(false);
     expect(hasCapableOnlinePsbCodexExecServerClient([
       { id: 'off', online: false, platform: 'linux', capabilities: { codexExecServer: true } },
@@ -89,6 +103,19 @@ describe('remote-codex-exec-server-support (P1-1 & P1-2 fail-closed alignment)',
     expect(hasCapableOnlinePsbCodexExecServerClient([
       { id: 'ok', online: true, platform: 'linux', capabilities: { codexExecServer: true } },
     ])).toBe(true);
+    expect(hasCapableOnlinePsbCodexExecServerClient([linuxClientWithWindowManagement])).toBe(true);
+
+    const linuxWmPorts = createPorts({
+      listPsbClients: vi.fn(async () => [
+        { ...linuxClientWithWindowManagement, id: 'client-1' },
+      ]),
+    });
+    await expect(
+      evaluateRemoteCodexExecServerSupport('psb:sess-linux-wm', linuxWmPorts, {
+        fallbackOnTransientError: false,
+        requireOnlinePsbClient: true,
+      }),
+    ).resolves.toEqual({ supported: true });
 
     const winWorkspacePorts = createPorts({
       getPsbSessionTarget: vi.fn(async () => ({
@@ -103,6 +130,22 @@ describe('remote-codex-exec-server-support (P1-1 & P1-2 fail-closed alignment)',
     expect(winRes.supported).toBe(false);
     if (!winRes.supported) {
       expect(winRes.reason).toContain('[PSB_TUNNEL_MODE_UNSUPPORTED]');
+    }
+
+    const winClientPorts = createPorts({
+      getPsbSessionTarget: vi.fn(async () => ({
+        session: { clientId: 'win' },
+        workspace: { clientId: 'win', clientPlatform: null },
+      })),
+      listPsbClients: vi.fn(async () => [windowsClient]),
+    });
+    const winClientRes = await evaluateRemoteCodexExecServerSupport('psb:sess-win-client', winClientPorts, {
+      fallbackOnTransientError: false,
+      requireOnlinePsbClient: true,
+    });
+    expect(winClientRes.supported).toBe(false);
+    if (!winClientRes.supported) {
+      expect(winClientRes.reason).toContain('[PSB_TUNNEL_MODE_UNSUPPORTED]');
     }
 
     const offlinePsbPorts = createPorts({

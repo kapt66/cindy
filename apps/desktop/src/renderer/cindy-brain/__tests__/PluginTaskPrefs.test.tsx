@@ -381,7 +381,7 @@ it.each([false, true])('gates remote-Codex-only auto-review model group by PSB c
         id: 'client-linux',
         online: true,
         platform: 'linux',
-        capabilities: { windows: false, codexExecServer },
+        capabilities: { windows: true, codexExecServer },
       },
     ],
   }));

@@ -10,7 +10,6 @@ export interface RemoteCodexExecServerPsbClient {
   readonly online?: boolean;
   readonly platform?: string | null;
   readonly capabilities: {
-    readonly windows?: boolean;
     readonly codexExecServer?: boolean;
   };
 }
@@ -41,7 +40,6 @@ export interface RemoteCodexExecServerSupportOptions {
 
 export function isPsbClientCapableOfCodexExecServer(client: RemoteCodexExecServerPsbClient): boolean {
   return client.online === true
-    && client.capabilities.windows !== true
     && !(client.platform && /^win/i.test(client.platform))
     && client.capabilities.codexExecServer === true;
 }
@@ -86,7 +84,7 @@ export async function evaluateRemoteCodexExecServerSupport(
           reason: '[PSB_TUNNEL_MODE_UNSUPPORTED] 目标 PSB 远端节点当前离线。',
         };
       }
-      if ((client.platform && /^win/i.test(client.platform)) || client.capabilities.windows === true) {
+      if (client.platform && /^win/i.test(client.platform)) {
         return {
           supported: false,
           reason: '[PSB_TUNNEL_MODE_UNSUPPORTED] 当前 PSB 远端节点运行在 Windows 平台，暂不支持在另一台电脑运行 Codex（codex-exec-server 仅支持 Linux/POSIX 节点），请改用本地 Codex 或 Pi 引擎。',

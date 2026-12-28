@@ -25,7 +25,6 @@ export interface PsbClientCapabilityLike {
   readonly online?: boolean;
   readonly platform?: string | null;
   readonly capabilities?: {
-    readonly windows?: boolean;
     readonly codexExecServer?: boolean;
   } | null;
 }
@@ -46,7 +45,7 @@ export function isPsbClientCodexExecServerSupported(
   client: PsbClientCapabilityLike | null | undefined,
 ): boolean {
   if (!client) return false;
-  if (client.capabilities?.windows === true || isWindowsRemotePlatform(client.platform)) {
+  if (isWindowsRemotePlatform(client.platform)) {
     return false;
   }
   return client.capabilities?.codexExecServer === true;

@@ -37,36 +37,46 @@ describe('useRemoteCodexExecServerSupport', () => {
   });
 
   it('evaluates pure MCPR and PSB client codexExecServer capability predicates', () => {
+    const linuxClientWithWindowManagement = {
+      id: 'c-linux-wm',
+      platform: 'linux',
+      capabilities: { windows: true, codexExecServer: true },
+    };
+    const windowsPlatformClient = {
+      id: 'c-win-platform',
+      platform: 'windows',
+      capabilities: { windows: false, codexExecServer: true },
+    };
+    const win32PlatformClient = {
+      id: 'c-win32-platform',
+      platform: 'win32',
+      capabilities: { codexExecServer: true },
+    };
+    const oldLinuxClient = {
+      id: 'c-old',
+      platform: 'linux',
+      capabilities: {},
+    };
+    const oldLinuxWithWindowManagement = {
+      id: 'c-old-wm',
+      platform: 'linux',
+      capabilities: { windows: true, codexExecServer: undefined },
+    };
+
     expect(isMcprInstanceCodexExecServerSupported({ capabilities: { codexExecServer: true } })).toBe(true);
     expect(isMcprInstanceCodexExecServerSupported({ capabilities: { hostEgress: true } })).toBe(false);
     expect(
       isPsbClientCodexExecServerSupported({
         id: 'c-linux',
         platform: 'linux',
-        capabilities: { windows: false, codexExecServer: true },
+        capabilities: { codexExecServer: true },
       }),
     ).toBe(true);
-    expect(
-      isPsbClientCodexExecServerSupported({
-        id: 'c-win-platform',
-        platform: 'windows',
-        capabilities: { windows: false, codexExecServer: true },
-      }),
-    ).toBe(false);
-    expect(
-      isPsbClientCodexExecServerSupported({
-        id: 'c-win-cap',
-        platform: 'linux',
-        capabilities: { windows: true, codexExecServer: true },
-      }),
-    ).toBe(false);
-    expect(
-      isPsbClientCodexExecServerSupported({
-        id: 'c-old',
-        platform: 'linux',
-        capabilities: { windows: false },
-      }),
-    ).toBe(false);
+    expect(isPsbClientCodexExecServerSupported(linuxClientWithWindowManagement)).toBe(true);
+    expect(isPsbClientCodexExecServerSupported(windowsPlatformClient)).toBe(false);
+    expect(isPsbClientCodexExecServerSupported(win32PlatformClient)).toBe(false);
+    expect(isPsbClientCodexExecServerSupported(oldLinuxClient)).toBe(false);
+    expect(isPsbClientCodexExecServerSupported(oldLinuxWithWindowManagement)).toBe(false);
   });
 
   it('detects MCPR instance codexExecServer support and caches lookups', async () => {
@@ -99,12 +109,12 @@ describe('useRemoteCodexExecServerSupport', () => {
           id: 'client-linux',
           online: true,
           platform: 'linux',
-          capabilities: { windows: false, codexExecServer: true },
+          capabilities: { windows: true, codexExecServer: true },
         },
         {
           id: 'client-win',
           online: true,
-          platform: 'windows',
+          platform: 'win32',
           capabilities: { windows: true, codexExecServer: true },
         },
       ],
