@@ -1,5 +1,8 @@
+import { fork } from 'node:child_process';
+import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { VitePlugin } from '@electron-forge/plugin-vite';
 import type {
   VitePluginBuildConfig,
@@ -23,8 +26,21 @@ import {
 import type { ForgeViteBuildCacheOptions } from './forge-vite-cache';
 
 export const VITE_CONCURRENCY_ENV = 'CINDY_VITE_CONCURRENCY';
+export const VITE_HEAVY_CONCURRENCY_ENV = 'CINDY_VITE_HEAVY_CONCURRENCY';
+export const VITE_HEAVY_ISOLATE_ENV = 'CINDY_VITE_HEAVY_ISOLATE';
+export const VITE_WORKER_MAX_OLD_SPACE_MB_ENV = 'CINDY_VITE_WORKER_MAX_OLD_SPACE_MB';
 
 export type ViteBuildTarget = 'main' | 'preload' | 'renderer';
+
+export interface IsolatedViteBuildPayload {
+  projectDir: string;
+  mode: string;
+  isProd: boolean;
+  target: 'main' | 'renderer';
+  pluginConfig: VitePluginConfig;
+  buildConfig: VitePluginBuildConfig | VitePluginRendererConfig;
+  targetPlatform: string;
+}
 
 export type ViteConfigFileLoader = (
   configEnv: ConfigEnv,
@@ -51,6 +67,7 @@ export interface ForgeVitePackagingOptions {
   platform?: string;
   isProd?: boolean;
   viteCache?: ForgeViteBuildCacheOptions;
+  runIsolatedBuild?: (payload: IsolatedViteBuildPayload) => Promise<void>;
 }
 
 interface ListrTaskLike {
@@ -101,6 +118,165 @@ export function resolveViteBuildConcurrency(options?: {
     : os.availableParallelism();
   const safeParallelism = Number.isFinite(parallelism) && parallelism > 0 ? parallelism : 2;
   return Math.min(6, Math.max(2, Math.floor(safeParallelism / 2)));
+}
+
+export function resolveViteHeavyConcurrency(options?: {
+  env?: NodeJS.ProcessEnv;
+}): number {
+  const env = options?.env ?? process.env;
+  const rawOverride = env[VITE_HEAVY_CONCURRENCY_ENV]?.trim();
+  if (rawOverride && /^[1-9]\d*$/.test(rawOverride)) {
+    return Math.min(3, Math.max(1, Number.parseInt(rawOverride, 10)));
+  }
+  return 1;
+}
+
+export function shouldIsolateHeavyViteBuilds(
+  heavyConcurrency: number,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  if (heavyConcurrency <= 1) return false;
+  const raw = env[VITE_HEAVY_ISOLATE_ENV]?.trim().toLowerCase();
+  return raw !== '0' && raw !== 'false';
+}
+
+export function parseMaxOldSpaceSizeFromNodeOptions(nodeOptions?: string): number | null {
+  if (!nodeOptions) return null;
+  const tokens = nodeOptions.trim().split(/\s+/).filter(Boolean);
+  let lastValid: number | null = null;
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index];
+    const eqMatch = /^--max[-_]old[-_]space[-_]size=(\d+)$/.exec(token);
+    if (eqMatch) {
+      const parsed = Number.parseInt(eqMatch[1], 10);
+      if (parsed > 0) lastValid = parsed;
+      continue;
+    }
+    if (/^--max[-_]old[-_]space[-_]size$/.test(token) && index + 1 < tokens.length) {
+      const next = tokens[index + 1];
+      if (/^[1-9]\d*$/.test(next)) {
+        lastValid = Number.parseInt(next, 10);
+        index += 1;
+      }
+    }
+  }
+  return lastValid;
+}
+
+export function stripMaxOldSpaceSizeFromNodeOptions(nodeOptions?: string): string | undefined {
+  if (!nodeOptions) return undefined;
+  const tokens = nodeOptions.trim().split(/\s+/).filter(Boolean);
+  const kept: string[] = [];
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index];
+    if (/^--max[-_]old[-_]space[-_]size=/.test(token)) {
+      continue;
+    }
+    if (/^--max[-_]old[-_]space[-_]size$/.test(token)) {
+      if (index + 1 < tokens.length && !tokens[index + 1].startsWith('-')) {
+        index += 1;
+      }
+      continue;
+    }
+    kept.push(token);
+  }
+  return kept.length > 0 ? kept.join(' ') : undefined;
+}
+
+export function resolveViteWorkerMaxOldSpaceMb(options?: {
+  env?: NodeJS.ProcessEnv;
+  platform?: string;
+}): number {
+  const env = options?.env ?? process.env;
+  const rawOverride = env[VITE_WORKER_MAX_OLD_SPACE_MB_ENV]?.trim();
+  if (rawOverride && /^[1-9]\d*$/.test(rawOverride)) {
+    return Number.parseInt(rawOverride, 10);
+  }
+  const inherited = parseMaxOldSpaceSizeFromNodeOptions(env.NODE_OPTIONS);
+  if (inherited !== null) {
+    return inherited;
+  }
+  const platform = options?.platform ?? process.platform;
+  return platform === 'win32' ? 12288 : 10240;
+}
+
+const DEFAULT_VITE_WORKER_PATH = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  'forge-vite-worker.mjs',
+);
+
+export async function runIsolatedForgeViteBuild(
+  payload: IsolatedViteBuildPayload,
+  options?: {
+    env?: NodeJS.ProcessEnv;
+    platform?: string;
+    workerPath?: string;
+  },
+): Promise<void> {
+  const baseEnv = options?.env ?? process.env;
+  const workerHeapMb = resolveViteWorkerMaxOldSpaceMb({
+    env: baseEnv,
+    platform: options?.platform,
+  });
+  const sanitizedNodeOptions = stripMaxOldSpaceSizeFromNodeOptions(baseEnv.NODE_OPTIONS);
+  const childEnv: NodeJS.ProcessEnv = { ...baseEnv };
+  if (sanitizedNodeOptions === undefined) {
+    delete childEnv.NODE_OPTIONS;
+  } else {
+    childEnv.NODE_OPTIONS = sanitizedNodeOptions;
+  }
+  if (payload.targetPlatform) {
+    childEnv.ELECTRON_FORGE_PLATFORM = payload.targetPlatform;
+  }
+
+  const workerPath = options?.workerPath ?? DEFAULT_VITE_WORKER_PATH;
+  await new Promise<void>((resolve, reject) => {
+    const child = fork(workerPath, [], {
+      cwd: payload.projectDir,
+      env: childEnv,
+      execArgv: [`--max-old-space-size=${workerHeapMb}`],
+      stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
+    });
+    let workerResult: { ok?: boolean; message?: string; stack?: string } | null = null;
+    let settled = false;
+    const finishResolve = () => {
+      if (settled) return;
+      settled = true;
+      resolve();
+    };
+    const finishReject = (error: Error) => {
+      if (settled) return;
+      settled = true;
+      reject(error);
+    };
+
+    child.on('message', (msg) => {
+      if (msg && typeof msg === 'object') {
+        workerResult = msg as { ok?: boolean; message?: string; stack?: string };
+      }
+    });
+    child.on('error', (error) => {
+      finishReject(new Error(`Isolated Vite worker spawn failed: ${error.message}`));
+    });
+    child.on('close', (code, signal) => {
+      if (workerResult?.ok === true && code === 0) {
+        finishResolve();
+        return;
+      }
+      if (workerResult?.ok === false) {
+        const err = new Error(workerResult.message || 'Isolated Vite build failed');
+        if (workerResult.stack) err.stack = workerResult.stack;
+        finishReject(err);
+        return;
+      }
+      finishReject(
+        new Error(
+          `Isolated Vite worker exited unexpectedly (${signal ? `signal ${signal}` : `code ${code}`})`,
+        ),
+      );
+    });
+    child.send(payload);
+  });
 }
 
 export function createConcurrencyLimiter(
@@ -355,6 +531,18 @@ export function attachViteConfigCache(
   return plugin;
 }
 
+function isRealVitePluginTarget(groupIndex: number, targetEntry: ListrTaskLike): boolean {
+  if (groupIndex === 0) {
+    if (typeof targetEntry.title !== 'string') return false;
+    const plainTitle = targetEntry.title.replace(/\u001b\[[0-9;]*m/g, '');
+    return /^Building .+ target$/.test(plainTitle);
+  }
+  if (groupIndex === 1) {
+    return targetEntry.title === undefined;
+  }
+  return false;
+}
+
 export function serializeCiVitePackaging(
   plugin: VitePlugin,
   enabled: boolean,
@@ -392,12 +580,14 @@ export function serializeCiVitePackaging(
             projectDir?: string;
             baseDir?: string;
             config?: VitePluginConfig;
+            configGenerator?: ViteConfigGeneratorInternal;
           };
           const cacheDesktopRoot = options?.viteCache?.desktopRoot ?? pluginInternal.projectDir;
           const cacheBaseDir =
             pluginInternal.baseDir ??
             (cacheDesktopRoot ? path.join(cacheDesktopRoot, '.vite') : undefined);
-          const effectiveCacheEnv = options?.viteCache?.env ?? options?.env ?? process.env;
+          const effectiveEnv = options?.env ?? process.env;
+          const effectiveCacheEnv = options?.viteCache?.env ?? effectiveEnv;
           const cacheEvaluation = evaluateForgeViteCache({
             ...options?.viteCache,
             env: effectiveCacheEnv,
@@ -414,19 +604,33 @@ export function serializeCiVitePackaging(
           }
 
           const concurrency = resolveViteBuildConcurrency(options);
+          const heavyConcurrency = resolveViteHeavyConcurrency({ env: effectiveEnv });
+          const isolateHeavy = shouldIsolateHeavyViteBuilds(heavyConcurrency, effectiveEnv);
           const runPooled = createConcurrencyLimiter(concurrency);
-          const runHeavy = createConcurrencyLimiter(1, { yieldAfterTask: true });
+          const runHeavy = createConcurrencyLimiter(heavyConcurrency, { yieldAfterTask: true });
           const mainBuildIndices = new Set<number>();
           const buildEntries = pluginInternal.config?.build;
-          if (Array.isArray(buildEntries)) {
-            buildEntries
-              .filter((entry) => Boolean(entry?.config))
-              .forEach((entry, index) => {
-                if ((entry.target ?? 'main') === 'main') {
-                  mainBuildIndices.add(index);
-                }
-              });
-          }
+          const filteredBuildEntries: VitePluginBuildConfig[] = Array.isArray(buildEntries)
+            ? buildEntries.filter((entry): entry is VitePluginBuildConfig => Boolean(entry?.config))
+            : [];
+          filteredBuildEntries.forEach((entry, index) => {
+            if ((entry.target ?? 'main') === 'main') {
+              mainBuildIndices.add(index);
+            }
+          });
+          const rendererEntries = pluginInternal.config?.renderer;
+          const filteredRendererEntries: VitePluginRendererConfig[] = Array.isArray(rendererEntries)
+            ? rendererEntries.filter((entry): entry is VitePluginRendererConfig => Boolean(entry?.config))
+            : [];
+          const targetPlatform =
+            options?.platform || effectiveEnv.ELECTRON_FORGE_PLATFORM || process.platform;
+          const isolatedRunner =
+            options?.runIsolatedBuild ??
+            ((payload: IsolatedViteBuildPayload) =>
+              runIsolatedForgeViteBuild(payload, {
+                env: effectiveEnv,
+                platform: options?.platform,
+              }));
 
           const wrapGroupTask = (groupEntry: unknown, groupIndex: number): unknown => {
             if (!isListrTaskLike(groupEntry)) return groupEntry;
@@ -447,10 +651,51 @@ export function serializeCiVitePackaging(
                       (groupIndex === 1 && mainBuildIndices.size > 0);
                     return {
                       ...targetEntry,
-                      task: (targetCtx: unknown, innerTask: unknown) =>
-                        isHeavyTarget
-                          ? runHeavy(() => runPooled(() => targetEntry.task(targetCtx, innerTask)))
-                          : runPooled(() => targetEntry.task(targetCtx, innerTask)),
+                      task: (targetCtx: unknown, innerTask: unknown) => {
+                        if (!isHeavyTarget) {
+                          return runPooled(() => targetEntry.task(targetCtx, innerTask));
+                        }
+                        return runHeavy(() =>
+                          runPooled(async () => {
+                            if (isolateHeavy) {
+                              const generator = pluginInternal.configGenerator;
+                              const buildConfig =
+                                groupIndex === 0
+                                  ? filteredBuildEntries[targetIndex]
+                                  : filteredRendererEntries[targetIndex];
+                              const canIsolate =
+                                Boolean(generator?.projectDir) &&
+                                Boolean(generator?.pluginConfig) &&
+                                Boolean(buildConfig?.config) &&
+                                fs.existsSync(
+                                  path.resolve(generator!.projectDir, buildConfig!.config),
+                                ) &&
+                                (options?.runIsolatedBuild !== undefined ||
+                                  isRealVitePluginTarget(groupIndex, targetEntry));
+                              if (canIsolate && generator && buildConfig) {
+                                await isolatedRunner({
+                                  projectDir: generator.projectDir,
+                                  mode: generator.mode,
+                                  isProd: generator.isProd,
+                                  target: groupIndex === 0 ? 'main' : 'renderer',
+                                  pluginConfig: generator.pluginConfig,
+                                  buildConfig,
+                                  targetPlatform,
+                                });
+                                if (innerTask && typeof innerTask === 'object') {
+                                  const label =
+                                    groupIndex === 0
+                                      ? (buildConfig as VitePluginBuildConfig).entry
+                                      : (buildConfig as VitePluginRendererConfig).name;
+                                  (innerTask as { title?: string }).title = `Built target ${label}`;
+                                }
+                                return;
+                              }
+                            }
+                            return await targetEntry.task(targetCtx, innerTask);
+                          }),
+                        );
+                      },
                     };
                   });
                   return Reflect.apply(subtask.newListr, subtask, [wrappedTargets, targetOptions]);

@@ -10,11 +10,20 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { cindyRuntimeSourcePlugin } from '../../cindy-runtime-source';
 import {
   VITE_CONCURRENCY_ENV,
+  VITE_HEAVY_CONCURRENCY_ENV,
+  VITE_HEAVY_ISOLATE_ENV,
+  VITE_WORKER_MAX_OLD_SPACE_MB_ENV,
   cloneViteConfigValue,
   createCachedConfigLoader,
   createConcurrencyLimiter,
+  parseMaxOldSpaceSizeFromNodeOptions,
   resolveViteBuildConcurrency,
+  resolveViteHeavyConcurrency,
+  resolveViteWorkerMaxOldSpaceMb,
+  runIsolatedForgeViteBuild,
   serializeCiVitePackaging,
+  shouldIsolateHeavyViteBuilds,
+  stripMaxOldSpaceSizeFromNodeOptions,
 } from './forge-ci-vite';
 
 let tempRoot = '';
@@ -693,5 +702,219 @@ describe('forge-ci-vite', () => {
     expect(loaded?.config).toBeDefined();
     expect(loaded?.config?.define).toHaveProperty('__CINDY_MANAGED_RELEASE__');
     expect(loaded?.config?.define).toHaveProperty('import.meta.env.VITE_CINDY_AUTH_REGION');
+  });
+
+  it('resolves heavy Vite concurrency, isolation toggles, and worker heap limits without capping at 8192', () => {
+    expect(resolveViteHeavyConcurrency({ env: {} })).toBe(1);
+    expect(resolveViteHeavyConcurrency({ env: { [VITE_HEAVY_CONCURRENCY_ENV]: '2' } })).toBe(2);
+    expect(resolveViteHeavyConcurrency({ env: { [VITE_HEAVY_CONCURRENCY_ENV]: '3' } })).toBe(3);
+    expect(resolveViteHeavyConcurrency({ env: { [VITE_HEAVY_CONCURRENCY_ENV]: '9' } })).toBe(3);
+    for (const invalid of ['', '0', '-1', 'abc', '2.5']) {
+      expect(resolveViteHeavyConcurrency({ env: { [VITE_HEAVY_CONCURRENCY_ENV]: invalid } })).toBe(1);
+    }
+
+    expect(shouldIsolateHeavyViteBuilds(1, {})).toBe(false);
+    expect(shouldIsolateHeavyViteBuilds(2, {})).toBe(true);
+    expect(shouldIsolateHeavyViteBuilds(2, { [VITE_HEAVY_ISOLATE_ENV]: '0' })).toBe(false);
+    expect(shouldIsolateHeavyViteBuilds(2, { [VITE_HEAVY_ISOLATE_ENV]: 'false' })).toBe(false);
+
+    expect(parseMaxOldSpaceSizeFromNodeOptions('--enable-source-maps --max-old-space-size=16384')).toBe(16384);
+    expect(parseMaxOldSpaceSizeFromNodeOptions('--max-old-space-size 14336')).toBe(14336);
+    expect(stripMaxOldSpaceSizeFromNodeOptions('--enable-source-maps --max-old-space-size=8192 --trace-warnings'))
+      .toBe('--enable-source-maps --trace-warnings');
+    expect(stripMaxOldSpaceSizeFromNodeOptions('--max-old-space-size 8192')).toBeUndefined();
+
+    expect(
+      resolveViteWorkerMaxOldSpaceMb({
+        env: { [VITE_WORKER_MAX_OLD_SPACE_MB_ENV]: '14336', NODE_OPTIONS: '--max-old-space-size=16384' },
+        platform: 'win32',
+      }),
+    ).toBe(14336);
+    expect(
+      resolveViteWorkerMaxOldSpaceMb({
+        env: { NODE_OPTIONS: '--max-old-space-size=16384' },
+        platform: 'darwin',
+      }),
+    ).toBe(16384);
+    expect(resolveViteWorkerMaxOldSpaceMb({ env: {}, platform: 'win32' })).toBe(12288);
+    expect(resolveViteWorkerMaxOldSpaceMb({ env: {}, platform: 'darwin' })).toBe(10240);
+  });
+
+  it('allows two heavy Vite targets to overlap when CINDY_VITE_HEAVY_CONCURRENCY=2', async () => {
+    const dir = fs.mkdtempSync(path.join(tempRoot, 'heavy-two-'));
+    const plugin = new VitePlugin({
+      concurrent: true,
+      build: [
+        { entry: 'src/main/index.ts', config: 'vite.main.config.ts', target: 'main' },
+        { entry: 'src/preload/a.ts', config: 'vite.preload.config.ts', target: 'preload' },
+      ],
+      renderer: [{ name: 'main_window', config: 'vite.renderer.config.ts' }],
+    });
+    plugin.setDirectories(dir);
+
+    let activeHeavy = 0;
+    let maxActiveHeavy = 0;
+    const bothHeavyEntered = createDeferred();
+    const releaseHeavy = createDeferred();
+
+    const makeHeavyTask = (title) => ({
+      title,
+      task: async () => {
+        activeHeavy += 1;
+        maxActiveHeavy = Math.max(maxActiveHeavy, activeHeavy);
+        if (activeHeavy === 2) bothHeavyEntered.resolve();
+        await releaseHeavy.promise;
+        activeHeavy -= 1;
+      },
+    });
+
+    plugin.build = async (subtask) =>
+      subtask?.newListr(
+        [
+          makeHeavyTask('main'),
+          { title: 'preload-a', task: async () => {} },
+        ],
+        { concurrent: true },
+      );
+    plugin.buildRenderer = async (subtask) =>
+      subtask?.newListr([makeHeavyTask('renderer-main')], { concurrent: true });
+
+    serializeCiVitePackaging(plugin, false, {
+      env: {
+        [VITE_CONCURRENCY_ENV]: '3',
+        [VITE_HEAVY_CONCURRENCY_ENV]: '2',
+      },
+    });
+
+    const prePackage = plugin.getHooks().prePackage[0];
+    const runListr = async (tasks, options = {}) => {
+      if (options.concurrent === false) {
+        for (const entry of tasks) {
+          const nested = await entry.task(null, { newListr: runListr });
+          if (nested) await nested;
+        }
+        return;
+      }
+      await Promise.all(
+        tasks.map(async (entry) => {
+          const nested = await entry.task(null, { newListr: runListr });
+          if (nested) await nested;
+        }),
+      );
+    };
+
+    const running = Reflect.apply(prePackage, { newListr: runListr }, []);
+    await bothHeavyEntered.promise;
+    expect(maxActiveHeavy).toBe(2);
+    releaseHeavy.resolve();
+    await running;
+  });
+
+  it('builds main and renderer targets in an isolated forge-vite-worker child process with cwd, platform, Forge defines, and error propagation', async () => {
+    const projectDir = fs.mkdtempSync(path.join(tempRoot, 'isolated-worker-'));
+    fs.mkdirSync(path.join(projectDir, 'src'), { recursive: true });
+    fs.writeFileSync(
+      path.join(projectDir, 'src', 'main.js'),
+      [
+        'export const windowName = MAIN_WINDOW_VITE_NAME;',
+        'export const platformTag = __TEST_PLATFORM__;',
+        'export const cwdMatches = __TEST_CWD_OK__;',
+      ].join('\n'),
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(projectDir, 'index.html'),
+      '<!doctype html><html><body><script type="module" src="/src/renderer.js"></script></body></html>',
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(projectDir, 'src', 'renderer.js'),
+      'console.log("isolated-renderer-ok");',
+      'utf8',
+    );
+    const normalizedProjectDir = path.resolve(projectDir).replace(/\\/g, '/');
+    fs.writeFileSync(
+      path.join(projectDir, 'vite.main.config.mjs'),
+      [
+        'import path from "node:path";',
+        'export default {',
+        '  plugins: [{ name: "custom-user-plugin" }],',
+        '  define: {',
+        '    __TEST_PLATFORM__: JSON.stringify(process.env.ELECTRON_FORGE_PLATFORM || ""),',
+        `    __TEST_CWD_OK__: JSON.stringify(path.resolve(process.cwd()).replace(/\\\\/g, "/") === ${JSON.stringify(normalizedProjectDir)}),`,
+        '  },',
+        '};',
+      ].join('\n'),
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(projectDir, 'vite.renderer.config.mjs'),
+      'export default {};\n',
+      'utf8',
+    );
+
+    const pluginConfig = {
+      build: [{ entry: 'src/main.js', config: 'vite.main.config.mjs', target: 'main' }],
+      renderer: [{ name: 'main_window', config: 'vite.renderer.config.mjs' }],
+    };
+
+    const workerEnv = {
+      ...process.env,
+      NODE_OPTIONS: '--max-old-space-size=4096',
+    };
+
+    await runIsolatedForgeViteBuild(
+      {
+        projectDir,
+        mode: 'production',
+        isProd: true,
+        target: 'main',
+        pluginConfig,
+        buildConfig: pluginConfig.build[0],
+        targetPlatform: 'darwin',
+      },
+      { env: workerEnv, platform: 'darwin' },
+    );
+
+    const builtMainPath = path.join(projectDir, '.vite', 'build', 'main.js');
+    const localRequire = createRequire(import.meta.url);
+    const builtMainExports = localRequire(builtMainPath);
+    expect(builtMainExports.windowName).toBe('main_window');
+    expect(builtMainExports.platformTag).toBe('darwin');
+    expect(builtMainExports.cwdMatches).toBe(true);
+
+    await runIsolatedForgeViteBuild(
+      {
+        projectDir,
+        mode: 'production',
+        isProd: true,
+        target: 'renderer',
+        pluginConfig,
+        buildConfig: pluginConfig.renderer[0],
+        targetPlatform: 'darwin',
+      },
+      { env: workerEnv, platform: 'darwin' },
+    );
+
+    const builtHtml = fs.readFileSync(
+      path.join(projectDir, '.vite', 'renderer', 'main_window', 'index.html'),
+      'utf8',
+    );
+    expect(builtHtml).toContain('<!doctype html>');
+
+    await expect(
+      runIsolatedForgeViteBuild(
+        {
+          projectDir,
+          mode: 'production',
+          isProd: true,
+          target: 'main',
+          pluginConfig,
+          buildConfig: { entry: 'src/missing-entry.js', config: 'vite.main.config.mjs', target: 'main' },
+          targetPlatform: 'darwin',
+        },
+        { env: workerEnv, platform: 'darwin' },
+      ),
+    ).rejects.toThrow();
   });
 });
