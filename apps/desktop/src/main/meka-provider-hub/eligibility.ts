@@ -177,11 +177,15 @@ export function extractProviderHubModels(provider: ProviderView): MekaHubExtract
       }
       if (!entry.agents[agent]) {
         const contextWindow =
-          typeof model.contextWindow === 'number'
-          && Number.isSafeInteger(model.contextWindow)
-          && model.contextWindow > 0
-            ? model.contextWindow
-            : undefined;
+          typeof model.contextWindowOverride === 'number'
+          && Number.isSafeInteger(model.contextWindowOverride)
+          && model.contextWindowOverride > 0
+            ? model.contextWindowOverride
+            : typeof model.contextWindow === 'number'
+              && Number.isSafeInteger(model.contextWindow)
+              && model.contextWindow > 0
+              ? model.contextWindow
+              : undefined;
         const maxOutput =
           typeof model.maxOutput === 'number'
           && Number.isSafeInteger(model.maxOutput)

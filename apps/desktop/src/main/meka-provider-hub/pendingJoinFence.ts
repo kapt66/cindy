@@ -2,6 +2,7 @@ import type { ProviderShareOwned } from '@cindy/device-link';
 
 export type MekaHubPendingInviteState = 'active' | 'link_used_unclaimed';
 
+export const MEKA_HUB_EXPIRED_INVITE_CLOCK_SKEW_MS = 60_000;
 export const MEKA_HUB_EXPIRED_INVITE_PRUNE_GRACE_MS = 10 * 60_000;
 export const MEKA_HUB_STATE_COMPACT_TARGET_BYTES = 1_536_000;
 
@@ -245,6 +246,22 @@ export type UsedInviteCleanupPlan =
   | { action: 'remove_single'; member: { memberId: string; joinedAt: string } }
   | { action: 'fence_conflict'; members: Array<{ memberId: string; joinedAt: string }> };
 
+export function countDisplayPendingInvites(
+  state: MekaProviderHubPersistedState | null | undefined,
+  activeJobIds: ReadonlySet<string> | null,
+  currentNow: number = Date.now(),
+): number {
+  if (!state) return 0;
+  let count = 0;
+  for (const invite of Object.values(state.pendingInvites)) {
+    if (invite.state !== 'active') continue;
+    if (invite.expiresAt <= currentNow) continue;
+    if (activeJobIds !== null && !activeJobIds.has(invite.jobId)) continue;
+    count += 1;
+  }
+  return count;
+}
+
 export function evaluatePendingJoinFence(
   state: MekaProviderHubPersistedState | null,
   shareId: string,
@@ -314,8 +331,17 @@ export function createPendingJoinFenceEngine(port: MekaProviderHubStatePort) {
     if (!snapshot) return;
     const additions: string[] = [];
     const manualSet = new Set(snapshot.manualMemberGenerations);
+    const unclaimedProviderKeys = new Set<string>();
+    for (const invite of Object.values(snapshot.pendingInvites)) {
+      if (invite.state === 'link_used_unclaimed') {
+        unclaimedProviderKeys.add(sourceSelectionKey(invite.hostDeviceId, invite.localProviderId));
+      }
+    }
 
     for (const share of shares) {
+      if (unclaimedProviderKeys.has(sourceSelectionKey(share.hostDeviceId, share.providerId))) {
+        continue;
+      }
       const shareInvites = Object.values(snapshot.pendingInvites).filter(
         (invite) => invite.shareId === share.shareId,
       );
@@ -372,7 +398,7 @@ export function createPendingJoinFenceEngine(port: MekaProviderHubStatePort) {
       const nextInvites: Record<string, MekaHubPendingInvite> = {};
       for (const [jobId, invite] of Object.entries(current.pendingInvites)) {
         if (
-          invite.shareId === input.shareId
+          (invite.shareId === input.shareId || invite.sourceId === input.sourceId)
           && invite.targetPersonId === input.personId
           && !input.preserveJobIds?.has(jobId)
         ) {

@@ -70,3 +70,46 @@ describe('extractProviderHubModels disabled filtering', () => {
     expect(sonnet?.agents.pi).toBeUndefined();
   });
 });
+
+describe('extractProviderHubModels contextWindowOverride precedence', () => {
+  it('prefers positive safe integer contextWindowOverride over default contextWindow', () => {
+    const provider = makeProvider({
+      codex: [
+        {
+          id: 'gpt-6.3-astra',
+          name: 'GPT-6.3 Astra',
+          contextWindow: 272_000,
+          contextWindowOverride: 872_000,
+          efforts: ['high'],
+          defaultEffort: 'high',
+        },
+      ],
+    });
+
+    const extracted = extractProviderHubModels(provider);
+    expect(extracted).toHaveLength(1);
+    expect(extracted[0]?.agents.codex?.contextWindow).toBe(872_000);
+  });
+
+  it.each([undefined, 0, -1, Number.NaN, Number.POSITIVE_INFINITY, 872_000.5])(
+    'falls back to contextWindow when contextWindowOverride is %s',
+    (invalidOverride) => {
+      const provider = makeProvider({
+        codex: [
+          {
+            id: 'gpt-6.3-astra',
+            name: 'GPT-6.3 Astra',
+            contextWindow: 272_000,
+            ...(invalidOverride !== undefined ? { contextWindowOverride: invalidOverride } : {}),
+            efforts: ['high'],
+            defaultEffort: 'high',
+          },
+        ],
+      });
+
+      const extracted = extractProviderHubModels(provider);
+      expect(extracted).toHaveLength(1);
+      expect(extracted[0]?.agents.codex?.contextWindow).toBe(272_000);
+    },
+  );
+});

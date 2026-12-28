@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { buildAgentNetSharingInvitation } from '@cindy/agent-net/portable';
 import type { ProviderShareOwned } from '@cindy/device-link';
 import type { ProviderView } from '@cindy/model-providers';
 import { PLUGIN_ENGINES_INVOKE, type PluginEngineView } from '../../../shared/pluginEngines.js';
@@ -15,6 +16,8 @@ import {
 import {
   createDefaultMekaProviderHubState,
   createPendingJoinFenceEngine,
+  MEKA_HUB_EXPIRED_INVITE_CLOCK_SKEW_MS,
+  MEKA_HUB_EXPIRED_INVITE_PRUNE_GRACE_MS,
   memberGenerationKey,
   normalizePersistedMekaProviderHubState,
   sourceSelectionKey,
@@ -26,7 +29,9 @@ import {
   createSharerReconciler,
   MEKA_HUB_AUTO_SYNC_BACKOFF_MS,
   MEKA_HUB_AUTO_SYNC_DEFAULT_DEBOUNCE_MS,
+  pickPrimaryShareForProvider,
   REMOTE_QUOTA_READ_TIMEOUT_MS,
+  resolveShareForCreatedInvite,
   summarizeProviderShareQuota,
   type MekaProviderHubSharerStateSnapshot,
 } from '../sharerReconciler.js';
@@ -2634,6 +2639,167 @@ describe('Meka Provider Hub shareQuotaEnabled and sanitized quota reporting', ()
     });
   });
 
+  it('merges same-label Gemini multi-account pool windows with differing models into 4 unique rows while keeping unlabeled model-distinct windows separate', () => {
+    const nowMs = Date.parse('2026-12-27T10:00:00.000Z');
+    const reset5hEarly = Date.parse('2026-12-27T12:00:00.000Z');
+    const reset5hLate = Date.parse('2026-12-27T14:00:00.000Z');
+    const resetWeekEarly = Date.parse('2026-12-30T10:00:00.000Z');
+    const resetWeekLate = Date.parse('2027-01-02T10:00:00.000Z');
+
+    const geminiPool = summarizeProviderShareQuota(
+      [
+        {
+          state: 'ready',
+          updatedAt: nowMs - 3_000,
+          windows: [
+            {
+              kind: 'scoped',
+              label: 'Gemini Models · weekly',
+              remainingPercent: 80,
+              resetsAt: resetWeekLate,
+              windowMinutes: 10080,
+              models: ['gemini-3.5-pro'],
+            },
+            {
+              kind: 'scoped',
+              label: 'Gemini Models · 5h',
+              remainingPercent: 100,
+              resetsAt: reset5hLate,
+              windowMinutes: 300,
+              models: ['gemini-3.5-pro'],
+            },
+            {
+              kind: 'scoped',
+              label: 'Claude and GPT models · weekly',
+              remainingPercent: 60,
+              resetsAt: resetWeekLate,
+              windowMinutes: 10080,
+              models: ['claude-opus-4-6'],
+            },
+            {
+              kind: 'scoped',
+              label: 'Claude and GPT models · 5h',
+              remainingPercent: 40,
+              resetsAt: reset5hLate,
+              windowMinutes: 300,
+              models: ['claude-opus-4-6'],
+            },
+          ],
+          balance: null,
+        },
+        {
+          state: 'ready',
+          updatedAt: nowMs - 1_000,
+          windows: [
+            {
+              kind: 'scoped',
+              label: ' gemini models · weekly ',
+              remainingPercent: 60,
+              resetsAt: resetWeekEarly,
+              windowMinutes: 10080,
+              models: ['gemini-3.5-pro', 'gemini-3.5-flash'],
+            },
+            {
+              kind: 'scoped',
+              label: 'Gemini Models · 5h',
+              remainingPercent: 50,
+              resetsAt: reset5hEarly,
+              windowMinutes: 300,
+              models: ['gemini-3.5-flash'],
+            },
+            {
+              kind: 'scoped',
+              label: 'Claude and GPT models · weekly',
+              remainingPercent: 20,
+              resetsAt: resetWeekEarly,
+              windowMinutes: 10080,
+              models: ['gpt-5.4'],
+            },
+            {
+              kind: 'scoped',
+              label: 'Claude and GPT models · 5h',
+              remainingPercent: 80,
+              resetsAt: reset5hEarly,
+              windowMinutes: 300,
+              models: ['gpt-5.4'],
+            },
+          ],
+          balance: null,
+        },
+      ],
+      nowMs,
+    );
+
+    expect(geminiPool.state).toBe('available');
+    expect(geminiPool.accountCount).toBe(2);
+    expect(geminiPool.windows).toHaveLength(4);
+    expect(geminiPool.windows).toEqual([
+      {
+        kind: 'scoped',
+        label: 'Gemini Models · weekly',
+        remainingPercent: 70,
+        resetsAt: new Date(resetWeekEarly).toISOString(),
+        windowMinutes: 10080,
+        models: ['gemini-3.5-pro', 'gemini-3.5-flash'],
+      },
+      {
+        kind: 'scoped',
+        label: 'Gemini Models · 5h',
+        remainingPercent: 75,
+        resetsAt: new Date(reset5hEarly).toISOString(),
+        windowMinutes: 300,
+        models: ['gemini-3.5-pro', 'gemini-3.5-flash'],
+      },
+      {
+        kind: 'scoped',
+        label: 'Claude and GPT models · weekly',
+        remainingPercent: 40,
+        resetsAt: new Date(resetWeekEarly).toISOString(),
+        windowMinutes: 10080,
+        models: ['claude-opus-4-6', 'gpt-5.4'],
+      },
+      {
+        kind: 'scoped',
+        label: 'Claude and GPT models · 5h',
+        remainingPercent: 60,
+        resetsAt: new Date(reset5hEarly).toISOString(),
+        windowMinutes: 300,
+        models: ['claude-opus-4-6', 'gpt-5.4'],
+      },
+    ]);
+
+    const unlabeled = summarizeProviderShareQuota(
+      [
+        {
+          state: 'ready',
+          updatedAt: nowMs,
+          windows: [
+            {
+              kind: 'scoped',
+              label: null,
+              remainingPercent: 90,
+              resetsAt: reset5hEarly,
+              windowMinutes: 300,
+              models: ['gemini-3.5-pro'],
+            },
+            {
+              kind: 'scoped',
+              label: null,
+              remainingPercent: 30,
+              resetsAt: reset5hLate,
+              windowMinutes: 300,
+              models: ['claude-opus-4-6'],
+            },
+          ],
+          balance: null,
+        },
+      ],
+      nowMs,
+    );
+    expect(unlabeled.windows).toHaveLength(2);
+    expect(unlabeled.windows.map((w) => w.models)).toEqual([['gemini-3.5-pro'], ['claude-opus-4-6']]);
+  });
+
   it('syncs visibility.quota only (never usage), throttles quota reports, survives 404 downgrade, and immediately reports disabled on toggle off', async () => {
     const { port } = createMemoryPort({
       ...createDefaultMekaProviderHubState(),
@@ -4446,5 +4612,849 @@ describe('Meka Provider Hub high-concurrency resilience fixes', () => {
 
     expect(reconciler.getHubState(null).lastSyncAt).toBe(22_222);
     expect(reconciler.getHubState(null).syncing).toBe(false);
+  });
+
+  it('resolves exact shareId across multiple shares per provider and refuses to guess when ambiguous', async () => {
+    const shareOld: ProviderShareOwned = {
+      shareId: 'sh-old',
+      providerId: 'anthropic',
+      providerLabel: 'Anthropic',
+      hostDeviceId: 'dev-local',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      members: [],
+      requests: [],
+      links: undefined,
+    };
+    const shareNew: ProviderShareOwned = {
+      shareId: 'sh-new',
+      providerId: 'anthropic',
+      providerLabel: 'Anthropic',
+      hostDeviceId: 'dev-local',
+      createdAt: '2026-02-01T00:00:00.000Z',
+      members: [],
+      requests: [],
+      links: [{ linkId: 'b'.repeat(64), createdAt: '2026-02-01T00:00:00.000Z', expiresAt: '2026-02-02T00:00:00.000Z' }],
+    };
+    const shareNewerNoLinks: ProviderShareOwned = {
+      shareId: 'sh-newer-no-links',
+      providerId: 'anthropic',
+      providerLabel: 'Anthropic',
+      hostDeviceId: 'dev-local',
+      createdAt: '2026-03-01T00:00:00.000Z',
+      members: [],
+      requests: [],
+      links: undefined,
+    };
+
+    const validInviteUrl = buildAgentNetSharingInvitation(
+      {
+        v: 2,
+        kind: 'provider-share',
+        invitation: 'A'.repeat(43),
+        networkId: 'private:unit-network',
+        rootPublicKey: Buffer.from(new Uint8Array(32).fill(17)).toString('base64url'),
+        resourceId: 'sh-new',
+        hostDeviceId: 'dev-local',
+        region: 'cn',
+      },
+      'https://share.example.test',
+    );
+
+    expect(
+      resolveShareForCreatedInvite(
+        { link: 'https://opaque.invalid/link', linkId: 'a'.repeat(64), expiresAt: '2026-02-02T00:00:00.000Z', shareId: 'sh-old' },
+        [shareOld, shareNew],
+        [],
+        'anthropic',
+      ),
+    ).toEqual({ shareId: 'sh-old', share: shareOld });
+
+    expect(
+      resolveShareForCreatedInvite(
+        { link: validInviteUrl, linkId: 'c'.repeat(64), expiresAt: '2026-02-02T00:00:00.000Z' },
+        [shareOld, shareNew],
+        [],
+        'anthropic',
+      ),
+    ).toEqual({ shareId: 'sh-new', share: shareNew });
+
+    expect(
+      resolveShareForCreatedInvite(
+        { link: 'https://opaque.invalid/link', linkId: 'b'.repeat(64), expiresAt: '2026-02-02T00:00:00.000Z' },
+        [shareOld, shareNew],
+        [],
+        'anthropic',
+      ),
+    ).toEqual({ shareId: 'sh-new', share: shareNew });
+
+    expect(
+      resolveShareForCreatedInvite(
+        { link: 'https://opaque.invalid/link', linkId: 'd'.repeat(64), expiresAt: '2026-02-02T00:00:00.000Z' },
+        [shareOld],
+        [],
+        'anthropic',
+      ),
+    ).toEqual({ shareId: 'sh-old', share: shareOld });
+
+    expect(
+      resolveShareForCreatedInvite(
+        { link: 'https://opaque.invalid/link', linkId: 'e'.repeat(64), expiresAt: '2026-02-02T00:00:00.000Z' },
+        [shareOld, shareNew],
+        [],
+        'anthropic',
+      ),
+    ).toBeNull();
+
+    expect(pickPrimaryShareForProvider([shareOld, shareNew, shareNewerNoLinks], 'sh-old')?.shareId).toBe('sh-old');
+    expect(pickPrimaryShareForProvider([shareOld, shareNew, shareNewerNoLinks], 'sh-missing')?.shareId).toBe('sh-new');
+    expect(pickPrimaryShareForProvider([shareOld, shareNewerNoLinks], null)?.shareId).toBe('sh-newer-no-links');
+
+    const { port, getState } = createMemoryPort({
+      ...createDefaultMekaProviderHubState(),
+      hubEnabled: true,
+      selectedSources: { [sourceSelectionKey('dev-local', 'anthropic')]: true },
+    });
+    const fence = createPendingJoinFenceEngine(port);
+    const submitPairingInvite = vi.fn();
+    const revokeLink = vi.fn(async () => undefined);
+    const warn = vi.fn();
+    const psb: MekaProviderHubPsbClient = {
+      getCatalog: vi.fn(),
+      getPendingPairings: vi.fn(),
+      claimPairingJob: vi.fn(),
+      adoptMembership: vi.fn(),
+      retryMembershipConflict: vi.fn(),
+      resetCooldowns: vi.fn(),
+      syncSources: vi.fn(async () => ({
+        ok: true as const,
+        syncedAt: 10_000,
+        sources: [],
+        desiredMemberships: [],
+        pendingInviteJobs: [
+          {
+            jobId: 'mhp_ambiguous',
+            sourceId: 'mhs_1',
+            hostDeviceId: 'dev-local',
+            localProviderId: 'anthropic',
+            targetPersonId: 11,
+            targetPersonName: 'Guest 11',
+            expiresAt: 100_000,
+          },
+          {
+            jobId: 'mhp_parsed',
+            sourceId: 'mhs_1',
+            hostDeviceId: 'dev-local',
+            localProviderId: 'anthropic',
+            targetPersonId: 12,
+            targetPersonName: 'Guest 12',
+            expiresAt: 100_000,
+          },
+        ],
+      })),
+      getMySources: vi.fn(async () => ({ ok: true as const, sources: [] })),
+      toggleSourceShare: vi.fn(),
+      deleteSource: vi.fn(),
+      reportMembershipReconcile: vi.fn(async () => ({ ok: true as const, updated: 0 })),
+      reportSharerQuota: vi.fn(async () => ({ supported: true as const, updated: 0 })),
+      submitPairingInvite,
+      revokePairingJob: vi.fn(),
+    };
+
+    const createSilentLink = vi.fn()
+      .mockResolvedValueOnce({ link: 'https://opaque.invalid/ambiguous', linkId: 'e'.repeat(64), expiresAt: '2026-02-02T00:00:00.000Z' })
+      .mockResolvedValueOnce({ link: validInviteUrl, linkId: 'f'.repeat(64), expiresAt: '2026-02-02T00:00:00.000Z' });
+
+    const reconciler = createSharerReconciler({
+      statePort: port,
+      fence,
+      psb,
+      getAuthScope: () => ({ dataOwnerId: 'owner-1', authRealm: 'cn' }),
+      getLocalDevice: () => ({ deviceId: 'dev-local', deviceName: 'Local', remoteControlReady: true }),
+      listLocalProviders: async () => [makeProvider()],
+      listRemoteDevices: async () => [],
+      remoteInvoke: vi.fn(),
+      localShare: {
+        getOwnedSnapshot: () => [shareOld, shareNew],
+        refreshHost: async () => undefined,
+        createSilentLink,
+        revokeLink,
+        setMember: vi.fn(),
+        setModelAccess: vi.fn(),
+        notifyMemberReady: vi.fn(),
+      },
+      warn,
+      now: () => 10_000,
+    });
+
+    await reconciler.syncNow();
+    expect(revokeLink).toHaveBeenCalledWith('e'.repeat(64));
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining('Unable to resolve target shareId'),
+      expect.objectContaining({ jobId: 'mhp_ambiguous', linkId: 'e'.repeat(64) }),
+    );
+    expect(getState().pendingInvites['mhp_ambiguous']).toBeUndefined();
+    expect(getState().pendingInvites['mhp_parsed']?.shareId).toBe('sh-new');
+    expect(submitPairingInvite).toHaveBeenCalledTimes(1);
+    expect(submitPairingInvite).toHaveBeenCalledWith(
+      'mhp_parsed',
+      expect.objectContaining({ cindyShareId: 'sh-new', linkId: 'f'.repeat(64) }),
+    );
+  });
+
+  it('protects unrestricted manual friends on sibling remote shares, reconciles cross-share members, and observes remote shares safely', async () => {
+    const nowMs = 1_700_000_000_000;
+    const { port, getState } = createMemoryPort({
+      ...createDefaultMekaProviderHubState(),
+      hubEnabled: true,
+      selectedSources: {
+        [sourceSelectionKey('dev-remote', 'anthropic')]: true,
+        [sourceSelectionKey('dev-remote', 'openai')]: true,
+      },
+      pendingInvites: {
+        mhp_openai_unclaimed: {
+          jobId: 'mhp_openai_unclaimed',
+          sourceId: 'mhs_openai',
+          hostDeviceId: 'dev-remote',
+          localProviderId: 'openai',
+          shareId: 'sh-openai-old',
+          linkId: '9'.repeat(64),
+          targetPersonId: 88,
+          expiresAt: nowMs + 60_000,
+          createdAt: nowMs - 1_000,
+          state: 'link_used_unclaimed',
+        },
+      },
+    });
+    const fence = createPendingJoinFenceEngine(port);
+    const providerLevelModelWrites: Array<{ providerId: string; models: unknown; memberId?: string }> = [];
+    const reportedBatches: Array<Array<{ cindyShareId?: string | null; state: string }>> = [];
+
+    const remoteShares: ProviderShareOwned[] = [
+      {
+        shareId: 'sh-anth-old',
+        providerId: 'anthropic',
+        providerLabel: 'Anthropic',
+        hostDeviceId: 'dev-remote',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        members: [
+          { memberId: 'mem-manual-old', displayName: 'Old Friend', avatarUrl: null, region: 'cn', status: 'active', joinedAt: '2025-12-01T00:00:00.000Z' },
+        ],
+        requests: [],
+        links: [],
+      },
+      {
+        shareId: 'sh-anth-new',
+        providerId: 'anthropic',
+        providerLabel: 'Anthropic',
+        hostDeviceId: 'dev-remote',
+        createdAt: '2026-02-01T00:00:00.000Z',
+        members: [
+          { memberId: 'mem-psb-guest', displayName: 'Guest', avatarUrl: null, region: 'cn', status: 'active', joinedAt: '2026-02-02T00:00:00.000Z' },
+        ],
+        requests: [],
+        links: [],
+      },
+      {
+        shareId: 'sh-openai-new',
+        providerId: 'openai',
+        providerLabel: 'OpenAI',
+        hostDeviceId: 'dev-remote',
+        createdAt: '2026-02-01T00:00:00.000Z',
+        members: [
+          { memberId: 'mem-openai-stranger', displayName: 'Stranger', avatarUrl: null, region: 'cn', status: 'active', joinedAt: '2026-02-03T00:00:00.000Z' },
+        ],
+        requests: [],
+        links: [],
+      },
+    ];
+
+    const psb: MekaProviderHubPsbClient = {
+      getCatalog: vi.fn(),
+      getPendingPairings: vi.fn(),
+      claimPairingJob: vi.fn(),
+      adoptMembership: vi.fn(),
+      retryMembershipConflict: vi.fn(),
+      resetCooldowns: vi.fn(),
+      syncSources: vi.fn(async () => ({
+        ok: true as const,
+        syncedAt: nowMs,
+        sources: [],
+        desiredMemberships: [
+          {
+            sourceId: 'mhs_anth',
+            hostDeviceId: 'dev-remote',
+            localProviderId: 'anthropic',
+            cindyShareId: 'sh-anth-old',
+            personId: 55,
+            personName: 'Guest',
+            cindyMemberId: 'mem-psb-guest',
+            memberJoinedAt: nowMs,
+            state: 'guest_joined' as const,
+            desiredAction: 'keep' as const,
+            openModelKeys: ['claude-sonnet-4'],
+            openWireModels: { 'claude-code': ['claude-sonnet-4'] },
+            pendingPairingJobId: null,
+          },
+        ],
+        pendingInviteJobs: [
+          {
+            jobId: 'mhp_openai_unclaimed',
+            sourceId: 'mhs_openai',
+            hostDeviceId: 'dev-remote',
+            localProviderId: 'openai',
+            targetPersonId: 88,
+            targetPersonName: 'Guest 88',
+            expiresAt: nowMs + 60_000,
+          },
+        ],
+      })),
+      getMySources: vi.fn(async () => ({ ok: true as const, sources: [] })),
+      toggleSourceShare: vi.fn(),
+      deleteSource: vi.fn(),
+      reportMembershipReconcile: vi.fn(async (reports) => {
+        reportedBatches.push(reports);
+        return { ok: true as const, updated: reports.length };
+      }),
+      reportSharerQuota: vi.fn(async () => ({ supported: true as const, updated: 0 })),
+      submitPairingInvite: vi.fn(),
+      revokePairingJob: vi.fn(),
+    };
+
+    const reconciler = createSharerReconciler({
+      statePort: port,
+      fence,
+      psb,
+      getAuthScope: () => ({ dataOwnerId: 'owner-1', authRealm: 'cn' }),
+      getLocalDevice: () => ({ deviceId: 'dev-local', deviceName: 'Local', remoteControlReady: true }),
+      listLocalProviders: async () => [],
+      listRemoteDevices: async () => [
+        {
+          deviceId: 'dev-remote',
+          name: 'Remote Mac',
+          platform: 'darwin',
+          online: true,
+          remoteControlEnabled: true,
+          isSelf: false,
+        } as never,
+      ],
+      remoteInvoke: vi.fn(async (_deviceId, channel) => {
+        if (channel === 'maker:provider:list') {
+          return {
+            ok: true,
+            result: {
+              providers: [
+                makeProvider({ id: 'anthropic', name: 'Anthropic' }),
+                makeProvider({ id: 'openai', name: 'OpenAI' }),
+              ],
+            },
+          };
+        }
+        return { ok: true, result: [] };
+      }),
+      invokeManagement: vi.fn(async (_invoke, _deviceId, request) => {
+        if (request.action === 'manage-share') {
+          if (request.command.action === 'owned') {
+            return { ready: true, shares: remoteShares };
+          }
+          if (request.command.action === 'get-model-access') {
+            return { models: null, providerModels: null };
+          }
+          if (request.command.action === 'set-model-access') {
+            providerLevelModelWrites.push({
+              providerId: request.command.providerId,
+              models: request.command.models,
+              memberId: request.command.memberId,
+            });
+            return { ok: true };
+          }
+        }
+        return { ok: true };
+      }),
+      localShare: {
+        getOwnedSnapshot: () => [],
+        refreshHost: async () => undefined,
+        createSilentLink: vi.fn(),
+        revokeLink: vi.fn(),
+        setMember: vi.fn(),
+        setModelAccess: vi.fn(),
+        notifyMemberReady: vi.fn(),
+      },
+      now: () => nowMs,
+    });
+
+    await reconciler.syncNow();
+    expect(reportedBatches).toHaveLength(1);
+    expect(reportedBatches[0]).toEqual([
+      expect.objectContaining({ cindyShareId: 'sh-anth-new', state: 'synced' }),
+    ]);
+    expect(providerLevelModelWrites.some((write) => !write.memberId)).toBe(false);
+    expect(getState().manualMemberGenerations).toContain(
+      memberGenerationKey('sh-anth-old', 'mem-manual-old', '2025-12-01T00:00:00.000Z'),
+    );
+    expect(getState().manualMemberGenerations).not.toContain(
+      memberGenerationKey('sh-openai-new', 'mem-openai-stranger', '2026-02-03T00:00:00.000Z'),
+    );
+  });
+
+  it('enforces zero-leak revokeUnusedPendingInvitesForMember rules for both pre-existing and newly claimed members', async () => {
+    const nowMs = 1_700_000_000_000;
+    const preExistingKey = memberGenerationKey('sh-1', 'mem-manual', '2025-12-01T00:00:00.000Z');
+    const preExistingExpiredCleanKey = memberGenerationKey('sh-clean', 'mem-manual-clean', '2025-12-01T00:00:00.000Z');
+    const preExistingExpiredDirtyKey = memberGenerationKey('sh-dirty', 'mem-manual-dirty', '2025-12-01T00:00:00.000Z');
+
+    const { port, getState } = createMemoryPort({
+      ...createDefaultMekaProviderHubState(),
+      hubEnabled: true,
+      selectedSources: {
+        [sourceSelectionKey('dev-local', 'anthropic')]: true,
+      },
+      manualMemberGenerations: [preExistingKey, preExistingExpiredCleanKey, preExistingExpiredDirtyKey],
+      pendingInvites: {
+        mhp_pre_live: {
+          jobId: 'mhp_pre_live',
+          sourceId: 'mhs_1',
+          hostDeviceId: 'dev-local',
+          localProviderId: 'anthropic',
+          shareId: 'sh-1',
+          linkId: '1'.repeat(64),
+          targetPersonId: 10,
+          expiresAt: nowMs - 10_000,
+          createdAt: nowMs - 100_000,
+          state: 'active',
+        },
+        mhp_pre_exp_clean: {
+          jobId: 'mhp_pre_exp_clean',
+          sourceId: 'mhs_clean',
+          hostDeviceId: 'dev-local',
+          localProviderId: 'anthropic',
+          shareId: 'sh-clean',
+          linkId: '2'.repeat(64),
+          targetPersonId: 11,
+          expiresAt: nowMs - MEKA_HUB_EXPIRED_INVITE_CLOCK_SKEW_MS - 1_000,
+          createdAt: nowMs - 200_000,
+          state: 'active',
+        },
+        mhp_pre_exp_dirty: {
+          jobId: 'mhp_pre_exp_dirty',
+          sourceId: 'mhs_dirty',
+          hostDeviceId: 'dev-local',
+          localProviderId: 'anthropic',
+          shareId: 'sh-dirty',
+          linkId: '3'.repeat(64),
+          targetPersonId: 12,
+          expiresAt: nowMs - MEKA_HUB_EXPIRED_INVITE_CLOCK_SKEW_MS - 1_000,
+          createdAt: nowMs - 200_000,
+          state: 'active',
+        },
+        mhp_new_sole_ok: {
+          jobId: 'mhp_new_sole_ok',
+          sourceId: 'mhs_new_ok',
+          hostDeviceId: 'dev-local',
+          localProviderId: 'anthropic',
+          shareId: 'sh-new-ok',
+          linkId: '4'.repeat(64),
+          targetPersonId: 20,
+          expiresAt: nowMs + 60_000,
+          createdAt: nowMs - 1_000,
+          state: 'active',
+        },
+        mhp_new_dual_a: {
+          jobId: 'mhp_new_dual_a',
+          sourceId: 'mhs_new_dual',
+          hostDeviceId: 'dev-local',
+          localProviderId: 'anthropic',
+          shareId: 'sh-new-dual',
+          linkId: '5'.repeat(64),
+          targetPersonId: 21,
+          expiresAt: nowMs + 60_000,
+          createdAt: nowMs - 2_000,
+          state: 'active',
+        },
+        mhp_new_dual_b: {
+          jobId: 'mhp_new_dual_b',
+          sourceId: 'mhs_new_dual',
+          hostDeviceId: 'dev-local',
+          localProviderId: 'anthropic',
+          shareId: 'sh-new-dual',
+          linkId: '6'.repeat(64),
+          targetPersonId: 21,
+          expiresAt: nowMs + 60_000,
+          createdAt: nowMs - 1_000,
+          state: 'active',
+        },
+        mhp_new_stranger: {
+          jobId: 'mhp_new_stranger',
+          sourceId: 'mhs_new_stranger',
+          hostDeviceId: 'dev-local',
+          localProviderId: 'anthropic',
+          shareId: 'sh-new-stranger',
+          linkId: '7'.repeat(64),
+          targetPersonId: 22,
+          expiresAt: nowMs + 60_000,
+          createdAt: nowMs - 1_000,
+          state: 'active',
+        },
+        mhp_new_wrong_share: {
+          jobId: 'mhp_new_wrong_share',
+          sourceId: 'mhs_new_wrong',
+          hostDeviceId: 'dev-local',
+          localProviderId: 'anthropic',
+          shareId: 'sh-wrong-old',
+          linkId: '8'.repeat(64),
+          targetPersonId: 23,
+          expiresAt: nowMs + 60_000,
+          createdAt: nowMs - 1_000,
+          state: 'active',
+        },
+      },
+    });
+    const fence = createPendingJoinFenceEngine(port);
+    const ownedShares: ProviderShareOwned[] = [
+      {
+        shareId: 'sh-1',
+        providerId: 'anthropic',
+        providerLabel: 'Anthropic',
+        hostDeviceId: 'dev-local',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        members: [{ memberId: 'mem-manual', displayName: 'Manual', avatarUrl: null, region: 'cn', status: 'active', joinedAt: '2025-12-01T00:00:00.000Z' }],
+        requests: [],
+        links: undefined,
+      },
+      {
+        shareId: 'sh-clean',
+        providerId: 'anthropic',
+        providerLabel: 'Anthropic',
+        hostDeviceId: 'dev-local',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        members: [{ memberId: 'mem-manual-clean', displayName: 'Manual Clean', avatarUrl: null, region: 'cn', status: 'active', joinedAt: '2025-12-01T00:00:00.000Z' }],
+        requests: [],
+        links: undefined,
+      },
+      {
+        shareId: 'sh-dirty',
+        providerId: 'anthropic',
+        providerLabel: 'Anthropic',
+        hostDeviceId: 'dev-local',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        members: [
+          { memberId: 'mem-manual-dirty', displayName: 'Manual Dirty', avatarUrl: null, region: 'cn', status: 'active', joinedAt: '2025-12-01T00:00:00.000Z' },
+          { memberId: 'mem-unknown-dirty', displayName: 'Unknown', avatarUrl: null, region: 'cn', status: 'active', joinedAt: '2026-02-01T00:00:00.000Z' },
+        ],
+        requests: [],
+        links: undefined,
+      },
+      {
+        shareId: 'sh-new-ok',
+        providerId: 'anthropic',
+        providerLabel: 'Anthropic',
+        hostDeviceId: 'dev-local',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        members: [{ memberId: 'mem-new-ok', displayName: 'New OK', avatarUrl: null, region: 'cn', status: 'active', joinedAt: '2026-02-01T00:00:00.000Z' }],
+        requests: [],
+        links: undefined,
+      },
+      {
+        shareId: 'sh-new-dual',
+        providerId: 'anthropic',
+        providerLabel: 'Anthropic',
+        hostDeviceId: 'dev-local',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        members: [{ memberId: 'mem-new-dual', displayName: 'New Dual', avatarUrl: null, region: 'cn', status: 'active', joinedAt: '2026-02-01T00:00:00.000Z' }],
+        requests: [],
+        links: undefined,
+      },
+      {
+        shareId: 'sh-new-stranger',
+        providerId: 'anthropic',
+        providerLabel: 'Anthropic',
+        hostDeviceId: 'dev-local',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        members: [
+          { memberId: 'mem-new-stranger', displayName: 'New Guest', avatarUrl: null, region: 'cn', status: 'active', joinedAt: '2026-02-01T00:00:00.000Z' },
+          { memberId: 'mem-other-stranger', displayName: 'Other Unknown', avatarUrl: null, region: 'cn', status: 'active', joinedAt: '2026-02-01T00:00:01.000Z' },
+        ],
+        requests: [],
+        links: undefined,
+      },
+      {
+        shareId: 'sh-wrong-actual',
+        providerId: 'anthropic',
+        providerLabel: 'Anthropic',
+        hostDeviceId: 'dev-local',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        members: [{ memberId: 'mem-new-wrong', displayName: 'Wrong Share Guest', avatarUrl: null, region: 'cn', status: 'active', joinedAt: '2026-02-01T00:00:00.000Z' }],
+        requests: [],
+        links: undefined,
+      },
+    ];
+
+    const psb: MekaProviderHubPsbClient = {
+      getCatalog: vi.fn(),
+      getPendingPairings: vi.fn(),
+      claimPairingJob: vi.fn(),
+      adoptMembership: vi.fn(),
+      retryMembershipConflict: vi.fn(),
+      resetCooldowns: vi.fn(),
+      syncSources: vi.fn(async () => ({
+        ok: true as const,
+        syncedAt: nowMs,
+        sources: [],
+        desiredMemberships: [
+          { sourceId: 'mhs_1', hostDeviceId: 'dev-local', localProviderId: 'anthropic', cindyShareId: 'sh-1', personId: 10, personName: 'M', cindyMemberId: 'mem-manual', memberJoinedAt: nowMs, state: 'guest_joined' as const, desiredAction: 'keep' as const, openModelKeys: ['claude-sonnet-4'], openWireModels: { 'claude-code': ['claude-sonnet-4'] }, pendingPairingJobId: 'mhp_pre_live' },
+          { sourceId: 'mhs_clean', hostDeviceId: 'dev-local', localProviderId: 'anthropic', cindyShareId: 'sh-clean', personId: 11, personName: 'MC', cindyMemberId: 'mem-manual-clean', memberJoinedAt: nowMs, state: 'guest_joined' as const, desiredAction: 'keep' as const, openModelKeys: ['claude-sonnet-4'], openWireModels: { 'claude-code': ['claude-sonnet-4'] }, pendingPairingJobId: 'mhp_pre_exp_clean' },
+          { sourceId: 'mhs_dirty', hostDeviceId: 'dev-local', localProviderId: 'anthropic', cindyShareId: 'sh-dirty', personId: 12, personName: 'MD', cindyMemberId: 'mem-manual-dirty', memberJoinedAt: nowMs, state: 'guest_joined' as const, desiredAction: 'keep' as const, openModelKeys: ['claude-sonnet-4'], openWireModels: { 'claude-code': ['claude-sonnet-4'] }, pendingPairingJobId: 'mhp_pre_exp_dirty' },
+          { sourceId: 'mhs_new_ok', hostDeviceId: 'dev-local', localProviderId: 'anthropic', cindyShareId: 'sh-new-ok', personId: 20, personName: 'N1', cindyMemberId: 'mem-new-ok', memberJoinedAt: nowMs, state: 'guest_joined' as const, desiredAction: 'keep' as const, openModelKeys: ['claude-sonnet-4'], openWireModels: { 'claude-code': ['claude-sonnet-4'] }, pendingPairingJobId: 'mhp_new_sole_ok' },
+          { sourceId: 'mhs_new_dual', hostDeviceId: 'dev-local', localProviderId: 'anthropic', cindyShareId: 'sh-new-dual', personId: 21, personName: 'N2', cindyMemberId: 'mem-new-dual', memberJoinedAt: nowMs, state: 'guest_joined' as const, desiredAction: 'keep' as const, openModelKeys: ['claude-sonnet-4'], openWireModels: { 'claude-code': ['claude-sonnet-4'] }, pendingPairingJobId: 'mhp_new_dual_a' },
+          { sourceId: 'mhs_new_stranger', hostDeviceId: 'dev-local', localProviderId: 'anthropic', cindyShareId: 'sh-new-stranger', personId: 22, personName: 'N3', cindyMemberId: 'mem-new-stranger', memberJoinedAt: nowMs, state: 'guest_joined' as const, desiredAction: 'keep' as const, openModelKeys: ['claude-sonnet-4'], openWireModels: { 'claude-code': ['claude-sonnet-4'] }, pendingPairingJobId: 'mhp_new_stranger' },
+          { sourceId: 'mhs_new_wrong', hostDeviceId: 'dev-local', localProviderId: 'anthropic', cindyShareId: 'sh-wrong-actual', personId: 23, personName: 'N4', cindyMemberId: 'mem-new-wrong', memberJoinedAt: nowMs, state: 'guest_joined' as const, desiredAction: 'keep' as const, openModelKeys: ['claude-sonnet-4'], openWireModels: { 'claude-code': ['claude-sonnet-4'] }, pendingPairingJobId: 'mhp_new_wrong_share' },
+        ],
+        pendingInviteJobs: [
+          { jobId: 'mhp_new_dual_b', sourceId: 'mhs_new_dual', hostDeviceId: 'dev-local', localProviderId: 'anthropic', targetPersonId: 21, targetPersonName: 'N2', expiresAt: nowMs + 60_000 },
+        ],
+      })),
+      getMySources: vi.fn(async () => ({ ok: true as const, sources: [] })),
+      toggleSourceShare: vi.fn(),
+      deleteSource: vi.fn(),
+      reportMembershipReconcile: vi.fn(async () => ({ ok: true as const, updated: 0 })),
+      reportSharerQuota: vi.fn(async () => ({ supported: true as const, updated: 0 })),
+      submitPairingInvite: vi.fn(),
+      revokePairingJob: vi.fn(async () => ({ ok: true as const, jobId: '', state: 'revoked' as const })),
+    };
+
+    const setMember = vi.fn(async () => undefined);
+    const reconciler = createSharerReconciler({
+      statePort: port,
+      fence,
+      psb,
+      getAuthScope: () => ({ dataOwnerId: 'owner-1', authRealm: 'cn' }),
+      getLocalDevice: () => ({ deviceId: 'dev-local', deviceName: 'Local', remoteControlReady: true }),
+      listLocalProviders: async () => [makeProvider()],
+      listRemoteDevices: async () => [],
+      remoteInvoke: vi.fn(),
+      localShare: {
+        getOwnedSnapshot: () => ownedShares,
+        refreshHost: async () => undefined,
+        createSilentLink: vi.fn(),
+        revokeLink: vi.fn(async () => {
+          throw new Error('[INTERNAL] encrypted revoke failed');
+        }),
+        setMember,
+        setModelAccess: vi.fn(async () => undefined),
+        notifyMemberReady: vi.fn(),
+      },
+      now: () => nowMs,
+    });
+
+    await reconciler.syncNow();
+    const state = getState();
+    expect(state.pendingInvites['mhp_pre_live']?.state).toBe('active');
+    expect(state.pendingInvites['mhp_pre_exp_clean']).toBeUndefined();
+    expect(state.pendingInvites['mhp_pre_exp_dirty']).toBeUndefined();
+    expect(setMember).toHaveBeenCalledWith('mem-unknown-dirty', 'remove');
+    expect(state.pendingInvites['mhp_new_sole_ok']).toBeUndefined();
+    expect(state.pendingInvites['mhp_new_dual_a']?.state).toBe('active');
+    expect(state.pendingInvites['mhp_new_dual_b']?.state).toBe('active');
+    expect(state.pendingInvites['mhp_new_stranger']?.state).toBe('active');
+    expect(state.pendingInvites['mhp_new_wrong_share']?.state).toBe('active');
+  });
+
+  it('fast-cleans confirmed-expired invites with knownShare, logs structured warnings, keeps offline grace, and tracks pendingInviteCount', async () => {
+    let nowMs = 1_700_000_000_000;
+    const { port, getState } = createMemoryPort({
+      ...createDefaultMekaProviderHubState(),
+      hubEnabled: true,
+      selectedSources: {
+        [sourceSelectionKey('dev-local', 'anthropic')]: true,
+      },
+      pendingInvites: {
+        mhp_exp_clean: {
+          jobId: 'mhp_exp_clean',
+          sourceId: 'mhs_1',
+          hostDeviceId: 'dev-local',
+          localProviderId: 'anthropic',
+          shareId: 'sh-clean',
+          linkId: '1'.repeat(64),
+          targetPersonId: 1,
+          expiresAt: nowMs - MEKA_HUB_EXPIRED_INVITE_CLOCK_SKEW_MS - 5_000,
+          createdAt: nowMs - 120_000,
+          state: 'active',
+        },
+        mhp_exp_unknown: {
+          jobId: 'mhp_exp_unknown',
+          sourceId: 'mhs_1',
+          hostDeviceId: 'dev-local',
+          localProviderId: 'anthropic',
+          shareId: 'sh-unknown',
+          linkId: '2'.repeat(64),
+          targetPersonId: 2,
+          expiresAt: nowMs - MEKA_HUB_EXPIRED_INVITE_CLOCK_SKEW_MS - 5_000,
+          createdAt: nowMs - 120_000,
+          state: 'active',
+        },
+        mhp_within_skew: {
+          jobId: 'mhp_within_skew',
+          sourceId: 'mhs_1',
+          hostDeviceId: 'dev-local',
+          localProviderId: 'anthropic',
+          shareId: 'sh-clean',
+          linkId: '3'.repeat(64),
+          targetPersonId: 3,
+          expiresAt: nowMs - 15_000,
+          createdAt: nowMs - 120_000,
+          state: 'active',
+        },
+        mhp_remote_offline: {
+          jobId: 'mhp_remote_offline',
+          sourceId: 'mhs_remote',
+          hostDeviceId: 'dev-remote-off',
+          localProviderId: 'openai',
+          shareId: 'sh-remote',
+          linkId: '4'.repeat(64),
+          targetPersonId: 4,
+          expiresAt: nowMs - MEKA_HUB_EXPIRED_INVITE_CLOCK_SKEW_MS - 5_000,
+          createdAt: nowMs - 120_000,
+          state: 'active',
+        },
+        mhp_live_active: {
+          jobId: 'mhp_live_active',
+          sourceId: 'mhs_1',
+          hostDeviceId: 'dev-local',
+          localProviderId: 'anthropic',
+          shareId: 'sh-clean',
+          linkId: '5'.repeat(64),
+          targetPersonId: 5,
+          expiresAt: nowMs + 120_000,
+          createdAt: nowMs - 1_000,
+          state: 'active',
+        },
+        mhp_live_orphan: {
+          jobId: 'mhp_live_orphan',
+          sourceId: 'mhs_1',
+          hostDeviceId: 'dev-local',
+          localProviderId: 'anthropic',
+          shareId: 'sh-clean',
+          linkId: '6'.repeat(64),
+          targetPersonId: 6,
+          expiresAt: nowMs + 120_000,
+          createdAt: nowMs - 1_000,
+          state: 'active',
+        },
+      },
+    });
+    const fence = createPendingJoinFenceEngine(port);
+    const warn = vi.fn();
+    const setMember = vi.fn(async () => undefined);
+    const psb: MekaProviderHubPsbClient = {
+      getCatalog: vi.fn(),
+      getPendingPairings: vi.fn(),
+      claimPairingJob: vi.fn(),
+      adoptMembership: vi.fn(),
+      retryMembershipConflict: vi.fn(),
+      resetCooldowns: vi.fn(),
+      syncSources: vi.fn(async () => ({
+        ok: true as const,
+        syncedAt: nowMs,
+        sources: [],
+        desiredMemberships: [],
+        pendingInviteJobs: [
+          {
+            jobId: 'mhp_live_active',
+            sourceId: 'mhs_1',
+            hostDeviceId: 'dev-local',
+            localProviderId: 'anthropic',
+            targetPersonId: 5,
+            targetPersonName: 'Guest 5',
+            expiresAt: nowMs + 120_000,
+          },
+        ],
+      })),
+      getMySources: vi.fn(async () => ({ ok: true as const, sources: [] })),
+      toggleSourceShare: vi.fn(),
+      deleteSource: vi.fn(),
+      reportMembershipReconcile: vi.fn(async () => ({ ok: true as const, updated: 0 })),
+      reportSharerQuota: vi.fn(async () => ({ supported: true as const, updated: 0 })),
+      submitPairingInvite: vi.fn(),
+      revokePairingJob: vi.fn(async () => ({ ok: true as const, jobId: '', state: 'revoked' as const })),
+    };
+
+    const reconciler = createSharerReconciler({
+      statePort: port,
+      fence,
+      psb,
+      getAuthScope: () => ({ dataOwnerId: 'owner-1', authRealm: 'cn' }),
+      getLocalDevice: () => ({ deviceId: 'dev-local', deviceName: 'Local', remoteControlReady: true }),
+      listLocalProviders: async () => [makeProvider()],
+      listRemoteDevices: async () => [],
+      remoteInvoke: vi.fn(),
+      invokeManagement: vi.fn(async () => {
+        throw new Error('[DEVICE_OFFLINE] remote offline');
+      }),
+      localShare: {
+        getOwnedSnapshot: () => [
+          {
+            shareId: 'sh-clean',
+            providerId: 'anthropic',
+            providerLabel: 'Anthropic',
+            hostDeviceId: 'dev-local',
+            createdAt: '2026-01-01T00:00:00.000Z',
+            members: [],
+            requests: [],
+            links: undefined,
+          },
+          {
+            shareId: 'sh-unknown',
+            providerId: 'anthropic',
+            providerLabel: 'Anthropic',
+            hostDeviceId: 'dev-local',
+            createdAt: '2026-01-01T00:00:00.000Z',
+            members: [
+              { memberId: 'mem-unclaimed', displayName: 'Unclaimed', avatarUrl: null, region: 'cn', status: 'active', joinedAt: '2026-02-01T00:00:00.000Z' },
+            ],
+            requests: [],
+            links: undefined,
+          },
+        ],
+        refreshHost: async () => undefined,
+        createSilentLink: vi.fn(),
+        revokeLink: vi.fn(async () => {
+          throw new Error('[INTERNAL] encrypted revoke failed');
+        }),
+        setMember,
+        setModelAccess: vi.fn(async () => undefined),
+        notifyMemberReady: vi.fn(),
+      },
+      warn,
+      now: () => nowMs,
+    });
+
+    expect(reconciler.getHubState(null).pendingInviteCount).toBe(2);
+
+    await reconciler.syncNow();
+    const afterFirstSync = getState();
+    expect(afterFirstSync.pendingInvites['mhp_exp_clean']).toBeUndefined();
+    expect(afterFirstSync.pendingInvites['mhp_exp_unknown']).toBeUndefined();
+    expect(setMember).toHaveBeenCalledWith('mem-unclaimed', 'remove');
+    expect(afterFirstSync.pendingInvites['mhp_within_skew']?.state).toBe('active');
+    expect(afterFirstSync.pendingInvites['mhp_remote_offline']?.state).toBe('active');
+    expect(afterFirstSync.pendingInvites['mhp_live_active']?.state).toBe('active');
+    expect(afterFirstSync.pendingInvites['mhp_live_orphan']?.state).toBe('active');
+    expect(reconciler.getHubState(null).pendingInviteCount).toBe(1);
+    expect(warn).toHaveBeenCalledWith(
+      'Failed to revoke pending provider share invite link during cleanup',
+      expect.objectContaining({
+        jobId: 'mhp_exp_clean',
+        shareId: 'sh-clean',
+        hostDeviceId: 'dev-local',
+        code: 'INTERNAL',
+        expired: true,
+      }),
+    );
+
+    nowMs += MEKA_HUB_EXPIRED_INVITE_PRUNE_GRACE_MS;
+    await reconciler.syncNow();
+    expect(getState().pendingInvites['mhp_remote_offline']).toBeUndefined();
+
+    reconciler.clear();
+    expect(reconciler.getHubState(null).pendingInviteCount).toBe(0);
   });
 });

@@ -5,9 +5,11 @@ import { describe, expect, it, vi, beforeEach } from 'vitest';
 import type { ProviderShareOwned } from '@cindy/device-link';
 import {
   compactMekaProviderHubState,
+  countDisplayPendingInvites,
   createDefaultMekaProviderHubState,
   createPendingJoinFenceEngine,
   evaluatePendingJoinFence,
+  MEKA_HUB_EXPIRED_INVITE_CLOCK_SKEW_MS,
   MEKA_HUB_EXPIRED_INVITE_PRUNE_GRACE_MS,
   memberGenerationKey,
   normalizePersistedMekaProviderHubState,
@@ -463,5 +465,193 @@ describe('Pending-Join Fence & fail-closed isProviderShareMemberReady', () => {
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it('computes countDisplayPendingInvites accurately across cold start and synced PSB active job sets', () => {
+    const nowMs = 1_700_000_000_000;
+    expect(MEKA_HUB_EXPIRED_INVITE_CLOCK_SKEW_MS).toBe(60_000);
+    expect(countDisplayPendingInvites(null, null, nowMs)).toBe(0);
+
+    const state: MekaProviderHubPersistedState = {
+      ...createDefaultMekaProviderHubState(),
+      pendingInvites: {
+        mhp_live_1: {
+          jobId: 'mhp_live_1',
+          sourceId: 'mhs_1',
+          hostDeviceId: 'dev-local',
+          localProviderId: 'anthropic',
+          shareId: 'sh-1',
+          linkId: '1'.repeat(64),
+          targetPersonId: 1,
+          expiresAt: nowMs + 60_000,
+          createdAt: nowMs - 1_000,
+          state: 'active',
+        },
+        mhp_live_orphan: {
+          jobId: 'mhp_live_orphan',
+          sourceId: 'mhs_1',
+          hostDeviceId: 'dev-local',
+          localProviderId: 'anthropic',
+          shareId: 'sh-1',
+          linkId: '2'.repeat(64),
+          targetPersonId: 2,
+          expiresAt: nowMs + 60_000,
+          createdAt: nowMs - 1_000,
+          state: 'active',
+        },
+        mhp_expired: {
+          jobId: 'mhp_expired',
+          sourceId: 'mhs_1',
+          hostDeviceId: 'dev-local',
+          localProviderId: 'anthropic',
+          shareId: 'sh-1',
+          linkId: '3'.repeat(64),
+          targetPersonId: 3,
+          expiresAt: nowMs,
+          createdAt: nowMs - 10_000,
+          state: 'active',
+        },
+        mhp_unclaimed: {
+          jobId: 'mhp_unclaimed',
+          sourceId: 'mhs_1',
+          hostDeviceId: 'dev-local',
+          localProviderId: 'anthropic',
+          shareId: 'sh-1',
+          linkId: '4'.repeat(64),
+          targetPersonId: 4,
+          expiresAt: nowMs + 60_000,
+          createdAt: nowMs - 1_000,
+          state: 'link_used_unclaimed',
+        },
+      },
+    };
+
+    expect(countDisplayPendingInvites(state, null, nowMs)).toBe(2);
+    expect(countDisplayPendingInvites(state, new Set(['mhp_live_1', 'mhp_unclaimed', 'mhp_expired']), nowMs)).toBe(1);
+    expect(countDisplayPendingInvites(state, new Set(), nowMs)).toBe(0);
+  });
+
+  it('skips observeOwnedShares for sibling shares when another share of the same hostDeviceId and providerId has a link_used_unclaimed invite', async () => {
+    const { port, getState } = memoryStatePort({
+      ...createDefaultMekaProviderHubState(),
+      pendingInvites: {
+        mhp_wrong_share_used: {
+          jobId: 'mhp_wrong_share_used',
+          sourceId: 'mhs_1',
+          hostDeviceId: 'dev-remote',
+          localProviderId: 'openai',
+          shareId: 'sh-old',
+          linkId: '5'.repeat(64),
+          targetPersonId: 50,
+          expiresAt: Date.now() + 60_000,
+          createdAt: Date.now(),
+          state: 'link_used_unclaimed',
+        },
+      },
+    });
+    const fence = createPendingJoinFenceEngine(port);
+
+    await fence.observeOwnedShares([
+      ownedShare({
+        shareId: 'sh-old',
+        providerId: 'openai',
+        hostDeviceId: 'dev-remote',
+        members: [],
+      }),
+      ownedShare({
+        shareId: 'sh-new',
+        providerId: 'openai',
+        hostDeviceId: 'dev-remote',
+        members: [
+          { memberId: 'm-stranger', displayName: 'Stranger', avatarUrl: null, region: 'cn', status: 'active', joinedAt: 'g-stranger' },
+        ],
+      }),
+      ownedShare({
+        shareId: 'sh-anthropic',
+        providerId: 'anthropic',
+        hostDeviceId: 'dev-remote',
+        members: [
+          { memberId: 'm-clean-friend', displayName: 'Clean Friend', avatarUrl: null, region: 'cn', status: 'active', joinedAt: 'g-clean' },
+        ],
+      }),
+    ]);
+
+    const state = getState()!;
+    expect(state.manualMemberGenerations).not.toContain(memberGenerationKey('sh-new', 'm-stranger', 'g-stranger'));
+    expect(state.manualMemberGenerations).toContain(memberGenerationKey('sh-anthropic', 'm-clean-friend', 'g-clean'));
+  });
+
+  it('clears historical wrong-share invites for the same sourceId and personId in markPsbMemberConfigured unless preserved', async () => {
+    const { port, getState } = memoryStatePort({
+      ...createDefaultMekaProviderHubState(),
+      pendingInvites: {
+        mhp_wrong_clear: {
+          jobId: 'mhp_wrong_clear',
+          sourceId: 'mhs_1',
+          hostDeviceId: 'dev-remote',
+          localProviderId: 'openai',
+          shareId: 'sh-old',
+          linkId: '6'.repeat(64),
+          targetPersonId: 42,
+          expiresAt: Date.now() + 60_000,
+          createdAt: Date.now(),
+          state: 'active',
+        },
+        mhp_wrong_preserve: {
+          jobId: 'mhp_wrong_preserve',
+          sourceId: 'mhs_1',
+          hostDeviceId: 'dev-remote',
+          localProviderId: 'openai',
+          shareId: 'sh-old',
+          linkId: '7'.repeat(64),
+          targetPersonId: 42,
+          expiresAt: Date.now() + 60_000,
+          createdAt: Date.now(),
+          state: 'active',
+        },
+        mhp_same_clear: {
+          jobId: 'mhp_same_clear',
+          sourceId: 'mhs_1',
+          hostDeviceId: 'dev-remote',
+          localProviderId: 'openai',
+          shareId: 'sh-new',
+          linkId: '8'.repeat(64),
+          targetPersonId: 42,
+          expiresAt: Date.now() + 60_000,
+          createdAt: Date.now(),
+          state: 'active',
+        },
+        mhp_other_source: {
+          jobId: 'mhp_other_source',
+          sourceId: 'mhs_2',
+          hostDeviceId: 'dev-remote',
+          localProviderId: 'anthropic',
+          shareId: 'sh-other',
+          linkId: '9'.repeat(64),
+          targetPersonId: 42,
+          expiresAt: Date.now() + 60_000,
+          createdAt: Date.now(),
+          state: 'active',
+        },
+      },
+    });
+    const fence = createPendingJoinFenceEngine(port);
+
+    await fence.markPsbMemberConfigured({
+      shareId: 'sh-new',
+      memberId: 'mem-new',
+      joinedAt: '2026-02-01T00:00:00.000Z',
+      sourceId: 'mhs_1',
+      personId: 42,
+      openModelKeys: ['gpt-5.4'],
+      syncedWireModels: ['gpt-5.4'],
+      preserveJobIds: new Set(['mhp_wrong_preserve']),
+    });
+
+    const state = getState()!;
+    expect(state.pendingInvites['mhp_wrong_clear']).toBeUndefined();
+    expect(state.pendingInvites['mhp_same_clear']).toBeUndefined();
+    expect(state.pendingInvites['mhp_wrong_preserve']?.state).toBe('active');
+    expect(state.pendingInvites['mhp_other_source']?.state).toBe('active');
   });
 });

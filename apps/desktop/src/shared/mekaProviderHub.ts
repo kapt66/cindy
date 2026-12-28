@@ -143,6 +143,146 @@ export function normalizeMekaHubQuotaSummary(raw: unknown): MekaHubQuotaSummary 
   };
 }
 
+function normalizeQuotaWindowLabel(label: string | null | undefined): string {
+  return typeof label === 'string' ? label.trim().toLowerCase() : '';
+}
+
+function mergeQuotaWindowModels(
+  target: string[],
+  seen: Set<string>,
+  models: readonly string[],
+): void {
+  for (const raw of models) {
+    if (typeof raw !== 'string') continue;
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.length > MAX_QUOTA_MODEL_ID_CHARS || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    target.push(trimmed);
+    if (target.length >= MAX_QUOTA_WINDOW_MODELS) break;
+  }
+}
+
+function pickMergedQuotaResetIso(
+  values: readonly (string | null)[],
+  nowMs: number,
+  fallbackToPast: boolean,
+): string | null {
+  let earliestFutureMs = Number.POSITIVE_INFINITY;
+  let earliestFutureIso: string | null = null;
+  let latestPastMs = Number.NEGATIVE_INFINITY;
+  let latestPastIso: string | null = null;
+  for (const iso of values) {
+    if (!iso) continue;
+    const ms = Date.parse(iso);
+    if (!Number.isFinite(ms)) continue;
+    if (ms > nowMs) {
+      if (ms < earliestFutureMs) {
+        earliestFutureMs = ms;
+        earliestFutureIso = new Date(ms).toISOString();
+      }
+    } else if (ms > latestPastMs) {
+      latestPastMs = ms;
+      latestPastIso = new Date(ms).toISOString();
+    }
+  }
+  return earliestFutureIso ?? (fallbackToPast ? latestPastIso : null);
+}
+
+export function mergeMekaHubQuotaWindows(
+  windows: readonly MekaHubQuotaWindow[],
+  nowMs: number,
+  options: { fallbackToPastReset?: boolean } = {},
+): MekaHubQuotaWindow[] {
+  const grouped = new Map<
+    string,
+    {
+      kind: MekaHubQuotaWindowKind;
+      label: string | null;
+      windowMinutes: number | null;
+      percents: number[];
+      resets: (string | null)[];
+      models: string[];
+      modelSet: Set<string>;
+    }
+  >();
+
+  for (const window of windows) {
+    const normalizedLabel = normalizeQuotaWindowLabel(window.label);
+    const windowMinutesKey = window.windowMinutes ?? '';
+    let key: string;
+    if (normalizedLabel.length > 0) {
+      const kindBucket = window.kind === 'balance' ? 'balance' : 'window';
+      key = `${kindBucket}|${normalizedLabel}|${windowMinutesKey}`;
+    } else {
+      const modelSignature = [
+        ...new Set(
+          window.models
+            .map((item) => (typeof item === 'string' ? item.trim() : ''))
+            .filter((item) => item.length > 0),
+        ),
+      ]
+        .sort()
+        .join(',');
+      key = `${window.kind}||${windowMinutesKey}|${modelSignature}`;
+    }
+
+    const existing = grouped.get(key);
+    if (existing) {
+      if (window.kind === 'pool' && existing.kind !== 'pool' && existing.kind !== 'balance') {
+        existing.kind = 'pool';
+      }
+      if (window.remainingPercent !== null && Number.isFinite(window.remainingPercent)) {
+        existing.percents.push(window.remainingPercent);
+      }
+      existing.resets.push(window.resetsAt);
+      mergeQuotaWindowModels(existing.models, existing.modelSet, window.models);
+    } else if (grouped.size < MAX_QUOTA_WINDOWS) {
+      const models: string[] = [];
+      const modelSet = new Set<string>();
+      mergeQuotaWindowModels(models, modelSet, window.models);
+      const trimmedLabel =
+        typeof window.label === 'string' && window.label.trim().length > 0
+          ? window.label.trim().slice(0, MAX_QUOTA_LABEL_CHARS)
+          : null;
+      grouped.set(key, {
+        kind: window.kind,
+        label: trimmedLabel,
+        windowMinutes: window.windowMinutes,
+        percents:
+          window.remainingPercent !== null && Number.isFinite(window.remainingPercent)
+            ? [window.remainingPercent]
+            : [],
+        resets: [window.resetsAt],
+        models,
+        modelSet,
+      });
+    }
+  }
+
+  const aggregated: MekaHubQuotaWindow[] = [];
+  for (const entry of grouped.values()) {
+    const remainingPercent =
+      entry.percents.length > 0
+        ? clampQuotaPercent(
+            entry.percents.reduce((sum, val) => sum + val, 0) / entry.percents.length,
+          )
+        : null;
+    aggregated.push({
+      kind: entry.kind,
+      label: entry.label,
+      remainingPercent,
+      resetsAt: pickMergedQuotaResetIso(
+        entry.resets,
+        nowMs,
+        options.fallbackToPastReset === true,
+      ),
+      windowMinutes: entry.windowMinutes,
+      models: entry.models,
+    });
+  }
+  return aggregated;
+}
+
 export interface MekaHubModelAgentInfo {
   wireModelId: string;
   contextWindow?: number;
