@@ -2046,10 +2046,10 @@ export function ChatInput({
       !sessionId &&
       agentLocationAware &&
       !isSshRemoteHost &&
-      remoteAgentDevices &&
-      remoteAgentDevices.length > 0
+      ((remoteAgentDevices && remoteAgentDevices.length > 0) ||
+        mekaHubCatalog.sharedSources.length > 0)
         ? {
-            devices: remoteAgentDevices,
+            devices: remoteAgentDevices ?? [],
             catalogHostDeviceId,
             selectedDeviceId: agentDeviceId,
             ...(deviceLinkDeviceId ? { homeDeviceId: deviceLinkDeviceId } : {}),
@@ -2064,6 +2064,7 @@ export function ChatInput({
       taskComputerModelMemory,
       isSshRemoteHost,
       remoteAgentDevices,
+      mekaHubCatalog.sharedSources.length,
       catalogHostDeviceId,
       agentDeviceId,
     ],

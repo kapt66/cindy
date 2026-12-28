@@ -1583,7 +1583,7 @@ export function patchDraft(patch: Partial<NewMakerDraft>): void {
     && (next.remoteHostId
       || isSharedTaskPeer(next.deviceLinkDeviceId ?? '')
       || currentDraft.deviceLinkDeviceId !== next.deviceLinkDeviceId
-      || isOmittedHostAcpCollabIncompatibleWithLead(next.collab, next.agentDeviceId))
+      || isOmittedHostAcpCollabIncompatibleWithLead(next.collab, next.pluginEngine?.deviceId ?? next.agentDeviceId))
   ) {
     next.collab = defaultCollab();
   } else if (currentDraft.deviceLinkDeviceId !== next.deviceLinkDeviceId && next.collab.workerConfig) {

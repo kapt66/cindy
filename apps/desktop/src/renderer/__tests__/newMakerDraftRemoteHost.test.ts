@@ -388,4 +388,29 @@ describe('newMakerDraft remote host identity', () => {
     expect(reloaded.getDraft().agentDeviceId).toBeNull();
     expect(reloaded.getDraft().agentDeviceName).toBeNull();
   });
+
+  it('resets omitted-host ACP collab when switching lead to a remote plugin engine device', async () => {
+    const { getDraft, patchCollab, patchDraft } = await loadModule();
+    patchCollab({
+      enabled: true,
+      worker: 'acp',
+      workerConfig: {
+        role: 'worker',
+        providerId: 'acp-plugin:cindy-antigravity-acp:agy',
+        model: 'gemini-3-pro',
+      },
+    });
+    expect(getDraft().collab.enabled).toBe(true);
+    expect(getDraft().collab.worker).toBe('acp');
+
+    patchDraft({
+      pluginEngine: {
+        providerId: 'acp-plugin:cindy-antigravity-acp:agy',
+        modelId: 'gemini-3-pro',
+        deviceId: 'dev-remote-1',
+      },
+    });
+    expect(getDraft().collab.enabled).toBe(false);
+    expect(getDraft().collab.worker).not.toBe('acp');
+  });
 });

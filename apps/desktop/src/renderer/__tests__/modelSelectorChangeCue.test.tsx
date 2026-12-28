@@ -18,7 +18,11 @@ vi.mock('react-i18next', async (importOriginal) => ({
     t: (key: string, options?: Record<string, string | number>) =>
       key === 'newChat.modelSelector.trigger.currentAndNext'
         ? `Current: ${options?.current} · Next message: ${options?.next}`
-        : (options?.defaultValue as string | undefined) ?? key,
+        : key === 'newChat.modelSelector.trigger.agentDevice'
+          ? `Agent on ${options?.device}`
+          : key === 'newChat.modelSelector.trigger.aria'
+            ? `Model: ${options?.model}`
+            : (options?.defaultValue as string | undefined) ?? key,
     i18n: { language: 'zh-CN', resolvedLanguage: 'zh-CN' },
   }),
 }));
@@ -98,6 +102,23 @@ vi.mock('@/hooks/useRemoteDeviceUsage', () => ({
 vi.mock('@/hooks/useRemoteClaudeSubscriptionUsage', () => ({
   useRemoteClaudeSubscriptionUsage: () => null,
 }));
+const mekaHubCatalogState = vi.hoisted(() => ({
+  catalog: {
+    status: 'idle',
+    connected: false,
+    assignedGroup: null,
+    sharedSources: [],
+    managedShareIds: [],
+    updatedAt: null,
+  } as Record<string, unknown>,
+}));
+vi.mock('@/hooks/useMekaProviderHubCatalog', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/hooks/useMekaProviderHubCatalog')>()),
+  useMekaProviderHubCatalog: () => ({
+    catalog: mekaHubCatalogState.catalog,
+    refresh: vi.fn(),
+  }),
+}));
 
 import { ModelSelector } from '@/components/new-chat/ModelSelector';
 
@@ -116,6 +137,14 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  mekaHubCatalogState.catalog = {
+    status: 'idle',
+    connected: false,
+    assignedGroup: null,
+    sharedSources: [],
+    managedShareIds: [],
+    updatedAt: null,
+  };
 });
 
 function createProps(overrides: Record<string, unknown> = {}) {
@@ -278,5 +307,108 @@ describe('ModelSelector · changeCue 一次性描边轻提示', () => {
     );
     expect(container.textContent).toContain('Claude Sonnet 4.6');
     expect(container.querySelector('[data-composer-engine-mark="cc"]')).not.toBeNull();
+  });
+
+  it('includes remote device label in title and aria-label for non-Meka-Hub remote ACP trigger and omits it for Cindy Meka managed ACP', () => {
+    const engine = {
+      pluginId: 'cindy-antigravity-acp',
+      id: 'agy',
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      name: 'Antigravity',
+      deviceId: 'dev-studio',
+      deviceName: 'Studio',
+      available: true,
+      models: [{ id: 'gemini-3-pro', name: 'Gemini 3 Pro' }],
+      defaultModelId: 'gemini-3-pro',
+      permissionModes: [],
+      defaultPermissionMode: 'ask',
+      efforts: ['high'],
+      defaultEffort: 'high',
+    };
+    const pluginEngines = {
+      engines: [engine],
+      active: {
+        providerId: engine.providerId,
+        modelId: 'gemini-3-pro',
+        deviceId: 'dev-studio',
+        engine,
+      },
+      onSelect: vi.fn(),
+    };
+    const { rerender } = render(
+      <ModelSelector
+        {...createProps({
+          pluginEngines,
+          remoteAgent: {
+            devices: [{ deviceId: 'dev-studio', name: 'Studio', online: true }],
+            selectedDeviceId: null,
+            onSelect: vi.fn(),
+          },
+        })}
+      />,
+    );
+    const button = screen.getByRole('button');
+    expect(button.getAttribute('title')).toContain('Agent on Studio');
+    expect(button.getAttribute('aria-label')).toContain('Agent on Studio');
+
+    const sharedEngine = {
+      ...engine,
+      deviceId: 'share:sh-agy',
+      deviceName: 'Alice PC',
+    };
+    mekaHubCatalogState.catalog = {
+      status: 'ready',
+      connected: true,
+      assignedGroup: { groupId: 'g-1', groupName: 'Meka', status: 'active' },
+      sharedSources: [
+        {
+          sourceId: 'src-agy',
+          ownerPersonId: 2,
+          ownerName: 'Alice',
+          hostDeviceId: 'dev-alice',
+          hostDeviceName: 'Alice PC',
+          localProviderId: engine.providerId,
+          providerName: 'Antigravity',
+          providerKind: 'plugin',
+          cindyShareId: 'sh-agy',
+          deviceKey: 'share:sh-agy',
+          bindMode: 'share',
+          membershipState: 'synced',
+          hostOnline: true,
+          sourceStatus: 'open',
+          models: [
+            {
+              modelId: 'gemini-3-pro',
+              modelKey: 'gemini-3-pro',
+              displayName: 'Gemini 3 Pro',
+              effectiveStatus: 'open',
+              agents: { acp: { wireModelId: 'gemini-3-pro' } },
+            },
+          ],
+        },
+      ],
+      managedShareIds: ['sh-agy'],
+      updatedAt: null,
+    };
+    rerender(
+      <ModelSelector
+        {...createProps({
+          pluginEngines: {
+            engines: [sharedEngine],
+            active: {
+              providerId: sharedEngine.providerId,
+              modelId: 'gemini-3-pro',
+              deviceId: 'share:sh-agy',
+              engine: sharedEngine,
+            },
+            onSelect: vi.fn(),
+          },
+        })}
+      />,
+    );
+    const mekaButton = screen.getByRole('button');
+    expect(mekaButton.getAttribute('title')).toContain('Cindy Meka');
+    expect(mekaButton.getAttribute('title')).not.toContain('Agent on Alice PC');
+    expect(mekaButton.getAttribute('aria-label')).not.toContain('Agent on Alice PC');
   });
 });

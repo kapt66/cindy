@@ -360,6 +360,8 @@ import {
   X,
 } from 'lucide-react';
 import { VendorIcon } from '@/components/sidebar/VendorIcon';
+import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
+import { RemoteSourceMark } from '@/components/icons/RemoteSourceMark';
 import {
   isPluginEngineRemoteHostId,
   parseMcprRemoteHostId,
@@ -465,7 +467,15 @@ import {
   prefetchDeviceCapabilities,
   type AgentCapabilities,
 } from '@/hooks/useAgentCapabilities';
-import { useMekaProviderHubCatalog } from '@/hooks/useMekaProviderHubCatalog';
+import {
+  useMekaHubSelectionOrigin,
+  useMekaProviderHubCatalog,
+} from '@/hooks/useMekaProviderHubCatalog';
+import {
+  isDraftSelectionOwnedByMekaHub,
+  resolveDraftAgentDeviceBannerMode,
+  resolveDraftExecutionDevice,
+} from './newMakerDraftExecutionDevice';
 import {
   buildHydratedHubPluginEngineChoices,
   isManagedByMekaHub,
@@ -1533,29 +1543,19 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       (draft.agentDeviceId != null && deviceLinkHostProviders.length === 0));
   const remoteHostAllowsAgentDevice =
     isPluginEngineRemoteHostId(effectiveRemoteHostId) || isPsbChannelSelected;
+  const isDeviceLinkDraft = effectiveDeviceLinkDeviceId != null;
+  const isMcprDraft = parseMcprRemoteHostId(effectiveRemoteHostId) !== null;
+  const isPluginEngineRemoteDraft = isMcprDraft || isPsbChannelSelected || psbSessionHostId !== null;
+  const pluginEnginesAllowed = !isDeviceLinkDraft && (!effectiveRemoteHostId || isPluginEngineRemoteDraft);
+  const rememberedPluginEngineDeviceId = pluginEnginesAllowed ? draft.pluginEngine?.deviceId : undefined;
   const effectiveAgentDeviceId =
     (!effectiveRemoteHostId || remoteHostAllowsAgentDevice) &&
     (!effectiveDeviceLinkDeviceId || deviceLinkRemoteAgentSupported)
       ? (draft.agentDeviceId ?? undefined)
       : undefined;
   const isAgentDeviceDraft = effectiveAgentDeviceId != null;
-  const mekaModelFilterExpected = !draft.deviceLinkDeviceId && !draft.agentDeviceId &&
-    !effectiveAgentDeviceId &&
-    (isMekaDraft || isPsbChannelSelected || (draftTargetKind === 'mcpr' && isRemoteProjectDraft));
-  const mekaLocalDraftBound = isMekaDraft && !effectiveRemoteHostId &&
-    mekaSelection.mekaDraftBindingKey === mekaDraftBindingKey && mekaSelection.projectId && mekaSelection.roleId;
-  const mekaModelFilterScope = mekaModelFilterExpected
-    ? isPsbChannelSelected
-      ? 'draft:psb'
-      : draftTargetKind === 'mcpr' && isRemoteProjectDraft
-        ? JSON.stringify(['draft', 'mcpr', effectiveRemoteHostId, effectiveWorkingDir])
-        : mekaLocalDraftBound
-          ? JSON.stringify(['draft', 'meka', mekaSelection.projectId, mekaSelection.roleId])
-          : null
-    : null;
-  const { selection: mekaModelAllowlist, refresh: refreshMekaModelAllowlist } =
-    useMekaModelAllowlist(mekaModelFilterScope);
   const { catalog: mekaHubCatalog } = useMekaProviderHubCatalog();
+  const mekaHubSelectionOrigin = useMekaHubSelectionOrigin('draft');
   const {
     devices: providerShareDevices,
     pluginEngineDevices: sharedPluginEngineDevices = [],
@@ -1563,7 +1563,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     isReceived: isReceivedProviderShare,
     loaded: providerShareDevicesLoaded,
   } =
-    useProviderShareAgentDevices([effectiveAgentDeviceId], effectiveDeviceLinkDeviceId);
+    useProviderShareAgentDevices([effectiveAgentDeviceId, rememberedPluginEngineDeviceId], effectiveDeviceLinkDeviceId);
   const remoteAgentDevices = useMemo(() => {
     if (effectiveDeviceLinkDeviceId) {
       if (deviceLinkRemoteAgentSupported && controlledModelRoute.catalogHostDeviceId) return controlledModelRoute.devices;
@@ -1623,7 +1623,6 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     if (!availableAgentsLoaded) return [];
     return (['cc', 'codex', 'pi'] as const).filter((vendor) => !availableVendors.has(vendor));
   }, [availableAgentsLoaded, availableVendors]);
-  const isDeviceLinkDraft = effectiveDeviceLinkDeviceId != null;
   const inheritedRemoteAlternateActive =
     Boolean(localAlternate?.agentDevice) &&
     inheritedRemoteAlternate &&
@@ -1707,9 +1706,6 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       : undefined,
     [pluginModelsAllowed, pluginModels, activePluginModel, setAlternateModel, forgetRemoteAlternateDraftModel, rememberLocalWorkdirModelChoice],
   );
-  const isMcprDraft = parseMcprRemoteHostId(effectiveRemoteHostId) !== null;
-  const isPluginEngineRemoteDraft = isMcprDraft || isPsbChannelSelected || psbSessionHostId !== null;
-  const pluginEnginesAllowed = !isDeviceLinkDraft && (!effectiveRemoteHostId || isPluginEngineRemoteDraft);
   const controlledPluginEnginesAllowed =
     isDeviceLinkDraft && !isSharedTaskPeer(effectiveDeviceLinkDeviceId) && !effectiveRemoteHostId;
   const pluginEngineList = usePluginEngines(pluginEnginesAllowed);
@@ -1819,7 +1815,6 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     remoteDraftPluginEngine?.deviceId === effectiveDeviceLinkDeviceId
       ? remoteDraftPluginEngine.selection
       : null;
-  const rememberedPluginEngineDeviceId = pluginEnginesAllowed ? draft.pluginEngine?.deviceId : undefined;
   const pluginEngineDevicesKey = pluginEnginesAllowed
     ? JSON.stringify([
         ...selectableDevices
@@ -2308,6 +2303,34 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     && !sourcePinnedForRouting;
   const unresolvedDraftPluginEngine =
     !activePluginEngine && !!(dlPluginEngine || (rememberedPluginEngineDeviceId && draft.pluginEngine));
+  const {
+    effectiveExecutionDeviceId,
+    isRemoteExecutionDraft,
+    isPluginEngineExecution,
+  } = resolveDraftExecutionDevice({
+    effectiveBuiltinAgentDeviceId: effectiveAgentDeviceId,
+    controlledPluginEnginesAllowed,
+    dlPluginEngineDeviceId: dlPluginEngine?.deviceId,
+    activePluginEngineDeviceId: activePluginEngine?.engine.deviceId,
+    rememberedPluginEngineDeviceId,
+    hasActivePluginEngine: Boolean(activePluginEngine),
+    unresolvedDraftPluginEngine,
+  });
+  const mekaModelFilterExpected = !draft.deviceLinkDeviceId && !isRemoteExecutionDraft &&
+    (isMekaDraft || isPsbChannelSelected || (draftTargetKind === 'mcpr' && isRemoteProjectDraft));
+  const mekaLocalDraftBound = isMekaDraft && !effectiveRemoteHostId &&
+    mekaSelection.mekaDraftBindingKey === mekaDraftBindingKey && mekaSelection.projectId && mekaSelection.roleId;
+  const mekaModelFilterScope = mekaModelFilterExpected
+    ? isPsbChannelSelected
+      ? 'draft:psb'
+      : draftTargetKind === 'mcpr' && isRemoteProjectDraft
+        ? JSON.stringify(['draft', 'mcpr', effectiveRemoteHostId, effectiveWorkingDir])
+        : mekaLocalDraftBound
+          ? JSON.stringify(['draft', 'meka', mekaSelection.projectId, mekaSelection.roleId])
+          : null
+    : null;
+  const { selection: mekaModelAllowlist, refresh: refreshMekaModelAllowlist } =
+    useMekaModelAllowlist(mekaModelFilterScope);
   const localPluginEnginePending = Boolean(
     pluginEnginesAllowed &&
       draft.pluginEngine &&
@@ -2422,7 +2445,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     setWtBranchPreferenceError(false);
   }, []);
   const providerOnboarding = useProviderOnboarding({
-    remote: isDeviceLinkDraft || isAgentDeviceDraft || isPsbChannelSelected || !!effectiveRemoteHostId,
+    remote: isDeviceLinkDraft || isRemoteExecutionDraft || isPsbChannelSelected || !!effectiveRemoteHostId,
   });
   const showProviderOnboardingCard = providerOnboarding.visible;
   const effectiveExtraDirs = useMemo(() => {
@@ -3652,6 +3675,35 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const activeSourceRouteName = effectiveDisplayModelGroup && !effectiveDisplayModelGroup.deviceId
     ? modelGroupsConfig.routes.find((route) => route.id === effectiveDisplayModelGroup.id)?.parent?.name ?? null
     : null;
+  const activeDraftOwnedByMekaHub = isDraftSelectionOwnedByMekaHub({
+    catalog: mekaHubCatalog,
+    origin: mekaHubSelectionOrigin,
+    isPluginEngineExecution,
+    effectiveExecutionDeviceId,
+    pluginEngineProviderId:
+      activePluginEngine?.engine.providerId
+      ?? dlPluginEngine?.providerId
+      ?? draft.pluginEngine?.providerId
+      ?? null,
+    pluginEngineModelId:
+      activePluginEngine?.modelId
+      ?? dlPluginEngine?.modelId
+      ?? draft.pluginEngine?.modelId
+      ?? null,
+    builtinProviderId: chatInitialProviderId ?? draft.remoteModelChoice?.providerId ?? null,
+    builtinModelId: draftInitialModel || draft.remoteModelChoice?.model || null,
+    hasActivePluginModel: Boolean(activePluginModel),
+    hasActiveModelGroup: Boolean(effectiveDisplayModelGroup),
+  });
+  const draftAgentDeviceBannerMode = resolveDraftAgentDeviceBannerMode({
+    activeSourceRouteName,
+    isRemoteExecutionDraft,
+    activeDraftOwnedByMekaHub,
+    isDeviceLinkDraft,
+    isRemoteProjectDraft,
+    isPsbChannelSelected,
+    isPsbDraft,
+  });
   const [routeTaskEffort, setRouteTaskEffort] = useState<{ key: string; effort: string } | null>(null);
   const routeTaskEffortKey = effectiveDisplayModelGroup
     ? `${effectiveDisplayModelGroup.deviceId ?? ''}\n${effectiveDisplayModelGroup.id}`
@@ -4406,7 +4458,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           afterPatch: () => setRestoredWorkdirModel(null),
         };
       }
-      const status = isDeviceLinkDraft || effectiveAgentDeviceId
+      const status = isDeviceLinkDraft || effectiveAgentDeviceId || hasPinnedRemotePluginEngine
         ? 'loading'
         : evaluateWorkdirModelChoiceSelectability(savedWorkdirChoice, workdirModelSelectabilityContext);
       if (status === 'loading') {
@@ -4454,6 +4506,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     if (!pending) return;
     if (
       effectiveAgentDeviceId ||
+      hasPinnedRemotePluginEngine ||
       currentWorkdirKey !== pending.workdirKey ||
       (effectiveRemoteHostId ?? null) !== pending.remoteHostId ||
       !isDataOwnerGenerationCurrent(pending.ownerGeneration)
@@ -4479,6 +4532,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     currentWorkdirKey,
     effectiveRemoteHostId,
     effectiveAgentDeviceId,
+    hasPinnedRemotePluginEngine,
     dataOwnerGeneration,
     workdirModelSelectabilityContext,
     shownModelSignature,
@@ -6014,7 +6068,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     writableDirs: [...effectiveWritableDirs],
     remoteHostId: effectiveRemoteHostId ?? null,
     deviceLinkDeviceId: effectiveDeviceLinkDeviceId ?? null,
-    agentDeviceId: effectiveAgentDeviceId ?? null,
+    agentDeviceId: effectiveExecutionDeviceId ?? null,
   };
   const [directoryRecovery] = useState(() => new DraftDirectoryRecovery(
     () => {
@@ -7286,6 +7340,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   agentDeviceName: targetDraft.agentDeviceName,
                   pluginEngine: engineSelectionAtSend,
                   sourcePinned: targetDraft.sourcePinned,
+                  pluginEngineSourcePinned: targetDraft.pluginEngineSourcePinned,
                   extraDirs: targetDraft.extraDirs,
                   writableDirs: targetDraft.writableDirs,
                   vendor: targetDraft.vendor,
@@ -11467,10 +11522,18 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                     </span>
                   </div>
                 )}
-                {isAgentDeviceDraft && (
+                {draftAgentDeviceBannerMode !== 'none' && (
                   <div className="mt-3 flex max-w-full items-center gap-2 self-center rounded-full border border-[var(--border-default)] bg-[var(--surface-chip)] px-3 py-1 text-12 text-[var(--text-secondary)]">
-                    {activeSourceRouteName ? (
+                    {draftAgentDeviceBannerMode === 'source-route' ? (
                       <Sparkles size={14} aria-hidden className="shrink-0 text-[var(--folder-item-icon)]" />
+                    ) : isPluginEngineExecution ? (
+                      <RemoteSourceMark markSize={14} className="shrink-0 text-[var(--folder-item-icon)]">
+                        <PluginEngineIcon
+                          size={14}
+                          iconDataUrl={activePluginEngine?.engine.iconDataUrl}
+                          className="text-current"
+                        />
+                      </RemoteSourceMark>
                     ) : (
                       <VendorIcon
                         vendor={persistedAgentKind}
@@ -11480,18 +11543,25 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                       />
                     )}
                     <span className="min-w-0 truncate">
-                      {activeSourceRouteName
+                      {draftAgentDeviceBannerMode === 'source-route'
                         ? t('modelGroups.picker.routeDecides', { name: activeSourceRouteName })
                         : t(
-                          isDeviceLinkDraft
+                          draftAgentDeviceBannerMode === 'elsewhere-workspace'
                             ? 'ccAgent.draft.agentDeviceElsewhereBanner'
                             : 'ccAgent.draft.agentDeviceBanner',
-                          { device: draftAgentLocationName(effectiveAgentDeviceId, draft.agentDeviceName) },
+                          {
+                            device: draftAgentLocationName(
+                              effectiveExecutionDeviceId ?? '',
+                              isPluginEngineExecution
+                                ? (activePluginEngine?.engine.deviceName ?? null)
+                                : draft.agentDeviceName,
+                            ),
+                          },
                         )}
                     </span>
                   </div>
                 )}
-                {dataOwnerId && !showProviderOnboardingCard && !isRemoteProjectDraft && !isDeviceLinkDraft && !isAgentDeviceDraft && (
+                {dataOwnerId && !showProviderOnboardingCard && !isRemoteProjectDraft && !isDeviceLinkDraft && !isRemoteExecutionDraft && (
                   <YearRecapGift key={dataOwnerGeneration} owner={dataOwnerId} />
                 )}
                 {showProviderOnboardingCard && (

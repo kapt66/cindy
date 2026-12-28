@@ -6111,6 +6111,7 @@ describe('per-workdir model memory end-to-end linkage', () => {
     const shared = {
       pendingWorkdirRestoreRef, setRestoredWorkdirModel, buildRestoredWorkdirChoicePlan,
       setPendingWorkdirModelRestore: vi.fn(), effectiveAgentDeviceId: undefined,
+      hasPinnedRemotePluginEngine: false,
       dirPickBeforeSignatureRef: { current: null }, shownModelSignature: 'remote',
       setAlternateModel: vi.fn(), normalizeWorkdirMemoryKey: workdirModelMemory.normalizeWorkdirMemoryKey,
       evaluateWorkdirModelChoiceSelectability: workdirModelMemory.evaluateWorkdirModelChoiceSelectability,
@@ -6361,6 +6362,7 @@ describe('per-workdir model memory end-to-end linkage', () => {
         setPendingWorkdirModelRestore,
         effectiveRemoteHostId: null,
         effectiveAgentDeviceId: undefined,
+        hasPinnedRemotePluginEngine: false,
         currentWorkdirKey: repoPlugin,
         isDataOwnerGenerationCurrent: () => true,
         evaluateWorkdirModelChoiceSelectability: workdirModelMemory.evaluateWorkdirModelChoiceSelectability,
@@ -6390,6 +6392,7 @@ describe('per-workdir model memory end-to-end linkage', () => {
         setPendingWorkdirModelRestore,
         effectiveRemoteHostId: null,
         effectiveAgentDeviceId: undefined,
+        hasPinnedRemotePluginEngine: false,
         currentWorkdirKey: repoPlugin,
         isDataOwnerGenerationCurrent: () => true,
         evaluateWorkdirModelChoiceSelectability: workdirModelMemory.evaluateWorkdirModelChoiceSelectability,

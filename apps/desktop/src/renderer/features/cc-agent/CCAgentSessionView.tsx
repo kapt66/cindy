@@ -2575,15 +2575,20 @@ function CCAgentSessionContent({
     ? JSON.stringify([
         ...selectableDevices
           .filter((device) => !isProviderShareAgentDeviceId(device.deviceId) && !isSharedTaskPeer(device.deviceId)
-            && (device.online || device.deviceId === pendingPluginEngineDeviceId))
+            && (device.online
+              || device.deviceId === pluginEngineAgentDeviceId
+              || device.deviceId === pendingPluginEngineDeviceId))
           .map(({ deviceId: id, name }): [string, string | null] => [id, name ?? null]),
         ...sharedPluginEngineDevices
           .map(({ deviceId: id, name }): [string, string | null] => [id, name || null]),
-        ...(pendingPluginEngineDeviceId
-          && isProviderShareAgentDeviceId(pendingPluginEngineDeviceId)
-          && !sharedPluginEngineDevices.some((item) => item.deviceId === pendingPluginEngineDeviceId)
-          ? [[pendingPluginEngineDeviceId, providerShareDeviceName?.(pendingPluginEngineDeviceId) ?? null] as [string, string | null]]
-          : []),
+        ...Array.from(new Set(
+          [pluginEngineAgentDeviceId, pendingPluginEngineDeviceId].filter(
+            (id): id is string =>
+              typeof id === 'string'
+              && isProviderShareAgentDeviceId(id)
+              && !sharedPluginEngineDevices.some((item) => item.deviceId === id),
+          ),
+        )).map((id): [string, string | null] => [id, providerShareDeviceName?.(id) ?? null]),
       ])
     : canBrowseControlledPluginEngines
       ? JSON.stringify(controlledPluginEngineSources(

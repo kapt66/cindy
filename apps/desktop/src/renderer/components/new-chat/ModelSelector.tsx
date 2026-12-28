@@ -5873,6 +5873,19 @@ export function ModelSelector({
           !triggerEngine.engine && pluginEngines?.catalogueLoading === true)
       : null;
   const triggerEngineIsDraftRoute = !!activeSourceRouteName && !pluginEnginePending && !pluginEngineSession;
+  const triggerEngineRemoteDeviceLabel = (() => {
+    const deviceId = triggerEngine?.deviceId ?? null;
+    if (!deviceId) return null;
+    const resolvedName =
+      triggerEngine?.engine?.deviceName
+      ?? (agentDevice?.deviceId === deviceId ? agentDevice.name : null)
+      ?? remoteAgent?.devices.find((device) => device.deviceId === deviceId)?.name
+      ?? pluginEngines?.engines.find((engine) => engine.deviceId === deviceId && engine.deviceName)?.deviceName
+      ?? null;
+    return resolvedName
+      ? t('newChat.modelSelector.trigger.agentDevice', { device: resolvedName })
+      : t('newChat.modelSelector.trigger.agentDeviceUnnamed');
+  })();
   const triggerTitle = triggerEngine
     ? [
         triggerEngine.pending
@@ -5880,7 +5893,11 @@ export function ModelSelector({
           : (triggerEngineDisplayName ?? triggerEngine.name),
         triggerEngineModelLabel,
         triggerEngineFullEffortLabel,
-        !activeTriggerIsMekaHub && (triggerEngineIsDraftRoute || (!!activeManagedRouteName && !triggerEngine.pending)) ? agentDeviceLabel : null,
+        !activeTriggerIsMekaHub
+          ? (triggerEngineIsDraftRoute || (!!activeManagedRouteName && !triggerEngine.pending)
+              ? agentDeviceLabel
+              : triggerEngineRemoteDeviceLabel)
+          : null,
       ].filter(Boolean).join(' · ')
     : activePluginModel
     ? `${activePluginModel.name} · ${activePluginModel.pluginName}`
