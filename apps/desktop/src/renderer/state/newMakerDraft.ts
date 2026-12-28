@@ -41,7 +41,7 @@ import {
   buildPsbVirtualWorkingDir,
   parsePsbRemoteHostId,
 } from '../../shared/psb-remote-workspace';
-import { parseMcprRemoteHostId } from '../../shared/meka-router';
+import { isPluginEngineRemoteHostId, parseMcprRemoteHostId } from '../../shared/meka-router';
 
 const STORAGE_KEY = 'xdt:newMakerDraft:v1';
 const TEAM_STORAGE_KEY = 'xdt:newMakerTeamDraft:v1';
@@ -430,6 +430,23 @@ export function draftTargetIsRemote(kind: DraftTargetKind): boolean {
   return kind === 'ssh' || kind === 'mcpr' || kind === 'deviceLink' || kind === 'psb';
 }
 
+export function draftSupportsAgentDevice(
+  draft: Pick<NewMakerDraft, 'deviceLinkDeviceId' | 'remoteHostId' | 'psbTarget'>,
+): boolean {
+  if (draft.deviceLinkDeviceId) return false;
+  if (draft.psbTarget) return true;
+  if (!draft.remoteHostId) return true;
+  return isPluginEngineRemoteHostId(draft.remoteHostId);
+}
+
+function isSshOnlyRemoteHost(
+  remoteHostId: string | null | undefined,
+  psbTarget?: NewMakerDraftPsbTarget | null,
+): boolean {
+  if (psbTarget) return false;
+  return Boolean(remoteHostId) && !isPluginEngineRemoteHostId(remoteHostId);
+}
+
 export interface DraftTarget {
   kind: DraftTargetKind;
   workingDir?: string | null;
@@ -793,6 +810,11 @@ function sanitize(raw: unknown): NewMakerDraft {
   const worktreeMode = worktreePreferenceCustomized
     ? worktreeModeForPreference(worktreeEnabled, r.worktreeMode)
     : undefined;
+  const restoredSupportsAgentDevice = draftSupportsAgentDevice({
+    deviceLinkDeviceId: null,
+    remoteHostId: restored.remoteHostId,
+    psbTarget: restored.psbTarget,
+  });
   return {
     vendor,
     ...(localBuiltinVendor ? { localBuiltinVendor } : {}),
@@ -804,8 +826,8 @@ function sanitize(raw: unknown): NewMakerDraft {
     psbTarget: restored.psbTarget,
     deviceLinkDeviceId: null,
     deviceLinkDeviceName: null,
-    agentDeviceId: remoteHostId ? null : remoteModelChoice?.deviceId ?? null,
-    agentDeviceName: remoteHostId ? null : remoteModelChoice?.deviceName ?? null,
+    agentDeviceId: restoredSupportsAgentDevice ? (remoteModelChoice?.deviceId ?? null) : null,
+    agentDeviceName: restoredSupportsAgentDevice ? (remoteModelChoice?.deviceName ?? null) : null,
     remoteModelChoice,
     collab,
     worktreeEnabled,
@@ -1110,7 +1132,7 @@ function mergeStoredTuple(stored: StoredDefaultTuplePreference): NewMakerDraft {
     vendor: following ? currentDraft.vendor : stored.vendor,
     pluginEngine,
   };
-  if (!next.deviceLinkDeviceId && !next.remoteHostId && (currentDraft.remoteModelChoice || stored.remoteModelChoice)) {
+  if (draftSupportsAgentDevice(next) && (currentDraft.remoteModelChoice || stored.remoteModelChoice)) {
     next.agentDeviceId = stored.remoteModelChoice?.deviceId ?? null;
     next.agentDeviceName = stored.remoteModelChoice?.deviceName ?? null;
   }
@@ -1483,10 +1505,8 @@ export function patchDraft(patch: Partial<NewMakerDraft>): void {
   if (next.psbTarget) {
     next.deviceLinkDeviceId = null;
     next.deviceLinkDeviceName = null;
-    next.agentDeviceId = null;
-    next.agentDeviceName = null;
   }
-  if (next.remoteHostId != null) {
+  if (isSshOnlyRemoteHost(next.remoteHostId, next.psbTarget)) {
     next.agentDeviceId = null;
     next.agentDeviceName = null;
   } else if ('agentDeviceId' in normalizedPatch) {
@@ -1502,12 +1522,13 @@ export function patchDraft(patch: Partial<NewMakerDraft>): void {
     next.agentDeviceId = null;
     next.agentDeviceName = null;
   }
-  const wasRemoteTarget = !!(currentDraft.deviceLinkDeviceId || currentDraft.remoteHostId);
-  if (!next.deviceLinkDeviceId && !next.remoteHostId && wasRemoteTarget && !('agentDeviceId' in normalizedPatch)) {
+  const prevSupportsAgentDevice = draftSupportsAgentDevice(currentDraft);
+  const nextSupportsAgentDevice = draftSupportsAgentDevice(next);
+  if (nextSupportsAgentDevice && !prevSupportsAgentDevice && !('agentDeviceId' in normalizedPatch)) {
     next.agentDeviceId = next.remoteModelChoice?.deviceId ?? null;
     next.agentDeviceName = next.remoteModelChoice?.deviceName ?? null;
   }
-  if (!wasRemoteTarget && !next.deviceLinkDeviceId && !next.remoteHostId &&
+  if (prevSupportsAgentDevice && nextSupportsAgentDevice &&
       'agentDeviceId' in normalizedPatch && next.remoteModelChoice?.deviceId !== next.agentDeviceId) {
     delete next.remoteModelChoice;
   }
@@ -1922,8 +1943,8 @@ export function applyAppDefaultModelSelection(selection: AppDefaultModelSelectio
       pluginEngineSourcePinned: false,
       pluginModel: null,
       modelGroup: nextModelGroup,
-      agentDeviceId: base.remoteHostId ? null : deviceId,
-      agentDeviceName: base.remoteHostId ? null : (deviceName ?? null),
+      agentDeviceId: draftSupportsAgentDevice(base) ? deviceId : null,
+      agentDeviceName: draftSupportsAgentDevice(base) ? (deviceName ?? null) : null,
       remoteModelChoice: {
         deviceId,
         ...(deviceName ? { deviceName } : {}),
@@ -1973,7 +1994,7 @@ export function applyAppDefaultModelSelection(selection: AppDefaultModelSelectio
     vendor: next.vendor,
     effortByModel: next.effortByModel,
     fastModeByModel: next.fastModeByModel,
-    ...(!merged.deviceLinkDeviceId && !merged.remoteHostId
+    ...(draftSupportsAgentDevice(merged)
       ? { agentDeviceId: next.agentDeviceId, agentDeviceName: next.agentDeviceName }
       : {}),
   };
@@ -2006,7 +2027,7 @@ export function applyRemoteDraftModelGroupPreference(
   }
   const valid = sanitizeLocalCustomModelGroupSelection(selection);
   if (!valid) return false;
-  const isLocalTaskDraft = !currentDraft.deviceLinkDeviceId && !currentDraft.remoteHostId;
+  const supportsAgentDevice = draftSupportsAgentDevice(currentDraft);
   const alreadyActive =
     currentDraft.modelGroup?.type === 'route'
     && currentDraft.modelGroup.id === valid.id
@@ -2018,7 +2039,7 @@ export function applyRemoteDraftModelGroupPreference(
     && currentDraft.sourcePinned === false
     && currentDraft.defaultTupleCustomized
     && currentDraft.defaultTupleSelectionCustomized
-    && (!isLocalTaskDraft || currentDraft.agentDeviceId === null);
+    && (!supportsAgentDevice || currentDraft.agentDeviceId === null);
   if (alreadyActive) return false;
   const clearedRemoteDefault =
     Boolean(currentDraft.remoteModelChoice) || Boolean(currentDraft.pluginEngine);
@@ -2031,7 +2052,7 @@ export function applyRemoteDraftModelGroupPreference(
     pluginEngineSourcePinned: false,
     defaultTupleCustomized: true,
     defaultTupleSelectionCustomized: true,
-    ...(isLocalTaskDraft ? { agentDeviceId: null, agentDeviceName: null } : {}),
+    ...(supportsAgentDevice ? { agentDeviceId: null, agentDeviceName: null } : {}),
     ...(clearedRemoteDefault && currentDraft.localBuiltinVendor
       ? { vendor: currentDraft.localBuiltinVendor }
       : {}),
@@ -2064,10 +2085,10 @@ export function applyAgentDeviceModelChoice(choice: AgentDeviceModelChoice): boo
     ? currentDraft.remoteModelChoice.deviceName
     : undefined;
   const agentDeviceName = (typeof choice.agentDeviceName === 'string' && choice.agentDeviceName.trim()) || knownName;
-  const isLocalTaskDraft = !currentDraft.deviceLinkDeviceId && !currentDraft.remoteHostId;
+  const supportsAgentDevice = draftSupportsAgentDevice(currentDraft);
   patchDraft({ pluginModel: null, modelGroup: null, pluginEngine: null });
   patchDraft({
-    ...(isLocalTaskDraft ? { agentDeviceId, agentDeviceName: agentDeviceName ?? null } : {}),
+    ...(supportsAgentDevice ? { agentDeviceId, agentDeviceName: agentDeviceName ?? null } : {}),
     remoteModelChoice: {
       deviceId: agentDeviceId,
       ...(agentDeviceName ? { deviceName: agentDeviceName } : {}),
@@ -2127,7 +2148,7 @@ export function applyRemoteDraftPluginEnginePreference(
     ...(isPluginEnginePermissionModeId(permissionMode) ? { permissionMode } : {}),
     ...(effort ? { effort } : {}),
   };
-  const isLocalTaskDraft = !currentDraft.deviceLinkDeviceId && !currentDraft.remoteHostId;
+  const supportsAgentDevice = draftSupportsAgentDevice(currentDraft);
   const alreadyActive =
     JSON.stringify(currentDraft.pluginEngine) === JSON.stringify(nextPluginEngine)
     && currentDraft.pluginModel === null
@@ -2136,7 +2157,7 @@ export function applyRemoteDraftPluginEnginePreference(
     && !currentDraft.remoteModelChoice
     && currentDraft.defaultTupleCustomized
     && currentDraft.defaultTupleSelectionCustomized
-    && (!isLocalTaskDraft || currentDraft.agentDeviceId === null);
+    && (!supportsAgentDevice || currentDraft.agentDeviceId === null);
   if (alreadyActive) return false;
   const next: NewMakerDraft = {
     ...currentDraft,
@@ -2147,7 +2168,7 @@ export function applyRemoteDraftPluginEnginePreference(
     pluginEngineSourcePinned: true,
     defaultTupleCustomized: true,
     defaultTupleSelectionCustomized: true,
-    ...(isLocalTaskDraft ? { agentDeviceId: null, agentDeviceName: null } : {}),
+    ...(supportsAgentDevice ? { agentDeviceId: null, agentDeviceName: null } : {}),
   };
   delete next.remoteModelChoice;
   currentDraft = next;
@@ -2375,7 +2396,7 @@ function patchVendorPrefsInternal(
     }
   }
   const clearsRemoteExclusiveOverlays = opts.selectVendor === true && opts.markModelChoice;
-  const isLocalTaskDraft = !currentDraft.deviceLinkDeviceId && !currentDraft.remoteHostId;
+  const supportsAgentDevice = draftSupportsAgentDevice(currentDraft);
   const nextPluginEngine = clearsRemoteExclusiveOverlays
     ? null
     : explicitPermissionMode
@@ -2403,7 +2424,7 @@ function patchVendorPrefsInternal(
       ? {
           pluginEngineSourcePinned: false,
           pluginModel: null,
-          ...(isLocalTaskDraft ? { agentDeviceId: null, agentDeviceName: null } : {}),
+          ...(supportsAgentDevice ? { agentDeviceId: null, agentDeviceName: null } : {}),
         }
       : {}),
   };

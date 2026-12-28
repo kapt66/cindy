@@ -59,6 +59,18 @@ const h = vi.hoisted(() => ({ t: (key: string, _options?: Record<string, unknown
   switchSessionAgent: vi.fn(),
   localProviders: [] as ProviderView[],
   deviceProviders: [] as ProviderView[],
+  deviceProvidersLoading: false,
+  mekaHubCatalog: {
+    status: 'idle',
+    fetchedAt: null,
+    error: null,
+    assignedGroup: null,
+    sub2apiPolicy: { models: [] },
+    sharedSources: [],
+    managedShareIds: [],
+  } as import('../../../../shared/mekaProviderHub').MekaProviderHubCatalogSnapshot,
+  remoteAgentProp: undefined as ModelSelectorProps['remoteAgent'] | undefined,
+  unifiedDraftSelect: undefined as ModelSelectorProps['onUnifiedSelect'] | undefined,
   deviceCapabilities: null as AgentCapabilities | null,
   renderRealModelSelector: false,
   renderRealGoalDialog: false,
@@ -130,6 +142,8 @@ vi.mock('../ModelSelector', async (original) => {
     h.selectThinking = onThinkingChange;
     h.selectFast = props.onFastModeChange;
     h.thinkingValue = thinkingEnabled;
+    h.remoteAgentProp = props.remoteAgent;
+    h.unifiedDraftSelect = props.onUnifiedSelect;
     return <button data-testid="model-selector" disabled={disabled}>{modelId}</button>;
   } };
 });
@@ -194,8 +208,12 @@ vi.mock('@/voice-input/useVoiceInput', () => ({ useVoiceInput: (editor: Editor |
 } }));
 vi.mock('@/hooks/useProviders', () => ({ useProviders: () => ({ providers: h.localProviders, providerOrder: [], loading: false }) }));
 vi.mock('@/hooks/useDeviceProviders', () => ({
-  useDeviceProviders: () => ({ providers: h.deviceProviders, loading: false, unsupported: false }),
+  useDeviceProviders: () => ({ providers: h.deviceProviders, loading: h.deviceProvidersLoading, unsupported: false }),
   prefetchDeviceProviders: vi.fn(),
+}));
+vi.mock('@/hooks/useMekaProviderHubCatalog', async (original) => ({
+  ...await original<typeof import('@/hooks/useMekaProviderHubCatalog')>(),
+  useMekaProviderHubCatalog: () => ({ catalog: h.mekaHubCatalog, refresh: vi.fn() }),
 }));
 vi.mock('@/hooks/useModelAccessStatus', () => ({ useModelAccessStatus: () => ({ accountTier: null }) }));
 vi.mock('@/hooks/useConnectedSource', () => ({ useConnectedSource: () => ({ hasConnectedSource: true, loading: false }) }));
@@ -3797,5 +3815,152 @@ describe('plan mode composer entries', () => {
     expect(h.setPlanMode).not.toHaveBeenCalled();
     expect(errorToasts()).toEqual([]);
     expect(unhandled).toEqual([]);
+  });
+});
+
+describe('MCPR and PSB Cindy Meka shared model draft and session behavior', () => {
+  const emptyCatalog: import('../../../../shared/mekaProviderHub').MekaProviderHubCatalogSnapshot = {
+    status: 'idle',
+    fetchedAt: null,
+    error: null,
+    assignedGroup: null,
+    sub2apiPolicy: { models: [] },
+    sharedSources: [],
+    managedShareIds: [],
+  };
+
+  afterEach(() => {
+    h.deviceProvidersLoading = false;
+    h.mekaHubCatalog = emptyCatalog;
+    h.remoteAgentProp = undefined;
+    h.unifiedDraftSelect = undefined;
+    h.setModel.mockReset();
+    h.switchSessionAgent.mockReset();
+  });
+
+  it('does not block send via remoteModelListBlocked for a Cindy Meka shared model on MCPR while remote share catalog loads', async () => {
+    h.deviceProvidersLoading = true;
+    h.deviceProviders = [];
+    h.mekaHubCatalog = {
+      status: 'ready',
+      fetchedAt: 1000,
+      error: null,
+      assignedGroup: { groupId: 'grp-default', name: 'Default', status: 'open' },
+      sub2apiPolicy: { models: [] },
+      sharedSources: [
+        {
+          sourceId: 'src-openai-1',
+          ownerPersonId: 10,
+          ownerName: 'Alice',
+          hostDeviceId: 'dev-host-1',
+          hostDeviceName: 'Oregon',
+          localProviderId: 'openai-subscription',
+          providerName: 'OpenAI',
+          providerKind: 'subscription',
+          cindyShareId: 's-mcpr-1',
+          deviceKey: 'share:s-mcpr-1',
+          bindMode: 'share',
+          membershipState: 'synced',
+          hostOnline: true,
+          sourceStatus: 'open',
+          models: [
+            {
+              modelId: 'gpt-6.2-sol',
+              modelKey: 'gpt-6.2-sol',
+              displayName: 'GPT-6.2-Sol',
+              effectiveStatus: 'open',
+              agents: {
+                pi: { wireModelId: 'gpt-6.2-sol' },
+                codex: { wireModelId: 'gpt-6.2-sol' },
+              },
+            },
+          ],
+        },
+      ],
+      managedShareIds: ['s-mcpr-1'],
+    };
+    const onSend = vi.fn();
+    const onUnifiedDraftSelect = vi.fn();
+    render(
+      <ChatInput
+        {...props}
+        sessionId={undefined}
+        vendorKey="pi"
+        deviceLinkDeviceId={null}
+        remoteHostId="mcpr:inst-1"
+        agentDeviceId="share:s-mcpr-1"
+        agentDeviceName="Alice"
+        remoteAgentDevices={[{ deviceId: 'share:s-mcpr-1', name: 'Alice' }]}
+        initialModel="gpt-6.2-sol"
+        initialProviderId="openai-subscription"
+        initialEffort="high"
+        hideRuntimeControls={false}
+        onUnifiedDraftSelect={onUnifiedDraftSelect}
+        onSend={onSend}
+      />,
+    );
+    await waitFor(() => expect(h.editor).not.toBeNull());
+    expect(h.remoteAgentProp?.selectedDeviceId).toBe('share:s-mcpr-1');
+
+    act(() => {
+      h.unifiedDraftSelect?.({
+        providerId: 'openai-subscription',
+        modelId: 'gpt-6.2-sol',
+        effort: 'high',
+        engine: 'codex',
+        fast: false,
+        favoriteUid: null,
+        agentDevice: { deviceId: 'share:s-mcpr-1', name: 'Alice' },
+      });
+    });
+    expect(onUnifiedDraftSelect).toHaveBeenCalledWith(
+      expect.objectContaining({
+        vendor: 'codex',
+        providerId: 'openai-subscription',
+        modelId: 'gpt-6.2-sol',
+        agentDevice: { deviceId: 'share:s-mcpr-1', name: 'Alice' },
+      }),
+    );
+
+    act(() => {
+      h.editor!.commands.setContent('Run on MCPR with Cindy Meka shared GPT');
+    });
+    const sendButton = screen.getByRole('button', { name: 'newChat.sendButton.send' }) as HTMLButtonElement;
+    expect(sendButton.disabled).toBe(false);
+    fireEvent.click(sendButton);
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+  });
+
+  it('routes model changes on an open MCPR + shared Cindy Meka session through maker.setModel without invoking switchSessionAgent', async () => {
+    h.setModel.mockResolvedValue({ deferred: false });
+    h.deviceProviders = [];
+    render(
+      <ChatInput
+        {...props}
+        sessionId="sess-mcpr-shared"
+        vendorKey="pi"
+        deviceLinkDeviceId={null}
+        remoteHostId="mcpr:inst-1"
+        agentDeviceId="share:s-mcpr-1"
+        agentDeviceName="Alice"
+        initialModel="gpt-6.2-sol"
+        initialProviderId="openai-subscription"
+        initialEffort="high"
+        hideRuntimeControls={false}
+        onSend={vi.fn()}
+      />,
+    );
+    await waitFor(() => expect(h.selectModel).toBeTypeOf('function'));
+    await act(async () => {
+      await h.selectModel!('gpt-6.3-astra');
+    });
+    expect(h.switchSessionAgent).not.toHaveBeenCalled();
+    expect(h.setModel).toHaveBeenCalledWith(
+      'sess-mcpr-shared',
+      'gpt-6.3-astra',
+      undefined,
+      undefined,
+      expect.objectContaining({ fastMode: false }),
+    );
   });
 });

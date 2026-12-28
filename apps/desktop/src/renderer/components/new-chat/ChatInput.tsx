@@ -1927,8 +1927,9 @@ export function ChatInput({
   const providersLoading = catalogDeviceId
     ? remoteModelListStatus === 'loading'
     : sshCodexHostId ? sshCodexProviders.status === 'loading' : localProvidersLoading;
+  const isSshRemoteHost = Boolean(remoteHostId) && !isPluginEngineRemoteHostId(remoteHostId);
   const hasRemoteAgentRail =
-    agentLocationAware && !remoteHostId && Boolean(remoteAgentDevices && remoteAgentDevices.length > 0);
+    agentLocationAware && !isSshRemoteHost && Boolean(remoteAgentDevices && remoteAgentDevices.length > 0);
   const unifiedModelPanelEnabled = !catalogDeviceId || !remoteProviders.unsupported || hasRemoteAgentRail;
   const { availableVendors: runtimeAvailableVendors, loaded: runtimeAgentsLoaded } =
     useAvailableAgents(catalogDeviceId);
@@ -1946,7 +1947,7 @@ export function ChatInput({
   const { catalog: mekaHubCatalog } = useMekaProviderHubCatalog();
   const mekaHubCatalogBackedDraft =
     !sessionId &&
-    !remoteHostId &&
+    !isSshRemoteHost &&
     !!catalogDeviceId &&
     isManagedByMekaHub(mekaHubCatalog, {
       deviceId: catalogDeviceId,
@@ -2040,7 +2041,6 @@ export function ChatInput({
   }, [effectiveAgentDeviceId, deviceLinkDeviceId, modelMemoryOverride, sshHostId, sessionId, t]);
   const taskComputerModelMemory = deviceLinkDeviceId ? modelMemoryOverride : LOCAL_MODEL_MEMORY;
 
-  const isSshRemoteHost = Boolean(remoteHostId) && !isPluginEngineRemoteHostId(remoteHostId);
   const remoteAgentOptions = useMemo<RemoteAgentSelectorOptions | undefined>(
     () =>
       !sessionId &&
@@ -5665,7 +5665,8 @@ export function ChatInput({
         if (
           enforceConnectedSourceGate && !canAttemptBaselineRecovery &&
           currentModelAgentKind && !sendRoutesOwnModel && !managedSourceRecovery &&
-          !(deviceLinkDeviceId && remoteProviders.unsupported)
+          !(deviceLinkDeviceId && remoteProviders.unsupported) &&
+          !(mekaHubCatalogBackedDraft && remoteModelListStatus !== 'ready')
         ) {
           const connectedSources = chatEligibleSourcesForModel(
             providers,
@@ -6199,6 +6200,7 @@ export function ChatInput({
       providers,
       remoteProviders.unsupported,
       remoteModelListBlocked,
+      mekaHubCatalogBackedDraft,
       sendRoutesOwnModel,
       remoteModelListStatus,
       sshCodexHostId,

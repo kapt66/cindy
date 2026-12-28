@@ -1668,7 +1668,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const rememberLocalWorkdirModelChoice = useCallback(
     (choice: WorkdirModelChoice | null, options?: { keepRestoredOverlay?: boolean }) => {
       clearPendingLocalWorkdirModelRestore(options);
-      if (!workdirModelMemoryTarget || (!workdirModelMemoryTarget.remoteHostId && getDraft().agentDeviceId)) return;
+      const isSshMemoryTarget = Boolean(
+        workdirModelMemoryTarget?.remoteHostId && !isPluginEngineRemoteHostId(workdirModelMemoryTarget.remoteHostId),
+      );
+      if (!workdirModelMemoryTarget || (!isSshMemoryTarget && getDraft().agentDeviceId)) return;
       setWorkdirModelChoice(workdirModelMemoryTarget.workingDir, choice, {
         ownerId: dataOwnerId,
         remoteHostId: workdirModelMemoryTarget.remoteHostId,
@@ -4388,10 +4391,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       }
       clearPendingLocalWorkdirModelRestore({ keepRestoredOverlay: true });
       const remoteHostId = req.remoteHostId ?? null;
+      const isSshRemoteHost = Boolean(remoteHostId && !isPluginEngineRemoteHostId(remoteHostId));
       const shouldRestoreWorkdirModel =
         !req.deviceId &&
         req.workingDir != null &&
-        (remoteHostId != null || (!effectiveAgentDeviceId && !hasPinnedRemotePluginEngine));
+        (isSshRemoteHost || (!effectiveAgentDeviceId && !hasPinnedRemotePluginEngine));
       const savedWorkdirChoice = shouldRestoreWorkdirModel
         ? getWorkdirModelChoice(req.workingDir, { remoteHostId })
         : null;
@@ -5584,7 +5588,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           ...(taskComputerPermission ? { permissionMode: taskComputerPermission } : {}),
         });
       };
-      const localRemoteChoice = !isDeviceLinkDraft && !effectiveRemoteHostId && selection.agentDevice;
+      const localRemoteChoice =
+        !isDeviceLinkDraft && (!effectiveRemoteHostId || remoteHostAllowsAgentDevice) && selection.agentDevice;
       if (selection.fromRecent) {
         if (localAlternate?.agentDevice) {
           setDlSel(null);
@@ -5634,7 +5639,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       }
       const targetAgentDevice = selection.agentDevice;
       const targetAgentDeviceId = targetAgentDevice?.deviceId ?? null;
-      const isLocalTaskSelection = !isDeviceLinkDraft && !effectiveRemoteHostId;
+      const isLocalTaskSelection =
+        !isDeviceLinkDraft && (!effectiveRemoteHostId || remoteHostAllowsAgentDevice);
       const switchesAgentDevice =
         (targetAgentDevice !== undefined || isLocalTaskSelection) &&
         (targetAgentDeviceId !== (effectiveAgentDeviceId ?? null) ||
@@ -5809,6 +5815,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       sshRemoteHostId,
       patchSshDraftSelection,
       isDeviceLinkDraft,
+      effectiveRemoteHostId,
+      remoteHostAllowsAgentDevice,
       effectiveDeviceLinkDeviceId,
       effectiveAgentDeviceId,
       deviceLinkInitial,
@@ -7998,7 +8006,14 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           );
           const model = routedTo?.model ?? sendBaseRoute.model;
           const providerId = routedTo ? routedTo.providerId : sendBaseRoute.providerId;
-          if (effectiveRemoteHostId && persistedAgentKind === 'codex' && providerId && providerId !== 'openai') {
+          if (
+            effectiveRemoteHostId &&
+            !routeAgentDeviceId &&
+            !isPluginEngineRemoteHostId(effectiveRemoteHostId) &&
+            persistedAgentKind === 'codex' &&
+            providerId &&
+            providerId !== 'openai'
+          ) {
             toast.error(t('settings.remote.startSession.unsupportedCodexSource'));
             return;
           }

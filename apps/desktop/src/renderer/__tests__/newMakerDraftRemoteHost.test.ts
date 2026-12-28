@@ -176,4 +176,216 @@ describe('newMakerDraft remote host identity', () => {
     expect(getDraft().workingDir).toBe('/legacy/app');
     expect(getDraft().remoteHostId).toBeNull();
   });
+
+  it('classifies agentDevice support accurately across local, MCPR, PSB, SSH, and Device Link', async () => {
+    const { draftSupportsAgentDevice } = await loadModule();
+    expect(draftSupportsAgentDevice({ deviceLinkDeviceId: null, remoteHostId: null, psbTarget: null })).toBe(true);
+    expect(draftSupportsAgentDevice({ deviceLinkDeviceId: null, remoteHostId: 'mcpr:inst-1', psbTarget: null })).toBe(true);
+    expect(draftSupportsAgentDevice({ deviceLinkDeviceId: null, remoteHostId: 'psb:sess-1', psbTarget: null })).toBe(true);
+    expect(
+      draftSupportsAgentDevice({
+        deviceLinkDeviceId: null,
+        remoteHostId: null,
+        psbTarget: {
+          workspaceId: 'ws-1',
+          workspaceTitle: 'WS 1',
+          directoryName: 'ws-1',
+          clientId: 'c-1',
+          clientName: 'Node 1',
+          sessionId: null,
+        },
+      }),
+    ).toBe(true);
+    expect(draftSupportsAgentDevice({ deviceLinkDeviceId: null, remoteHostId: 'builder-ssh', psbTarget: null })).toBe(false);
+    expect(draftSupportsAgentDevice({ deviceLinkDeviceId: 'dev-1', remoteHostId: null, psbTarget: null })).toBe(false);
+  });
+
+  it('preserves MCPR shared agentDeviceId and remoteModelChoice across patchDraft and storage reload', async () => {
+    const { getDraft, patchDraft } = await loadModule();
+    patchDraft({
+      workingDir: '/remote/repo',
+      remoteHostId: 'mcpr:inst-1',
+      modelGroup: { type: 'route', id: 'grp-sol' },
+    });
+    patchDraft({
+      modelGroup: null,
+      agentDeviceId: 'share:s-mcpr-1',
+      agentDeviceName: 'Alice',
+      remoteModelChoice: {
+        deviceId: 'share:s-mcpr-1',
+        deviceName: 'Alice',
+        vendor: 'pi',
+        model: 'gpt-6.2-sol',
+        providerId: 'openai-subscription',
+        effort: 'high',
+        fastMode: false,
+        sourcePinned: true,
+      },
+    });
+    expect(getDraft().remoteHostId).toBe('mcpr:inst-1');
+    expect(getDraft().modelGroup).toBeNull();
+    expect(getDraft().agentDeviceId).toBe('share:s-mcpr-1');
+    expect(getDraft().agentDeviceName).toBe('Alice');
+    expect(getDraft().remoteModelChoice?.model).toBe('gpt-6.2-sol');
+
+    vi.resetModules();
+    const reloaded = await loadModule();
+    expect(reloaded.getDraft().remoteHostId).toBe('mcpr:inst-1');
+    expect(reloaded.getDraft().agentDeviceId).toBe('share:s-mcpr-1');
+    expect(reloaded.getDraft().agentDeviceName).toBe('Alice');
+    expect(reloaded.getDraft().remoteModelChoice?.model).toBe('gpt-6.2-sol');
+  });
+
+  it('preserves PSB target agentDeviceId and remoteModelChoice across patchDraft and reload while clearing deviceLinkDeviceId', async () => {
+    const { getDraft, patchDraft } = await loadModule();
+    const psbTarget = {
+      workspaceId: 'ws-42',
+      workspaceTitle: 'Auto Workspace',
+      directoryName: 'ws-42',
+      clientId: 'cli-1',
+      clientName: 'Linux Runner',
+      sessionId: 'sess-42',
+    };
+    patchDraft({ deviceLinkDeviceId: 'dev-remote', deviceLinkDeviceName: 'Other PC' });
+    patchDraft({ psbTarget });
+    expect(getDraft().deviceLinkDeviceId).toBeNull();
+    expect(getDraft().psbTarget?.workspaceId).toBe('ws-42');
+    expect(getDraft().remoteHostId).toBe('psb:sess-42');
+
+    patchDraft({
+      agentDeviceId: 'share:s-psb-1',
+      agentDeviceName: 'Bob',
+      remoteModelChoice: {
+        deviceId: 'share:s-psb-1',
+        deviceName: 'Bob',
+        vendor: 'codex',
+        model: 'gpt-6.2-sol',
+        providerId: 'openai-subscription',
+        effort: 'high',
+        fastMode: false,
+        sourcePinned: true,
+      },
+    });
+    expect(getDraft().agentDeviceId).toBe('share:s-psb-1');
+    expect(getDraft().remoteModelChoice?.deviceId).toBe('share:s-psb-1');
+
+    vi.resetModules();
+    const reloaded = await loadModule();
+    expect(reloaded.getDraft().psbTarget?.workspaceId).toBe('ws-42');
+    expect(reloaded.getDraft().agentDeviceId).toBe('share:s-psb-1');
+    expect(reloaded.getDraft().agentDeviceName).toBe('Bob');
+    expect(reloaded.getDraft().remoteModelChoice?.deviceId).toBe('share:s-psb-1');
+  });
+
+  it('cleanly clears agentDeviceId and remoteModelChoice on MCPR when switching to local model, model group, or plugin engine', async () => {
+    const {
+      getDraft,
+      patchDraft,
+      applyAgentDeviceModelChoice,
+      patchVendorPrefs,
+      applyRemoteDraftModelGroupPreference,
+      applyRemoteDraftPluginEnginePreference,
+    } = await loadModule();
+    patchDraft({ workingDir: '/remote/repo', remoteHostId: 'mcpr:inst-2' });
+
+    expect(
+      applyAgentDeviceModelChoice({
+        agentDeviceId: 'share:s-1',
+        agentDeviceName: 'Alice',
+        agent: 'pi',
+        providerId: 'openai-subscription',
+        model: 'gpt-6.2-sol',
+        effort: 'high',
+        fastMode: false,
+      }),
+    ).toBe(true);
+    expect(getDraft().agentDeviceId).toBe('share:s-1');
+    expect(getDraft().remoteModelChoice?.model).toBe('gpt-6.2-sol');
+
+    patchDraft({ agentDeviceId: null, agentDeviceName: null });
+    expect(getDraft().agentDeviceId).toBeNull();
+    expect(getDraft().remoteModelChoice).toBeUndefined();
+
+    expect(
+      applyAgentDeviceModelChoice({
+        agentDeviceId: 'share:s-1',
+        agentDeviceName: 'Alice',
+        agent: 'codex',
+        providerId: 'openai-subscription',
+        model: 'gpt-6.2-sol',
+        effort: 'high',
+        fastMode: false,
+      }),
+    ).toBe(true);
+    patchVendorPrefs('cc', { model: 'claude-sonnet-4-6', providerId: 'anthropic' }, { selectVendor: true });
+    expect(getDraft().agentDeviceId).toBeNull();
+    expect(getDraft().remoteModelChoice).toBeUndefined();
+
+    expect(
+      applyAgentDeviceModelChoice({
+        agentDeviceId: 'share:s-1',
+        agentDeviceName: 'Alice',
+        agent: 'pi',
+        providerId: 'openai-subscription',
+        model: 'gpt-6.2-sol',
+        effort: 'high',
+        fastMode: false,
+      }),
+    ).toBe(true);
+    expect(applyRemoteDraftModelGroupPreference({ type: 'route', id: 'grp-1' })).toBe(true);
+    expect(getDraft().agentDeviceId).toBeNull();
+    expect(getDraft().remoteModelChoice).toBeUndefined();
+    expect(getDraft().modelGroup).toEqual({ type: 'route', id: 'grp-1' });
+
+    expect(
+      applyAgentDeviceModelChoice({
+        agentDeviceId: 'share:s-1',
+        agentDeviceName: 'Alice',
+        agent: 'pi',
+        providerId: 'openai-subscription',
+        model: 'gpt-6.2-sol',
+        effort: 'high',
+        fastMode: false,
+      }),
+    ).toBe(true);
+    expect(
+      applyRemoteDraftPluginEnginePreference({
+        providerId: 'acp-plugin:cindy-antigravity-acp:agy',
+        modelId: 'gemini-3-pro',
+        deviceId: 'share:s-2',
+      }),
+    ).toBe(true);
+    expect(getDraft().agentDeviceId).toBeNull();
+    expect(getDraft().remoteModelChoice).toBeUndefined();
+    expect(getDraft().pluginEngine?.providerId).toBe('acp-plugin:cindy-antigravity-acp:agy');
+  });
+
+  it('still strips agentDeviceId for pure SSH drafts on patchDraft and storage reload', async () => {
+    const { getDraft, patchDraft } = await loadModule();
+    patchDraft({
+      workingDir: '/srv/app',
+      remoteHostId: 'builder-ssh',
+      agentDeviceId: 'share:s-1',
+      agentDeviceName: 'Alice',
+      remoteModelChoice: {
+        deviceId: 'share:s-1',
+        deviceName: 'Alice',
+        vendor: 'pi',
+        model: 'gpt-6.2-sol',
+        providerId: 'openai-subscription',
+        effort: 'high',
+        fastMode: false,
+        sourcePinned: true,
+      },
+    });
+    expect(getDraft().remoteHostId).toBe('builder-ssh');
+    expect(getDraft().agentDeviceId).toBeNull();
+    expect(getDraft().agentDeviceName).toBeNull();
+
+    vi.resetModules();
+    const reloaded = await loadModule();
+    expect(reloaded.getDraft().remoteHostId).toBe('builder-ssh');
+    expect(reloaded.getDraft().agentDeviceId).toBeNull();
+    expect(reloaded.getDraft().agentDeviceName).toBeNull();
+  });
 });
