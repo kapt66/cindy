@@ -110,6 +110,7 @@ function setup({
     const AUTH_REGION = 'global', activeAuthRealm = 'global';
     let pendingAuthRealm = null;
     let activeProductEdition = AUTH_REGION;
+    let pendingLoginEdition = null;
     ${realmForEditionSource}
     const providerConfig = {};
     let credentialEncryptionFailureLogged = false;

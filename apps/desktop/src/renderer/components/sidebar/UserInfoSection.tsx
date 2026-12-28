@@ -262,6 +262,10 @@ export function UserInfoSection({ isCollapsed, onOpenUpdateNotice }: UserInfoSec
   const renderSavedAccountItems = () => {
     const switchableAccounts = savedAccounts.filter((account) => !account.isCurrent);
     if (mode !== 'cloud' || !accountsReadyForOwner || switchableAccounts.length === 0) return null;
+    const currentRealm = edition === 'global' ? 'global' : 'cn';
+    const showRegionBadge =
+      new Set(savedAccounts.map((account) => account.realm).filter(Boolean)).size > 1 ||
+      savedAccounts.some((account) => Boolean(account.realm) && account.realm !== currentRealm);
 
     return (
       <>
@@ -287,7 +291,16 @@ export function UserInfoSection({ isCollapsed, onOpenUpdateNotice }: UserInfoSec
             >
               <AccountMenuAvatar account={account} />
               <span className="min-w-0 flex-1">
-                <span className="block truncate">{primaryLabel}</span>
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <span className="min-w-0 truncate">{primaryLabel}</span>
+                  {showRegionBadge && account.realm ? (
+                    <span className="shrink-0 rounded bg-[var(--surface-chip)] px-1.5 py-0.5 text-11 font-normal leading-none text-[var(--text-secondary)]">
+                      {account.realm === 'cn'
+                        ? t('login.realmSelector.cn')
+                        : t('login.realmSelector.global')}
+                    </span>
+                  ) : null}
+                </span>
                 {secondaryLabel ? (
                   <span className="mt-0.5 block truncate text-12 leading-[1.33] text-[var(--cmd-palette-item-meta)]">
                     {secondaryLabel}

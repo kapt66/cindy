@@ -118,6 +118,7 @@ export async function awaitDesktopLoginStateLoad(
 
 export interface DesktopSavedAccount {
   accountKey: string;
+  realm: AuthRegion;
   displayName: string;
   email: string | null;
   avatarUrl: string | null;

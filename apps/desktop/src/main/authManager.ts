@@ -65,7 +65,6 @@ import {
   type SocialProvider,
 } from '@cindy/auth-client';
 import type { CindyRegion } from '@cindy/maker-shared/brand-identity';
-import { closeDb as closeLocalDb } from './localDb';
 import { readReloginFlag, clearReloginFlag, enableUncustomizedBetaChannel } from './updateService';
 import { linuxCredentialFailureFields } from './linuxPasswordStore.js';
 import { probeBetaManifest } from './manifestService';
@@ -262,6 +261,7 @@ function authServerUrl(realm: AuthRegion = activeAuthRealm): string {
   return getClientEndpointForRealm(realm, 'authApiBaseUrl');
 }
 const PRODUCT_EDITION_KEY = 'cindy_product_edition_v1';
+const ACCOUNT_PRODUCT_EDITIONS_KEY = 'cindy_account_product_editions_v1';
 const AUTH_ACCOUNT_LOGOUT_TOMBSTONES_VERSION = 1 as const;
 
 
@@ -333,6 +333,7 @@ export function requestStableOwnerPostCommit(reason: string): void {
 let accessToken: string | null = null;
 let currentUser: CurrentUser | null = null;
 let activeProductEdition: CindyRegion = CURRENT_CINDY_REGION;
+let pendingLoginEdition: CindyRegion | null = null;
 let activeAuthRealm: AuthRegion = AUTH_REGION;
 let pendingAuthRealm: AuthRegion | null = null;
 let refreshTimer: ReturnType<typeof setTimeout> | null = null;
@@ -2218,9 +2219,54 @@ async function reconcileDesktopActiveAuthSession(): Promise<
   );
 }
 
+function isCindyRegion(value: unknown): value is CindyRegion {
+  return value === 'cn' || value === 'global' || value === 'dev';
+}
+
 function readPersistedProductEdition(): CindyRegion | null {
   const edition = readSafe(PRODUCT_EDITION_KEY);
-  return edition === 'cn' || edition === 'global' || edition === 'dev' ? edition : null;
+  return isCindyRegion(edition) ? edition : null;
+}
+
+function readPersistedAccountEditions(): Record<string, CindyRegion> {
+  const raw = readSafe(ACCOUNT_PRODUCT_EDITIONS_KEY);
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const result: Record<string, CindyRegion> = {};
+    for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if (isCindyRegion(value)) result[key] = value;
+    }
+    return result;
+  } catch {
+    return {};
+  }
+}
+
+function writePersistedAccountEdition(accountKey: string, edition: CindyRegion): void {
+  if (isPassiveSharedUserDataInstance()) return;
+  const editions = readPersistedAccountEditions();
+  editions[accountKey] = edition;
+  writeSafe(ACCOUNT_PRODUCT_EDITIONS_KEY, JSON.stringify(editions));
+}
+
+function removePersistedAccountEdition(accountKey: string): void {
+  if (isPassiveSharedUserDataInstance()) return;
+  const editions = readPersistedAccountEditions();
+  if (!(accountKey in editions)) return;
+  delete editions[accountKey];
+  if (Object.keys(editions).length === 0) {
+    removeSafe(ACCOUNT_PRODUCT_EDITIONS_KEY);
+    return;
+  }
+  writeSafe(ACCOUNT_PRODUCT_EDITIONS_KEY, JSON.stringify(editions));
+}
+
+function resolvePersistedAccountEdition(accountKey: string, realm: AuthRegion): CindyRegion {
+  const stored = readPersistedAccountEditions()[accountKey];
+  if (stored && authRealmForEdition(stored) === realm) return stored;
+  return realm;
 }
 
 function readPersistedRefreshToken(realm = activeAuthRealm): string | null {
@@ -3982,6 +4028,7 @@ function resetLoginFlowState(): void {
   pendingSsoVerificationTicket = null;
   pendingSignupTicket = null;
   pendingAuthRealm = null;
+  pendingLoginEdition = null;
   pendingAccountDeletionRestored = false;
 }
 
@@ -4240,7 +4287,10 @@ export function getActiveAuthRealm(): AuthRegion {
 }
 
 export function getLoginCaptchaChallengeUrl(): string {
-  return authServerUrl(AUTH_REGION) + LOGIN_CAPTCHA_PAGE_PATH;
+  return (
+    authServerUrl(pendingAuthRealm ?? authRealmForEdition(effectiveLoginEdition())) +
+    LOGIN_CAPTCHA_PAGE_PATH
+  );
 }
 
 export function getCurrentUserId(): string | null {
@@ -4279,11 +4329,13 @@ export function getAuthState(): AuthState {
 
 function accountSummaryFromMetadata(
   accountKey: string,
+  realm: AuthRegion,
   metadata: StoredAccountMetadata,
   activeAccountKey: string | null,
 ): DesktopSavedAccount {
   return {
     accountKey,
+    realm,
     displayName: metadata.displayName || metadata.email || 'Cindy',
     email: metadata.email,
     avatarUrl: metadata.avatarUrl,
@@ -4300,17 +4352,29 @@ function savedAccountSummaries(
 ): DesktopSavedAccount[] {
   const loggedOutKeys = loggedOutAccountKeySet(vault);
   const byKey = new Map<string, StoredAccountMetadata>();
+  const realmByKey = new Map<string, AuthRegion>();
   for (const [key, resource] of Object.entries(vault.resources)) {
     if (!loggedOutKeys.has(key)) byKey.set(key, resource.metadata);
+    if (!loggedOutKeys.has(key)) realmByKey.set(key, resource.realm);
   }
   for (const passport of Object.values(vault.passports)) {
     for (const membership of passport.memberships) {
       const key = accountVaultKey(passport.realm, membership.membershipId);
-      if (!loggedOutKeys.has(key) && !byKey.has(key)) byKey.set(key, membership);
+      if (!loggedOutKeys.has(key) && !byKey.has(key)) {
+        byKey.set(key, membership);
+        realmByKey.set(key, passport.realm);
+      }
     }
   }
   return [...byKey.entries()]
-    .map(([key, metadata]) => accountSummaryFromMetadata(key, metadata, activeAccountKey))
+    .map(([key, metadata]) =>
+      accountSummaryFromMetadata(
+        key,
+        realmByKey.get(key) ?? (key.startsWith('["cn",') ? 'cn' : 'global'),
+        metadata,
+        activeAccountKey,
+      ),
+    )
     .sort((left, right) => {
       if (left.isCurrent !== right.isCurrent) return left.isCurrent ? -1 : 1;
       const leftUsed = vault.resources[left.accountKey]?.lastUsedAt ?? 0;
@@ -4460,12 +4524,14 @@ export async function switchSavedAccount(
     );
   }
 
+  const targetEdition = resolvePersistedAccountEdition(parsedKey, realm);
   pendingAuthRealm = realm;
   pendingAccountRefreshToken = null;
   pendingAccountMemberships = [];
   try {
     await completeLogin({ status: 'ok', ...pair }, switchLoginFlowEpoch, {
       restoreLoggedOutAccount: false,
+      targetEdition,
       accountToLogOut: options.accountToLogOut,
       onLoggedOutPassportRemoved: options.onLoggedOutPassportRemoved,
       validateBeforeCommit: options.validateBeforeCommit,
@@ -5214,6 +5280,7 @@ export async function initialize(options: AuthInitializeOptions = {}): Promise<A
     removeSafe(AUTH_SESSION_KEY);
     await clearAuthAccountVault();
     removeSafe(PRODUCT_EDITION_KEY);
+    removeSafe(ACCOUNT_PRODUCT_EDITIONS_KEY);
     removeSafe(LEGACY_RESOURCE_REFRESH_TOKEN_KEY);
     pendingAccountToken = null;
     removeSafe(LEGACY_ACCOUNT_REFRESH_TOKEN_KEY);
@@ -5826,6 +5893,11 @@ async function runColdStartRefreshFlow(
           activateClientEndpointRealm(storedRealm);
           activeAuthRealm = storedRealm;
         }
+        const committedAccountKey = accountVaultKey(storedRealm, refreshData.membership.id);
+        activeProductEdition = resolvePersistedAccountEdition(committedAccountKey, storedRealm);
+        if (!isPassiveSharedUserDataInstance()) {
+          writeSafe(PRODUCT_EDITION_KEY, activeProductEdition);
+        }
         coldStartRecoveryActive = false;
         accessToken = refreshData.accessToken;
         currentUser = mapMembershipToAuthUser(refreshData.membership);
@@ -5886,9 +5958,13 @@ function authRealmForEdition(edition: CindyRegion): AuthRegion {
   return edition === 'global' ? 'global' : 'cn';
 }
 
+function effectiveLoginEdition(): CindyRegion {
+  return pendingLoginEdition ?? activeProductEdition;
+}
+
 async function loadLoginProviders(
   expectedLoginFlowEpoch = loginFlowEpoch,
-  realm: AuthRegion = authRealmForEdition(activeProductEdition),
+  realm: AuthRegion = authRealmForEdition(effectiveLoginEdition()),
 ): Promise<AuthFlowState> {
   handledLoginEmail = null;
   pendingPersonalLogin = null;
@@ -5902,6 +5978,8 @@ async function loadLoginProviders(
   pendingSignupTicket = null;
   pendingAccountDeletionRestored = false;
   pendingAuthRealm = realm;
+  await loadClientEndpointsForRealm(realm);
+  assertLoginFlowCurrent(expectedLoginFlowEpoch);
   const providers = await awaitLoginProvidersWithPreparingGate(
     createAuthClient(realm).getProviders(),
     log,
@@ -5916,10 +5994,11 @@ async function loadLoginProviders(
 }
 
 async function selectLoginRealm(realm: AuthRegion): Promise<AuthFlowState> {
+  const expectedLoginFlowEpoch = loginFlowEpoch;
   await loadClientEndpointsForRealm(realm);
-  const state = await loadLoginProviders(loginFlowEpoch, realm);
-  activeProductEdition = realm;
-  return state;
+  assertLoginFlowCurrent(expectedLoginFlowEpoch);
+  pendingLoginEdition = realm;
+  return loadLoginProviders(expectedLoginFlowEpoch, realm);
 }
 
 async function discoverOrganizationRealm(
@@ -5928,7 +6007,7 @@ async function discoverOrganizationRealm(
   options: { allowPartialSuccess?: boolean } = {},
 ) {
   pendingAuthRealm = null;
-  const selectedRealm = authRealmForEdition(activeProductEdition);
+  const selectedRealm = authRealmForEdition(effectiveLoginEdition());
   const discovery = await lookupOrganizationRealm(org, expectedLoginFlowEpoch, selectedRealm, options);
   assertLoginFlowCurrent(expectedLoginFlowEpoch);
   pendingAuthRealm = discovery.region;
@@ -5938,7 +6017,7 @@ async function discoverOrganizationRealm(
 async function lookupOrganizationRealm(
   org: string,
   expectedLoginFlowEpoch: number,
-  selectedRealm: AuthRegion = authRealmForEdition(activeProductEdition),
+  selectedRealm: AuthRegion = authRealmForEdition(effectiveLoginEdition()),
   options: { allowPartialSuccess?: boolean } = {},
 ) {
   const realmConfig = getClientEndpointRealmConfig();
@@ -6003,6 +6082,7 @@ async function completeLogin(
   options: {
     recoverInvalidForExplicitLogin?: boolean;
     restoreLoggedOutAccount?: boolean;
+    targetEdition?: CindyRegion;
     accountToLogOut?: LoggedOutAccountIdentity;
     onLoggedOutPassportRemoved?: (session: StoredPassportSession) => void;
     validateBeforeCommit?: (loginEpoch: number) => void;
@@ -6029,7 +6109,7 @@ async function completeLogin(
   const releaseLoginFlowCommit = sealLoginFlowCommit(expectedLoginFlowEpoch);
 
   try {
-    const committedRealm = pendingAuthRealm ?? authRealmForEdition(activeProductEdition);
+    const committedRealm = pendingAuthRealm ?? authRealmForEdition(effectiveLoginEdition());
     const accountRefreshToken = outcome.accountRefreshToken ?? pendingAccountRefreshToken;
     let previousPersistedSession: ReturnType<typeof readPersistedAuthSession> = null;
     let activeSessionWritten = false;
@@ -6087,7 +6167,24 @@ async function completeLogin(
                 const authRealmChanged = committedRealm !== activeAuthRealm;
                 activateClientEndpointRealm(committedRealm);
                 activeAuthRealm = committedRealm;
+                const committedAccountKey = accountVaultKey(committedRealm, nextUser.id);
+                const candidateEdition =
+                  options.targetEdition ??
+                  pendingLoginEdition ??
+                  readPersistedAccountEditions()[committedAccountKey] ??
+                  (authRealmForEdition(activeProductEdition) === committedRealm
+                    ? activeProductEdition
+                    : committedRealm);
+                activeProductEdition =
+                  authRealmForEdition(candidateEdition) === committedRealm
+                    ? candidateEdition
+                    : committedRealm;
+                pendingLoginEdition = null;
+                writePersistedAccountEdition(committedAccountKey, activeProductEdition);
                 writeSafe(PRODUCT_EDITION_KEY, activeProductEdition);
+                if (options.accountToLogOut) {
+                  removePersistedAccountEdition(options.accountToLogOut.accountKey);
+                }
                 if (!isPassiveSharedUserDataInstance()) {
                   removeSafe(LEGACY_REFRESH_TOKEN_KEY);
                 }
@@ -6200,7 +6297,7 @@ async function finishFreshLogin(
   outcome: Extract<LoginOutcome, { status: 'ok' }>,
   expectedLoginFlowEpoch: number,
 ): Promise<AuthFlowState> {
-  const personalRealm = pendingAuthRealm ?? authRealmForEdition(activeProductEdition);
+  const personalRealm = pendingAuthRealm ?? authRealmForEdition(effectiveLoginEdition());
   const discovery = await discoverPersonalLoginOrganization(outcome.membership, {
     handledEmail: handledLoginEmail,
     discoverOrganization: (domain) => lookupOrganizationRealm(domain, expectedLoginFlowEpoch),
@@ -6236,7 +6333,7 @@ async function runLoginAction(
     action.type === 'verify-code' ||
     (action.type === 'start-browser' && action.kind === 'social');
   const loginRealm = startsBuildRealmFlow
-    ? authRealmForEdition(activeProductEdition)
+    ? authRealmForEdition(effectiveLoginEdition())
     : (pendingAuthRealm ?? activeAuthRealm);
   const client = createAuthClient(loginRealm);
   const stateBeforeAction = loginFlowState?.step === 'error' ? null : loginFlowState;
@@ -6291,7 +6388,7 @@ async function runLoginAction(
       return { success: true, state: await selectLoginRealm(action.realm) };
     }
 
-    const selectedRealm = providerConfig?.region ?? authRealmForEdition(activeProductEdition);
+    const selectedRealm = providerConfig?.region ?? authRealmForEdition(effectiveLoginEdition());
     if (action.type === 'confirm-sso-realm') {
       const confirmation = loginFlowState;
       if (
@@ -6511,7 +6608,7 @@ async function runLoginAction(
       if (!signupTicket || loginFlowState?.step !== 'signup-confirmation') {
         throw new AuthApiError('INVALID_SIGNUP_TICKET', 401, 'Missing signup ticket');
       }
-      const outcome = await createAuthClient(AUTH_REGION).signup(signupTicket);
+      const outcome = await createAuthClient(loginRealm).signup(signupTicket);
       assertLoginFlowCurrent(actionLoginFlowEpoch);
       pendingSignupTicket = null;
       return { success: true, state: await acceptLoginOutcome(outcome, actionLoginFlowEpoch) };
@@ -7209,7 +7306,9 @@ export async function logout(): Promise<void> {
     );
   }
   assertLogoutStillCurrent();
+  removePersistedAccountEdition(currentIdentity.accountKey);
   removeSafe(AUTH_SESSION_KEY);
+  removeSafe(PRODUCT_EDITION_KEY);
   removeSafe(LEGACY_RESOURCE_REFRESH_TOKEN_KEY);
   removeSafe(LEGACY_ACCOUNT_REFRESH_TOKEN_KEY);
   removeSafe(LEGACY_REFRESH_TOKEN_KEY);

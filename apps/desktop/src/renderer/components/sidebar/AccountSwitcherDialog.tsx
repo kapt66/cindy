@@ -12,6 +12,7 @@ import type { DesktopSavedAccount } from '@/lib/authService';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import { extractIpcError, hostProfileHoldI18nKey } from '@/utils/ipcError';
+import { CURRENT_CINDY_REGION } from '../../../shared/brandRegion';
 
 interface AccountSwitcherDialogProps {
   open: boolean;
@@ -54,7 +55,12 @@ export function AccountSwitcherDialog({
   onAddAccount,
   triggerRef,
 }: AccountSwitcherDialogProps) {
-  const { listAccounts, syncAccounts, switchAccount } = useAuth();
+  const {
+    listAccounts,
+    syncAccounts,
+    switchAccount,
+    edition = CURRENT_CINDY_REGION,
+  } = useAuth();
   const confirmDialog = useOptionalConfirmDialog();
   const { t } = useTranslation();
   const [accounts, setAccounts] = useState<DesktopSavedAccount[]>([]);
@@ -63,6 +69,10 @@ export function AccountSwitcherDialog({
   const [switchingKey, setSwitchingKey] = useState<string | null>(null);
   const [addingAccount, setAddingAccount] = useState(false);
   const contentRef = useRef<HTMLDivElement>(null);
+  const currentRealm = edition === 'global' ? 'global' : 'cn';
+  const showRegionBadge =
+    new Set(accounts.map((account) => account.realm).filter(Boolean)).size > 1 ||
+    accounts.some((account) => Boolean(account.realm) && account.realm !== currentRealm);
 
   useEffect(() => {
     if (!open) return;
@@ -226,8 +236,17 @@ export function AccountSwitcherDialog({
                 >
                   <AccountAvatar account={account} />
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate text-14 font-medium text-[var(--text-primary)]">
-                      {primaryLabel}
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      <span className="min-w-0 truncate text-14 font-medium text-[var(--text-primary)]">
+                        {primaryLabel}
+                      </span>
+                      {showRegionBadge && account.realm ? (
+                        <span className="shrink-0 rounded bg-[var(--surface-chip)] px-1.5 py-0.5 text-11 font-normal leading-none text-[var(--text-secondary)]">
+                          {account.realm === 'cn'
+                            ? t('login.realmSelector.cn')
+                            : t('login.realmSelector.global')}
+                        </span>
+                      ) : null}
                     </span>
                     {secondaryLabel ? (
                       <span className="mt-0.5 block truncate text-12 text-[var(--text-secondary)]">

@@ -46,12 +46,14 @@ describe('auth login-flow reset', () => {
     expect(resetBody).toContain('pendingLoginTicket = null;');
     expect(resetBody).toContain('pendingBindTicket = null;');
     expect(resetBody).toContain('pendingSsoVerificationTicket = null;');
+    expect(resetBody).toContain('pendingLoginEdition = null;');
 
     const clearStart = source.indexOf('function clearAuth(');
     const clearEnd = source.indexOf('\n}\n\nexport function getAccessToken(): string | null {', clearStart);
     const clearBody = source.slice(clearStart, clearEnd);
     expect(clearBody).toContain('resetLoginFlowState();');
     expect(clearBody).toContain('removeSafe(PRODUCT_EDITION_KEY);');
+    expect(clearBody).not.toContain('removeSafe(ACCOUNT_PRODUCT_EDITIONS_KEY);');
     expect(clearBody).toContain('canaryFlagStore.clear();');
   });
   it('restores the packaged product edition after logout so the next login uses the build realm', () => {
@@ -186,7 +188,7 @@ describe('auth login-flow reset', () => {
     expect(actionPreamble).toContain("action.type === 'request-code'");
     expect(actionPreamble).toContain("action.type === 'verify-code'");
     expect(actionPreamble).toContain("action.type === 'start-browser' && action.kind === 'social'");
-    expect(actionPreamble).toContain('? authRealmForEdition(activeProductEdition)');
+    expect(actionPreamble).toContain('? authRealmForEdition(effectiveLoginEdition())');
     expect(actionPreamble).toContain('const client = createAuthClient(loginRealm);');
 
     const personalActionSetup = source.slice(
@@ -202,7 +204,7 @@ describe('auth login-flow reset', () => {
     const discoveryBody = source.slice(discoveryStart, source.indexOf('\n}', discoveryStart));
     expect(discoveryBody).toContain('pendingAuthRealm = null;');
     expect(discoveryBody).toContain(
-      'const selectedRealm = authRealmForEdition(activeProductEdition);',
+      'const selectedRealm = authRealmForEdition(effectiveLoginEdition());',
     );
     const lookupStart = source.indexOf('async function lookupOrganizationRealm(');
     const lookup = source.slice(
@@ -210,8 +212,28 @@ describe('auth login-flow reset', () => {
       source.indexOf('export async function getLoginState(', lookupStart),
     );
     expect(lookup).toContain(
-      'selectedRealm: AuthRegion = authRealmForEdition(activeProductEdition),',
+      'selectedRealm: AuthRegion = authRealmForEdition(effectiveLoginEdition()),',
     );
+
+    const loadStart = source.indexOf('async function loadLoginProviders(');
+    const loadEnd = source.indexOf('\n}\n\nasync function selectLoginRealm(', loadStart);
+    const loadBody = source.slice(loadStart, loadEnd);
+    expect(loadBody.indexOf('await loadClientEndpointsForRealm(realm);')).toBeGreaterThan(-1);
+    expect(loadBody.indexOf('await loadClientEndpointsForRealm(realm);')).toBeLessThan(
+      loadBody.indexOf('createAuthClient(realm).getProviders()'),
+    );
+
+    const selectRealmStart = source.indexOf('async function selectLoginRealm(');
+    const selectRealmEnd = source.indexOf('\n}', selectRealmStart);
+    const selectRealmBody = source.slice(selectRealmStart, selectRealmEnd);
+    expect(selectRealmBody).toContain('pendingLoginEdition = realm;');
+    expect(selectRealmBody).not.toContain('activeProductEdition = realm;');
+
+    const captchaStart = source.indexOf('export function getLoginCaptchaChallengeUrl(');
+    const captchaEnd = source.indexOf('\n}', captchaStart);
+    const captchaBody = source.slice(captchaStart, captchaEnd);
+    expect(captchaBody).toContain('authRealmForEdition(effectiveLoginEdition())');
+    expect(captchaBody).not.toContain('authServerUrl(AUTH_REGION)');
 
     expect(source).toContain("if (action.type === 'select-realm') {");
     expect(source).toContain('state: await selectLoginRealm(action.realm)');
@@ -219,13 +241,15 @@ describe('auth login-flow reset', () => {
     const actionBody = actionSection.slice(0, actionSection.indexOf('\n}\n'));
     expect(actionBody.match(/const client = createAuthClient\(/g) ?? []).toHaveLength(1);
     expect(actionBody).toContain('const client = createAuthClient(loginRealm);');
-    expect(source).toContain('activeProductEdition = realm;');
+    expect(actionBody).toContain('createAuthClient(loginRealm).signup(signupTicket)');
+    expect(actionBody).not.toContain('createAuthClient(AUTH_REGION).signup(');
+    expect(source).toContain('pendingLoginEdition = realm;');
     expect(source).toContain('if (discovery.region !== selectedRealm)');
     expect(source).toContain('buildRegion: loginRealm,');
     expect(source).toContain('if (region !== loginRealm) {');
     expect(source).toContain('pendingAuthRealm = loginRealm;');
     expect(source).toContain(
-      'const personalRealm = pendingAuthRealm ?? authRealmForEdition(activeProductEdition);',
+      'const personalRealm = pendingAuthRealm ?? authRealmForEdition(effectiveLoginEdition());',
     );
   });
 

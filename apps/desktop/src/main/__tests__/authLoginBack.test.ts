@@ -50,6 +50,7 @@ function setup({ cached = false, sealed = false, credentialStoreUnavailable = fa
     parseDesktopLoginAction,
     loginPreparingErrorState,
     getInstanceConfig: () => null,
+    loadClientEndpointsForRealm: vi.fn(async () => {}),
     createAuthClient: () => ({ getProviders }),
     awaitLoginProvidersWithPreparingGate: (promise: Promise<ProviderConfig>) => promise,
     browserAuthorizationSlot: { cancelActive },
@@ -75,6 +76,7 @@ function setup({ cached = false, sealed = false, credentialStoreUnavailable = fa
     ${identityGuardSource}
     const AUTH_REGION = 'global', activeAuthRealm = 'global';
     let activeProductEdition = AUTH_REGION;
+    let pendingLoginEdition = null;
     ${realmForEditionSource}
     const credentialStoreHealth = { unavailable: credentialStoreUnavailable };
     let handledLoginEmail = null, pendingPersonalLogin = null, discoveredMethods = [];
@@ -139,6 +141,7 @@ describe('login Back without an auth-server round trip', () => {
       const old = deferred<ProviderConfig>();
       main.getProviders.mockReturnValueOnce(old.promise);
       const retry = main.dispatch({ type: 'reset' });
+      await Promise.resolve();
       expect(await main.dispatch({ type: 'back' })).toEqual({
         success: true,
         state: { step: 'entry' },

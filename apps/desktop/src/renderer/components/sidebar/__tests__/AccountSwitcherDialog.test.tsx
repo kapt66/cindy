@@ -16,6 +16,8 @@ const { confirm, listAccounts, runningSnapshot, syncAccounts, switchAccount, toa
       values?.name ? `${key}:${values.name}` : key,
   }));
 
+let mockAuthEdition: 'cn' | 'global' | 'dev' = 'global';
+
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: translate }),
 }));
@@ -24,7 +26,7 @@ vi.mock('@/lib/toast', () => ({
 }));
 
 vi.mock('@/contexts/AuthContext', () => ({
-  useAuth: () => ({ listAccounts, syncAccounts, switchAccount }),
+  useAuth: () => ({ listAccounts, syncAccounts, switchAccount, edition: mockAuthEdition }),
 }));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
   useOptionalConfirmDialog: () => ({ confirm }),
@@ -40,6 +42,7 @@ const snapshot = {
   accounts: [
     {
       accountKey: 'personal-key',
+      realm: 'global' as const,
       displayName: 'Personal Cindy',
       email: 'personal@example.com',
       avatarUrl: 'https://example.com/user-avatar.png',
@@ -50,6 +53,7 @@ const snapshot = {
     },
     {
       accountKey: 'org-key',
+      realm: 'global' as const,
       displayName: 'Organization Cindy',
       email: 'org@example.com',
       avatarUrl: 'https://example.com/org-user-avatar.png',
@@ -62,6 +66,7 @@ const snapshot = {
 };
 
 beforeEach(() => {
+  mockAuthEdition = 'global';
   confirm.mockReset().mockResolvedValue(true);
   listAccounts.mockReset().mockResolvedValue(snapshot);
   runningSnapshot.clear();
@@ -363,5 +368,51 @@ describe('AccountSwitcherDialog', () => {
     await waitFor(() =>
       expect(toastError).toHaveBeenCalledWith('logic.errors.hostProfileInUseByDesktopRetry'),
     );
+  });
+
+  it('hides region badges when all saved accounts share the current region', async () => {
+    render(
+      <AccountSwitcherDialog
+        open
+        onOpenChange={vi.fn()}
+        onAddAccount={vi.fn()}
+        triggerRef={createRef<HTMLButtonElement>()}
+      />,
+    );
+
+    expect(await screen.findByText('Personal Cindy')).toBeTruthy();
+    expect(screen.queryByText('login.realmSelector.cn')).toBeNull();
+    expect(screen.queryByText('login.realmSelector.global')).toBeNull();
+  });
+
+  it('shows region badges when saved accounts span CN and Global regions', async () => {
+    const crossRegionSnapshot = {
+      mutationAllowed: true,
+      accounts: [
+        {
+          ...snapshot.accounts[0],
+          realm: 'global' as const,
+        },
+        {
+          ...snapshot.accounts[1],
+          accountKey: 'cn:org-key',
+          realm: 'cn' as const,
+        },
+      ],
+    };
+    listAccounts.mockResolvedValue(crossRegionSnapshot);
+    syncAccounts.mockResolvedValue(crossRegionSnapshot);
+
+    render(
+      <AccountSwitcherDialog
+        open
+        onOpenChange={vi.fn()}
+        onAddAccount={vi.fn()}
+        triggerRef={createRef<HTMLButtonElement>()}
+      />,
+    );
+
+    expect(await screen.findByText('login.realmSelector.global')).toBeTruthy();
+    expect(screen.getByText('login.realmSelector.cn')).toBeTruthy();
   });
 });

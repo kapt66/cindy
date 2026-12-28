@@ -292,18 +292,26 @@ export function listSavedAccountsFromVault(
 ): DesktopAccountSwitcherSnapshot {
   const loggedOutKeys = loggedOutAccountKeySet(vault);
   const byKey = new Map<string, StoredAccountMetadata>();
+  const realmByKey = new Map<string, AuthRegion>();
   for (const [key, resource] of Object.entries(vault.resources)) {
-    if (!loggedOutKeys.has(key)) byKey.set(key, resource.metadata);
+    if (!loggedOutKeys.has(key)) {
+      byKey.set(key, resource.metadata);
+      realmByKey.set(key, resource.realm);
+    }
   }
   for (const passport of Object.values(vault.passports)) {
     for (const membership of passport.memberships) {
       const key = accountVaultKey(passport.realm, membership.membershipId);
-      if (!loggedOutKeys.has(key) && !byKey.has(key)) byKey.set(key, membership);
+      if (!loggedOutKeys.has(key) && !byKey.has(key)) {
+        byKey.set(key, membership);
+        realmByKey.set(key, passport.realm);
+      }
     }
   }
   const accounts: DesktopSavedAccount[] = [...byKey.entries()]
     .map(([accountKey, metadata]) => ({
       accountKey,
+      realm: realmByKey.get(accountKey) ?? (accountKey.startsWith('["cn",') ? 'cn' : 'global'),
       displayName: metadata.displayName || metadata.email || 'Cindy',
       email: metadata.email,
       avatarUrl: metadata.avatarUrl,

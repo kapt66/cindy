@@ -113,13 +113,15 @@ let accountDeletionRestoredNoticePending = false, confirmedAccountDeletionCreden
 let coldStartAuthInFlight = null, coldStartRetryWait = null, refreshTimer = null;
 let enterpriseGuestSignIn = null, cloudGuestReconnectStarted = false;
 let coldStartRecoveryStopped = false, coldStartRetryState = null;
-let activeProductEdition = 'global', discoveredMethods = [];
+let activeProductEdition = 'global', pendingLoginEdition = null, discoveredMethods = [];
 let handledLoginEmail = null, pendingPersonalLogin = null;
 const CURRENT_CINDY_REGION = 'global';
 const PRODUCT_EDITION_KEY = 'product-edition';
 const readPersistedProductEdition = () => null;
+const resolvePersistedAccountEdition = (_accountKey, realm) => realm;
 const authRealmForEdition = (edition) => (edition === 'global' ? 'global' : 'cn');
-const selectLoginRealm = async (realm) => { activeProductEdition = realm; return { step: 'identifier' }; };
+const effectiveLoginEdition = () => pendingLoginEdition ?? activeProductEdition;
+const selectLoginRealm = async (realm) => { pendingLoginEdition = realm; return { step: 'identifier' }; };
 let coldStartRecoveryActive = false, coldStartGateTimedOut = false, stopColdStartNetworkWatch = null;
 const COLD_START_CREDENTIAL_RECOVERY_KEY = '__reconcile__';
 let credentialEncryptionUnavailable = false;
@@ -369,6 +371,7 @@ function setup(random = 0) {
     resolveColdStartTimeoutRecovery,
     readReloginFlag: () => null,
     removeSafe: vi.fn(),
+    writeSafe: vi.fn(() => true),
     resetLoginFlowState: vi.fn(),
     canaryFlagStore: { clear: vi.fn() },
     invalidateCanaryFlagCache: vi.fn(),
