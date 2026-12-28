@@ -12,6 +12,10 @@ import { cn } from '@/lib/utils';
 export interface ReadOnlyProviderModel {
   id: string;
   name: string;
+  key?: string;
+  icon?: ReactNode;
+  subtitle?: ReactNode;
+  trailing?: ReactNode;
 }
 
 const AGENT_ORDER: readonly AgentKind[] = ['claude-code', 'codex', 'pi'];
@@ -38,17 +42,23 @@ export function ReadOnlyProviderModelSection({
   title,
   models,
   note,
+  noteTestId,
   action,
+  toolbar,
   onRefresh,
   refreshing = false,
+  refreshButtonTestId,
   testId,
 }: {
   title: string;
   models: readonly ReadOnlyProviderModel[];
   note: string | null;
+  noteTestId?: string;
   action?: ReactNode;
+  toolbar?: ReactNode;
   onRefresh?: () => void;
   refreshing?: boolean;
+  refreshButtonTestId?: string;
   testId?: string;
 }) {
   const { t } = useTranslation();
@@ -73,6 +83,7 @@ export function ReadOnlyProviderModelSection({
           <Tip text={refreshLabel}>
             <button
               type="button"
+              data-testid={refreshButtonTestId}
               onClick={onRefresh}
               disabled={refreshing}
               aria-busy={refreshing}
@@ -88,9 +99,14 @@ export function ReadOnlyProviderModelSection({
           </Tip>
         )}
       </div>
+      {toolbar ? <div className="shrink-0 px-5 pb-2">{toolbar}</div> : null}
       {note !== null ? (
         <div className="flex flex-col items-start gap-2 px-5 pb-4">
-          <p className="text-13 leading-[1.5]" style={{ color: 'var(--text-tertiary)' }}>
+          <p
+            data-testid={noteTestId}
+            className="text-13 leading-[1.5]"
+            style={{ color: 'var(--text-tertiary)' }}
+          >
             {note}
           </p>
           {action}
@@ -99,18 +115,42 @@ export function ReadOnlyProviderModelSection({
         <ul data-testid={testId} className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
           {models.map((model) => (
             <li
-              key={model.id}
+              key={model.key ?? model.id}
               className="flex items-center gap-3 rounded-lg px-3 py-2 text-13"
               style={{ color: 'var(--text-primary)' }}
             >
+              {model.icon ? (
+                <span className="flex h-5 w-5 shrink-0 items-center justify-center">
+                  {model.icon}
+                </span>
+              ) : null}
               <span className="min-w-0 flex-1">
                 <span className="block break-words">{model.name}</span>
-                {model.id !== model.name && (
-                  <span className="block break-all text-12 font-normal" style={{ color: 'var(--text-tertiary)' }}>
-                    {model.id}
-                  </span>
+                {model.subtitle !== undefined ? (
+                  model.subtitle ? (
+                    <span
+                      className="block break-words text-12 font-normal"
+                      style={{ color: 'var(--text-tertiary)' }}
+                    >
+                      {model.subtitle}
+                    </span>
+                  ) : null
+                ) : (
+                  model.id !== model.name && (
+                    <span
+                      className="block break-all text-12 font-normal"
+                      style={{ color: 'var(--text-tertiary)' }}
+                    >
+                      {model.id}
+                    </span>
+                  )
                 )}
               </span>
+              {model.trailing ? (
+                <span className="ml-auto flex shrink-0 items-center gap-2">
+                  {model.trailing}
+                </span>
+              ) : null}
             </li>
           ))}
         </ul>

@@ -2,7 +2,19 @@ import { PI_GOOGLE_AI_ULTRA_PROVIDER } from '../../../shared/piGoogleAiUltra';
 import type { ProviderErrorCode } from '../../../shared/providerErrors';
 import { MEKA_MANAGED_MODEL_PROVIDER_ID } from '../../../shared/meka-model-supply-action';
 import { useMekaProviderHubCatalog } from '@/hooks/useMekaProviderHubCatalog';
-import { isManagedByMekaHub, managedMekaHubShareIds } from '@/lib/mekaProviderHubModel';
+import {
+  buildMekaHubDeviceLinkContext,
+  evaluateMekaHubSharedSourceState,
+  isManagedByMekaHub,
+  managedMekaHubShareIds,
+} from '@/lib/mekaProviderHubModel';
+import type { MekaProviderHubCatalogSnapshot } from '../../../shared/mekaProviderHub';
+import {
+  useDeviceLinkConnectionStatus,
+  useDeviceLinkDeviceList,
+} from '@/features/device-link/useDeviceLinkDeviceList';
+import { useSelectableDevices } from '@/hooks/useControllableDevices';
+import { useCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
 import { MekaProviderMark } from '@/components/icons/MekaProviderMark';
 import { MekaProviderHubDetailSection } from './MekaProviderHubDetailSection';
 import { Select } from '@/components/ui/select';
@@ -965,6 +977,248 @@ function DetailHeader({
         {children}
       </div>
       {taskHeader.dialog}
+    </div>
+  );
+}
+
+function MekaHubDetailHeader({
+  provider,
+  catalog,
+  supplyStatusKey = null,
+  children,
+}: {
+  provider?: ProviderView;
+  catalog: MekaProviderHubCatalogSnapshot;
+  supplyStatusKey?: string | null;
+  children: ReactNode;
+}) {
+  const { api: pageApi, can } = useProvidersPageSource();
+  const { t } = useTranslation();
+  const deviceLinkStatus = useDeviceLinkConnectionStatus();
+  const allDevices = useDeviceLinkDeviceList();
+  const { devices: selectableDevices, loaded: selectableDevicesLoaded } = useSelectableDevices();
+  const selfDeviceId = useCurrentAuthDeviceId();
+  const mekaHubDeviceLink = useMemo(
+    () =>
+      buildMekaHubDeviceLinkContext({
+        linkStatus: deviceLinkStatus.linkStatus,
+        selectableDevices,
+        selectableDevicesLoaded,
+        allDevices,
+        selfDeviceId: selfDeviceId ?? deviceLinkStatus.selfDeviceId,
+      }),
+    [
+      deviceLinkStatus.linkStatus,
+      deviceLinkStatus.selfDeviceId,
+      selectableDevices,
+      selectableDevicesLoaded,
+      allDevices,
+      selfDeviceId,
+    ],
+  );
+  const groupStatus = catalog.assignedGroup?.status ?? null;
+  const headerStatus = useMemo<{ dotColor: string; label: string } | null>(() => {
+    if (provider?.suspended) {
+      return {
+        dotColor: 'var(--text-tertiary)',
+        label: t('settings.providers.pill.suspended'),
+      };
+    }
+    if (provider?.hidden) {
+      return {
+        dotColor: 'var(--text-tertiary)',
+        label: t('settings.providers.pill.hidden'),
+      };
+    }
+    if (groupStatus === 'paused') {
+      return {
+        dotColor: 'var(--text-tertiary)',
+        label: t('newChat.modelSelector.mekaHub.statusPaused'),
+      };
+    }
+    const activeSources = catalog.sharedSources.filter((source) => source.sourceStatus !== 'closed');
+    if (activeSources.length > 0) {
+      let readyCount = 0;
+      let hasDeviceLinkStopped = false;
+      let hasDeviceUnreachable = false;
+      let hasOffline = false;
+      let hasPaused = false;
+      let hasPairing = false;
+      let hasIssue = false;
+      for (const source of activeSources) {
+        const state = evaluateMekaHubSharedSourceState(source, {
+          groupStatus,
+          deviceLink: mekaHubDeviceLink,
+        });
+        if (state.kind === 'ready') {
+          readyCount += 1;
+        } else {
+          hasIssue = true;
+          if (state.kind === 'device_link_stopped') hasDeviceLinkStopped = true;
+          else if (state.kind === 'device_unreachable') hasDeviceUnreachable = true;
+          else if (state.kind === 'offline') hasOffline = true;
+          else if (state.kind === 'paused') hasPaused = true;
+          else if (state.kind === 'pairing') hasPairing = true;
+        }
+      }
+      if (readyCount > 0) {
+        return {
+          dotColor: hasIssue ? 'var(--quota-bar-warn)' : 'var(--remote-status-ready)',
+          label: t('settings.providers.remote.statusReady'),
+        };
+      }
+      if (hasDeviceLinkStopped) {
+        return {
+          dotColor: 'var(--error-fg)',
+          label: t('newChat.modelSelector.mekaHub.statusDeviceLinkStopped'),
+        };
+      }
+      if (hasDeviceUnreachable) {
+        return {
+          dotColor: 'var(--error-fg)',
+          label: t('newChat.modelSelector.mekaHub.statusDeviceUnreachable'),
+        };
+      }
+      if (hasOffline) {
+        return {
+          dotColor: 'var(--error-fg)',
+          label: t('newChat.modelSelector.mekaHub.statusOffline'),
+        };
+      }
+      if (hasPaused) {
+        return {
+          dotColor: 'var(--text-tertiary)',
+          label: t('newChat.modelSelector.mekaHub.statusPaused'),
+        };
+      }
+      if (hasPairing) {
+        return {
+          dotColor: 'var(--text-tertiary)',
+          label: t('newChat.modelSelector.mekaHub.statusPairing'),
+        };
+      }
+      return {
+        dotColor: 'var(--error-fg)',
+        label: t('settings.providers.mekaHub.summaryIssue', { count: activeSources.length }),
+      };
+    }
+    if (catalog.error?.trim()) {
+      return {
+        dotColor: 'var(--error-fg)',
+        label: t('settings.providers.mekaHub.catalogError'),
+      };
+    }
+    if (supplyStatusKey) {
+      return null;
+    }
+    if (catalog.status === 'ready' || provider?.connected) {
+      return {
+        dotColor: 'var(--remote-status-ready)',
+        label: t('settings.providers.remote.statusReady'),
+      };
+    }
+    return null;
+  }, [catalog.error, catalog.sharedSources, catalog.status, groupStatus, mekaHubDeviceLink, provider, supplyStatusKey, t]);
+
+  const showHide = Boolean(provider) && can('pickerHide');
+  const showDisable =
+    Boolean(provider) &&
+    can('disable') &&
+    provider?.geminiImageSettingsConnectionId === undefined;
+  const hasMenu = showHide || showDisable;
+  const subtitle = catalog.assignedGroup?.name?.trim()
+    ? catalog.assignedGroup.name.trim()
+    : t('settings.providers.mekaHub.sharedDesc');
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <ProviderAccountHeader
+        icon={provider ? providerIcon(provider, 18) : <MekaProviderMark size={18} />}
+        title={provider ? providerDisplayName(provider, t) : 'Cindy Meka'}
+        titleMuted={Boolean(provider?.suspended)}
+        subtitle={subtitle}
+        actions={
+          headerStatus ? (
+            <span
+              role="status"
+              data-testid="meka-provider-hub-header-status"
+              className="inline-flex shrink-0 items-center gap-1.5 text-12 text-[var(--text-secondary)]"
+            >
+              <span
+                aria-hidden="true"
+                className="h-1.5 w-1.5 shrink-0 rounded-full"
+                style={{ backgroundColor: headerStatus.dotColor }}
+              />
+              {headerStatus.label}
+            </span>
+          ) : null
+        }
+        overflowMenu={
+          provider && hasMenu
+            ? () => (
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Tip text={t('settings.providers.detail.moreActionsAria')}>
+                      <button
+                        type="button"
+                        aria-label={t('settings.providers.detail.moreActionsAria')}
+                        data-settings-search-action="Open the provider action menu"
+                        className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-[var(--surface-hover)]"
+                        style={{ color: 'var(--text-tertiary)' }}
+                      >
+                        <MoreHorizontal size={18} />
+                      </button>
+                    </Tip>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end">
+                    {showHide && (
+                      <DropdownMenuItem
+                        onClick={() =>
+                          writeProviderHidden(
+                            pageApi,
+                            provider.id,
+                            !provider.hidden,
+                            t('settings.providers.models.visibilityWriteFailed'),
+                          )
+                        }
+                      >
+                        {t(
+                          provider.hidden
+                            ? 'settings.providers.menu.showProvider'
+                            : 'settings.providers.menu.hideProvider',
+                        )}
+                      </DropdownMenuItem>
+                    )}
+                    {showDisable && (
+                      <DropdownMenuItem
+                        onClick={() =>
+                          writeProviderDisabled(
+                            pageApi,
+                            provider.id,
+                            !provider.suspended,
+                            t('settings.providers.models.accessWriteFailed'),
+                          )
+                        }
+                      >
+                        {t(
+                          provider.suspended
+                            ? 'settings.providers.menu.enableProvider'
+                            : 'settings.providers.menu.disableProvider',
+                        )}
+                      </DropdownMenuItem>
+                    )}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              )
+            : undefined
+        }
+      />
+      <div
+        data-testid="provider-detail-scroll"
+        className="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-auto overscroll-contain [&>*]:shrink-0"
+      >
+        {children}
+      </div>
     </div>
   );
 }
@@ -2714,6 +2968,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
         .filter(
           (entry) =>
             target.kind !== 'local' ||
+            ownedShares.get(entry.deviceId)?.has(entry.provider.id) === true ||
             !isManagedByMekaHub(mekaHubCatalog, {
               deviceId: entry.deviceId,
               providerId: entry.provider.id,
@@ -2724,7 +2979,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
             ? { ...entry, provider: { ...entry.provider, suspended: true } }
             : entry,
         ),
-    [offeredRemoteProviders, remoteDisable, target.kind, mekaHubCatalog],
+    [offeredRemoteProviders, remoteDisable, target.kind, mekaHubCatalog, ownedShares],
   );
   const selectedRemote = selectedRemoteKey
     ? ownRemoteProviders.find((entry) => entry.key === selectedRemoteKey) ?? null
@@ -2744,6 +2999,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
         (entry) =>
           !isPureHostRoutedPluginEngine(entry.engine) &&
           (target.kind !== 'local' ||
+            ownedShares.get(entry.deviceId)?.has(entry.engine.providerId) === true ||
             !isManagedByMekaHub(mekaHubCatalog, {
               deviceId: entry.deviceId,
               providerId: entry.engine.providerId,
@@ -2753,7 +3009,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
         remoteDisable.isDisabled(entry.deviceId, entry.engine.providerId)
           ? { ...entry, engine: { ...entry.engine, suspended: true } }
           : entry),
-    [offeredRemotePluginEngines, remoteDisable, target.kind, mekaHubCatalog],
+    [offeredRemotePluginEngines, remoteDisable, target.kind, mekaHubCatalog, ownedShares],
   );
   const selectedRemoteEngine = selectedEngineKey
     ? remotePluginEngines.find((entry) => entry.key === selectedEngineKey) ?? null
@@ -3668,14 +3924,13 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   const renderDetailHeader = (p: ProviderView, children: ReactNode): ReactNode => {
     if (isMekaManagedSettingsProvider(p)) {
       return (
-        <DetailHeader
-          children={children}
-          icon={providerIcon(p, 18)}
-          title={p.name}
-          subtitle={providerSubtitleForDisplay(p, '')}
+        <MekaHubDetailHeader
           provider={p}
-          status={!p.suspended && !mekaSupplyStatusKey && p.connected ? { kind: 'connected' } : undefined}
-        />
+          catalog={mekaHubCatalog}
+          supplyStatusKey={mekaSupplyStatusKey}
+        >
+          {children}
+        </MekaHubDetailHeader>
       );
     }
     if (isOrganizationManagedProvider(p)) return <ManagedProviderHeader key={p.id} provider={p} children={children} />;
@@ -4284,29 +4539,14 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                 }
               />
             ) : mekaHubStandaloneActive ? (
-              <DetailHeader
-                icon={<MekaProviderMark size={18} />}
-                title="Cindy Meka"
-                subtitle={
-                  mekaHubCatalog.assignedGroup
-                    ? t('newChat.modelSelector.mekaHub.assignedGroupLabel', {
-                        name: mekaHubCatalog.assignedGroup.name,
-                      })
-                    : t('settings.providers.mekaHub.sharedDesc')
-                }
-                status={
-                  mekaHubCatalog.status === 'ready' && !mekaHubCatalog.error
-                    ? { kind: 'connected' }
-                    : undefined
-                }
-              >
+              <MekaHubDetailHeader catalog={mekaHubCatalog}>
                 <MekaProviderHubDetailSection
                   catalog={mekaHubCatalog}
                   refreshing={mekaHubRefreshing}
                   onRefresh={refreshMekaHubCatalog}
                   localProviders={providers}
                 />
-              </DetailHeader>
+              </MekaHubDetailHeader>
             ) : cindySigninActive ? (
               <div className="flex flex-1 flex-col items-center justify-center px-10 pb-14 pt-8 text-center">
                 <div
@@ -4476,7 +4716,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                         }
                       />
                     )}
-                  {can('remoteAccess') && remoteControlEnabled !== null &&
+                  {!mekaManagedSelected && can('remoteAccess') && remoteControlEnabled !== null &&
                     ((!effectiveSelected.suspended &&
                     effectiveSelected.connected &&
                     effectiveSelected.agents.length > 0 &&

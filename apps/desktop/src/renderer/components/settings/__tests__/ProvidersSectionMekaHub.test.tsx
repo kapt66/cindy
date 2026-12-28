@@ -33,13 +33,20 @@ vi.mock('react-i18next', async (importOriginal) => ({
   }),
 }));
 
+const authMockState = vi.hoisted(() => ({
+  mode: 'cloud' as 'cloud' | 'local' | 'signed-out',
+  membershipKind: 'org' as 'org' | 'personal',
+  isInitializing: false,
+  ownerBoundaryPending: false,
+}));
+
 vi.mock('@/contexts/AuthContext', () => ({
   useAuth: () => ({
-    mode: 'cloud',
-    user: { membershipKind: 'org' },
+    mode: authMockState.mode,
+    user: { membershipKind: authMockState.membershipKind },
     dataOwnerId: 'owner-1',
-    isInitializing: false,
-    ownerBoundaryPending: false,
+    isInitializing: authMockState.isInitializing,
+    ownerBoundaryPending: authMockState.ownerBoundaryPending,
     exitLocalMode: vi.fn(),
   }),
 }));
@@ -128,11 +135,13 @@ function renderProvidersSection(options: {
   ownRemoteProviders?: OwnRemoteProvider[];
   ownRemotePluginEngines?: OwnRemotePluginEngine[];
   receivedShares?: ProviderShareReceived[];
+  ownedShares?: Map<string | null, Set<string>>;
 }) {
   const providers = options.providers ?? [makeProvider('openai', 'OpenAI')];
   const ownRemoteProviders = options.ownRemoteProviders ?? [];
   const ownRemotePluginEngines = options.ownRemotePluginEngines ?? [];
   const receivedShares = options.receivedShares ?? [];
+  const ownedShares = options.ownedShares ?? new Map<string | null, Set<string>>();
 
   const hooks = {
     useProviders: () => ({
@@ -192,7 +201,7 @@ function renderProvidersSection(options: {
       entries: ownRemoteProviders,
       catalogs: new Map(),
       groups: { hidden: new Set(), groups: new Map(), memberOf: new Map() },
-      ownedShares: new Map(),
+      ownedShares,
       hiddenShareIds: new Set<string>(),
       devices: [],
     }),
@@ -260,6 +269,10 @@ describe('ProvidersSection Meka Provider Hub integration', () => {
   afterEach(() => {
     cleanup();
     mekaHubTesting.reset();
+    authMockState.mode = 'cloud';
+    authMockState.membershipKind = 'org';
+    authMockState.isInitializing = false;
+    authMockState.ownerBoundaryPending = false;
   });
 
   it('shows standalone Cindy Meka entry when no Sub2API provider exists and wires MekaProviderHubDetailSection with onRefresh', () => {
@@ -496,5 +509,186 @@ describe('ProvidersSection Meka Provider Hub integration', () => {
     expect(within(rail).queryByText('Managed Shared Anthropic')).toBeNull();
     expect(within(rail).getByText('Conflict Shared Gemini')).toBeTruthy();
     expect(within(rail).getByText('Manual Shared DeepSeek')).toBeTruthy();
+  });
+
+  it('restores sharer-owned providers and plugin engines into the owned shares rail group while keeping unshared own_device entries hidden', () => {
+    const catalog: MekaProviderHubCatalogSnapshot = {
+      ...createEmptyMekaProviderHubCatalogSnapshot(),
+      status: 'ready',
+      fetchedAt: 2000,
+      assignedGroup: { groupId: 'g-default', name: 'Default', status: 'open' },
+      managedShareIds: ['sh-managed'],
+      sharedSources: [
+        {
+          sourceId: 'mhs_owned_openai',
+          ownerPersonId: 1,
+          ownerName: 'Self',
+          hostDeviceId: 'dev-own',
+          hostDeviceName: 'intlubtu',
+          localProviderId: 'openai-shared',
+          providerName: 'OpenAI Shared',
+          providerKind: 'subscription',
+          cindyShareId: null,
+          deviceKey: 'dev-own',
+          bindMode: 'own_device',
+          membershipState: 'self_account',
+          hostOnline: true,
+          sourceStatus: 'open',
+          models: [],
+        },
+        {
+          sourceId: 'mhs_unshared_openai',
+          ownerPersonId: 1,
+          ownerName: 'Self',
+          hostDeviceId: 'dev-own',
+          hostDeviceName: 'intlubtu',
+          localProviderId: 'openai-unshared',
+          providerName: 'OpenAI Unshared',
+          providerKind: 'api',
+          cindyShareId: null,
+          deviceKey: 'dev-own',
+          bindMode: 'own_device',
+          membershipState: 'self_account',
+          hostOnline: true,
+          sourceStatus: 'open',
+          models: [],
+        },
+        {
+          sourceId: 'mhs_owned_acp',
+          ownerPersonId: 1,
+          ownerName: 'Self',
+          hostDeviceId: 'dev-own',
+          hostDeviceName: 'intlubtu',
+          localProviderId: 'acp-plugin:ag:agy',
+          providerName: 'Antigravity',
+          providerKind: 'plugin',
+          cindyShareId: null,
+          deviceKey: 'dev-own',
+          bindMode: 'own_device',
+          membershipState: 'self_account',
+          hostOnline: true,
+          sourceStatus: 'open',
+          models: [],
+        },
+      ],
+    };
+    mekaHubTesting.setSnapshot(catalog);
+
+    const ownRemoteProviders: OwnRemoteProvider[] = [
+      {
+        key: 'dev-own:openai-shared',
+        deviceId: 'dev-own',
+        deviceName: 'intlubtu',
+        provider: makeProvider('openai-shared', 'Shared Own OpenAI', 'user'),
+      },
+      {
+        key: 'dev-own:openai-unshared',
+        deviceId: 'dev-own',
+        deviceName: 'intlubtu',
+        provider: makeProvider('openai-unshared', 'Unshared Own OpenAI', 'user'),
+      },
+    ];
+    const ownRemotePluginEngines: OwnRemotePluginEngine[] = [
+      {
+        key: 'dev-own:ag:agy',
+        deviceId: 'dev-own',
+        deviceName: 'intlubtu',
+        engine: makePluginEngine('ag:agy', 'acp-plugin:ag:agy', 'Shared Own Antigravity'),
+      },
+    ];
+    const ownedShares = new Map<string | null, Set<string>>([
+      ['dev-own', new Set(['openai-shared', 'acp-plugin:ag:agy'])],
+    ]);
+
+    renderProvidersSection({
+      providers: [makeProvider('openai', 'OpenAI')],
+      ownRemoteProviders,
+      ownRemotePluginEngines,
+      receivedShares: [makeReceivedShare('sh-managed', 'anthropic', 'Consumer Received Anthropic', 'Alice')],
+      ownedShares,
+    });
+
+    const ownedGroup = screen.getByTestId('provider-share-owned');
+    expect(within(ownedGroup).getByText('Shared Own OpenAI')).toBeTruthy();
+    expect(within(ownedGroup).getByText('Shared Own Antigravity')).toBeTruthy();
+
+    const rail = screen.getByTestId('provider-list-scroll');
+    expect(within(rail).queryByText('Unshared Own OpenAI')).toBeNull();
+    expect(within(rail).queryByText('Consumer Received Anthropic')).toBeNull();
+  });
+
+  it('hides RemoteProviderAccessRow and renders unified dot-status header on built-in meka provider', () => {
+    const catalog: MekaProviderHubCatalogSnapshot = {
+      ...createEmptyMekaProviderHubCatalogSnapshot(),
+      status: 'ready',
+      fetchedAt: 3000,
+      assignedGroup: { groupId: 'g-test', name: 'Test', status: 'open' },
+      sharedSources: [
+        {
+          sourceId: 'mhs_ready',
+          ownerPersonId: 1,
+          ownerName: 'Alice',
+          hostDeviceId: 'dev-alice',
+          hostDeviceName: 'Alice Mac',
+          localProviderId: 'openai',
+          providerName: 'OpenAI',
+          providerKind: 'subscription',
+          cindyShareId: 'sh-ready',
+          deviceKey: 'share:sh-ready',
+          bindMode: 'share',
+          membershipState: 'synced',
+          hostOnline: true,
+          sourceStatus: 'open',
+          models: [
+            {
+              modelId: 'm_gpt',
+              modelKey: 'gpt-5.4',
+              displayName: 'GPT-5.4',
+              agents: { codex: { wireModelId: 'gpt-5.4' } },
+              effectiveStatus: 'open',
+            },
+          ],
+        },
+      ],
+    };
+    mekaHubTesting.setSnapshot(catalog);
+
+    const mekaProvider = {
+      ...makeProvider('meka', 'Cindy Meka', 'builtin'),
+      auth: { method: 'managed' },
+      remoteInvocationEnabled: false,
+    } as unknown as ProviderView;
+
+    renderProvidersSection({ providers: [mekaProvider] });
+
+    expect(screen.getByTestId('meka-provider-hub-settings-section')).toBeTruthy();
+    expect(screen.getByTestId('meka-provider-hub-header-status').textContent).toBe(
+      'settings.providers.remote.statusReady',
+    );
+    expect(screen.getByText('Test')).toBeTruthy();
+    expect(screen.queryByText(/settings\.providers\.detail\.singleAgentNote/)).toBeNull();
+    expect(screen.queryByText(/settings\.providers\.remoteAccess\./)).toBeNull();
+    expect(screen.queryByRole('switch')).toBeNull();
+  });
+
+  it('omits green ready header status when sharedSources is empty and mekaSupplyStatusKey is blocked', () => {
+    authMockState.membershipKind = 'personal';
+    mekaHubTesting.setSnapshot({
+      ...createEmptyMekaProviderHubCatalogSnapshot(),
+      status: 'ready',
+      fetchedAt: 4000,
+      sharedSources: [],
+    });
+
+    const mekaProvider = {
+      ...makeProvider('meka', 'Cindy Meka', 'builtin'),
+      auth: { method: 'managed' },
+      connected: true,
+    } as unknown as ProviderView;
+
+    renderProvidersSection({ providers: [mekaProvider] });
+
+    expect(screen.queryByTestId('meka-provider-hub-header-status')).toBeNull();
+    expect(screen.getByText('settings.providers.mekaManaged.needOrganization')).toBeTruthy();
   });
 });

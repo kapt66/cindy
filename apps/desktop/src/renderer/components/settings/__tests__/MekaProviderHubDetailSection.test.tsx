@@ -1,11 +1,36 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   createEmptyMekaProviderHubCatalogSnapshot,
   type MekaProviderHubCatalogSnapshot,
 } from '../../../../shared/mekaProviderHub';
 import { MekaProviderHubDetailSection } from '../MekaProviderHubDetailSection';
+
+const deviceLinkMock = vi.hoisted(() => ({
+  linkStatus: 'online' as 'stopped' | 'connecting' | 'online' | null,
+  connectionIssue: null as { code?: string; message?: string } | null,
+  selfDeviceId: 'dev-self' as string | null,
+  devices: [] as Array<{ deviceId: string; online: boolean; isSelf?: boolean }>,
+  selectableDevices: [] as Array<{ deviceId: string; online: boolean }>,
+  selectableDevicesLoaded: false,
+}));
+
+vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
+  useDeviceLinkConnectionStatus: () => ({
+    linkStatus: deviceLinkMock.linkStatus,
+    connectionIssue: deviceLinkMock.connectionIssue,
+    selfDeviceId: deviceLinkMock.selfDeviceId,
+  }),
+  useDeviceLinkDeviceList: () => deviceLinkMock.devices,
+}));
+
+vi.mock('@/hooks/useControllableDevices', () => ({
+  useSelectableDevices: () => ({
+    devices: deviceLinkMock.selectableDevices,
+    loaded: deviceLinkMock.selectableDevicesLoaded,
+  }),
+}));
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -16,6 +41,12 @@ vi.mock('react-i18next', () => ({
 
 afterEach(() => {
   cleanup();
+  deviceLinkMock.linkStatus = 'online';
+  deviceLinkMock.connectionIssue = null;
+  deviceLinkMock.selfDeviceId = 'dev-self';
+  deviceLinkMock.devices = [];
+  deviceLinkMock.selectableDevices = [];
+  deviceLinkMock.selectableDevicesLoaded = false;
 });
 
 function buildSampleCatalog(): MekaProviderHubCatalogSnapshot {
@@ -128,7 +159,7 @@ function buildSampleCatalog(): MekaProviderHubCatalogSnapshot {
 }
 
 describe('MekaProviderHubDetailSection', () => {
-  it('renders assigned group header, summary counts, full model metadata, status badges, and refresh loading state', () => {
+  it('renders flat ReadOnlyProviderModelSection rows without badge clutter and wires icon refresh', () => {
     const onRefresh = vi.fn();
     const catalog = buildSampleCatalog();
 
@@ -140,56 +171,24 @@ describe('MekaProviderHubDetailSection', () => {
       />,
     );
 
-    expect(screen.queryByTestId('meka-provider-hub-sub2api-paused-notice')).toBeNull();
-    expect(
-      screen.getByText('newChat.modelSelector.mekaHub.assignedGroupLabel:{"name":"Engineering Pool"}'),
-    ).toBeTruthy();
+    expect(screen.queryByTestId('meka-provider-hub-source-summary')).toBeNull();
+    expect(screen.queryByTestId('meka-provider-hub-settings-plugin-badge')).toBeNull();
 
-    const summary = screen.getByTestId('meka-provider-hub-source-summary');
-    expect(summary.textContent).toContain('settings.providers.mekaHub.summaryOnline:{"count":2}');
-    expect(summary.textContent).toContain('settings.providers.models.modelCount:{"count":3}');
-
-    const models = screen.getAllByTestId('meka-provider-hub-settings-model');
-    expect(models).toHaveLength(3);
+    const list = screen.getByTestId('meka-provider-hub-settings-model-list');
+    const rows = within(list).getAllByRole('listitem');
+    expect(rows).toHaveLength(3);
     expect(screen.queryByText('Claude Closed')).toBeNull();
-    expect(screen.getByTestId('meka-provider-hub-settings-plugin-badge').textContent).toBe(
-      'settings.providers.mekaHub.pluginKindBadge',
-    );
-    expect(screen.getByText('Antigravity')).toBeTruthy();
-
-    const wireIds = screen
-      .getAllByTestId('meka-provider-hub-settings-model-wire-id')
-      .map((el) => el.textContent);
-    expect(wireIds).toEqual([
-      'claude-sonnet-4-5 · anthropic/claude-sonnet-4-5',
-      'claude-opus-4',
-      'gemini-2.5-pro',
-    ]);
-
-    const contexts = screen
-      .getAllByTestId('meka-provider-hub-settings-model-context')
-      .map((el) => el.textContent);
-    expect(contexts).toEqual(['200K', '1M', '1M']);
-
-    const efforts = screen
-      .getAllByTestId('meka-provider-hub-settings-model-efforts')
-      .map((el) => el.textContent);
-    expect(efforts[0]).toContain('effortLevels.low');
-    expect(efforts[0]).toContain('effortLevels.medium');
-    expect(efforts[0]).toContain('effortLevels.high');
-    expect(efforts[0]).toContain('effortLevels.max');
-    expect(efforts[1]).toContain('effortLevels.low:{"defaultValue":"low"}');
-    expect(efforts[1]).toContain('effortLevels.high:{"defaultValue":"high"}');
-    expect(efforts[1]).toContain('effortLevels.custom_tier:{"defaultValue":"custom_tier"}');
+    expect(rows[0]!.textContent).toContain('Claude Sonnet 4.5');
+    expect(rows[0]!.textContent).toContain('claude-sonnet-4-5 · 200K · Anthropic · Alice Workstation');
+    expect(rows[1]!.textContent).toContain('Claude Opus 4');
+    expect(rows[1]!.textContent).toContain('claude-opus-4 · 1M · Anthropic · Alice Workstation');
+    expect(rows[2]!.textContent).toContain('Gemini 2.5 Pro');
+    expect(rows[2]!.textContent).toContain('gemini-2.5-pro · 1M · Antigravity · Carol Studio');
 
     const statuses = screen
       .getAllByTestId('meka-provider-hub-settings-model-status')
       .map((el) => el.textContent);
-    expect(statuses).toEqual([
-      'settings.providers.mekaHub.modelOpen',
-      'newChat.modelSelector.mekaHub.statusPaused',
-      'settings.providers.mekaHub.modelOpen',
-    ]);
+    expect(statuses).toEqual(['newChat.modelSelector.mekaHub.statusPaused']);
 
     const refreshBtn = screen.getByTestId('meka-provider-hub-refresh-button');
     expect((refreshBtn as HTMLButtonElement).disabled).toBe(false);
@@ -219,23 +218,23 @@ describe('MekaProviderHubDetailSection', () => {
     const searchInput = screen.getByLabelText('settings.providers.models.search') as HTMLInputElement;
 
     fireEvent.change(searchInput, { target: { value: 'anthropic/claude-sonnet-4-5' } });
-    expect(screen.getAllByTestId('meka-provider-hub-settings-model')).toHaveLength(1);
+    expect(within(screen.getByTestId('meka-provider-hub-settings-model-list')).getAllByRole('listitem')).toHaveLength(1);
     expect(screen.getByText('Claude Sonnet 4.5')).toBeTruthy();
 
     fireEvent.change(searchInput, { target: { value: 'Antigravity' } });
-    expect(screen.getAllByTestId('meka-provider-hub-settings-model')).toHaveLength(1);
+    expect(within(screen.getByTestId('meka-provider-hub-settings-model-list')).getAllByRole('listitem')).toHaveLength(1);
     expect(screen.getByText('Gemini 2.5 Pro')).toBeTruthy();
 
     fireEvent.change(searchInput, { target: { value: 'Google' } });
-    expect(screen.getAllByTestId('meka-provider-hub-settings-model')).toHaveLength(1);
+    expect(within(screen.getByTestId('meka-provider-hub-settings-model-list')).getAllByRole('listitem')).toHaveLength(1);
     expect(screen.getByText('Gemini 2.5 Pro')).toBeTruthy();
 
     fireEvent.change(searchInput, { target: { value: 'non-existent-model-xyz' } });
-    expect(screen.queryAllByTestId('meka-provider-hub-settings-model')).toHaveLength(0);
+    expect(screen.queryByTestId('meka-provider-hub-settings-model-list')).toBeNull();
     expect(screen.getByTestId('meka-provider-hub-search-empty')).toBeTruthy();
   });
 
-  it('shows concrete catalog error details, per-source diagnostics, summary counts, and retry actions', () => {
+  it('shows concrete catalog error details, per-source diagnostics, and retry actions', () => {
     const onRefresh = vi.fn();
     const catalog: MekaProviderHubCatalogSnapshot = {
       ...createEmptyMekaProviderHubCatalogSnapshot(),
@@ -313,31 +312,22 @@ describe('MekaProviderHubDetailSection', () => {
       />,
     );
 
+    expect(screen.getByTestId('meka-provider-hub-error-notice')).toBeTruthy();
     expect(screen.getByTestId('meka-provider-hub-error-detail').textContent).toBe(
       'ERR_PSB_503: upstream gateway timeout',
     );
+
+    const diagnostics = screen.getByTestId('meka-provider-hub-source-diagnostics');
+    expect(within(diagnostics).getAllByTestId('meka-provider-hub-source-diagnostic-item')).toHaveLength(3);
+    expect(screen.getByText('E_PEER_OFFLINE: websocket closed')).toBeTruthy();
+    expect(screen.getByText('PROVIDER_SHARE_ALREADY_MEMBER')).toBeTruthy();
+
     fireEvent.click(screen.getByTestId('meka-provider-hub-error-retry-button'));
-    expect(onRefresh).toHaveBeenCalledTimes(1);
-
-    const summary = screen.getByTestId('meka-provider-hub-source-summary');
-    expect(summary.textContent).toContain('settings.providers.mekaHub.summaryPaused:{"count":1}');
-    expect(summary.textContent).toContain('settings.providers.mekaHub.summaryIssue:{"count":2}');
-
-    const diagnosticItems = screen.getAllByTestId('meka-provider-hub-source-diagnostic-item');
-    expect(diagnosticItems).toHaveLength(3);
-    const rawErrors = screen
-      .getAllByTestId('meka-provider-hub-source-diagnostic-error')
-      .map((el) => el.textContent);
-    expect(rawErrors).toEqual([
-      'E_PEER_OFFLINE: websocket closed',
-      'PROVIDER_SHARE_ALREADY_MEMBER',
-    ]);
-
     fireEvent.click(screen.getByTestId('meka-provider-hub-diagnostics-retry-button'));
     expect(onRefresh).toHaveBeenCalledTimes(2);
   });
 
-  it('renders unassigned group guidance when no group is assigned and paused badge when group is paused', () => {
+  it('renders unassigned group guidance when no group is assigned and paused notice when group is paused', () => {
     const unassigned: MekaProviderHubCatalogSnapshot = {
       ...createEmptyMekaProviderHubCatalogSnapshot(),
       status: 'ready',
@@ -367,7 +357,7 @@ describe('MekaProviderHubDetailSection', () => {
     expect(screen.getByTestId('meka-provider-hub-settings-group-paused')).toBeTruthy();
   });
 
-  it('marks all sources and models as paused in summary and list when assignedGroup is paused', () => {
+  it('marks all models as paused when assignedGroup is paused', () => {
     const base = buildSampleCatalog();
     const pausedGroupCatalog: MekaProviderHubCatalogSnapshot = {
       ...base,
@@ -387,10 +377,6 @@ describe('MekaProviderHubDetailSection', () => {
     );
 
     expect(screen.getByTestId('meka-provider-hub-settings-group-paused')).toBeTruthy();
-    const summary = screen.getByTestId('meka-provider-hub-source-summary');
-    expect(summary.textContent).toContain('settings.providers.mekaHub.summaryPaused:{"count":2}');
-    expect(summary.textContent).not.toContain('settings.providers.mekaHub.summaryOnline');
-
     const statuses = screen
       .getAllByTestId('meka-provider-hub-settings-model-status')
       .map((el) => el.textContent);
@@ -401,7 +387,7 @@ describe('MekaProviderHubDetailSection', () => {
     ]);
   });
 
-  it('renders shared source quota cards with QuotaBar, disabled notice, and per-model remaining quota', () => {
+  it('renders shared source quotas via embedded QuotaHoverCard, disabled notice, and per-model remaining quota', () => {
     const nowMs = Date.now();
     const catalog: MekaProviderHubCatalogSnapshot = {
       ...createEmptyMekaProviderHubCatalogSnapshot(),
@@ -587,5 +573,83 @@ describe('MekaProviderHubDetailSection', () => {
 
     expect(screen.queryByTestId('meka-provider-hub-source-quotas')).toBeNull();
     expect(screen.queryByTestId('meka-provider-hub-source-quota-disabled')).toBeNull();
+  });
+
+  it('highlights device_link_stopped and device_unreachable diagnostics while keeping own_device models visible', () => {
+    const ownDeviceCatalog: MekaProviderHubCatalogSnapshot = {
+      ...createEmptyMekaProviderHubCatalogSnapshot(),
+      status: 'ready',
+      fetchedAt: 2000,
+      assignedGroup: { groupId: 'mhg_own', name: 'Own Pool', status: 'open' },
+      sharedSources: [
+        {
+          sourceId: 'src_own_oregon',
+          ownerPersonId: 1,
+          ownerName: 'Self',
+          hostDeviceId: 'dev-oregon',
+          hostDeviceName: 'Oregon',
+          localProviderId: 'openai',
+          providerName: 'OpenAI',
+          providerKind: 'subscription',
+          cindyShareId: null,
+          deviceKey: 'dev-oregon',
+          bindMode: 'own_device',
+          membershipState: 'self_account',
+          hostOnline: true,
+          sourceStatus: 'open',
+          models: [
+            {
+              modelId: 'm_own_1',
+              modelKey: 'gpt-5.4',
+              displayName: 'GPT-5.4',
+              agents: { codex: { wireModelId: 'gpt-5.4' } },
+              effectiveStatus: 'open',
+            },
+          ],
+        },
+      ],
+    };
+
+    deviceLinkMock.linkStatus = 'stopped';
+    deviceLinkMock.selectableDevicesLoaded = true;
+    deviceLinkMock.selectableDevices = [];
+
+    const { rerender } = render(
+      <MekaProviderHubDetailSection
+        catalog={ownDeviceCatalog}
+        refreshing={false}
+        onRefresh={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText('GPT-5.4')).toBeTruthy();
+    expect(
+      screen.getAllByTestId('meka-provider-hub-settings-model-status').map((el) => el.textContent),
+    ).toEqual(['newChat.modelSelector.mekaHub.statusDeviceLinkStopped']);
+    expect(screen.getByText('settings.providers.mekaHub.diagDeviceLinkStopped')).toBeTruthy();
+    expect(screen.getByTestId('meka-provider-hub-source-diagnostic-status').className).toContain(
+      'text-[var(--error-fg)]',
+    );
+
+    deviceLinkMock.linkStatus = 'online';
+    deviceLinkMock.selectableDevicesLoaded = true;
+    deviceLinkMock.selectableDevices = [{ deviceId: 'dev-other', online: true }];
+
+    rerender(
+      <MekaProviderHubDetailSection
+        catalog={ownDeviceCatalog}
+        refreshing={false}
+        onRefresh={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText('GPT-5.4')).toBeTruthy();
+    expect(
+      screen.getAllByTestId('meka-provider-hub-settings-model-status').map((el) => el.textContent),
+    ).toEqual(['newChat.modelSelector.mekaHub.statusDeviceUnreachable']);
+    expect(screen.getByText('settings.providers.mekaHub.diagDeviceUnreachable')).toBeTruthy();
+    expect(screen.getByTestId('meka-provider-hub-source-diagnostic-status').className).toContain(
+      'text-[var(--error-fg)]',
+    );
   });
 });

@@ -58,3 +58,58 @@ it('keeps different route IDs visible while deduplicating the same ID across eng
   ]);
   expect(screen.getByText('chatgpt/gpt-6.1-sol')).toBeTruthy();
 });
+
+it('supports additive key, icon, subtitle, trailing, toolbar, noteTestId, and refreshButtonTestId props', () => {
+  const onRefresh = vi.fn();
+  const { rerender } = render(
+    <ReadOnlyProviderModelSection
+      title="Available models"
+      models={[
+        {
+          key: 'src-a::gpt-5.4',
+          id: 'gpt-5.4',
+          name: 'GPT-5.4',
+          icon: <span data-testid="row-icon-a">A</span>,
+          subtitle: 'gpt-5.4 · 1M · OpenAI · Mac A',
+          trailing: <span data-testid="row-trailing-a">92%</span>,
+        },
+        {
+          key: 'src-b::gpt-5.4',
+          id: 'gpt-5.4',
+          name: 'GPT-5.4',
+          icon: <span data-testid="row-icon-b">B</span>,
+          subtitle: 'gpt-5.4 · OpenAI · Mac B',
+          trailing: <span data-testid="row-trailing-b">Paused</span>,
+        },
+      ]}
+      note={null}
+      toolbar={<input aria-label="Search models" />}
+      onRefresh={onRefresh}
+      refreshButtonTestId="custom-refresh-btn"
+      testId="custom-models-list"
+    />,
+  );
+
+  expect(screen.getByTestId('custom-models-list')).toBeTruthy();
+  expect(screen.getAllByRole('listitem')).toHaveLength(2);
+  expect(screen.getByTestId('row-icon-a')).toBeTruthy();
+  expect(screen.getByTestId('row-icon-b')).toBeTruthy();
+  expect(screen.getByText('gpt-5.4 · 1M · OpenAI · Mac A')).toBeTruthy();
+  expect(screen.getByText('gpt-5.4 · OpenAI · Mac B')).toBeTruthy();
+  expect(screen.getByTestId('row-trailing-a').textContent).toBe('92%');
+  expect(screen.getByTestId('row-trailing-b').textContent).toBe('Paused');
+  expect(screen.getByLabelText('Search models')).toBeTruthy();
+
+  fireEvent.click(screen.getByTestId('custom-refresh-btn'));
+  expect(onRefresh).toHaveBeenCalledTimes(1);
+
+  rerender(
+    <ReadOnlyProviderModelSection
+      title="Available models"
+      models={[]}
+      note="Empty state"
+      noteTestId="custom-note"
+    />,
+  );
+  expect(screen.getByTestId('custom-note').textContent).toBe('Empty state');
+});
