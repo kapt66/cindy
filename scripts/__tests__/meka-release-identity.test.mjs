@@ -140,9 +140,12 @@ test('Windows release keeps the old Meka signing service without exposing its to
   assert.match(packager, /delete forgeEnv\.NPKG_TOKEN/);
   assert.match(signer, /os\.environ\.get\("NPKG_TOKEN"/);
   assert.doesNotMatch(signer, /sys\.argv\[2\]/);
-  assert.match(signer, /SIGNING_POLL_ATTEMPTS = 200/);
-  assert.match(signer, /SIGNING_POLL_INTERVAL_SECONDS = 3/);
-  assert.match(signer, /range\(SIGNING_POLL_ATTEMPTS\)/);
+  assert.match(signer, /SIGNING_POLL_SCHEDULE = \(0\.5, 0\.5, 1\.0, 1\.0, 2\.0\)/);
+  assert.match(signer, /SIGNING_POLL_MAX_INTERVAL_SECONDS = 3\.0/);
+  assert.match(signer, /SIGNING_POLL_TIMEOUT_SECONDS = 600/);
+  assert.match(signer, /SIGNING_POLL_MAX_ATTEMPTS = 250/);
+  assert.match(signer, /zipfile\.ZIP_STORED/);
+  assert.match(signer, /requests\.Session\(\)/);
 });
 
 test('Windows sign.py stages .dll and .node PE binaries as .exe for NPKG and fails closed if unsigned', () => {
@@ -162,13 +165,18 @@ test('Windows sign.py stages .dll and .node PE binaries as .exe for NPKG and fai
   );
 
   const pythonTest = `
+import http.client
+import http.server
 import importlib.util
 import io
+import json
 import os
 import struct
 import sys
 import tempfile
+import threading
 import types
+import urllib.parse
 import zipfile
 
 spec = importlib.util.spec_from_file_location("cindy_sign", sys.argv[1])
@@ -209,81 +217,387 @@ if os.path.isfile(runtime_dll):
     assert sign_mod.has_pe_authenticode_signature(runtime_dll) is True
 
 class FakeResponse:
-    def __init__(self, status_code=200, json_data=None, content=b""):
+    def __init__(self, status_code=200, json_data=None, content=b"", headers=None, json_error=False):
         self.status_code = status_code
         self._json = json_data
         self._content = content
+        self.headers = headers or {}
+        self._json_error = json_error
+        self.closed = False
     def json(self):
+        if self._json_error:
+            raise ValueError("not json")
         return self._json
     def raise_for_status(self):
         if self.status_code >= 400:
             raise RuntimeError(f"HTTP {self.status_code}")
     def iter_content(self, chunk_size=65536):
         yield self._content
+    def close(self):
+        self.closed = True
 
 class FakeRequestException(Exception):
     pass
 
-def make_fake_requests(sign_only_exe=True, actually_sign=True):
-    state = {"uploaded_entries": [], "signed_zip": b""}
-    mod = types.SimpleNamespace(RequestException=FakeRequestException)
+def make_fake_requests(
+    sign_only_exe=True,
+    actually_sign=True,
+    upload_plan=None,
+    poll_plan=None,
+    download_plan=None,
+):
+    state = {
+        "uploaded_entries": [],
+        "uploaded_compress_types": [],
+        "uploaded_comments": [],
+        "uploaded_timeouts": [],
+        "signed_zip": b"",
+        "sessions_created": 0,
+        "sessions_closed": 0,
+        "post_calls": 0,
+        "poll_calls": 0,
+        "download_calls": 0,
+    }
+    upload_queue = list(upload_plan or [])
+    poll_queue = list(poll_plan or [])
+    download_queue = list(download_plan or [])
+
     def post(url, headers=None, data=None, files=None, timeout=None):
+        state["post_calls"] += 1
+        state["uploaded_timeouts"].append(timeout)
         raw_zip = files[0][1][1].read()
-        out_buf = io.BytesIO()
-        with zipfile.ZipFile(io.BytesIO(raw_zip), "r") as zin, zipfile.ZipFile(out_buf, "w") as zout:
+        with zipfile.ZipFile(io.BytesIO(raw_zip), "r") as zin:
+            state["uploaded_comments"].append(zin.comment)
+            state["uploaded_compress_types"].append([info.compress_type for info in zin.infolist()])
             names = zin.namelist()
             state["uploaded_entries"].append(names)
-            for name in names:
-                payload = zin.read(name)
-                if actually_sign and (not sign_only_exe or name.lower().endswith(".exe")):
-                    is_pe64 = struct.unpack_from("<H", payload, 0x80 + 24)[0] == 0x20B
-                    payload = make_pe(pe64=is_pe64, signed=True)
-                zout.writestr(f"signed/{name}", payload)
-        state["signed_zip"] = out_buf.getvalue()
+            if upload_queue:
+                action = upload_queue.pop(0)
+                if isinstance(action, Exception):
+                    raise action
+                return action
+            out_buf = io.BytesIO()
+            with zipfile.ZipFile(out_buf, "w") as zout:
+                for name in names:
+                    payload = zin.read(name)
+                    if actually_sign and (not sign_only_exe or name.lower().endswith(".exe")):
+                        is_pe64 = struct.unpack_from("<H", payload, 0x80 + 24)[0] == 0x20B
+                        payload = make_pe(pe64=is_pe64, signed=True)
+                    zout.writestr(f"signed/{name}", payload)
+            state["signed_zip"] = out_buf.getvalue()
         return FakeResponse(201, {"id": 42})
+
     def get(url, headers=None, stream=False, timeout=None):
         if url.endswith("/api/v1/packages/42/"):
+            state["poll_calls"] += 1
+            if poll_queue:
+                action = poll_queue.pop(0)
+                if isinstance(action, Exception):
+                    raise action
+                return action
             return FakeResponse(200, {"sign_status": "completed", "sign_file": "/download/42.zip"})
         if url.endswith("/download/42.zip"):
+            state["download_calls"] += 1
+            if download_queue:
+                action = download_queue.pop(0)
+                if isinstance(action, Exception):
+                    raise action
+                return action
             return FakeResponse(200, content=state["signed_zip"])
         raise AssertionError(f"unexpected URL: {url}")
-    mod.post = post
-    mod.get = get
+
+    class FakeSession:
+        def __init__(self):
+            state["sessions_created"] += 1
+        def post(self, *args, **kwargs):
+            return post(*args, **kwargs)
+        def get(self, *args, **kwargs):
+            return get(*args, **kwargs)
+        def close(self):
+            state["sessions_closed"] += 1
+        def __enter__(self):
+            return self
+        def __exit__(self, exc_type, exc, tb):
+            self.close()
+
+    mod = types.SimpleNamespace(
+        RequestException=FakeRequestException,
+        Session=FakeSession,
+        post=post,
+        get=get,
+    )
     return mod, state
 
-with tempfile.TemporaryDirectory(prefix="cindy-sign-test-") as tmp:
-    # 1. .exe, .node, .dll (both PE32 and PE32+, including uppercase) all sign and preserve original filename
-    for filename, pe64, expected_entry in [
-        ("CindyMeka.exe", True, "CindyMeka.exe"),
-        ("cindy-agent-net.node", True, "cindy-agent-net.node.exe"),
-        ("vec0.dll", False, "vec0.dll.exe"),
-        ("UPPERCASE.DLL", True, "UPPERCASE.DLL.exe"),
-    ]:
-        target = os.path.join(tmp, filename)
-        with open(target, "wb") as f:
-            f.write(make_pe(pe64=pe64, signed=False))
-        assert sign_mod.has_pe_authenticode_signature(target) is False
-        fake_req, state = make_fake_requests(sign_only_exe=True, actually_sign=True)
-        sign_mod.requests = fake_req
-        sign_mod.sign_file(target, "test-token")
-        assert state["uploaded_entries"] == [[expected_entry]], (filename, state["uploaded_entries"])
-        assert sign_mod.has_pe_authenticode_signature(target) is True, filename
+original_sleep = sign_mod.time.sleep
+recorded_sleeps = []
+sign_mod.time.sleep = lambda seconds: recorded_sleeps.append(seconds)
 
-    # 2. If NPKG returns an unsigned binary, sign_file must fail closed and leave original untouched
-    unsigned_target = os.path.join(tmp, "better_sqlite3.node")
-    original_bytes = make_pe(pe64=True, signed=False)
-    with open(unsigned_target, "wb") as f:
-        f.write(original_bytes)
-    fake_req, _ = make_fake_requests(sign_only_exe=True, actually_sign=False)
-    sign_mod.requests = fake_req
-    try:
-        sign_mod.sign_file(unsigned_target, "test-token")
-    except SystemExit as exc:
-        assert exc.code == 1
-    else:
-        raise AssertionError("expected sign_file to fail closed when returned PE is unsigned")
-    with open(unsigned_target, "rb") as f:
-        assert f.read() == original_bytes
+try:
+    with tempfile.TemporaryDirectory(prefix="cindy-sign-test-") as tmp:
+        for filename, pe64, expected_entry in [
+            ("CindyMeka.exe", True, "CindyMeka.exe"),
+            ("cindy-agent-net.node", True, "cindy-agent-net.node.exe"),
+            ("vec0.dll", False, "vec0.dll.exe"),
+            ("UPPERCASE.DLL", True, "UPPERCASE.DLL.exe"),
+        ]:
+            target = os.path.join(tmp, filename)
+            with open(target, "wb") as f:
+                f.write(make_pe(pe64=pe64, signed=False))
+            assert sign_mod.has_pe_authenticode_signature(target) is False
+            fake_req, state = make_fake_requests(sign_only_exe=True, actually_sign=True)
+            sign_mod.requests = fake_req
+            os.environ.pop("CINDY_WIN_SIGN_ZIP_MODE", None)
+            sign_mod.sign_file(target, "test-token")
+            assert state["uploaded_entries"] == [[expected_entry]], (filename, state["uploaded_entries"])
+            assert state["uploaded_compress_types"] == [[zipfile.ZIP_STORED]], state["uploaded_compress_types"]
+            assert state["uploaded_timeouts"] == [(30, 300)], state["uploaded_timeouts"]
+            assert state["sessions_created"] == 1 and state["sessions_closed"] == 1
+            assert sign_mod.has_pe_authenticode_signature(target) is True, filename
+
+        deflated_target = os.path.join(tmp, "deflated.dll")
+        with open(deflated_target, "wb") as f:
+            f.write(make_pe(pe64=True, signed=False))
+        os.environ["CINDY_WIN_SIGN_ZIP_MODE"] = "deflated"
+        try:
+            fake_req, state = make_fake_requests(sign_only_exe=True, actually_sign=True)
+            sign_mod.requests = fake_req
+            sign_mod.sign_file(deflated_target, "test-token")
+            assert state["uploaded_compress_types"] == [[zipfile.ZIP_DEFLATED]]
+        finally:
+            os.environ.pop("CINDY_WIN_SIGN_ZIP_MODE", None)
+
+        recorded_sleeps.clear()
+        poll_target = os.path.join(tmp, "poll.exe")
+        with open(poll_target, "wb") as f:
+            f.write(make_pe(pe64=True, signed=False))
+        fake_req, state = make_fake_requests(
+            poll_plan=[
+                FakeResponse(200, {"sign_status": "pending"}),
+                FakeResponse(200, {"sign_status": "pending"}),
+                FakeResponse(200, {"sign_status": "pending"}),
+                FakeResponse(200, {"sign_status": "pending"}),
+                FakeResponse(200, {"sign_status": "pending"}),
+                FakeResponse(200, {"sign_status": "pending"}),
+            ],
+        )
+        sign_mod.requests = fake_req
+        sign_mod.sign_file(poll_target, "test-token")
+        assert recorded_sleeps == [0.5, 0.5, 1.0, 1.0, 2.0, 3.0], recorded_sleeps
+
+        recorded_sleeps.clear()
+        retry_target = os.path.join(tmp, "retry.exe")
+        with open(retry_target, "wb") as f:
+            f.write(make_pe(pe64=True, signed=False))
+        fake_req, state = make_fake_requests(
+            upload_plan=[
+                FakeResponse(502, content=b"<html>Bad Gateway</html>", json_error=True),
+                FakeResponse(429, content=b"<html>Rate Limited</html>", headers={"Retry-After": "1.5"}, json_error=True),
+                FakeRequestException("transient reset"),
+            ],
+            poll_plan=[
+                FakeResponse(503, content=b"<html>Unavailable</html>", json_error=True),
+                FakeResponse(429, headers={"Retry-After": "0.25"}, json_error=True),
+            ],
+            download_plan=[
+                FakeResponse(502, content=b"<html>Bad Gateway</html>", json_error=True),
+            ],
+        )
+        sign_mod.requests = fake_req
+        sign_mod.sign_file(retry_target, "test-token")
+        assert state["post_calls"] == 4, state["post_calls"]
+        assert len(set(state["uploaded_comments"])) == 4, state["uploaded_comments"]
+        assert recorded_sleeps == [1.0, 1.5, 4.0, 1.0, 0.25, 1.0], recorded_sleeps
+        assert sign_mod.has_pe_authenticode_signature(retry_target) is True
+
+        conflict_target = os.path.join(tmp, "conflict.exe")
+        with open(conflict_target, "wb") as f:
+            f.write(make_pe(pe64=True, signed=False))
+        fake_req, state = make_fake_requests(
+            upload_plan=[
+                FakeResponse(409, {"conflict_id": 101}),
+                FakeResponse(409, {"conflict_id": 102}),
+                FakeResponse(409, {"conflict_id": 103}),
+            ],
+        )
+        sign_mod.requests = fake_req
+        sign_mod.sign_file(conflict_target, "test-token")
+        assert state["post_calls"] == 4
+        assert len(set(state["uploaded_comments"])) == 4
+
+        conflict_fail_target = os.path.join(tmp, "conflict-fail.exe")
+        with open(conflict_fail_target, "wb") as f:
+            f.write(make_pe(pe64=True, signed=False))
+        fake_req, state = make_fake_requests(
+            upload_plan=[
+                FakeResponse(409, {"conflict_id": 201}),
+                FakeResponse(409, {"conflict_id": 202}),
+                FakeResponse(409, {"conflict_id": 203}),
+                FakeResponse(409, {"conflict_id": 204}),
+            ],
+        )
+        sign_mod.requests = fake_req
+        try:
+            sign_mod.sign_file(conflict_fail_target, "test-token")
+        except SystemExit as exc:
+            assert exc.code == 1
+        else:
+            raise AssertionError("expected 4th 409 conflict to fail")
+
+        unsigned_target = os.path.join(tmp, "better_sqlite3.node")
+        original_bytes = make_pe(pe64=True, signed=False)
+        with open(unsigned_target, "wb") as f:
+            f.write(original_bytes)
+        fake_req, _ = make_fake_requests(sign_only_exe=True, actually_sign=False)
+        sign_mod.requests = fake_req
+        try:
+            sign_mod.sign_file(unsigned_target, "test-token")
+        except SystemExit as exc:
+            assert exc.code == 1
+        else:
+            raise AssertionError("expected sign_file to fail closed when returned PE is unsigned")
+        with open(unsigned_target, "rb") as f:
+            assert f.read() == original_bytes
+
+        server_state = {"post_count": 0, "poll_count": 0, "comments": [], "signed_zip": b""}
+
+        class MockNpkgHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, fmt, *args):
+                return
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                body = self.rfile.read(length)
+                zip_start = body.find(b"PK\\x03\\x04")
+                assert zip_start >= 0
+                marker_idx = body.find(b"\\r\\n--", zip_start)
+                raw_zip = body[zip_start:marker_idx] if marker_idx > zip_start else body[zip_start:]
+                with zipfile.ZipFile(io.BytesIO(raw_zip), "r") as zin:
+                    server_state["comments"].append(zin.comment)
+                    info = zin.infolist()[0]
+                    assert info.compress_type == zipfile.ZIP_STORED
+                    entry_name = info.filename
+                    payload = zin.read(entry_name)
+                server_state["post_count"] += 1
+                if server_state["post_count"] == 1:
+                    self.send_response(502)
+                    self.send_header("Content-Type", "text/html")
+                    self.end_headers()
+                    self.wfile.write(b"<html>502 Bad Gateway</html>")
+                    return
+                if server_state["post_count"] == 2:
+                    self.send_response(409)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(json.dumps({"conflict_id": 77}).encode())
+                    return
+                out_buf = io.BytesIO()
+                with zipfile.ZipFile(out_buf, "w") as zout:
+                    zout.writestr(f"signed/{entry_name}", make_pe(pe64=True, signed=True))
+                server_state["signed_zip"] = out_buf.getvalue()
+                self.send_response(201)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps({"id": 99}).encode())
+            def do_GET(self):
+                if self.path == "/api/v1/packages/99/":
+                    server_state["poll_count"] += 1
+                    if server_state["poll_count"] == 1:
+                        self.send_response(429)
+                        self.send_header("Retry-After", "0")
+                        self.end_headers()
+                        self.wfile.write(b"slow down")
+                        return
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    if server_state["poll_count"] == 2:
+                        self.wfile.write(json.dumps({"sign_status": "pending"}).encode())
+                    else:
+                        self.wfile.write(json.dumps({"sign_status": "completed", "sign_file": "/download/99.zip"}).encode())
+                    return
+                if self.path == "/download/99.zip":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/zip")
+                    self.end_headers()
+                    self.wfile.write(server_state["signed_zip"])
+                    return
+                self.send_response(404)
+                self.end_headers()
+
+        class HttpClientResponse:
+            def __init__(self, status_code, body, headers):
+                self.status_code = status_code
+                self._body = body
+                self.headers = headers
+            def json(self):
+                return json.loads(self._body.decode("utf-8"))
+            def iter_content(self, chunk_size=65536):
+                for idx in range(0, len(self._body), chunk_size):
+                    yield self._body[idx:idx + chunk_size]
+            def close(self):
+                return
+
+        class HttpClientSession:
+            def _request(self, method, url, headers=None, data=None, files=None, stream=False, timeout=None):
+                parsed = urllib.parse.urlparse(url)
+                req_headers = dict(headers or {})
+                body = b""
+                if files:
+                    boundary = "cindy-test-boundary"
+                    parts = []
+                    for key, value in (data or {}).items():
+                        parts.append(f"--{boundary}\\r\\nContent-Disposition: form-data; name=\\"{key}\\"\\r\\n\\r\\n{value}\\r\\n".encode())
+                    for field, file_tuple in files:
+                        fname, stream_obj, ctype = file_tuple
+                        content = stream_obj.read()
+                        parts.append(
+                            f"--{boundary}\\r\\nContent-Disposition: form-data; name=\\"{field}\\"; filename=\\"{fname}\\"\\r\\nContent-Type: {ctype}\\r\\n\\r\\n".encode()
+                            + content
+                            + b"\\r\\n"
+                        )
+                    parts.append(f"--{boundary}--\\r\\n".encode())
+                    body = b"".join(parts)
+                    req_headers["Content-Type"] = f"multipart/form-data; boundary={boundary}"
+                    req_headers["Content-Length"] = str(len(body))
+                conn = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=10)
+                try:
+                    conn.request(method, parsed.path, body=body, headers=req_headers)
+                    resp = conn.getresponse()
+                    raw = resp.read()
+                    resp_headers = dict(resp.getheaders())
+                    return HttpClientResponse(resp.status, raw, resp_headers)
+                finally:
+                    conn.close()
+            def post(self, url, **kwargs):
+                return self._request("POST", url, **kwargs)
+            def get(self, url, **kwargs):
+                return self._request("GET", url, **kwargs)
+            def close(self):
+                return
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), MockNpkgHandler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        original_origin = sign_mod.SERVICE_ORIGIN
+        try:
+            sign_mod.SERVICE_ORIGIN = f"http://127.0.0.1:{server.server_port}"
+            sign_mod.requests = types.SimpleNamespace(
+                RequestException=OSError,
+                Session=HttpClientSession,
+            )
+            http_target = os.path.join(tmp, "mock-http.node")
+            with open(http_target, "wb") as f:
+                f.write(make_pe(pe64=True, signed=False))
+            sign_mod.sign_file(http_target, "test-token")
+            assert server_state["post_count"] == 3, server_state["post_count"]
+            assert len(set(server_state["comments"])) == 3, server_state["comments"]
+            assert server_state["poll_count"] == 3, server_state["poll_count"]
+            assert sign_mod.has_pe_authenticode_signature(http_target) is True
+        finally:
+            sign_mod.SERVICE_ORIGIN = original_origin
+            server.shutdown()
+            server.server_close()
+finally:
+    sign_mod.time.sleep = original_sleep
 `;
 
   const result = spawnSync(pythonBin, ['-c', pythonTest, signScriptPath, signedRuntimeDll], {
