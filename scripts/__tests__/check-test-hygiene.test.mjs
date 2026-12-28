@@ -722,3 +722,139 @@ test("compareWithBaseline only lets counts stay or shrink", async () => {
 		fs.rmSync(root, { recursive: true, force: true });
 	}
 });
+
+test("push uses CINDY_CI_VERIFIED_BASE_SHA in shallow clones when event.before is absent and fails closed on invalid SHA", async () => {
+	const tmpRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "cindy-hygiene-shallow-")));
+	const originDir = path.join(tmpRoot, "origin");
+	const shallowDir = path.join(tmpRoot, "shallow");
+	const requireDesktop = createRequire(new URL("../../apps/desktop/package.json", import.meta.url));
+	const parserModules = path.dirname(path.dirname(path.dirname(requireDesktop.resolve("typescript"))));
+	const baseEnv = {
+		...process.env,
+		CI: "",
+		GITHUB_EVENT_PATH: "",
+		GITHUB_EVENT_NAME: "",
+		GITHUB_BASE_REF: "",
+		GITHUB_SHA: "",
+		CINDY_CI_VERIFIED_BASE_SHA: "",
+		NODE_PATH: parserModules,
+	};
+	for (const key of Object.keys(baseEnv)) if (key.startsWith("GIT_")) delete baseEnv[key];
+	const gitIn = (cwd, ...args) =>
+		execFileSync("git", args, { cwd, env: baseEnv, encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] }).trim();
+	const commitIn = (cwd, message) => {
+		gitIn(cwd, "add", ".");
+		gitIn(
+			cwd,
+			"-c", "user.name=Test",
+			"-c", "user.email=test@example.invalid",
+			"-c", "commit.gpgsign=false",
+			"commit", "--no-verify", "-q", "-m", message,
+		);
+		return gitIn(cwd, "rev-parse", "HEAD");
+	};
+	try {
+		fs.mkdirSync(path.join(originDir, "scripts"), { recursive: true });
+		fs.mkdirSync(path.join(originDir, "apps", "sample"), { recursive: true });
+		fs.writeFileSync(
+			path.join(originDir, "scripts", "test-workspaces.config.mjs"),
+			"export default { workspaces: [{ name: 'sample', cwd: 'apps/sample' }] };",
+		);
+		const testRel = "apps/sample/sample.test.ts";
+		const baselineRel = "scripts/test-hygiene-baseline.json";
+		const writeState = (reads, baselineFiles) => {
+			fs.writeFileSync(
+				path.join(originDir, testRel),
+				Array.from({ length: reads }, (_, i) => `readFileSync(resolve(__dirname, '../f${i}.ts'), 'utf8');`).join("\n") + "\n",
+			);
+			fs.writeFileSync(
+				path.join(originDir, baselineRel),
+				JSON.stringify({ rules: ["resetModules", "realWaits", "shortRealWaits", "sourceReads", "nonBigintInode"], files: baselineFiles }, null, 2),
+			);
+		};
+		gitIn(originDir, "init", "-q", "-b", "meka/main");
+		writeState(0, {});
+		const verifiedGreenSha = commitIn(originDir, "green base A");
+
+		writeState(1, { [testRel]: { sourceReads: 1 } });
+		const foldedBadSha = commitIn(originDir, "folded bad B");
+
+		writeState(1, { [testRel]: { sourceReads: 1 } });
+		fs.writeFileSync(path.join(originDir, "README.md"), "followup\n");
+		const raisedHeadSha = commitIn(originDir, "followup C keeping raised baseline");
+
+		gitIn(tmpRoot, "clone", "-q", "--depth=1", "--no-single-branch", `file://${originDir.replace(/\\/g, "/")}`, shallowDir);
+		gitIn(shallowDir, "fetch", "-q", "--no-tags", "--depth=1", "origin", verifiedGreenSha);
+
+		assert.throws(
+			() => gitIn(shallowDir, "rev-parse", "--verify", "--quiet", `${foldedBadSha}^{commit}`),
+			"folded commit B must not exist in shallow clone",
+		);
+		assert.equal(gitIn(shallowDir, "rev-parse", "HEAD"), raisedHeadSha);
+
+		const eventPath = path.join(tmpRoot, "push-event.json");
+		fs.writeFileSync(eventPath, JSON.stringify({ before: foldedBadSha }));
+
+		const runInShallow = async (args = [], extraEnv = {}) => {
+			const lines = [];
+			try {
+				const status = await main(args, {
+					root: shallowDir,
+					env: { ...baseEnv, ...extraEnv },
+					log: (line) => lines.push(String(line)),
+					error: (line) => lines.push(String(line)),
+				});
+				return { status, output: lines.join("\n") };
+			} catch (err) {
+				return { status: 1, output: String(err?.message ?? err) };
+			}
+		};
+
+		const withoutVerified = await runInShallow([], {
+			GITHUB_EVENT_NAME: "push",
+			GITHUB_EVENT_PATH: eventPath,
+		});
+		assert.notEqual(withoutVerified.status, 0);
+		assert.match(withoutVerified.output, /trusted Git base cannot be read/i);
+
+		const raisedDetected = await runInShallow([], {
+			GITHUB_EVENT_NAME: "push",
+			GITHUB_EVENT_PATH: eventPath,
+			CINDY_CI_VERIFIED_BASE_SHA: verifiedGreenSha,
+		});
+		assert.notEqual(raisedDetected.status, 0);
+		assert.match(raisedDetected.output, /baseline.*(?:increase|raise)/i);
+
+		const cliBaseIgnored = await runInShallow(["--base", raisedHeadSha], {
+			GITHUB_EVENT_NAME: "push",
+			GITHUB_EVENT_PATH: eventPath,
+			CINDY_CI_VERIFIED_BASE_SHA: verifiedGreenSha,
+		});
+		assert.notEqual(cliBaseIgnored.status, 0);
+		assert.match(cliBaseIgnored.output, /baseline.*(?:increase|raise)/i);
+
+		for (const badSha of ["bad", "0".repeat(40), "HEAD", "refs/heads/meka/main"]) {
+			const invalidRes = await runInShallow([], {
+				GITHUB_EVENT_NAME: "push",
+				GITHUB_EVENT_PATH: eventPath,
+				CINDY_CI_VERIFIED_BASE_SHA: badSha,
+			});
+			assert.notEqual(invalidRes.status, 0, badSha);
+			assert.match(invalidRes.output, /trusted Git base is invalid for push/i);
+		}
+
+		fs.writeFileSync(path.join(shallowDir, testRel), "\n");
+		fs.writeFileSync(
+			path.join(shallowDir, baselineRel),
+			JSON.stringify({ rules: ["resetModules", "realWaits", "shortRealWaits", "sourceReads", "nonBigintInode"], files: {} }, null, 2),
+		);
+		const repairedPass = await runInShallow([], {
+			GITHUB_EVENT_NAME: "push",
+			GITHUB_EVENT_PATH: eventPath,
+			CINDY_CI_VERIFIED_BASE_SHA: verifiedGreenSha,
+		});
+		assert.equal(repairedPass.status, 0, repairedPass.output);
+	} finally {
+		fs.rmSync(tmpRoot, { recursive: true, force: true });
+	}
+});

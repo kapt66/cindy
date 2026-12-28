@@ -54,10 +54,32 @@ export function needsDatabaseTests(files, entrypoints = new Set()) {
     || /^apps\/desktop\/src\/main\/__tests__\/(?:.*Migration|schemaDriftRepair|betterSqliteFactory|.*LocalSessions|codexHistoryPromptInit|orcaStaleIndexCleanup)\.test\.ts$/.test(file));
 }
 
-export function detectDatabaseChanges({ eventName, event = {}, head, root = ROOT, git = execFileSync }) {
+export function detectDatabaseChanges({
+  eventName,
+  event = {},
+  head,
+  root = ROOT,
+  git = execFileSync,
+  verifiedBaseSha = process.env.CINDY_CI_VERIFIED_BASE_SHA,
+  forceFull = process.env.CINDY_CI_DATABASE_FORCE_FULL === 'true',
+}) {
+  if (forceFull === true) {
+    return {
+      required: true,
+      fullDb: true,
+      files: undefined,
+      reason: 'Verified push base unavailable; run all database regressions',
+    };
+  }
+  const normalizedVerifiedBase = typeof verifiedBaseSha === 'string' ? verifiedBaseSha.trim() : '';
+  if (eventName === 'push' && normalizedVerifiedBase) {
+    if (!/^[a-f0-9]{40}$/i.test(normalizedVerifiedBase) || /^0+$/.test(normalizedVerifiedBase)) {
+      throw new Error('Database CI requires complete event base/head commit SHAs');
+    }
+  }
   const base = eventName === 'pull_request' ? event.pull_request?.base?.sha
     : eventName === 'merge_group' ? event.merge_group?.base_sha
-      : eventName === 'push' ? event.before : undefined;
+      : eventName === 'push' ? (normalizedVerifiedBase || event.before) : undefined;
   if (!base || /^0+$/.test(base)) return { required: true, reason: 'No event base; run all database regressions' };
   if (!/^[a-f0-9]{40}$/i.test(base) || !/^[a-f0-9]{40}$/i.test(head ?? '')) {
     throw new Error('Database CI requires complete event base/head commit SHAs');

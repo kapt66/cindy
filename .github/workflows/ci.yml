@@ -42,6 +42,9 @@ jobs:
     name: Select CI jobs
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
     outputs:
       client: ${{ steps.changes.outputs.client }}
       host: ${{ steps.changes.outputs.host }}
@@ -66,6 +69,8 @@ jobs:
       windows_git_checks: ${{ steps.changes.outputs.windows_git_checks }}
       database_maybe: ${{ steps.changes.outputs.database_maybe }}
       windows_runner_checks: ${{ steps.changes.outputs.windows_runner_checks }}
+      verified_base_sha: ${{ steps.changes.outputs.verified_base_sha }}
+      database_force_full: ${{ steps.changes.outputs.database_force_full }}
     steps:
       - name: Checkout CI scripts
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -82,6 +87,8 @@ jobs:
         id: changes
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
         run: node scripts/ci-changes.mjs
 
   # 静态门禁与跨端仓级契约始终运行（永不跳过）；仅内置 Skill / 迁移冻结等需要完整
@@ -97,7 +104,7 @@ jobs:
 
       - name: Fetch comparison base commit
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || '' }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || needs.changes.outputs.verified_base_sha || github.event.before || '' }}
           DEEP_HISTORY: ${{ needs.changes.outputs.verify_deep_history }}
         run: |
           if [ "$DEEP_HISTORY" = "true" ]; then
@@ -129,7 +136,7 @@ jobs:
       - name: Check built-in Skill bundle versions
         if: needs.changes.outputs.built_in_skills == 'true'
         env:
-          SKILLS_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || 'HEAD' }}
+          SKILLS_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || needs.changes.outputs.verified_base_sha || github.event.before || 'HEAD' }}
         run: node scripts/check-built-in-skills.mjs --base-ref "$SKILLS_BASE_REF"
 
       - name: Select Linux x64 runner dependencies
@@ -148,7 +155,7 @@ jobs:
 
       - name: Verify HarmonyOS client contracts
         env:
-          BASE_REF: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || 'HEAD^' }}
+          BASE_REF: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || needs.changes.outputs.verified_base_sha || github.event.before || 'HEAD^' }}
         run: |
           if ! git diff --quiet "$BASE_REF" HEAD -- apps/harmony apps/mobile/src apps/desktop/src/shared \
             apps/desktop/src/main/cindy-media packages config docs/legal/notices docs/legal/vendor \
@@ -160,7 +167,7 @@ jobs:
 
       - name: Verify managed voice prompt compatibility
         env:
-          BASE_REF: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || 'HEAD^' }}
+          BASE_REF: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || needs.changes.outputs.verified_base_sha || github.event.before || 'HEAD^' }}
         run: |
           if ! git diff --quiet "$BASE_REF" HEAD -- packages/voice-input-core/src \
             ':(exclude)packages/voice-input-core/src/__tests__/**' \
@@ -171,6 +178,8 @@ jobs:
       # 纯文本扫描、秒级返回：逐用例重置模块、真实等待和普通单测读源码文本只允许
       # 比基线少（engineering-conventions.md §3.2 性能预算），在耗时步骤前快速失败。
       - name: Check unit test hygiene
+        env:
+          CINDY_CI_VERIFIED_BASE_SHA: ${{ needs.changes.outputs.verified_base_sha }}
         run: pnpm check:test-hygiene
 
       - name: Check engineering architecture and security guards
@@ -190,7 +199,7 @@ jobs:
       - name: Check settings search coverage (push)
         if: github.event_name == 'push'
         env:
-          SETTINGS_BASE_REF: ${{ github.event.before || 'HEAD^' }}
+          SETTINGS_BASE_REF: ${{ needs.changes.outputs.verified_base_sha || github.event.before || 'HEAD^' }}
         run: pnpm check:settings-search --base-ref "$SETTINGS_BASE_REF" --merge-parent
 
       # 全量 runner 自测仅在脚本/基础设施变更或主干推送时由并行 job linux-runner-tests 执行；
@@ -212,7 +221,7 @@ jobs:
       # (DESIGN.md §5 Guard). Other geometry/adoption observations remain report-only.
       - name: Check added design colours
         env:
-          DESIGN_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || 'HEAD^' }}
+          DESIGN_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || needs.changes.outputs.verified_base_sha || github.event.before || 'HEAD^' }}
           DESIGN_HEAD_REF: ${{ github.sha }}
         run: pnpm check:design-colors --base-ref "$DESIGN_BASE_REF" --head-ref "$DESIGN_HEAD_REF"
 
@@ -236,7 +245,7 @@ jobs:
       - name: Validate SQLite migrations
         if: needs.changes.outputs.db_validate == 'true'
         env:
-          XDT_MIGRATION_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || 'origin/main' }}
+          XDT_MIGRATION_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || needs.changes.outputs.verified_base_sha || github.event.before || 'origin/main' }}
         run: pnpm --filter desktop db:validate
 
       - name: Run scheduler architecture guard
@@ -939,7 +948,7 @@ jobs:
         if: matrix.os == 'ubuntu-latest' && matrix.shard == 2
         env:
           EVENT_NAME: ${{ github.event_name }}
-          EVENT_BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          EVENT_BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || needs.changes.outputs.verified_base_sha || github.event.before }}
         run: |
           if [[ "$EVENT_NAME" == "pull_request" || "$EVENT_NAME" == "pull_request_target" ]] && git rev-parse --verify -q HEAD^2 >/dev/null; then
             base=$(git rev-parse --verify HEAD^1)
@@ -1372,6 +1381,9 @@ jobs:
     if: needs.changes.outputs.windows_runner_checks == 'true'
     runs-on: windows-latest
     timeout-minutes: 25
+    env:
+      CINDY_CI_VERIFIED_BASE_SHA: ${{ needs.changes.outputs.verified_base_sha }}
+      CINDY_CI_DATABASE_FORCE_FULL: ${{ needs.changes.outputs.database_force_full }}
 
     steps:
       - name: Checkout client
@@ -1380,10 +1392,10 @@ jobs:
           lfs: true
 
       - name: Fetch comparison base commit
-        if: needs.changes.outputs.database_maybe == 'true'
+        if: needs.changes.outputs.database_maybe == 'true' && needs.changes.outputs.database_force_full != 'true'
         shell: bash
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || '' }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || needs.changes.outputs.verified_base_sha || github.event.before || '' }}
         run: |
           if echo "$BASE_SHA" | grep -Eq '^[0-9a-fA-F]{40}$' && ! echo "$BASE_SHA" | grep -Eq '^0+$'; then
             if ! git rev-parse --verify --quiet "${BASE_SHA}^{commit}" >/dev/null; then

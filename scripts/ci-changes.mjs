@@ -21,8 +21,12 @@ import { matchesAny } from "./test-workspaces.mjs";
 
 const ROOT = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 const COMPARE_API_FILE_CAP = 300;
+const GITHUB_API_TIMEOUT_MS = 15_000;
 const SHA40 = /^[a-f0-9]{40}$/i;
+const ALL_ZERO_SHA = /^0+$/;
 const MAX_TARGETED_DESKTOP_CHANGED_FILES = 25;
+const DEFAULT_SCOPED_PUSH_BRANCHES = "meka/main";
+const CI_WORKFLOW_FILE = "ci.yml";
 
 export const CROSS_APP_MOBILE_TO_DESKTOP_PATTERNS = Object.freeze([
 	"apps/mobile/src/plugins/**",
@@ -244,6 +248,8 @@ export function fullCiChanges() {
 		windows_git_checks: true,
 		database_maybe: true,
 		windows_runner_checks: true,
+		verified_base_sha: "",
+		database_force_full: false,
 	};
 }
 
@@ -272,6 +278,8 @@ export function docsOnlyCiChanges() {
 		windows_git_checks: false,
 		database_maybe: false,
 		windows_runner_checks: false,
+		verified_base_sha: "",
+		database_force_full: false,
 	};
 }
 
@@ -700,24 +708,49 @@ export function classifyCiChanges(files, options = {}) {
 		windows_git_checks: windowsGitChecks,
 		database_maybe: databaseMaybe,
 		windows_runner_checks: windowsRunnerChecks,
+		verified_base_sha: "",
+		database_force_full: false,
 	};
 }
 
-async function fetchChangedFilesFromGitHubApi({
-	eventName,
-	event = {},
+function isValidNonZeroSha(value) {
+	return typeof value === "string" && SHA40.test(value) && !ALL_ZERO_SHA.test(value);
+}
+
+function parseScopedPushBranches(raw) {
+	const source = raw === undefined ? DEFAULT_SCOPED_PUSH_BRANCHES : raw;
+	return new Set(
+		String(source)
+			.split(",")
+			.map((entry) => entry.trim())
+			.filter(Boolean),
+	);
+}
+
+function resolvePushBranch(event, refName) {
+	if (typeof event?.ref === "string" && event.ref.length > 0) {
+		return event.ref.startsWith("refs/heads/")
+			? event.ref.slice("refs/heads/".length)
+			: "";
+	}
+	if (typeof refName === "string" && refName.trim().length > 0) {
+		const trimmed = refName.trim();
+		return trimmed.startsWith("refs/heads/")
+			? trimmed.slice("refs/heads/".length)
+			: trimmed;
+	}
+	return "";
+}
+
+async function fetchCompareFilesFromGitHubApi({
+	base,
 	head,
 	repository,
 	token,
 	apiUrl = "https://api.github.com",
 	fetchImpl = globalThis.fetch,
+	requireNonEmpty = false,
 }) {
-	const base =
-		eventName === "pull_request"
-			? event.pull_request?.base?.sha
-			: eventName === "merge_group"
-				? event.merge_group?.base_sha
-				: undefined;
 	if (
 		!repository ||
 		!token ||
@@ -734,6 +767,7 @@ async function fetchChangedFilesFromGitHubApi({
 			Authorization: `Bearer ${token}`,
 			"X-GitHub-Api-Version": "2022-11-28",
 		},
+		signal: AbortSignal.timeout(GITHUB_API_TIMEOUT_MS),
 	});
 	if (!response.ok) return null;
 
@@ -742,6 +776,7 @@ async function fetchChangedFilesFromGitHubApi({
 	if (
 		data?.status !== "ahead" ||
 		!Array.isArray(files) ||
+		(requireNonEmpty && files.length === 0) ||
 		files.length >= COMPARE_API_FILE_CAP
 	) {
 		return null;
@@ -771,9 +806,146 @@ async function fetchChangedFilesFromGitHubApi({
 	};
 }
 
+async function fetchChangedFilesFromGitHubApi({
+	eventName,
+	event = {},
+	head,
+	repository,
+	token,
+	apiUrl = "https://api.github.com",
+	fetchImpl = globalThis.fetch,
+}) {
+	const base =
+		eventName === "pull_request"
+			? event.pull_request?.base?.sha
+			: eventName === "merge_group"
+				? event.merge_group?.base_sha
+				: undefined;
+	return fetchCompareFilesFromGitHubApi({
+		base,
+		head,
+		repository,
+		token,
+		apiUrl,
+		fetchImpl,
+	});
+}
+
+async function fetchLastSuccessfulPushSha({
+	branch,
+	repository,
+	token,
+	apiUrl = "https://api.github.com",
+	fetchImpl = globalThis.fetch,
+	runId,
+}) {
+	if (!branch || !repository || !token) return null;
+	const url = `${apiUrl.replace(/\/$/, "")}/repos/${repository}/actions/workflows/${CI_WORKFLOW_FILE}/runs?branch=${encodeURIComponent(branch)}&event=push&status=completed&per_page=10`;
+	const response = await fetchImpl(url, {
+		headers: {
+			Accept: "application/vnd.github+json",
+			Authorization: `Bearer ${token}`,
+			"X-GitHub-Api-Version": "2022-11-28",
+		},
+		signal: AbortSignal.timeout(GITHUB_API_TIMEOUT_MS),
+	});
+	if (!response.ok) return null;
+	const data = await response.json();
+	const runs = data?.workflow_runs;
+	if (!Array.isArray(runs)) return null;
+	const currentRunId =
+		runId !== undefined && runId !== null && String(runId) !== ""
+			? String(runId)
+			: null;
+	for (const run of runs) {
+		if (currentRunId !== null && String(run?.id) === currentRunId) continue;
+		if (run?.conclusion === "success") {
+			return typeof run?.head_sha === "string" ? run.head_sha : null;
+		}
+	}
+	return null;
+}
+
 export async function detectCiChanges(options) {
 	const { eventName } = options;
 	const full = fullCiChanges();
+	if (eventName === "push") {
+		const scopedBranches = parseScopedPushBranches(
+			options.scopedPushBranches ?? process.env.CINDY_CI_SCOPED_PUSH_BRANCHES,
+		);
+		const branch = resolvePushBranch(options.event, options.refName);
+		if (!branch || !scopedBranches.has(branch)) {
+			return { changes: full, reason: `${eventName}: run full CI` };
+		}
+		const forceFullFallback = (reason) => ({
+			changes: {
+				...full,
+				verified_base_sha: "",
+				database_force_full: true,
+			},
+			reason,
+		});
+		if (options.event?.forced === true) {
+			return forceFullFallback("Force push; run full CI");
+		}
+		if (options.event?.deleted === true) {
+			return forceFullFallback("Deleted ref push; run full CI");
+		}
+		if (
+			!isValidNonZeroSha(options.event?.before) ||
+			!isValidNonZeroSha(options.head)
+		) {
+			return forceFullFallback("Push lacks valid before/head SHA; run full CI");
+		}
+		if (!options.repository || !options.token) {
+			return forceFullFallback("GitHub API credentials unavailable; run full CI");
+		}
+		try {
+			const verifiedBaseSha = await fetchLastSuccessfulPushSha({
+				branch,
+				repository: options.repository,
+				token: options.token,
+				apiUrl: options.apiUrl,
+				fetchImpl: options.fetchImpl,
+				runId: options.runId,
+			});
+			if (
+				!isValidNonZeroSha(verifiedBaseSha) ||
+				verifiedBaseSha.toLowerCase() === options.head.toLowerCase()
+			) {
+				return forceFullFallback("No distinct prior successful push run; run full CI");
+			}
+			const compared = await fetchCompareFilesFromGitHubApi({
+				base: verifiedBaseSha,
+				head: options.head,
+				repository: options.repository,
+				token: options.token,
+				apiUrl: options.apiUrl,
+				fetchImpl: options.fetchImpl,
+				requireNonEmpty: true,
+			});
+			if (compared) {
+				const classified = classifyCiChanges(compared.files, {
+					root: options.root,
+					workspaces: options.workspaces,
+					packageJsonByCwd: options.packageJsonByCwd,
+					deletedOrRenamedFiles: compared.deletedOrRenamedFiles,
+				});
+				return {
+					changes: {
+						...classified,
+						verified_base_sha: verifiedBaseSha,
+						database_force_full: false,
+					},
+					reason: `GitHub push compare (${verifiedBaseSha.slice(0, 12)}...${options.head.slice(0, 12)}): ${compared.files.length} unique paths`,
+				};
+			}
+		} catch {
+		}
+		return forceFullFallback(
+			"GitHub push comparison unavailable or incomplete; run full CI",
+		);
+	}
 	if (eventName !== "pull_request" && eventName !== "merge_group") {
 		return { changes: full, reason: `${eventName}: run full CI` };
 	}
@@ -812,6 +984,9 @@ if (
 		repository: process.env.GITHUB_REPOSITORY,
 		token: process.env.GITHUB_TOKEN,
 		apiUrl: process.env.GITHUB_API_URL || "https://api.github.com",
+		runId: process.env.GITHUB_RUN_ID,
+		refName: process.env.GITHUB_REF_NAME,
+		scopedPushBranches: process.env.CINDY_CI_SCOPED_PUSH_BRANCHES,
 	});
 	console.log(`CI changes (${result.reason}):`, JSON.stringify(result.changes));
 	if (process.env.GITHUB_OUTPUT) {

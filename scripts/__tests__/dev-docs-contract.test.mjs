@@ -365,7 +365,10 @@ test("client CI runs Linux checks, guards, runner tests, and unit suites in para
 	assert.doesNotMatch(checks, /^          fetch-depth: 0$/m);
 	assert.match(checks, /^      - name: Fetch comparison base commit$/m);
 	assert.match(checks, /^        run: pnpm test:runner:contracts$/m);
-	assert.match(checks, /^      - name: Check unit test hygiene\r?\n        run: pnpm check:test-hygiene$/m);
+	assert.match(
+		checks,
+		/^      - name: Check unit test hygiene\r?\n        env:\r?\n          CINDY_CI_VERIFIED_BASE_SHA: \$\{\{ needs\.changes\.outputs\.verified_base_sha \}\}\r?\n        run: pnpm check:test-hygiene$/m,
+	);
 	assert.doesNotMatch(checks, /node scripts\/test-workspaces\.mjs --tier unit/);
 
 	const guards = workflowJob(workflow, "verify-guards");

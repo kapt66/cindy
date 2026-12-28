@@ -400,6 +400,186 @@ test("CI compares the event's checked-out candidate, including rename/delete fal
 	}
 });
 
+test("CI scopes meka/main pushes against the last successful push run and fails closed with database_force_full", async () => {
+	const lastGreen = "1".repeat(40);
+	const before = "2".repeat(40);
+	const head = "3".repeat(40);
+	const basePush = {
+		eventName: "push",
+		event: { ref: "refs/heads/meka/main", before, forced: false, deleted: false },
+		head,
+		repository: "kapt66/cindy",
+		token: "tok",
+		runId: "999",
+		refName: "meka/main",
+	};
+
+	const requestedUrls = [];
+	const docsPush = await detectCiChanges({
+		...basePush,
+		fetchImpl: async (url) => {
+			requestedUrls.push(url);
+			if (url.includes("/actions/workflows/ci.yml/runs?")) {
+				return {
+					ok: true,
+					json: async () => ({
+						workflow_runs: [
+							{ id: 999, conclusion: "success", head_sha: head },
+							{ id: 998, conclusion: "failure", head_sha: before },
+							{ id: 997, conclusion: "cancelled", head_sha: "4".repeat(40) },
+							{ id: 996, conclusion: "success", head_sha: lastGreen },
+						],
+					}),
+				};
+			}
+			return {
+				ok: true,
+				json: async () => ({
+					status: "ahead",
+					files: [{ status: "modified", filename: "README.md" }],
+				}),
+			};
+		},
+	});
+	assert.equal(
+		requestedUrls[0],
+		"https://api.github.com/repos/kapt66/cindy/actions/workflows/ci.yml/runs?branch=meka%2Fmain&event=push&status=completed&per_page=10",
+	);
+	assert.equal(
+		requestedUrls[1],
+		`https://api.github.com/repos/kapt66/cindy/compare/${lastGreen}...${head}`,
+	);
+	assert.deepEqual(docsPush.changes, {
+		...docsOnlyCiChanges(),
+		verified_base_sha: lastGreen,
+		database_force_full: false,
+	});
+
+	const foldedPush = await detectCiChanges({
+		...basePush,
+		fetchImpl: async (url) => {
+			if (url.includes("/actions/workflows/ci.yml/runs?")) {
+				return {
+					ok: true,
+					json: async () => ({
+						workflow_runs: [{ id: 900, conclusion: "success", head_sha: lastGreen }],
+					}),
+				};
+			}
+			return {
+				ok: true,
+				json: async () => ({
+					status: "ahead",
+					files: [
+						{ status: "modified", filename: "apps/mobile/src/auth/example.ts" },
+						{ status: "modified", filename: "README.md" },
+					],
+				}),
+			};
+		},
+	});
+	assert.equal(foldedPush.changes.mobile_unit, true);
+	assert.equal(foldedPush.changes.desktop_unit_mode, "none");
+	assert.equal(foldedPush.changes.verified_base_sha, lastGreen);
+	assert.equal(foldedPush.changes.database_force_full, false);
+
+	let mainFetched = false;
+	const mainPush = await detectCiChanges({
+		...basePush,
+		event: { ref: "refs/heads/main", before },
+		refName: "main",
+		fetchImpl: async () => { mainFetched = true; },
+	});
+	assert.deepEqual(mainPush.changes, fullCiChanges());
+	assert.equal(mainFetched, false);
+
+	let disabledFetched = false;
+	const disabledScoped = await detectCiChanges({
+		...basePush,
+		scopedPushBranches: "",
+		fetchImpl: async () => { disabledFetched = true; },
+	});
+	assert.deepEqual(disabledScoped.changes, fullCiChanges());
+	assert.equal(disabledFetched, false);
+
+	const expectedForceFull = {
+		...fullCiChanges(),
+		verified_base_sha: "",
+		database_force_full: true,
+	};
+	for (const fallbackCase of [
+		{ ...basePush, event: { ...basePush.event, forced: true } },
+		{ ...basePush, event: { ...basePush.event, deleted: true } },
+		{ ...basePush, event: { ...basePush.event, before: "0".repeat(40) } },
+		{ ...basePush, token: "" },
+		{
+			...basePush,
+			fetchImpl: async () => ({ ok: false, status: 403 }),
+		},
+		{
+			...basePush,
+			fetchImpl: async () => ({
+				ok: true,
+				json: async () => ({
+					workflow_runs: [
+						{ id: 999, conclusion: "success", head_sha: lastGreen },
+						{ id: 998, conclusion: "failure", head_sha: before },
+					],
+				}),
+			}),
+		},
+		{
+			...basePush,
+			fetchImpl: async () => ({
+				ok: true,
+				json: async () => ({
+					workflow_runs: [{ id: 995, conclusion: "success", head_sha: head }],
+				}),
+			}),
+		},
+		{
+			...basePush,
+			fetchImpl: async () => ({
+				ok: true,
+				json: async () => ({
+					workflow_runs: [{ id: 995, conclusion: "success", head_sha: "0".repeat(40) }],
+				}),
+			}),
+		},
+		{
+			...basePush,
+			fetchImpl: async (url) => url.includes("/runs?")
+				? { ok: true, json: async () => ({ workflow_runs: [{ id: 995, conclusion: "success", head_sha: lastGreen }] }) }
+				: { ok: true, json: async () => ({ status: "ahead", files: [] }) },
+		},
+		{
+			...basePush,
+			fetchImpl: async (url) => url.includes("/runs?")
+				? { ok: true, json: async () => ({ workflow_runs: [{ id: 995, conclusion: "success", head_sha: lastGreen }] }) }
+				: {
+					ok: true,
+					json: async () => ({
+						status: "ahead",
+						files: Array.from({ length: 300 }, (_, i) => ({ filename: `docs/${i}.md` })),
+					}),
+				},
+		},
+		{
+			...basePush,
+			fetchImpl: async (url) => url.includes("/runs?")
+				? { ok: true, json: async () => ({ workflow_runs: [{ id: 995, conclusion: "success", head_sha: lastGreen }] }) }
+				: { ok: true, json: async () => ({ status: "diverged", files: [{ filename: "README.md" }] }) },
+		},
+		{
+			...basePush,
+			fetchImpl: async () => { throw new Error("network down"); },
+		},
+	]) {
+		const res = await detectCiChanges(fallbackCase);
+		assert.deepEqual(res.changes, expectedForceFull);
+	}
+});
+
 test("Host CI compares PR, merge queue and push ranges without losing deleted paths", () => {
 	const base = "a".repeat(40), head = "b".repeat(40);
 	for (const [eventName, event] of [
@@ -498,6 +678,52 @@ test("database CI runs conservatively without a base and fails on unusable Git e
 	}
 	assert.throws(() => detectDatabaseChanges({ eventName: "push", event: { before: "bad" }, head: "b".repeat(40) }), /complete event base\/head/);
 	assert.throws(() => detectDatabaseChanges({ eventName: "push", event: { before: "a".repeat(40) }, head: "b".repeat(40), git() { throw new Error("missing commit"); } }), /missing commit/);
+});
+
+test("database CI honors verifiedBaseSha for folded pushes and forceFull on fallback", () => {
+	const verifiedBase = "1".repeat(40);
+	const before = "2".repeat(40);
+	const head = "3".repeat(40);
+	const folded = detectDatabaseChanges({
+		eventName: "push",
+		event: { before },
+		head,
+		verifiedBaseSha: verifiedBase,
+		forceFull: false,
+		git(command, args) {
+			assert.equal(command, "git");
+			assert.deepEqual(args, ["diff", "--name-only", "--no-renames", "-z", verifiedBase, head, "--"]);
+			return "apps/desktop/drizzle/0145_example.sql\0README.md\0";
+		},
+	});
+	assert.equal(folded.required, true);
+	assert.deepEqual(folded.files, ["apps/desktop/drizzle/0145_example.sql", "README.md"]);
+
+	const forced = detectDatabaseChanges({
+		eventName: "push",
+		event: { before },
+		head,
+		forceFull: true,
+		git() {
+			assert.fail("forceFull must short-circuit without invoking git diff");
+		},
+	});
+	assert.equal(forced.required, true);
+	assert.equal(forced.fullDb, true);
+	assert.equal(forced.files, undefined);
+
+	for (const badSha of ["bad", "0".repeat(40)]) {
+		assert.throws(
+			() => detectDatabaseChanges({
+				eventName: "push",
+				event: { before },
+				head,
+				verifiedBaseSha: badSha,
+				forceFull: false,
+			}),
+			/complete event base\/head/,
+		);
+	}
 });
 
 test("database CI detects a real rename out of the DB tree and writes the Actions output", () => {

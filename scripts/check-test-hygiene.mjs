@@ -1862,7 +1862,17 @@ function readTrustedBaseline(root, env, args) {
   let ref;
   if (eventName === 'pull_request') ref = event.pull_request?.base?.sha ?? remoteBase;
   else if (eventName === 'merge_group') ref = event.merge_group?.base_sha;
-  else if (eventName === 'push') ref = event.before;
+  else if (eventName === 'push') {
+    const verifiedBase = typeof env.CINDY_CI_VERIFIED_BASE_SHA === 'string' ? env.CINDY_CI_VERIFIED_BASE_SHA.trim() : '';
+    if (verifiedBase) {
+      if (!/^[a-f0-9]{40}$/i.test(verifiedBase) || /^0+$/.test(verifiedBase)) {
+        throw new Error('trusted Git base is invalid for push: ' + verifiedBase);
+      }
+      ref = verifiedBase;
+    } else {
+      ref = event.before;
+    }
+  }
   else ref = resolveLocalBaseRef(git, args, env);
   if (!ref || /^0+$/.test(ref)) throw new Error('trusted Git base is unavailable for ' + (eventName || 'local check'));
   let commit;
