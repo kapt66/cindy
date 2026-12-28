@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -643,6 +643,79 @@ export function createWindowsHotfixZip({
       { stdio: 'inherit', windowsHide: true },
     );
     verifyZip(hotfixZipPath);
+  } catch (err) {
+    rmSync(hotfixZipPath, { force: true });
+    throw err;
+  }
+  return { method: 'powershell', executable: 'powershell' };
+}
+
+function execFileInheritAsync(file, args, options = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(file, args, { stdio: 'inherit', windowsHide: true, ...options });
+    child.once('error', reject);
+    child.once('close', (code, signal) => {
+      if (code === 0) {
+        resolve();
+        return;
+      }
+      reject(new Error(`${file} exited with ${signal ? `signal ${signal}` : `code ${code}`}`));
+    });
+  });
+}
+
+export async function createWindowsHotfixZipAsync({
+  packagedDir,
+  hotfixZipPath,
+  env = process.env,
+  existsSync = fs.existsSync,
+  readdirSync = fs.readdirSync,
+  rmSync = fs.rmSync,
+  execFileAsyncImpl = execFileInheritAsync,
+  verifyZip = execFileAsyncImpl === execFileInheritAsync ? assertZipEntriesUseUtf8 : () => {},
+  warn = console.warn,
+}) {
+  const entries = readdirSync(packagedDir).sort();
+  if (entries.length === 0) {
+    throw new Error(`packaged directory is empty: ${packagedDir}`);
+  }
+  rmSync(hotfixZipPath, { force: true });
+  const tarPath = resolveWindowsSystemTar(env, existsSync);
+  if (tarPath) {
+    try {
+      await execFileAsyncImpl(
+        tarPath,
+        [
+          '-a',
+          '-cf',
+          hotfixZipPath,
+          '--options',
+          'zip:hdrcharset=UTF-8',
+          '-C',
+          packagedDir,
+          '--',
+          ...entries,
+        ],
+        { stdio: 'inherit', windowsHide: true },
+      );
+      await verifyZip(hotfixZipPath);
+      return { method: 'tar', executable: tarPath };
+    } catch (err) {
+      rmSync(hotfixZipPath, { force: true });
+      warn(`WARN: native tar.exe failed (${err?.message ?? err}); falling back to PowerShell Compress-Archive`);
+    }
+  }
+  try {
+    await execFileAsyncImpl(
+      'powershell',
+      [
+        '-NoProfile',
+        '-Command',
+        `Compress-Archive -Path '${escapePowerShellSingleQuoted(packagedDir)}\\*' -DestinationPath '${escapePowerShellSingleQuoted(hotfixZipPath)}'`,
+      ],
+      { stdio: 'inherit', windowsHide: true },
+    );
+    await verifyZip(hotfixZipPath);
   } catch (err) {
     rmSync(hotfixZipPath, { force: true });
     throw err;

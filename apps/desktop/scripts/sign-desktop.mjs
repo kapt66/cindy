@@ -37,7 +37,7 @@ function assertNoLinksOut(dir, { allowInternal }) {
   }
 }
 
-function main() {
+async function main() {
   loadDotenv(undefined, { refreshReleaseConfig: false });
   const { values } = parseArgs({ options: { 'build-info': { type: 'string' } } });
   if (!values['build-info']) fail('用法: sign-desktop.mjs --build-info <package-desktop.mjs --stage build 写出的 build-info.json>');
@@ -105,7 +105,7 @@ function main() {
     execFileSync('/usr/bin/ditto', ['-x', '-k', payloadPath, packagedDir], { stdio: 'inherit' });
     assertNoLinksOut(packagedDir, { allowInternal: true });
     fs.mkdirSync(stageDir);
-    const files = signAndPackMacApp({
+    const files = await signAndPackMacApp({
       packagedDir,
       appName,
       arch,
@@ -143,9 +143,7 @@ function main() {
   console.log(`Build info: ${buildInfoPath}`);
 }
 
-try {
-  main();
-} catch (err) {
+main().catch((err) => {
   console.error(err);
   process.exit(1);
-}
+});

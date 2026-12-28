@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -12,6 +13,7 @@ import {
   compareReleaseVersions,
   putImmutableArtifact,
   sha256File,
+  sha256FileAsync,
   validateBuildInfo,
   validateManifestForPlatform,
 } from "../../apps/desktop/scripts/ci/release-lib.mjs";
@@ -54,6 +56,7 @@ import {
   parseAgentRuntimePublishArgs,
   putAgentRuntimeManifestIfChanged,
 } from "../../apps/desktop/scripts/publish-agent-runtimes.mjs";
+import { sha256, sha256Async } from "../shared/oss.mjs";
 
 function makeRegions() {
   return Object.fromEntries(
@@ -826,6 +829,26 @@ test("versioned RustFS artifact upload is idempotent but never overwrites differ
       putImmutableArtifact(storage, key, release.hotfix),
       /内容不同，拒绝覆盖/,
     );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("chunked and streaming SHA-256 helpers agree across multi-chunk files", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "cindy-meka-sha256-"));
+  try {
+    const filePath = path.join(root, "payload.bin");
+    const payload = Buffer.alloc(1_500_000);
+    for (let i = 0; i < payload.length; i += 4096) {
+      payload[i] = i & 0xff;
+    }
+    fs.writeFileSync(filePath, payload);
+    const expected = crypto.createHash("sha256").update(payload).digest("hex");
+
+    assert.equal(sha256File(filePath), expected);
+    assert.equal(await sha256FileAsync(filePath), expected);
+    assert.equal(sha256(filePath), expected);
+    assert.equal(await sha256Async(filePath), expected);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

@@ -18,6 +18,7 @@ import {
   packagedAppName,
   loadDotenv,
   exec,
+  execAsync,
   writePackageVersion,
   runDbValidate,
   verifyPackagedDrizzle,
@@ -31,10 +32,11 @@ import {
   adhocSignMacApp,
   resolveAppleIdentity,
   fileEntry,
+  fileEntryAsync,
   verifyMacAppArch,
   signAndPackMacApp,
   signMacAppWithIdentity,
-  createMacDMG,
+  createMacDMGAsync,
 } from './ci/lib.mjs';
 import {
   VERSIONLESS_VERSION,
@@ -51,7 +53,7 @@ import {
   pageManualBuildInfo,
   assertPageManualCommitted,
   buildWindowsAuthenticodeAuditCommand,
-  createWindowsHotfixZip,
+  createWindowsHotfixZipAsync,
 } from './ci/package-lib.mjs';
 import { PLUGIN_PAGE_MANUAL_SKILL_PATH } from '../src/shared/pluginPageManual.mjs';
 import {
@@ -479,18 +481,32 @@ async function finishWindows({ artifactDir, baseName, appName, arch, versionless
   }
 
   const installerPath = path.join(artifactDir, `${baseName}-Setup.exe`);
-  fs.copyFileSync(setupExe, installerPath);
+  const copyAndHashInstaller = async () => {
+    await fs.promises.copyFile(setupExe, installerPath);
+    return fileEntryAsync('installer', installerPath);
+  };
 
-  const files = [fileEntry('installer', installerPath)];
-
-  if (!versionless) {
-    const hotfixZipPath = path.join(artifactDir, `${baseName}.zip`);
-    console.log('==> Creating hotfix ZIP from packaged app...');
-    createWindowsHotfixZip({ packagedDir, hotfixZipPath });
-    files.push(fileEntry('hotfix', hotfixZipPath));
+  if (versionless) {
+    return {
+      files: [await copyAndHashInstaller()],
+      signing: { installerSigned, internalExesSigned: hasWindowsSigning },
+    };
   }
 
-  return { files, signing: { installerSigned, internalExesSigned: hasWindowsSigning } };
+  const hotfixZipPath = path.join(artifactDir, `${baseName}.zip`);
+  console.log('==> Copying installer and creating hotfix ZIP in parallel...');
+  const [installerEntry, hotfixEntry] = await Promise.all([
+    copyAndHashInstaller(),
+    (async () => {
+      await createWindowsHotfixZipAsync({ packagedDir, hotfixZipPath });
+      return fileEntryAsync('hotfix', hotfixZipPath);
+    })(),
+  ]);
+
+  return {
+    files: [installerEntry, hotfixEntry],
+    signing: { installerSigned, internalExesSigned: hasWindowsSigning },
+  };
 }
 
 async function finishDarwin({
@@ -543,7 +559,7 @@ async function finishDarwin({
   }
 
   if (wantsRealSigning && requestedSigningMode === 'developer-id' && signIdentity && applePassword) {
-    const files = signAndPackMacApp({
+    const files = await signAndPackMacApp({
       packagedDir,
       appName,
       arch,
@@ -567,14 +583,21 @@ async function finishDarwin({
     verifyMacBinaryArch(appName, arch);
 
     const dmgPath = path.join(artifactDir, `${baseName}-${arch}.dmg`);
-    console.log('==> Creating DMG...');
-    createMacDMG(appPath, dmgPath, `${appName} Installer`, identity);
     const hotfixZipPath = path.join(artifactDir, `${baseName}-${arch}.zip`);
-    console.log('==> Creating hotfix ZIP...');
+    console.log('==> Creating DMG and hotfix ZIP in parallel...');
     if (fs.existsSync(hotfixZipPath)) fs.unlinkSync(hotfixZipPath);
-    exec(`/usr/bin/ditto -c -k "${packagedDir}" "${hotfixZipPath}"`);
+    const [installerEntry, hotfixEntry] = await Promise.all([
+      (async () => {
+        await createMacDMGAsync(appPath, dmgPath, `${appName} Installer`, identity);
+        return fileEntryAsync('installer', dmgPath);
+      })(),
+      (async () => {
+        await execAsync(`/usr/bin/ditto -c -k "${packagedDir}" "${hotfixZipPath}"`);
+        return fileEntryAsync('hotfix', hotfixZipPath);
+      })(),
+    ]);
     return {
-      files: [fileEntry('installer', dmgPath), fileEntry('hotfix', hotfixZipPath)],
+      files: [installerEntry, hotfixEntry],
       signing: { mode: 'self-signed' },
     };
   }

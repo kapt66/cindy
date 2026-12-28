@@ -13,6 +13,7 @@ import {
   assertZipEntriesUseUtf8,
   buildBuildInfo,
   createWindowsHotfixZip,
+  createWindowsHotfixZipAsync,
   debianArch,
   forgeCommandForPlatform,
   hostCanExecArch,
@@ -22,6 +23,10 @@ import {
   resolveWindowsSystemTar,
   signedBuildInfo,
 } from '../../apps/desktop/scripts/ci/package-lib.mjs';
+import {
+  createMacDMGAsync,
+  signAndPackMacApp,
+} from '../../apps/desktop/scripts/ci/lib.mjs';
 
 test('package Node options add headroom and preserve explicit limits and unrelated options', () => {
   const clean = { NODE_OPTIONS: '--trace-warnings' };
@@ -657,4 +662,169 @@ test('build-info 记录安装包内手册,打包拒绝未提交的手册', () =>
   assert.doesNotThrow(() => assertPageManualCommitted({ porcelain: '', versionless: false, manualPath }));
   assert.throws(() => assertPageManualCommitted({ porcelain: ' M x/PAGE-GENERATION.md\n', versionless: false, manualPath }), /未提交改动/);
   assert.doesNotThrow(() => assertPageManualCommitted({ porcelain: ' M x/PAGE-GENERATION.md\n', versionless: true, manualPath }));
+});
+
+test('createWindowsHotfixZipAsync 优先原生 tar.exe，失败或缺失时异步回退 PowerShell', async (t) => {
+  const calls = [];
+  const warnings = [];
+  const tarResult = await createWindowsHotfixZipAsync({
+    packagedDir: 'C:\\out\\Cindy-win32-x64',
+    hotfixZipPath: 'C:\\out\\hotfix.zip',
+    env: { SystemRoot: 'C:\\Windows' },
+    existsSync: (p) => p === 'C:\\Windows\\System32\\tar.exe',
+    readdirSync: () => ['resources', 'Cindy.exe'],
+    rmSync: () => {},
+    execFileAsyncImpl: async (cmd, args) => {
+      calls.push({ cmd, args });
+    },
+    warn: (msg) => warnings.push(msg),
+  });
+  assert.deepEqual(tarResult, { method: 'tar', executable: 'C:\\Windows\\System32\\tar.exe' });
+  assert.equal(warnings.length, 0);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0].args, [
+    '-a',
+    '-cf',
+    'C:\\out\\hotfix.zip',
+    '--options',
+    'zip:hdrcharset=UTF-8',
+    '-C',
+    'C:\\out\\Cindy-win32-x64',
+    '--',
+    'Cindy.exe',
+    'resources',
+  ]);
+
+  calls.length = 0;
+  const fallbackResult = await createWindowsHotfixZipAsync({
+    packagedDir: 'C:\\out\\Cindy-win32-x64',
+    hotfixZipPath: 'C:\\out\\hotfix.zip',
+    env: { SystemRoot: 'C:\\Windows' },
+    existsSync: () => true,
+    readdirSync: () => ['Cindy.exe'],
+    rmSync: () => {},
+    execFileAsyncImpl: async (cmd, args) => {
+      calls.push({ cmd, args });
+      if (cmd.endsWith('tar.exe')) throw new Error('tar async failed');
+    },
+    warn: (msg) => warnings.push(msg),
+  });
+  assert.deepEqual(fallbackResult, { method: 'powershell', executable: 'powershell' });
+  assert.equal(warnings.length, 1);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].cmd, 'powershell');
+
+  await assert.rejects(
+    () =>
+      createWindowsHotfixZipAsync({
+        packagedDir: 'C:\\out\\empty',
+        hotfixZipPath: 'C:\\out\\hotfix.zip',
+        readdirSync: () => [],
+      }),
+    /packaged directory is empty/,
+  );
+
+  if (process.platform === 'win32') {
+    const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-hotfix-zip-async-'));
+    t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+    const packagedDir = path.join(temp, 'Cindy-win32-x64');
+    const hotfixZipPath = path.join(temp, 'cindy-1.0.0.zip');
+    fs.mkdirSync(path.join(packagedDir, 'resources', '通用'), { recursive: true });
+    fs.writeFileSync(path.join(packagedDir, 'Cindy.exe'), 'exe-bytes');
+    fs.writeFileSync(path.join(packagedDir, 'resources', '通用', 'info.txt'), 'ok\n');
+    const realResult = await createWindowsHotfixZipAsync({ packagedDir, hotfixZipPath });
+    assert.equal(realResult.method, 'tar');
+    assert.ok(fs.existsSync(hotfixZipPath));
+    assert.doesNotThrow(() => assertZipEntriesUseUtf8(hotfixZipPath));
+  }
+});
+
+test('createMacDMGAsync 使用唯一临时配置文件，signAndPackMacApp 并发执行 DMG 与 ditto', async (t) => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-mac-pack-async-'));
+  t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+  const bgPath = path.join(temp, 'background.pdf');
+  fs.writeFileSync(bgPath, '%PDF-1.4\n');
+  const packagedDir = path.join(temp, 'CindyMeka-darwin-arm64');
+  const appPath = path.join(packagedDir, 'CindyMeka.app');
+  const artifactDir = path.join(temp, 'artifacts');
+  fs.mkdirSync(appPath, { recursive: true });
+  fs.mkdirSync(artifactDir, { recursive: true });
+
+  const settingsPaths = [];
+  const runDmg = async (name) => {
+    const dmgPath = path.join(artifactDir, name);
+    await createMacDMGAsync(
+      appPath,
+      dmgPath,
+      'CindyMeka Installer',
+      { signIdentity: 'Test Cert', timestamp: false },
+      {
+        ensureDmgbuildImpl: () => '/fake/dmgbuild',
+        backgroundPath: bgPath,
+        tmpDir: temp,
+        logger: { log: () => {} },
+        execAsyncImpl: async (cmd) => {
+          const match = /-s "([^"]+)"/.exec(cmd);
+          if (match) {
+            settingsPaths.push(match[1]);
+            assert.ok(fs.existsSync(match[1]));
+          } else {
+            assert.doesNotMatch(cmd, /--timestamp/);
+          }
+        },
+      },
+    );
+  };
+  await Promise.all([runDmg('a.dmg'), runDmg('b.dmg')]);
+  assert.equal(settingsPaths.length, 2);
+  assert.notEqual(settingsPaths[0], settingsPaths[1]);
+  assert.equal(fs.existsSync(settingsPaths[0]), false);
+  assert.equal(fs.existsSync(settingsPaths[1]), false);
+
+  let active = 0;
+  let maxActive = 0;
+  let releaseBoth;
+  const bothStarted = new Promise((resolve) => {
+    releaseBoth = resolve;
+  });
+  let startedCount = 0;
+  const dmgAndDitto = await signAndPackMacApp({
+    packagedDir,
+    appName: 'CindyMeka',
+    arch: 'arm64',
+    artifactDir,
+    baseName: 'cindy-meka-1.0.0',
+    identity: { signIdentity: 'Dev ID', teamId: 'TEAM123', appleId: 'a@b.com', applePassword: 'pw' },
+    readMacBundleIdentifierImpl: () => 'com.xd.cindy.meka',
+    signMacAppWithIdentityImpl: () => {},
+    notarizeMacAppImpl: () => {},
+    verifyMacAppArchImpl: () => {},
+    ensureDmgbuildImpl: () => '/fake/dmgbuild',
+    backgroundPath: bgPath,
+    releaseDir: path.join(temp, 'release'),
+    execAsyncImpl: async (cmd) => {
+      if (cmd.includes('/fake/dmgbuild') || cmd.includes('/usr/bin/ditto')) {
+        active += 1;
+        maxActive = Math.max(maxActive, active);
+        startedCount += 1;
+        if (startedCount === 2) releaseBoth();
+        await bothStarted;
+        active -= 1;
+      }
+    },
+    fileEntryAsyncImpl: async (role, filePath) => ({
+      role,
+      name: path.basename(filePath),
+      sha256: 'a'.repeat(64),
+      size: 123,
+    }),
+  });
+  assert.equal(maxActive, 2);
+  assert.deepEqual(
+    dmgAndDitto.map((entry) => [entry.role, entry.name]),
+    [
+      ['installer', 'cindy-meka-1.0.0-arm64.dmg'],
+      ['hotfix', 'cindy-meka-1.0.0-arm64.zip'],
+    ],
+  );
 });

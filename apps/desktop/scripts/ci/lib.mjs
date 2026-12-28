@@ -1,5 +1,6 @@
 import { computeDirSha256Sync } from '../../../remote-daemon/scripts/release-digest.mjs';
-import { execFileSync, execSync, spawnSync } from 'node:child_process';
+import { execFileSync, execSync, spawn, spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -17,6 +18,7 @@ import {
   resolveReleaseRegion,
   refreshOssConfig,
   sha256,
+  sha256Async,
   gzipFile,
   createOSSClient,
   uploadToOSS,
@@ -32,6 +34,7 @@ export {
   resolveReleaseRegion,
   refreshOssConfig,
   sha256,
+  sha256Async,
   gzipFile,
   createOSSClient,
   uploadToOSS,
@@ -129,6 +132,21 @@ export function loadDotenv(
 export function exec(cmd, opts = {}) {
   console.log(`    $ ${cmd}`);
   return execSync(cmd, { stdio: 'inherit', ...opts });
+}
+
+export function execAsync(cmd, opts = {}) {
+  console.log(`    $ ${cmd}`);
+  return new Promise((resolve, reject) => {
+    const child = spawn(cmd, { shell: true, stdio: 'inherit', ...opts });
+    child.once('error', reject);
+    child.once('close', (code, signal) => {
+      if (code === 0) {
+        resolve();
+        return;
+      }
+      reject(new Error(`Command failed (${signal ? `signal ${signal}` : `exit code ${code}`}): ${cmd}`));
+    });
+  });
 }
 
 const PACKAGE_JSON_PATH = path.join(DESKTOP_ROOT, 'package.json');
@@ -1071,23 +1089,10 @@ function ensureDmgbuild() {
   return bin;
 }
 
-/**
- * 生成带品牌安装界面的 UDZO DMG 并签名:Splash 风浅色背景(高清立绘 + CINDY
- * 字标 + 手写体 + 拖拽箭头,PDF 矢量高清)、app 居左 / Applications 软链居右、
- * 660×460 固定窗口。
- * 布局坐标与 resources/dmg/render-background.swift 内的品牌块/箭头位置联动,改动需两边同步。
- * @param {{ signIdentity: string, timestamp?: boolean }} identity
- */
-export function createMacDMG(appPath, dmgPath, volumeName, identity) {
-  const dmgbuildBin = ensureDmgbuild();
-  const backgroundPath = path.join(DESKTOP_ROOT, 'resources', 'dmg', 'background.pdf');
-  if (!fs.existsSync(backgroundPath)) {
-    throw new Error(`DMG background missing: ${backgroundPath}`);
-  }
-
+function buildMacDmgSettings(appPath, backgroundPath) {
   const appName = path.basename(appPath);
   const py = (s) => JSON.stringify(s);
-  const settings = [
+  return [
     `files = [${py(appPath)}]`,
     `symlinks = {'Applications': '/Applications'}`,
     `background = ${py(backgroundPath)}`,
@@ -1101,7 +1106,17 @@ export function createMacDMG(appPath, dmgPath, volumeName, identity) {
     `    '.background.pdf': (1600, 1200),`,
     `}`,
   ].join('\n');
-  const settingsPath = path.join(os.tmpdir(), `cindy-dmg-settings-${process.pid}.py`);
+}
+
+export function createMacDMG(appPath, dmgPath, volumeName, identity) {
+  const dmgbuildBin = ensureDmgbuild();
+  const backgroundPath = path.join(DESKTOP_ROOT, 'resources', 'dmg', 'background.pdf');
+  if (!fs.existsSync(backgroundPath)) {
+    throw new Error(`DMG background missing: ${backgroundPath}`);
+  }
+
+  const settings = buildMacDmgSettings(appPath, backgroundPath);
+  const settingsPath = path.join(os.tmpdir(), `cindy-dmg-settings-${process.pid}-${randomUUID()}.py`);
   fs.writeFileSync(settingsPath, settings);
 
   if (fs.existsSync(dmgPath)) fs.unlinkSync(dmgPath);
@@ -1117,12 +1132,60 @@ export function createMacDMG(appPath, dmgPath, volumeName, identity) {
   exec(`/usr/bin/codesign --force${timestampArg} --sign "${identity.signIdentity}" "${dmgPath}"`);
 }
 
+export async function createMacDMGAsync(
+  appPath,
+  dmgPath,
+  volumeName,
+  identity,
+  {
+    ensureDmgbuildImpl = ensureDmgbuild,
+    execAsyncImpl = execAsync,
+    backgroundPath = path.join(DESKTOP_ROOT, 'resources', 'dmg', 'background.pdf'),
+    tmpDir = os.tmpdir(),
+    logger = console,
+  } = {},
+) {
+  const dmgbuildBin = ensureDmgbuildImpl();
+  if (!fs.existsSync(backgroundPath)) {
+    throw new Error(`DMG background missing: ${backgroundPath}`);
+  }
+
+  const settings = buildMacDmgSettings(appPath, backgroundPath);
+  const settingsPath = path.join(tmpDir, `cindy-dmg-settings-${process.pid}-${randomUUID()}.py`);
+  fs.writeFileSync(settingsPath, settings);
+
+  if (fs.existsSync(dmgPath)) fs.unlinkSync(dmgPath);
+  logger.log('    Creating DMG (dmgbuild)...');
+  try {
+    await execAsyncImpl(`"${dmgbuildBin}" -s "${settingsPath}" "${volumeName}" "${dmgPath}"`);
+  } finally {
+    fs.rmSync(settingsPath, { force: true });
+  }
+
+  logger.log('    Signing DMG...');
+  const timestampArg = identity.timestamp === false ? '' : ' --timestamp';
+  await execAsyncImpl(`/usr/bin/codesign --force${timestampArg} --sign "${identity.signIdentity}" "${dmgPath}"`);
+}
+
 export function fileEntry(role, filePath) {
   return {
     role,
     name: path.basename(filePath),
     sha256: sha256(filePath),
     size: fs.statSync(filePath).size,
+  };
+}
+
+export async function fileEntryAsync(role, filePath) {
+  const [digest, stat] = await Promise.all([
+    sha256Async(filePath),
+    fs.promises.stat(filePath),
+  ]);
+  return {
+    role,
+    name: path.basename(filePath),
+    sha256: digest,
+    size: stat.size,
   };
 }
 
@@ -1135,13 +1198,7 @@ export function verifyMacAppArch(appPath, arch) {
   }
 }
 
-/**
- * Developer ID 签名 + 公证 + DMG + 热更 ZIP。单步打包(package-desktop.mjs)与分机签名
- * (sign-desktop.mjs)共用:packagedDir 是 forge 产出的 `<appName>-darwin-<arch>` 目录
- * 或签名机解开的同一份内容。只在 Team ID 已烘焙进包且给了描述文件时才开 WebAuthn。
- * @returns {Array<{ role: string, name: string, sha256: string, size: number }>}
- */
-export function signAndPackMacApp({
+export async function signAndPackMacApp({
   packagedDir,
   appName,
   arch,
@@ -1149,40 +1206,62 @@ export function signAndPackMacApp({
   baseName,
   identity,
   webAuthnProvisioningProfile,
+  signMacAppWithIdentityImpl = signMacAppWithIdentity,
+  notarizeMacAppImpl = notarizeMacApp,
+  verifyMacAppArchImpl = verifyMacAppArch,
+  ensureDmgbuildImpl = ensureDmgbuild,
+  execAsyncImpl = execAsync,
+  fileEntryAsyncImpl = fileEntryAsync,
+  readMacBundleIdentifierImpl = readMacBundleIdentifier,
+  embedMacWebAuthnProvisioningProfileImpl = embedMacWebAuthnProvisioningProfile,
+  backgroundPath,
+  releaseDir = RELEASE_DIR,
 }) {
   const appPath = path.join(packagedDir, `${appName}.app`);
   if (!fs.existsSync(appPath)) throw new Error(`${appPath} not found`);
-  fs.mkdirSync(RELEASE_DIR, { recursive: true });
-  const helperEntitlementsPath = path.join(RELEASE_DIR, 'build-helper.entitlements');
-  const mainEntitlementsPath = path.join(RELEASE_DIR, 'build-main.entitlements');
-  const bundleId = readMacBundleIdentifier(appPath);
+  fs.mkdirSync(releaseDir, { recursive: true });
+  const helperEntitlementsPath = path.join(releaseDir, 'build-helper.entitlements');
+  const mainEntitlementsPath = path.join(releaseDir, 'build-main.entitlements');
+  const bundleId = readMacBundleIdentifierImpl(appPath);
   const keychainAccessGroup = webAuthnProvisioningProfile
     ? macWebAuthnKeychainAccessGroup(identity.teamId, bundleId)
     : undefined;
   writeMacEntitlements(helperEntitlementsPath);
   writeMacEntitlements(mainEntitlementsPath, { appleEvents: true, keychainAccessGroup });
   if (keychainAccessGroup) {
-    embedMacWebAuthnProvisioningProfile(appPath, webAuthnProvisioningProfile, {
+    embedMacWebAuthnProvisioningProfileImpl(appPath, webAuthnProvisioningProfile, {
       teamId: identity.teamId,
       bundleId,
       keychainAccessGroup,
     });
   }
   console.log('==> Signing (Developer ID)...');
-  signMacAppWithIdentity(appPath, helperEntitlementsPath, mainEntitlementsPath, identity, { keychainAccessGroup, arch });
+  signMacAppWithIdentityImpl(appPath, helperEntitlementsPath, mainEntitlementsPath, identity, { keychainAccessGroup, arch });
   console.log('==> Notarizing...');
-  notarizeMacApp(appPath, identity);
-  verifyMacAppArch(appPath, arch);
+  notarizeMacAppImpl(appPath, identity);
+  verifyMacAppArchImpl(appPath, arch);
 
   const dmgPath = path.join(artifactDir, `${baseName}-${arch}.dmg`);
-  console.log('==> Creating DMG...');
-  createMacDMG(appPath, dmgPath, `${appName} Installer`, identity);
-
   const hotfixZipPath = path.join(artifactDir, `${baseName}-${arch}.zip`);
-  console.log('==> Creating hotfix ZIP...');
+  const dmgbuildBin = ensureDmgbuildImpl();
+  console.log('==> Creating DMG and hotfix ZIP in parallel...');
   if (fs.existsSync(hotfixZipPath)) fs.unlinkSync(hotfixZipPath);
-  exec(`/usr/bin/ditto -c -k "${packagedDir}" "${hotfixZipPath}"`);
-  return [fileEntry('installer', dmgPath), fileEntry('hotfix', hotfixZipPath)];
+
+  const [installerEntry, hotfixEntry] = await Promise.all([
+    (async () => {
+      await createMacDMGAsync(appPath, dmgPath, `${appName} Installer`, identity, {
+        ensureDmgbuildImpl: () => dmgbuildBin,
+        execAsyncImpl,
+        ...(backgroundPath ? { backgroundPath } : {}),
+      });
+      return fileEntryAsyncImpl('installer', dmgPath);
+    })(),
+    (async () => {
+      await execAsyncImpl(`/usr/bin/ditto -c -k "${packagedDir}" "${hotfixZipPath}"`);
+      return fileEntryAsyncImpl('hotfix', hotfixZipPath);
+    })(),
+  ]);
+  return [installerEntry, hotfixEntry];
 }
 
 export function runSmokeTest(platform, arch, region = 'global') {
