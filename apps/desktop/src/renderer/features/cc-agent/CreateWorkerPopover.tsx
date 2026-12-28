@@ -99,6 +99,10 @@ import { findModelGroupRoute, isExpandedModelGroupId, isModelGroupTaskEffort } f
 import type { Effort } from '@/lib/userPreferences.types';
 import type { Session } from '@/lib/ccAgent.types';
 import { parseMcprRemoteHostId, type MekaRouterInstance } from '../../../shared/meka-router';
+import {
+  isMcprInstanceCodexExecServerSupported,
+  useRemoteCodexExecServerSupport,
+} from '@/hooks/useRemoteCodexExecServerSupport';
 import { isPsbAgentKind, parsePsbRemoteHostId, type PsbRemoteWorkspace } from '../../../shared/psb-remote-workspace';
 import { buildPsbProjectHostId, buildPsbWorkspaceHostId } from '../../../shared/remoteProjectBackend';
 import type { PsbRemoteProject } from '../../../shared/psb-remote-project';
@@ -230,6 +234,8 @@ export interface CreateWorkerPopoverProps {
   className?: string;
   deviceId?: string;
   leadSession?: Session | null;
+  remoteHostId?: string | null;
+  psbClientId?: string | null;
   sshRemote?: boolean;
   requireWorkerPermissionModeSupport?: boolean;
   executionDevicesEnabled?: boolean;
@@ -371,6 +377,8 @@ function CreateWorkerPopoverForm({
   className,
   deviceId: leadDeviceId,
   leadSession,
+  remoteHostId: requestedRemoteHostId,
+  psbClientId: requestedPsbClientId,
   sshRemote,
   requireWorkerPermissionModeSupport = false,
   executionDevicesEnabled = false,
@@ -1491,6 +1499,27 @@ function CreateWorkerPopoverForm({
   const hasPsbTarget = Boolean(selectedPsbProject || selectedPsbWorkspace);
   const workerRemoteCodexTransport = hasPsbTarget ? 'psb' : selectedRemoteInstance ? 'mcpr' : undefined;
   const workerRemoteCodexOauthEgress = selectedRemoteInstance?.capabilities?.hostEgress === true;
+  const effectiveWorkerRemoteHostId =
+    selectedRemoteHostId ?? requestedRemoteHostId ?? leadSession?.remoteHostId ?? null;
+  const workerRemoteCodexExecServerSupported = useRemoteCodexExecServerSupport({
+    remoteHostId: effectiveWorkerRemoteHostId,
+    psbClientId:
+      selectedPsbWorkspace?.clientId ??
+      selectedPsbProject?.clientId ??
+      requestedPsbClientId ??
+      null,
+    override: selectedRemoteInstance
+      ? isMcprInstanceCodexExecServerSupported(selectedRemoteInstance)
+      : undefined,
+    enabled:
+      open &&
+      Boolean(
+        effectiveWorkerRemoteHostId ||
+          selectedPsbWorkspace ||
+          selectedPsbProject ||
+          requestedPsbClientId,
+      ),
+  });
   const workerRouteSourceId = resolveProviderForModel(providerSource, model)
     ?? effectiveSourceIdForModel(routableProviders, null, model, agent);
   const workerRouteProvider = routableProviders.find((provider) => provider.id === workerRouteSourceId) ?? null;
@@ -2609,6 +2638,8 @@ function CreateWorkerPopoverForm({
       ...(pluginEnginePicker ? { pluginEngines: pluginEnginePicker } : {}),
       remoteAgent: remoteAgentOptions && !legacyModelPicker ? remoteAgentOptions : undefined,
       agentDevice: agentDeviceId ? { deviceId: agentDeviceId, name: agentDeviceName } : undefined,
+      remoteHostId: effectiveWorkerRemoteHostId,
+      remoteCodexExecServerSupported: workerRemoteCodexExecServerSupported,
       excludeSubscriptionDirect: sshRemote === true,
       excludeChatBridgedCodex: sshRemote === true,
       popoverSide: 'bottom',

@@ -40,6 +40,12 @@ import { pluginEngineHostProviderIdFromProviderId, pluginEngineKeyFromProviderId
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare';
 import { providerShareAgentDeviceId } from '@/features/provider-share/providerShareFormat';
 import { useProviderShareReceived } from '@/features/provider-share/providerShareStore';
+import { useMekaProviderHubCatalog } from '@/hooks/useMekaProviderHubCatalog';
+import { useRemoteCodexExecServerSupport } from '@/hooks/useRemoteCodexExecServerSupport';
+import {
+  evaluateMekaHubSharedSourceState,
+  findMekaHubSource,
+} from '@/lib/mekaProviderHubModel';
 import { toast } from '@/lib/toast';
 import { useMekaModelAllowlist } from '@/lib/useMekaModelAllowlist';
 
@@ -107,6 +113,11 @@ export function PluginTaskPrefs({
   const { providers, disabledProviders } = useProviders();
   const { devices: selectableDevices } = useSelectableDevices();
   const { received: receivedShares } = useProviderShareReceived();
+  const { catalog: mekaHubCatalog } = useMekaProviderHubCatalog();
+  const autoReviewCodexExecServerSupported = useRemoteCodexExecServerSupport({
+    psbAutoReview: mekaModel,
+    enabled: mekaModel,
+  });
   const { hasSavedKey, canReadKey, isReconciling } = useApiKey();
   const { selection: mekaModelAllowlist, refresh: refreshMekaModelAllowlist } = useMekaModelAllowlist(mekaModel ? prefsId : null);
   const managedSupplyReady = providers.some(provider => isMekaManagedPickerProvider(provider) &&
@@ -185,6 +196,27 @@ export function PluginTaskPrefs({
   const groupsConfig = remote ? remoteGroups.config ?? MODEL_GROUPS_DEFAULTS : localGroups.config;
   const groupsAvailable = !remote || !!remoteGroups.config;
 
+  const resolveAutoReviewShareAvailability = (
+    targetDeviceId: string | null | undefined,
+    providerId?: string | null,
+  ) => {
+    if (!targetDeviceId || !isProviderShareAgentDeviceId(targetDeviceId)) return undefined;
+    const matched = receivedShares.find(
+      (share) => providerShareAgentDeviceId(share.shareId) === targetDeviceId,
+    );
+    if (matched) return evaluatePsbAutoReviewProviderShareAvailability(matched);
+    const hubSource = findMekaHubSource(mekaHubCatalog, {
+      deviceId: targetDeviceId,
+      providerId: providerId ?? undefined,
+    });
+    if (!hubSource) return 'unavailable' as const;
+    const state = evaluateMekaHubSharedSourceState(hubSource, {
+      groupStatus: mekaHubCatalog.assignedGroup?.status ?? null,
+    });
+    if (state.selectable) return 'online' as const;
+    return state.kind === 'offline' ? ('offline' as const) : ('unavailable' as const);
+  };
+
   const assessAutoReviewCandidate = (candidate: ModelGroupCandidate): PsbAutoReviewRouteDecision => {
     const { agentKind, agentDeviceId, providerId, model } = candidate;
     const unavailable = { ok: false, reason: 'model-unavailable', messageKey: PSB_AUTO_REVIEW_UNAVAILABLE_KEYS['model-unavailable'] } as const;
@@ -192,10 +224,54 @@ export function PluginTaskPrefs({
       && disabledProviders?.[agentDeviceId ? remoteProviderDisableKey(agentDeviceId, id) : id] === true;
     if (candidate.off || !providerId || !model || isDisabled(providerId)) return unavailable;
     if (agentKind !== 'acp') {
+      const normalizedAgent: 'claude-code' | 'codex' | 'pi' = agentKind === 'cc' ? 'claude-code' : agentKind;
+      const shareAvailability = resolveAutoReviewShareAvailability(agentDeviceId, providerId);
+      const deviceOnline = !agentDeviceId
+        ? undefined
+        : isProviderShareAgentDeviceId(agentDeviceId)
+          ? shareAvailability === 'online'
+          : selectableDevices.some((device) => device.deviceId === agentDeviceId && device.online);
+      const localProvider = !agentDeviceId
+        ? providers.find((provider) => provider.id === providerId)
+        : undefined;
+      const hubSource = agentDeviceId
+        ? findMekaHubSource(mekaHubCatalog, { deviceId: agentDeviceId, providerId })
+        : undefined;
+      const hubProvider = hubSource && !localProvider
+        ? {
+            id: hubSource.localProviderId,
+            name: hubSource.providerName,
+            source: 'user' as const,
+            connected: evaluateMekaHubSharedSourceState(hubSource, {
+              groupStatus: mekaHubCatalog.assignedGroup?.status ?? null,
+            }).selectable,
+            auth: { method: 'none' as const },
+            agents: [normalizedAgent],
+            routing: { [normalizedAgent]: { upstream: '', authStrategy: 'none' as const } },
+            models: {
+              [normalizedAgent]: hubSource.models
+                .filter((item) => item.effectiveStatus === 'open' && Boolean(item.agents[normalizedAgent]))
+                .map((item) => ({
+                  id: item.agents[normalizedAgent]!.wireModelId,
+                  name: item.displayName,
+                  contextWindow: item.agents[normalizedAgent]!.contextWindow ?? 0,
+                  efforts: [],
+                  defaultEffort: null,
+                  mode: 'chat' as const,
+                  defaultEnabled: true,
+                })),
+            },
+          }
+        : undefined;
       return evaluatePsbAutoReviewCandidate({
-        agentKind: agentKind === 'cc' ? 'claude-code' : agentKind,
-        agentDeviceId, providerId, model,
-        provider: providers.find(provider => provider.id === providerId),
+        agentKind: normalizedAgent,
+        agentDeviceId,
+        providerId,
+        model,
+        provider: localProvider ?? hubProvider,
+        remoteCodexExecServerSupported: autoReviewCodexExecServerSupported,
+        ...(deviceOnline !== undefined ? { deviceOnline } : {}),
+        ...(shareAvailability ? { shareAvailability } : {}),
         hasGatewayKey: canReadKey && !isReconciling ? hasSavedKey : undefined,
       });
     }
@@ -204,11 +280,7 @@ export function PluginTaskPrefs({
       return { ok: false, reason: 'provider-unsupported', messageKey: PSB_AUTO_REVIEW_UNAVAILABLE_KEYS['provider-unsupported'] };
     }
     const key = pluginEngineKeyFromProviderId(providerId);
-    const shareAvailability = isProviderShareAgentDeviceId(agentDeviceId)
-      ? evaluatePsbAutoReviewProviderShareAvailability(
-          receivedShares.find(share => providerShareAgentDeviceId(share.shareId) === agentDeviceId),
-        )
-      : undefined;
+    const shareAvailability = resolveAutoReviewShareAvailability(agentDeviceId, providerId);
     if (shareAvailability === 'unavailable') {
       return { ok: false, reason: 'engine-unavailable', messageKey: PSB_AUTO_REVIEW_UNAVAILABLE_KEYS['engine-unavailable'] };
     }
@@ -294,11 +366,28 @@ export function PluginTaskPrefs({
       modelGroup: undefined,
     }),
   });
+  const hubSourceForAgentDevice = builtinAgentDeviceId
+    ? findMekaHubSource(mekaHubCatalog, {
+        deviceId: builtinAgentDeviceId,
+        providerId: config.providerId,
+      })
+    : undefined;
   const agentDeviceName = builtinAgentDeviceId
-    ? (routeDevices.devices?.find((device) => device.deviceId === builtinAgentDeviceId)?.name ?? null)
+    ? (routeDevices.devices?.find((device) => device.deviceId === builtinAgentDeviceId)?.name ??
+        (hubSourceForAgentDevice
+          ? `${hubSourceForAgentDevice.ownerName} · ${hubSourceForAgentDevice.providerName}`
+          : null))
     : null;
+  const hasMekaHubRemoteSources =
+    mekaModel &&
+    mekaHubCatalog.sharedSources.some(
+      (source) => source.bindMode !== 'local_self' && source.sourceStatus !== 'closed',
+    );
   const remoteAgent =
-    !mekaModel && remoteRoutesSupported && ((routeDevices.devices?.length ?? 0) > 0 || Boolean(builtinAgentDeviceId))
+    remoteRoutesSupported &&
+    ((routeDevices.devices?.length ?? 0) > 0 ||
+      Boolean(builtinAgentDeviceId) ||
+      hasMekaHubRemoteSources)
       ? {
           devices: routeDevices.devices ?? [],
           selectedDeviceId: builtinAgentDeviceId,
@@ -318,7 +407,20 @@ export function PluginTaskPrefs({
     builtinVendor === 'cc' ? 'claude-code' : (builtinVendor ?? 'codex'),
     triggerCatalogDeviceId,
   );
+  const activeHubAcpSource = isAcpVendor && effectiveAgentDeviceId
+    ? findMekaHubSource(mekaHubCatalog, {
+        deviceId: effectiveAgentDeviceId,
+        providerId: config.providerId,
+      })
+    : undefined;
+  const activeHubAcpPending = Boolean(
+    activeHubAcpSource &&
+      evaluateMekaHubSharedSourceState(activeHubAcpSource, {
+        groupStatus: mekaHubCatalog.assignedGroup?.status ?? null,
+      }).kind === 'pairing',
+  );
   const savedPluginEngineUnavailable = isAcpVendor && pluginEngines && !pluginEngines.catalogueLoading
+    && !activeHubAcpPending
     && !resolveActivePluginEngine(pluginEngines.engines, pluginEngines.active);
   const shownModel = config.model ?? '';
   const localMemory = !remote && !effectiveAgentDeviceId;
@@ -393,6 +495,7 @@ export function PluginTaskPrefs({
             <ModelSelector
               purpose={taskModel ? 'task-config' : 'model-only'}
               executionTarget={mekaModel ? 'psb-auto-review' : undefined}
+              remoteCodexExecServerSupported={mekaModel ? autoReviewCodexExecServerSupported : undefined}
               mekaModelAllowlist={mekaModelAllowlist}
               mekaModelAllowlistRefresh={mekaModel ? onMekaModelPickerOpen : undefined}
               {...(taskModel ? {} : { configurationEnabled: false })}
@@ -425,7 +528,7 @@ export function PluginTaskPrefs({
                   agentKind: engine,
                   providerId,
                   model: modelId,
-                  agentDeviceId: mekaModel ? null : (agentDevice?.deviceId ?? null),
+                  agentDeviceId: agentDevice?.deviceId ?? null,
                   effort: TASK_EFFORTS.has(effort ?? '') ? effort : undefined,
                   fastMode: fast,
                   modelGroup: undefined,
@@ -454,7 +557,7 @@ export function PluginTaskPrefs({
                   ...config,
                   agentKind: builtinVendor,
                   model: modelId,
-                  agentDeviceId: mekaModel ? undefined : config.agentDeviceId,
+                  agentDeviceId: config.agentDeviceId,
                   effort: undefined,
                   fastMode: false,
                   modelGroup: undefined,
@@ -476,7 +579,7 @@ export function PluginTaskPrefs({
                   model: modelId ?? config.model,
                   effort: TASK_EFFORTS.has(reconciledEffort ?? '') ? reconciledEffort : undefined,
                   providerId: providerId ?? undefined,
-                  agentDeviceId: providerId && !mekaModel ? config.agentDeviceId : undefined,
+                  agentDeviceId: providerId ? config.agentDeviceId : undefined,
                   fastMode: reconciledFast ?? false,
                   modelGroup: undefined,
                 });

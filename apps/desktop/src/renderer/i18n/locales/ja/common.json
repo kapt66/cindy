@@ -18846,7 +18846,9 @@
         "assignedGroupLabel": "グループ: {{name}}",
         "unassignedGroupHint": "モデルグループがまだ割り当てられていません。PSB管理画面で管理者に割り当てを依頼してください。",
         "statusCannotSwitchEngine": "エンジン切替不可",
-        "cannotSwitchEngineHint": "このタスクではこのモデルのエンジンへ切り替えできません"
+        "cannotSwitchEngineHint": "このタスクではこのモデルのエンジンへ切り替えできません",
+        "statusRemoteCodexUnsupported": "このリモートホストは共有 Codex にまだ対応していません（ランタイムを更新するか Pi 対応モデルを使用してください）",
+        "statusRemoteEngineUnsupported": "リモートワークスペースではこのエンジンに対応していません"
       }
     },
     "permissionSelector": {

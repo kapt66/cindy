@@ -13,17 +13,19 @@ interface ModelRouteContext {
   deviceId?: string;
   agentDeviceId?: string | null;
   sshRemote?: boolean;
+  allowRemote?: boolean;
   hostOnly?: boolean;
 }
 
 function useModelRouteOptions(
-  { deviceId, agentDeviceId, sshRemote, hostOnly }: ModelRouteContext,
+  { deviceId, agentDeviceId, sshRemote, allowRemote = true, hostOnly }: ModelRouteContext,
   modelMemory?: ModelMemoryAccessors,
 ) {
   const locations = useModelRouteDevices({
     controlledDeviceId: hostOnly ? undefined : deviceId ?? null,
     leadAgentDeviceId: agentDeviceId,
     sshRemote,
+    allowRemote,
   });
   const remoteAgent = locations.devices ? {
     devices: locations.devices,
@@ -41,14 +43,14 @@ function useModelRouteOptions(
   };
 }
 
-export function ModelRouteSelector({ agentDeviceId, sshRemote, deviceId, hostOnly, ...props }:
+export function ModelRouteSelector({ agentDeviceId, sshRemote, allowRemote, deviceId, hostOnly, ...props }:
   Omit<ModelSelectorBaseProps, 'deviceId'> & ModelRouteContext) {
-  const options = useModelRouteOptions({ deviceId, agentDeviceId, sshRemote, hostOnly }, props.modelMemory);
+  const options = useModelRouteOptions({ deviceId, agentDeviceId, sshRemote, allowRemote, hostOnly }, props.modelMemory);
   return <ModelSelector {...props} {...options} />;
 }
 
-export function ModelRouteSelectorContent({ agentDeviceId, sshRemote, deviceId, hostOnly, ...props }:
+export function ModelRouteSelectorContent({ agentDeviceId, sshRemote, allowRemote, deviceId, hostOnly, ...props }:
   Omit<ModelSelectorContentBaseProps, 'deviceId'> & ModelRouteContext) {
-  const options = useModelRouteOptions({ deviceId, agentDeviceId, sshRemote, hostOnly }, props.modelMemory);
+  const options = useModelRouteOptions({ deviceId, agentDeviceId, sshRemote, allowRemote, hostOnly }, props.modelMemory);
   return <ModelSelectorContent {...props} {...options} />;
 }

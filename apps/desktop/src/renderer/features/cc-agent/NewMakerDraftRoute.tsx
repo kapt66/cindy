@@ -361,6 +361,7 @@ import {
 } from 'lucide-react';
 import { VendorIcon } from '@/components/sidebar/VendorIcon';
 import {
+  isPluginEngineRemoteHostId,
   parseMcprRemoteHostId,
   type MekaRouterInstance,
   type MekaRouterSettingsView,
@@ -1530,8 +1531,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     (controlledModelRoute.catalogHostDeviceId != null ||
       controlledComputerSupportsRemoteAgent(deviceLinkHostProviders) ||
       (draft.agentDeviceId != null && deviceLinkHostProviders.length === 0));
+  const remoteHostAllowsAgentDevice =
+    isPluginEngineRemoteHostId(effectiveRemoteHostId) || isPsbChannelSelected;
   const effectiveAgentDeviceId =
-    !effectiveRemoteHostId && (!effectiveDeviceLinkDeviceId || deviceLinkRemoteAgentSupported)
+    (!effectiveRemoteHostId || remoteHostAllowsAgentDevice) &&
+    (!effectiveDeviceLinkDeviceId || deviceLinkRemoteAgentSupported)
       ? (draft.agentDeviceId ?? undefined)
       : undefined;
   const isAgentDeviceDraft = effectiveAgentDeviceId != null;
@@ -11223,7 +11227,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                     onMutationLockChange={handleComposerMutationLockChange}
                     sessionId={undefined}
                     initialWorkingDir={effectiveWorkingDir}
-                    remoteHostId={draft.remoteHostId ?? null}
+                    remoteHostId={effectiveRemoteHostId ?? null}
+                    psbClientId={psbTarget?.clientId ?? null}
                     mekaPsbDraft={isPsbChannelSelected}
                     mekaPsbSelectionAllowed={isPsbChannelSelected && isPsbDraft}
                     sshCodexCatalogOverride={sshDraftCatalog}
@@ -11231,7 +11236,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                     agentDeviceId={effectiveAgentDeviceId ?? null}
                     agentDeviceName={draft.agentDeviceName}
                     remoteAgentDevices={
-                      isPsbChannelSelected ? undefined : remoteAgentDevices
+                      sshRemoteHostId ? undefined : remoteAgentDevices
                     }
                     catalogHostDeviceId={controlledModelRoute.catalogHostDeviceId}
                     modelMemoryOverride={deviceLinkDraftMemory}
@@ -11597,12 +11602,14 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           pluginEnginesEnabled={(!effectiveRemoteHostId || isPluginEngineRemoteDraft) && !isSharedTaskPeer(effectiveDeviceLinkDeviceId ?? '')}
           leadPermissionMode={activePluginEngine ? activePluginEngine.permissionMode : chatInitialPermissionMode}
           leadModel={workerLead.model}
+          remoteHostId={effectiveRemoteHostId ?? null}
+          psbClientId={psbTarget?.clientId ?? null}
           sshRemote={!!sshRemoteHostId}
           executionDevicesEnabled={
             !effectiveRemoteHostId && !isSharedTaskPeer(effectiveDeviceLinkDeviceId ?? '')
           }
           leadAgentDeviceId={workerLead.agentDeviceId}
-          remoteAgentDevices={effectiveRemoteHostId ? undefined : remoteAgentDevices}
+          remoteAgentDevices={sshRemoteHostId ? undefined : remoteAgentDevices}
           catalogHostDeviceId={controlledModelRoute.catalogHostDeviceId}
         />
 

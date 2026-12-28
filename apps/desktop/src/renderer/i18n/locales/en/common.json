@@ -18858,7 +18858,9 @@
         "assignedGroupLabel": "Group: {{name}}",
         "unassignedGroupHint": "No model group assigned yet. Ask an admin to assign a group in PSB.",
         "statusCannotSwitchEngine": "Engine locked",
-        "cannotSwitchEngineHint": "This session cannot switch to this model’s engine"
+        "cannotSwitchEngineHint": "This session cannot switch to this model’s engine",
+        "statusRemoteCodexUnsupported": "This remote host does not support shared Codex yet (upgrade runtime or use a Pi-supported model)",
+        "statusRemoteEngineUnsupported": "This engine is not supported in remote workspaces"
       }
     },
     "permissionSelector": {

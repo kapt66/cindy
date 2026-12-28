@@ -166,6 +166,7 @@ import {
   evaluatePsbAutoReviewProviderShareAvailability,
   isPsbAutoReviewProviderAllowed,
 } from '../../../shared/mekaAutoReviewRoutePolicy';
+import { isPluginEngineRemoteHostId } from '../../../shared/meka-router';
 import { useConnectedSource } from '@/hooks/useConnectedSource';
 import { useGatewayModelPricing, useReferenceModelPricing } from '@/hooks/useModelPricing';
 import {
@@ -199,7 +200,9 @@ import {
 } from '@/hooks/useMekaProviderHubCatalog';
 import {
   buildHydratedHubGroup,
+  evaluateMekaHubSharedSourceState,
   findMekaHubCatalogModelDisplayName,
+  findMekaHubSource,
   hasVisibleLocalSelfMekaHubSource,
   isBuiltinMekaHubAgent,
   isManagedByMekaHub,
@@ -207,6 +210,7 @@ import {
   managedMekaHubShareDeviceIds,
   managedMekaHubShareIds,
   resolveMekaHubSourceDeviceId,
+  resolveMekaHubTargetContext,
   resolveSub2ApiPolicyStatus,
   selectEagerRemoteCatalogKeys,
   selectWarmCapabilityKeys,
@@ -831,8 +835,10 @@ export interface ModelSelectorBaseProps {
   agentDevice?: { deviceId: string; name: string | null } | null;
   excludeSubscriptionDirect?: boolean;
   excludeChatBridgedCodex?: boolean;
+  remoteHostId?: string | null;
   remoteCodexTransport?: 'ssh' | 'mcpr' | 'psb';
   remoteCodexOauthEgress?: boolean;
+  remoteCodexExecServerSupported?: boolean;
   switching?: boolean;
   disabled?: boolean;
   dense?: boolean;
@@ -910,8 +916,10 @@ export interface ModelSelectorContentBaseProps {
   deviceId?: string;
   excludeSubscriptionDirect?: boolean;
   excludeChatBridgedCodex?: boolean;
+  remoteHostId?: string | null;
   remoteCodexTransport?: 'ssh' | 'mcpr' | 'psb';
   remoteCodexOauthEgress?: boolean;
+  remoteCodexExecServerSupported?: boolean;
   onDismiss?: () => void;
   actualRoute?: boolean;
   subscriptionTaskId?: string;
@@ -1103,8 +1111,10 @@ function ModelSelectorContentView({
   localOnlyReason,
   excludeSubscriptionDirect,
   excludeChatBridgedCodex,
+  remoteHostId,
   remoteCodexTransport,
   remoteCodexOauthEgress = false,
+  remoteCodexExecServerSupported,
   onDismiss,
   actualRoute = false,
   subscriptionTaskId,
@@ -1151,30 +1161,70 @@ function ModelSelectorContentView({
   modelAccessAccountTier: ModelAccessAccountTier | null;
 }) {
   const psbAutoReview = executionTarget === 'psb-auto-review';
-  const remoteAgent = psbAutoReview ? undefined : requestedRemoteAgent;
+  const remoteAgent = requestedRemoteAgent;
   const { devices: selectableDevices } = useSelectableDevices();
   const { received: receivedShares } = useProviderShareReceived();
+  const { catalog: mekaHubCatalog } = useMekaProviderHubCatalog();
+  const psbAutoReviewDeviceStatus = useCallback(
+    (targetDeviceId: string | null | undefined, providerId?: string | null) => {
+      if (!targetDeviceId) return {};
+      if (isProviderShareAgentDeviceId(targetDeviceId)) {
+        const matchedShare = receivedShares.find(
+          (share) => providerShareAgentDeviceId(share.shareId) === targetDeviceId,
+        );
+        if (matchedShare) {
+          const shareAvailability = evaluatePsbAutoReviewProviderShareAvailability(matchedShare);
+          return {
+            deviceOnline: shareAvailability === 'online',
+            shareAvailability,
+          };
+        }
+        const hubSource = findMekaHubSource(mekaHubCatalog, {
+          deviceId: targetDeviceId,
+          providerId: providerId ?? undefined,
+        });
+        if (hubSource) {
+          const hubState = evaluateMekaHubSharedSourceState(hubSource, {
+            groupStatus: mekaHubCatalog.assignedGroup?.status ?? null,
+          });
+          const shareAvailability: 'online' | 'offline' | 'unavailable' = hubState.selectable
+            ? 'online'
+            : hubState.kind === 'offline'
+              ? 'offline'
+              : 'unavailable';
+          return {
+            deviceOnline: shareAvailability === 'online',
+            shareAvailability,
+          };
+        }
+        return {
+          deviceOnline: false,
+          shareAvailability: 'unavailable' as const,
+        };
+      }
+      return {
+        deviceOnline: selectableDevices.some(
+          (device) => device.deviceId === targetDeviceId && device.online,
+        ),
+      };
+    },
+    [receivedShares, mekaHubCatalog, selectableDevices],
+  );
   const pluginEngines = useMemo(() => {
     if (!psbAutoReview || !requestedPluginEngines) return requestedPluginEngines;
     return {
       ...requestedPluginEngines,
       engines: requestedPluginEngines.engines.filter(engine => {
-        const deviceOnline = !engine.deviceId
-          ? undefined
-          : isProviderShareAgentDeviceId(engine.deviceId)
-            ? evaluatePsbAutoReviewProviderShareAvailability(
-                receivedShares.find(share => providerShareAgentDeviceId(share.shareId) === engine.deviceId),
-              ) === 'online'
-            : selectableDevices.some(device => device.deviceId === engine.deviceId && device.online);
+        const status = psbAutoReviewDeviceStatus(engine.deviceId, engine.providerId);
         return evaluatePsbAutoReviewCandidate({
           agentKind: 'acp',
           agentDeviceId: engine.deviceId,
-          deviceOnline,
+          deviceOnline: status.deviceOnline,
           pluginEngine: engine,
         }).ok;
       }),
     };
-  }, [psbAutoReview, requestedPluginEngines, selectableDevices, receivedShares]);
+  }, [psbAutoReview, requestedPluginEngines, psbAutoReviewDeviceStatus]);
   const confirmDialog = useOptionalConfirmDialog();
   const pickerGeneration = useRef(0);
   useLayoutEffect(() => () => {
@@ -1227,10 +1277,13 @@ function ModelSelectorContentView({
   const { activeSourceRouteAtOpen, customModelGroupActiveAtOpen } = routingMode;
   const homeDeviceId = remoteAgent?.homeDeviceId;
   const isolatedMekaPicker = Boolean(
-    localOnlyReason || providersOverride || psbAutoReview || homeDeviceId || (deviceIdProp && !remoteAgent),
+    localOnlyReason || providersOverride || homeDeviceId || (deviceIdProp && !remoteAgent),
   );
-  const mekaOriginScopeKey = isolatedMekaPicker ? null : (subscriptionTaskId ?? 'draft');
-  const { catalog: mekaHubCatalog } = useMekaProviderHubCatalog();
+  const mekaOriginScopeKey = psbAutoReview
+    ? 'psb-auto-review'
+    : isolatedMekaPicker
+      ? null
+      : (subscriptionTaskId ?? 'draft');
   const mekaHubSelectionOrigin = useMekaHubSelectionOrigin(mekaOriginScopeKey);
   const managedHubShareIds = useMemo(() => managedMekaHubShareIds(mekaHubCatalog), [mekaHubCatalog]);
   const managedHubShareDeviceIds = useMemo(() => managedMekaHubShareDeviceIds(mekaHubCatalog), [mekaHubCatalog]);
@@ -1276,7 +1329,7 @@ function ModelSelectorContentView({
           : null,
     );
   }, [preferredBrowseDeviceId]);
-  const deviceId = psbAutoReview ? undefined : remoteAgent ? (remoteBrowse?.deviceId ?? homeDeviceId) : deviceIdProp;
+  const deviceId = remoteAgent ? (remoteBrowse?.deviceId ?? homeDeviceId) : deviceIdProp;
   const catalogDeviceId = modelCatalogKey(deviceId, remoteAgent?.catalogHostDeviceId);
   const recordRecentModelsOnSelect = recordRecentUsage && !deviceId;
   const browsingSelectedCatalog =
@@ -1621,16 +1674,33 @@ function ModelSelectorContentView({
       : providers,
     [mekaManagedSelectionBlocked, providers],
   );
+  const isInteractiveRemoteCodexTransport =
+    remoteCodexTransport === 'psb' ||
+    remoteCodexTransport === 'mcpr' ||
+    isPluginEngineRemoteHostId(remoteHostId);
   const excludeProviderAt = useCallback((provider: ProviderView, agent: AgentKind, targetDeviceId?: string): boolean => {
-    if (psbAutoReview) return !isPsbAutoReviewProviderAllowed({
-      agentKind: agent, provider, agentDeviceId: targetDeviceId, hasGatewayKey,
-    });
+    if (psbAutoReview) {
+      if (targetDeviceId && agent === 'codex' && remoteCodexExecServerSupported !== true) return true;
+      return !isPsbAutoReviewProviderAllowed({
+        agentKind: agent, provider, agentDeviceId: targetDeviceId,
+        remoteCodexExecServerSupported: remoteCodexExecServerSupported === true,
+        ...psbAutoReviewDeviceStatus(targetDeviceId, provider.id), hasGatewayKey,
+      });
+    }
+    if (
+      targetDeviceId &&
+      agent === 'codex' &&
+      isInteractiveRemoteCodexTransport &&
+      remoteCodexExecServerSupported !== true
+    ) {
+      return true;
+    }
     return (excludeChatBridgedCodex === true && isLocalOnlyProviderForAgent(provider, agent)) ||
       (isMekaManagedPickerProvider(provider) && (
         agent !== 'codex' || mekaManagedSelectionBlocked || !!targetDeviceId || !provider.connected ||
         provider.suspended === true || provider.routing.codex?.disabled === true
       ));
-  }, [psbAutoReview, hasGatewayKey, excludeChatBridgedCodex, mekaManagedSelectionBlocked]);
+  }, [psbAutoReview, isInteractiveRemoteCodexTransport, remoteCodexExecServerSupported, psbAutoReviewDeviceStatus, hasGatewayKey, excludeChatBridgedCodex, mekaManagedSelectionBlocked]);
   const unifiedExcludeProvider = useCallback(
     (provider: ProviderView, agent: AgentKind) => excludeProviderAt(provider, agent, deviceId),
     [excludeProviderAt, deviceId],
@@ -1643,14 +1713,18 @@ function ModelSelectorContentView({
     () =>
       psbAutoReview
         ? (model: CatalogModel, provider: ProviderView, agent: AgentKind): boolean =>
-            !isPsbAutoReviewProviderAllowed({ agentKind: agent, provider, model: model.id, hasGatewayKey })
+            (Boolean(deviceId) && agent === 'codex' && remoteCodexExecServerSupported !== true) ||
+            !isPsbAutoReviewProviderAllowed({
+              agentKind: agent, provider, model: model.id, agentDeviceId: deviceId,
+              ...psbAutoReviewDeviceStatus(deviceId, provider.id), hasGatewayKey,
+            })
         : (model: CatalogModel, provider: ProviderView): boolean => {
             if (!providersOverride && isMekaManagedPickerProvider(provider)) {
               return true;
             }
             return excludeSubscriptionDirect ? isSubscriptionDirectModel(model.id) : false;
           },
-    [psbAutoReview, hasGatewayKey, excludeSubscriptionDirect, providersOverride],
+    [psbAutoReview, deviceId, remoteCodexExecServerSupported, psbAutoReviewDeviceStatus, hasGatewayKey, excludeSubscriptionDirect, providersOverride],
   );
   const unifiedScope: 'draft' | 'session' = actualRoute ? 'session' : 'draft';
   const unifiedAgentsKey = unifiedAgents ? unifiedAgents.join(',') : 'all';
@@ -2270,8 +2344,10 @@ function ModelSelectorContentView({
   const modelDisabledOf = (provider: ProviderView | null, id: string, rowAgent?: AgentKind): boolean => {
     if (psbAutoReview) {
       const agent = rowAgent ?? agentKind;
+      if (deviceId && agent === 'codex' && remoteCodexExecServerSupported !== true) return true;
       return !agent || !isPsbAutoReviewProviderAllowed({
-        agentKind: agent, provider, model: id, agentDeviceId: deviceId, hasGatewayKey,
+        agentKind: agent, provider, model: id, agentDeviceId: deviceId,
+        ...psbAutoReviewDeviceStatus(deviceId, provider?.id), hasGatewayKey,
       });
     }
     if (provider && isMekaManagedPickerProvider(provider)) {
@@ -3610,11 +3686,22 @@ function ModelSelectorContentView({
       activateRemoteSource({ deviceId: targetDeviceId, providerId });
       return false;
     };
-    const isMekaRemoteWorkspace = excludeChatBridgedCodex === true;
-    const mekaHubLocalOnly = !remoteAgent;
+    const mekaTargetContext = resolveMekaHubTargetContext({
+      remoteHostId,
+      remoteCodexTransport,
+      psbAutoReview,
+      remoteCodexOauthEgress,
+      remoteCodexExecServerSupported,
+      localOnlyReason,
+      isRemoteWorkspace: excludeChatBridgedCodex === true,
+      hasGatewayKey: canReadKey && !isReconciling ? hasSavedKey : undefined,
+    });
+    const isMekaRemoteWorkspace = mekaTargetContext.transport !== 'local';
+    const mekaRemoteSupported =
+      mekaTargetContext.transport === 'psb' || mekaTargetContext.transport === 'mcpr';
+    const mekaHubLocalOnly =
+      Boolean(localOnlyReason) || (!remoteAgent && !mekaRemoteSupported);
     const showMekaCollectionTab =
-      !localOnlyReason &&
-      !psbAutoReview &&
       !providersOverride &&
       !homeDeviceId &&
       (!deviceIdProp || !!remoteAgent) &&
@@ -3740,6 +3827,8 @@ function ModelSelectorContentView({
           quotaEnabled: pickerOpen,
           managedShareIds: managedHubShareIds,
           isRemoteWorkspace: isMekaRemoteWorkspace,
+          targetContext: mekaTargetContext,
+          receivedShares,
           localOnly: mekaHubLocalOnly,
           originScopeKey: mekaOriginScopeKey,
           currentAgent: effectivePluginEngines?.active
@@ -3771,7 +3860,7 @@ function ModelSelectorContentView({
                 favoriteUid: selectedFavoriteUid,
               },
           onPrefetchSharedSource: (source) => {
-            if (isMekaRemoteWorkspace) return;
+            if (mekaTargetContext.transport === 'ssh') return;
             const targetDeviceKey = resolveMekaHubSourceDeviceId(source);
             if (!targetDeviceKey) return;
             setWarmedHubDeviceIds((prev) => {
@@ -4789,8 +4878,10 @@ export function ModelSelector({
   agentDevice = null,
   excludeSubscriptionDirect,
   excludeChatBridgedCodex,
+  remoteHostId,
   remoteCodexTransport,
   remoteCodexOauthEgress = false,
+  remoteCodexExecServerSupported,
   switching = false,
   disabled = false,
   dense: denseProp = false,
@@ -4852,11 +4943,15 @@ export function ModelSelector({
   const isolatedMekaTrigger = Boolean(
     localOnlyReason ||
       providersOverride ||
-      executionTarget === 'psb-auto-review' ||
       remoteAgent?.homeDeviceId ||
       (deviceId && !remoteAgent),
   );
-  const mekaOriginScopeKey = isolatedMekaTrigger ? null : (subscriptionTaskId ?? 'draft');
+  const mekaOriginScopeKey =
+    executionTarget === 'psb-auto-review'
+      ? 'psb-auto-review'
+      : isolatedMekaTrigger
+        ? null
+        : (subscriptionTaskId ?? 'draft');
   const { catalog: mekaHubCatalog } = useMekaProviderHubCatalog();
   const mekaHubSelectionOrigin = useMekaHubSelectionOrigin(mekaOriginScopeKey);
   const pluginEngineChoiceLabel = usePluginEngineChoiceLabel();
@@ -7005,8 +7100,10 @@ export function ModelSelector({
       fallbackAgentDeviceId={agentDevice?.deviceId ?? null}
       excludeSubscriptionDirect={excludeSubscriptionDirect}
       excludeChatBridgedCodex={excludeChatBridgedCodex}
+      remoteHostId={remoteHostId}
       remoteCodexTransport={remoteCodexTransport}
       remoteCodexOauthEgress={remoteCodexOauthEgress}
+      remoteCodexExecServerSupported={remoteCodexExecServerSupported}
       onDismiss={() => setOpenWithoutAutoRefresh(false)}
       actualRoute={actualRoute}
       subscriptionTaskId={subscriptionTaskId}

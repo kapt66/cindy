@@ -275,7 +275,7 @@ export function PluginModelPickerPopover({
         ) : null}
         <ModelRouteSelectorContent
           purpose="one-shot"
-          sshRemote={!request.allowRemote}
+          allowRemote={request.allowRemote === true}
           preferenceStore={preferenceStore}
           agentDeviceId={builtinAgentDeviceId}
           modelId={isAcpRoute ? '' : (route?.model ?? '')}
@@ -435,7 +435,7 @@ export function PluginModelPickerDialog({
         <>
           <ModelRouteSelectorContent
             purpose="one-shot"
-            sshRemote={!request.allowRemote}
+            allowRemote={request.allowRemote === true}
             preferenceStore={preferenceStore}
             deviceId={deviceId}
             agentDeviceId={builtinAgentDeviceId}

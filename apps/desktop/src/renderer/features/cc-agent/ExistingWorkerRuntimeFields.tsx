@@ -9,6 +9,7 @@ import { useAgentCapabilities } from '@/hooks/useAgentCapabilities';
 import { useControlledModelLocations } from '@/hooks/useControlledModelLocations';
 import { useSelectableDevices } from '@/hooks/useControllableDevices';
 import { usePickerPluginEngines } from '@/hooks/usePickerPluginEngines';
+import { useRemoteCodexExecServerSupport } from '@/hooks/useRemoteCodexExecServerSupport';
 import { useModelGroups } from '@/features/model-groups/modelGroupsClient';
 import { useDeviceModelGroups } from '@/features/model-groups/remoteModelGroups';
 import { getPermissionModeLabel } from '@/lib/permissionModeCycle';
@@ -140,6 +141,11 @@ export function ExistingWorkerRuntimeFields({ member, editor, blocked, leadDevic
     pluginPicker, activePlugin, canReadGroups, groups, mode, permissionModes, permissionEditable,
     modelEditable, modelLoading, permissionLoading, modelReadOnlyReason, readOnlyReason, displayAgent, vendorKey, permissionAgent,
   } = controls;
+  const workerRemoteHostId = loaded?.read.session.remoteHostId ?? null;
+  const remoteCodexExecServerSupported = useRemoteCodexExecServerSupport({
+    remoteHostId: workerRemoteHostId,
+    enabled: Boolean(workerRemoteHostId),
+  });
   const fallbackMode = mode ? getPermissionModeLabel(t, mode, permissionModes ?? [], permissionAgent) : '—';
   const selectedRoute = draft?.group && groups ? findModelGroupRoute(groups, draft.group) : null;
   const shownEffort = draft?.group
@@ -179,12 +185,20 @@ export function ExistingWorkerRuntimeFields({ member, editor, blocked, leadDevic
             currentSelection={draftBinding && worker && worker.agentKind !== 'acp'
               ? { ...worker, agentKind: worker.agentKind } : undefined}
             effort={shownEffort} fastMode={draft.fastMode}
+            remoteHostId={workerRemoteHostId}
+            remoteCodexExecServerSupported={remoteCodexExecServerSupported}
             agentDevice={draft.agentDeviceId ? {
               deviceId: draft.agentDeviceId,
               name: agentDevices.find(device => device.deviceId === draft.agentDeviceId)?.name ?? null,
             } : null}
             remoteAgent={features.relocate && agentDevices.length ? {
               devices: agentDevices,
+              selectedDeviceId: draft.agentDeviceId,
+              homeDeviceId: taskDeviceId ?? undefined,
+              catalogHostDeviceId: taskDeviceId ?? undefined,
+              selfDeviceId: localId,
+            } : draft.agentDeviceId ? {
+              devices: agentDevices.filter(device => device.deviceId === draft.agentDeviceId),
               selectedDeviceId: draft.agentDeviceId,
               homeDeviceId: taskDeviceId ?? undefined,
               catalogHostDeviceId: taskDeviceId ?? undefined,

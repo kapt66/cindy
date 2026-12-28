@@ -2992,4 +2992,301 @@ describe('Cindy Meka native UnifiedModelPanel pipeline', () => {
     expect(mekaRailBtn.querySelector('[data-weekly-remaining]')?.getAttribute('data-weekly-remaining')).toBe('88');
     expect(mekaRailBtn.querySelector('[data-meka-hub-quota-alert]')).toBeNull();
   });
+
+  it('unblocks shared ACP and pi fallback in psb/psb-auto-review while keeping codex-only rows visible with clear disabled reason', async () => {
+    const catalog = makeCatalog({
+      sharedSources: [
+        makeSharedSource({
+          sourceId: 'mhs_share_openai',
+          bindMode: 'share',
+          cindyShareId: 'sh-openai',
+          deviceKey: 'share:sh-openai',
+          localProviderId: 'openai',
+          providerName: 'OpenAI',
+          models: [
+            {
+              modelId: 'gpt-5.4',
+              modelKey: 'gpt-5.4',
+              displayName: 'GPT-5.4',
+              agents: {
+                codex: { wireModelId: 'gpt-5.4' },
+                pi: { wireModelId: 'openai/gpt-5.4' },
+              },
+              effectiveStatus: 'open',
+            },
+            {
+              modelId: 'gpt-5.3-codex',
+              modelKey: 'gpt-5.3-codex',
+              displayName: 'GPT-5.3 Codex',
+              agents: {
+                codex: { wireModelId: 'gpt-5.3-codex' },
+              },
+              effectiveStatus: 'open',
+            },
+          ],
+        }),
+        makeSharedSource({
+          sourceId: 'mhs_share_ag',
+          bindMode: 'share',
+          cindyShareId: 'sh-ag',
+          deviceKey: 'share:sh-ag',
+          localProviderId: 'acp-plugin:antigravity:agy',
+          providerName: 'Antigravity',
+          providerKind: 'plugin',
+          models: [
+            {
+              modelId: 'gemini-3-pro',
+              modelKey: 'gemini-3-pro',
+              displayName: 'Gemini 3 Pro',
+              agents: {
+                acp: { wireModelId: 'gemini-3-pro', efforts: ['high'], defaultEffort: 'high' },
+              },
+              effectiveStatus: 'open',
+            },
+          ],
+        }),
+      ],
+      managedShareIds: ['sh-openai', 'sh-ag'],
+    });
+    const onSelectSharedModel = vi.fn().mockResolvedValue(true);
+    const onSelectPluginEngine = vi.fn().mockResolvedValue(true);
+
+    render(
+      <UnifiedModelPanel
+        providers={[]}
+        agents={['claude-code', 'codex', 'pi']}
+        scope="draft"
+        isVisible={() => true}
+        sourceVersion="v-psb-auto-review"
+        query=""
+        selected={{ providerId: null, modelId: '' }}
+        liveAgentKind="claude-code"
+        agentFastModeCapable={() => false}
+        priceOf={() => null}
+        providerLabel={(id) => (id === 'meka' ? 'Cindy Meka' : id)}
+        effortLabelOf={(_agent, effort) => effort}
+        onSelect={vi.fn()}
+        panelElement={null}
+        mekaHub={{
+          catalog,
+          showCollectionTab: true,
+          managedShareIds: new Set(['sh-openai', 'sh-ag']),
+          isRemoteWorkspace: true,
+          targetContext: {
+            transport: 'psb',
+            psbAutoReview: true,
+            allowedRemoteBuiltinAgents: ['claude-code', 'pi'],
+            allowRemoteAcp: true,
+          },
+          currentAgent: 'claude-code',
+          activeSelectedViaHub: true,
+          activeSelection: { deviceId: null, providerId: null, modelId: '', agent: 'claude-code' },
+          onSelectSharedModel,
+          onSelectPluginEngine,
+        }}
+      />,
+    );
+
+    expect(screen.queryByTestId('meka-hub-remote-workspace-guidance')).toBeNull();
+    const options = screen.getAllByRole('option');
+    expect(options).toHaveLength(3);
+
+    const gptMultiRow = options.find((node) => node.textContent?.includes('GPT-5.4'))!;
+    expect(gptMultiRow.getAttribute('aria-disabled')).not.toBe('true');
+    fireEvent.click(gptMultiRow);
+    await waitFor(() =>
+      expect(onSelectSharedModel).toHaveBeenCalledWith(
+        expect.objectContaining({ agent: 'pi', wireModelId: 'openai/gpt-5.4', deviceId: 'share:sh-openai' }),
+      ),
+    );
+
+    const codexOnlyRow = options.find((node) => node.textContent?.includes('GPT-5.3 Codex'))!;
+    expect(codexOnlyRow.getAttribute('aria-disabled')).toBe('true');
+    expect(codexOnlyRow.textContent).toContain('newChat.modelSelector.mekaHub.statusRemoteCodexUnsupported');
+
+    const acpRow = options.find((node) => node.textContent?.includes('Gemini 3 Pro'))!;
+    expect(acpRow.getAttribute('aria-disabled')).not.toBe('true');
+    fireEvent.click(acpRow);
+    await waitFor(() =>
+      expect(onSelectPluginEngine).toHaveBeenCalledWith(
+        expect.objectContaining({
+          providerId: 'acp-plugin:antigravity:agy',
+          modelId: 'gemini-3-pro',
+          deviceId: 'share:sh-ag',
+        }),
+      ),
+    );
+  });
+
+  it('echoes Cindy Meka local_self attribution on outer ModelSelector trigger in psb-auto-review without polluting draft (P1-1)', () => {
+    const catalog = makeCatalog({
+      sharedSources: [
+        makeSharedSource({
+          sourceId: 'mhs_local',
+          bindMode: 'local_self',
+          cindyShareId: null,
+          deviceKey: null,
+          localProviderId: 'anthropic',
+          providerName: 'Anthropic',
+        }),
+      ],
+      managedShareIds: [],
+    });
+    hubCatalogTesting.setSnapshot(catalog);
+    markSelectedFromMekaHub(
+      { deviceId: null, providerId: 'anthropic', modelId: 'claude-sonnet-4-5' },
+      'psb-auto-review',
+    );
+
+    render(
+      <ModelSelector
+        purpose="task-config"
+        executionTarget="psb-auto-review"
+        modelId="claude-sonnet-4-5"
+        currentProviderId="anthropic"
+        effort="high"
+        vendorKey="cc"
+        remoteAgent={undefined}
+        onModelChange={vi.fn()}
+        onEffortChange={vi.fn()}
+      />,
+    );
+
+    const trigger = screen.getByRole('button');
+    expect(trigger.querySelector(`img[src="${mekaProviderCompanion}"]`)).toBeTruthy();
+    expect(getMekaHubSelectionOrigin('draft')).toBeNull();
+  });
+
+  it('unlocks shared Codex when remoteCodexExecServerSupported is true and falls back to pi / disables codex-only when false (Wave 2)', async () => {
+    const catalog = makeCatalog({
+      sharedSources: [
+        makeSharedSource({
+          sourceId: 'mhs_share_openai',
+          bindMode: 'share',
+          cindyShareId: 'sh-openai',
+          deviceKey: 'share:sh-openai',
+          localProviderId: 'openai',
+          providerName: 'OpenAI',
+          models: [
+            {
+              modelId: 'gpt-5.4',
+              modelKey: 'gpt-5.4',
+              displayName: 'GPT-5.4',
+              agents: {
+                codex: { wireModelId: 'gpt-5.4' },
+                pi: { wireModelId: 'openai/gpt-5.4' },
+              },
+              effectiveStatus: 'open',
+            },
+            {
+              modelId: 'gpt-5.3-codex',
+              modelKey: 'gpt-5.3-codex',
+              displayName: 'GPT-5.3 Codex',
+              agents: {
+                codex: { wireModelId: 'gpt-5.3-codex' },
+              },
+              effectiveStatus: 'open',
+            },
+          ],
+        }),
+      ],
+      managedShareIds: ['sh-openai'],
+    });
+    const onSelectSharedModel = vi.fn().mockResolvedValue(true);
+
+    const { rerender } = render(
+      <UnifiedModelPanel
+        providers={[]}
+        agents={['claude-code', 'codex', 'pi']}
+        scope="draft"
+        isVisible={() => true}
+        sourceVersion="v-wave2-on"
+        query=""
+        selected={{ providerId: null, modelId: '' }}
+        liveAgentKind="codex"
+        agentFastModeCapable={() => false}
+        priceOf={() => null}
+        providerLabel={(id) => (id === 'meka' ? 'Cindy Meka' : id)}
+        effortLabelOf={(_agent, effort) => effort}
+        onSelect={vi.fn()}
+        panelElement={null}
+        mekaHub={{
+          catalog,
+          showCollectionTab: true,
+          managedShareIds: new Set(['sh-openai']),
+          isRemoteWorkspace: true,
+          targetContext: {
+            transport: 'psb',
+            remoteCodexExecServerSupported: true,
+            allowedRemoteBuiltinAgents: ['claude-code', 'codex', 'pi'],
+            allowRemoteAcp: true,
+          },
+          currentAgent: 'codex',
+          activeSelectedViaHub: true,
+          activeSelection: { deviceId: null, providerId: null, modelId: '', agent: 'codex' },
+          onSelectSharedModel,
+        }}
+      />,
+    );
+
+    const onOptions = screen.getAllByRole('option');
+    const onCodexOnly = onOptions.find((node) => node.textContent?.includes('GPT-5.3 Codex'))!;
+    expect(onCodexOnly.getAttribute('aria-disabled')).not.toBe('true');
+    fireEvent.click(onCodexOnly);
+    await waitFor(() =>
+      expect(onSelectSharedModel).toHaveBeenCalledWith(
+        expect.objectContaining({ agent: 'codex', wireModelId: 'gpt-5.3-codex', deviceId: 'share:sh-openai' }),
+      ),
+    );
+
+    onSelectSharedModel.mockClear();
+    rerender(
+      <UnifiedModelPanel
+        providers={[]}
+        agents={['claude-code', 'codex', 'pi']}
+        scope="draft"
+        isVisible={() => true}
+        sourceVersion="v-wave2-off"
+        query=""
+        selected={{ providerId: null, modelId: '' }}
+        liveAgentKind="codex"
+        agentFastModeCapable={() => false}
+        priceOf={() => null}
+        providerLabel={(id) => (id === 'meka' ? 'Cindy Meka' : id)}
+        effortLabelOf={(_agent, effort) => effort}
+        onSelect={vi.fn()}
+        panelElement={null}
+        mekaHub={{
+          catalog,
+          showCollectionTab: true,
+          managedShareIds: new Set(['sh-openai']),
+          isRemoteWorkspace: true,
+          targetContext: {
+            transport: 'psb',
+            remoteCodexExecServerSupported: false,
+            allowedRemoteBuiltinAgents: ['claude-code', 'codex', 'pi'],
+            allowRemoteAcp: true,
+          },
+          currentAgent: 'codex',
+          activeSelectedViaHub: true,
+          activeSelection: { deviceId: null, providerId: null, modelId: '', agent: 'codex' },
+          onSelectSharedModel,
+        }}
+      />,
+    );
+
+    const offOptions = screen.getAllByRole('option');
+    const offCodexOnly = offOptions.find((node) => node.textContent?.includes('GPT-5.3 Codex'))!;
+    expect(offCodexOnly.getAttribute('aria-disabled')).toBe('true');
+    expect(offCodexOnly.textContent).toContain('newChat.modelSelector.mekaHub.statusRemoteCodexUnsupported');
+
+    const offMulti = offOptions.find((node) => node.textContent?.includes('GPT-5.4'))!;
+    expect(offMulti.getAttribute('aria-disabled')).not.toBe('true');
+    fireEvent.click(offMulti);
+    await waitFor(() =>
+      expect(onSelectSharedModel).toHaveBeenCalledWith(
+        expect.objectContaining({ agent: 'pi', wireModelId: 'openai/gpt-5.4', deviceId: 'share:sh-openai' }),
+      ),
+    );
+  });
 });

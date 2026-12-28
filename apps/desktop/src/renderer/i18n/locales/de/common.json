@@ -18858,7 +18858,9 @@
         "assignedGroupLabel": "Gruppe: {{name}}",
         "unassignedGroupHint": "Noch keine Modellgruppe zugewiesen. Bitte wende dich an einen Admin im PSB-Portal.",
         "statusCannotSwitchEngine": "Engine gesperrt",
-        "cannotSwitchEngineHint": "Diese Aufgabe kann nicht zur Engine dieses Modells wechseln"
+        "cannotSwitchEngineHint": "Diese Aufgabe kann nicht zur Engine dieses Modells wechseln",
+        "statusRemoteCodexUnsupported": "Dieser Remote-Host unterstützt geteiltes Codex noch nicht (Runtime aktualisieren oder ein Pi-kompatibles Modell verwenden)",
+        "statusRemoteEngineUnsupported": "Diese Engine wird in Remote-Arbeitsbereichen nicht unterstützt"
       }
     },
     "permissionSelector": {

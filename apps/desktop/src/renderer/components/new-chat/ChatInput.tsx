@@ -456,7 +456,8 @@ import { useDeviceProviders } from '@/hooks/useDeviceProviders';
 import { chatEligibleSourcesForModel, effectiveSourceIdForModel } from '@cindy/model-providers';
 import type { MekaModelFilterSelection } from '../../../shared/meka-model-filter';
 import { parsePsbRemoteHostId } from '../../../shared/psb-remote-workspace';
-import { parseMcprRemoteHostId } from '../../../shared/meka-router';
+import { isPluginEngineRemoteHostId, parseMcprRemoteHostId } from '../../../shared/meka-router';
+import { useRemoteCodexExecServerSupport } from '@/hooks/useRemoteCodexExecServerSupport';
 import { resolveDraftEffectiveProviderId } from '@/lib/draftModelCalibration';
 import { resolveTaskModelSwitchDraftWrite } from '@/lib/taskModelSwitchDraft';
 import { isModelEnabled } from '@/state/modelVisibilityPrefs';
@@ -649,6 +650,8 @@ interface ChatInputProps {
   sessionOrcaRemoteWorker?: boolean;
   initialWorkingDir?: string | null;
   remoteHostId?: string | null;
+  psbClientId?: string | null;
+  remoteCodexExecServerSupported?: boolean;
   mekaPsbDraft?: boolean;
   mekaPsbSelectionAllowed?: boolean;
   sshCodexCatalogOverride?: SshCodexCatalog;
@@ -989,6 +992,8 @@ export function ChatInput({
   sessionOrcaRemoteWorker,
   initialWorkingDir,
   remoteHostId,
+  psbClientId,
+  remoteCodexExecServerSupported: requestedRemoteCodexExecServerSupported,
   mekaPsbDraft = false,
   mekaPsbSelectionAllowed = false,
   sshCodexCatalogOverride,
@@ -1496,6 +1501,13 @@ export function ChatInput({
   workingDirRef.current = workingDir;
   const remoteHostIdRef = useRef<string | null | undefined>(remoteHostId);
   remoteHostIdRef.current = remoteHostId;
+  const effectiveMekaRemoteHostId = remoteHostId ?? (mekaPsbDraft ? 'psb:draft' : null);
+  const remoteCodexExecServerSupported = useRemoteCodexExecServerSupport({
+    remoteHostId: effectiveMekaRemoteHostId,
+    psbClientId,
+    override: requestedRemoteCodexExecServerSupported,
+    enabled: Boolean(effectiveMekaRemoteHostId),
+  });
   const [remoteCodexOauthEgress, setRemoteCodexOauthEgress] = useState(false);
   useEffect(() => {
     const instanceId = remoteHostId ? parseMcprRemoteHostId(remoteHostId) : null;
@@ -2028,11 +2040,12 @@ export function ChatInput({
   }, [effectiveAgentDeviceId, deviceLinkDeviceId, modelMemoryOverride, sshHostId, sessionId, t]);
   const taskComputerModelMemory = deviceLinkDeviceId ? modelMemoryOverride : LOCAL_MODEL_MEMORY;
 
+  const isSshRemoteHost = Boolean(remoteHostId) && !isPluginEngineRemoteHostId(remoteHostId);
   const remoteAgentOptions = useMemo<RemoteAgentSelectorOptions | undefined>(
     () =>
       !sessionId &&
       agentLocationAware &&
-      !remoteHostId &&
+      !isSshRemoteHost &&
       remoteAgentDevices &&
       remoteAgentDevices.length > 0
         ? {
@@ -2049,7 +2062,7 @@ export function ChatInput({
       agentLocationAware,
       deviceLinkDeviceId,
       taskComputerModelMemory,
-      remoteHostId,
+      isSshRemoteHost,
       remoteAgentDevices,
       catalogHostDeviceId,
       agentDeviceId,
@@ -9014,14 +9027,18 @@ export function ChatInput({
           : null
       }
       excludeSubscriptionDirect={!!remoteHostId && !remoteCodexOauthEgress}
+      remoteHostId={effectiveMekaRemoteHostId}
       remoteCodexOauthEgress={remoteCodexOauthEgress}
+      remoteCodexExecServerSupported={remoteCodexExecServerSupported}
       remoteCodexTransport={remoteHostId
         ? parsePsbRemoteHostId(remoteHostId) !== null
           ? 'psb'
           : parseMcprRemoteHostId(remoteHostId) !== null
             ? 'mcpr'
             : 'ssh'
-        : undefined}
+        : mekaPsbDraft
+          ? 'psb'
+          : undefined}
       excludeChatBridgedCodex={!!remoteHostId}
       dense={effectiveDenseToolbar}
       currentProviderId={activeProviderId}

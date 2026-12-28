@@ -18846,7 +18846,9 @@
         "assignedGroupLabel": "当前分组：{{name}}",
         "unassignedGroupHint": "暂未分配模型分组，请联系管理员在 PSB 后台分配分组",
         "statusCannotSwitchEngine": "不可切换引擎",
-        "cannotSwitchEngineHint": "当前任务不支持切换到该模型的引擎"
+        "cannotSwitchEngineHint": "当前任务不支持切换到该模型的引擎",
+        "statusRemoteCodexUnsupported": "当前远端节点暂不支持共享 Codex（请升级远端运行时或改用支持 Pi 的模型）",
+        "statusRemoteEngineUnsupported": "远程工作区暂不支持此引擎"
       }
     },
     "permissionSelector": {

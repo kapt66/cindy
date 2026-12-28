@@ -18846,7 +18846,9 @@
         "assignedGroupLabel": "今属之组：{{name}}",
         "unassignedGroupHint": "尚无模型分组，请禀执事于 PSB 后台分派",
         "statusCannotSwitchEngine": "不可易枢",
-        "cannotSwitchEngineHint": "此席不可改易至此模型之机枢"
+        "cannotSwitchEngineHint": "此席不可改易至此模型之机枢",
+        "statusRemoteCodexUnsupported": "当前远端节点暂不支持共享 Codex（请升级远端运行环境或改用支持 Pi 之模型）",
+        "statusRemoteEngineUnsupported": "远端工坊暂不支持此引擎"
       }
     },
     "permissionSelector": {

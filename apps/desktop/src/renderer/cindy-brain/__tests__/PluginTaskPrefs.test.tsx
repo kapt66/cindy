@@ -3,6 +3,9 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { PluginTaskPrefs } from '../PluginTaskPrefs';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { __testing as mekaHubTesting } from '@/hooks/useMekaProviderHubCatalog';
+import { __testing as remoteCodexExecTesting } from '@/hooks/useRemoteCodexExecServerSupport';
+import { createEmptyMekaProviderHubCatalogSnapshot } from '../../../shared/mekaProviderHub';
 import { setCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
 import { findPluginEngineForDisplay } from '@/lib/pluginEngineSelection';
 import { modelCatalogKey } from '../../../shared/controlledModelCatalog';
@@ -181,12 +184,18 @@ afterEach(() => {
   cleanup();
   setCurrentAuthDeviceId(null);
 });
-it('uses the PSB model picker for Meka and activates managed supply on mount and open', () => {
+it('uses the PSB model picker for Meka and activates managed supply on mount and open', async () => {
   render(<PluginTaskPrefs ghostId="meka-workspace" />);
   expect(state.activate).toHaveBeenCalledTimes(1);
-  expect(screen.queryByTestId('remote-row')).toBeNull();
+  expect(screen.getByTestId('remote-row')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'psb-auto-review' }));
   expect(state.activate).toHaveBeenCalledTimes(2);
+  fireEvent.click(screen.getByTestId('remote-row'));
+  await waitFor(() => expect(state.save).toHaveBeenCalledWith('meka-workspace', expect.objectContaining({
+    agentDeviceId: 'share:abc',
+    providerId: 'openai',
+    model: 'chosen',
+  })));
 });
 
 it('uses the local model panel when there are no remote routes', () => {
@@ -323,6 +332,111 @@ it.each(['byok', 'meka', 'remote-acp', 'shared-acp', 'shared-acp-offline', 'shar
     expect(resolve).not.toHaveBeenCalled();
   } finally {
     cleanup();
+    setDataOwnerGeneration(owner.dataOwnerId, owner.generation);
+  }
+});
+
+it.each([false, true])('gates remote-Codex-only auto-review model group by PSB codexExecServer capability (%s) (P1-3)', async (codexExecServer) => {
+  const owner = getDataOwnerGeneration();
+  setDataOwnerGeneration(`owner-p1-3-${String(codexExecServer)}`, owner.generation + 50);
+  remoteCodexExecTesting.reset();
+  mekaHubTesting.reset();
+  mekaHubTesting.setSnapshot({
+    ...createEmptyMekaProviderHubCatalogSnapshot(),
+    status: 'ready',
+    fetchedAt: 1000,
+    managedShareIds: ['sh-codex'],
+    sharedSources: [
+      {
+        sourceId: 'mhs_share_codex',
+        ownerPersonId: 1,
+        ownerName: 'Alice',
+        hostDeviceId: 'dev-alice',
+        hostDeviceName: 'Alice Mac',
+        localProviderId: 'openai',
+        providerName: 'OpenAI',
+        providerKind: 'subscription',
+        cindyShareId: 'sh-codex',
+        deviceKey: 'share:sh-codex',
+        bindMode: 'share',
+        membershipState: 'synced',
+        hostOnline: true,
+        sourceStatus: 'open',
+        models: [
+          {
+            modelId: 'gpt-5.3-codex',
+            modelKey: 'gpt-5.3-codex',
+            displayName: 'GPT-5.3 Codex',
+            agents: { codex: { wireModelId: 'gpt-5.3-codex' } },
+            effectiveStatus: 'open',
+          },
+        ],
+      },
+    ],
+  });
+  state.config = { permissionMode: 'ask', workingDir: '/selected' };
+  const listClients = vi.fn(async () => ({
+    clients: [
+      {
+        id: 'client-linux',
+        online: true,
+        platform: 'linux',
+        capabilities: { windows: false, codexExecServer },
+      },
+    ],
+  }));
+  Object.assign(window.electronAPI, {
+    psbRemote: { listClients },
+    modelGroups: {
+      get: vi.fn(async () => ({
+        routes: [
+          {
+            id: 'grp_auto-review',
+            name: 'Remote Codex group',
+            strategy: 'priority',
+            candidates: [
+              {
+                agentKind: 'codex',
+                providerId: 'openai',
+                model: 'gpt-5.3-codex',
+                agentDeviceId: 'share:sh-codex',
+              },
+            ],
+          },
+        ],
+      })),
+      resolve: vi.fn(),
+      onChanged: () => () => {},
+    },
+  });
+  try {
+    render(<PluginTaskPrefs ghostId="meka-workspace" />);
+    await waitFor(() => expect(listClients).toHaveBeenCalledTimes(1));
+    const pickButton = await screen.findByTestId('pick-review-group');
+    await act(async () => {
+      await Promise.resolve();
+    });
+    fireEvent.click(pickButton);
+    if (codexExecServer) {
+      await waitFor(() =>
+        expect(state.save).toHaveBeenCalledExactlyOnceWith('meka-workspace', {
+          modelGroup: 'grp_auto-review',
+          permissionMode: 'ask',
+          workingDir: '/selected',
+        }),
+      );
+    } else {
+      await waitFor(() =>
+        expect(state.toastError).toHaveBeenCalledExactlyOnceWith(
+          'chat.remoteError.REMOTE_PROVIDER_UNSUPPORTED',
+        ),
+      );
+      expect(state.save).not.toHaveBeenCalled();
+    }
+  } finally {
+    cleanup();
+    remoteCodexExecTesting.reset();
+    mekaHubTesting.reset();
     setDataOwnerGeneration(owner.dataOwnerId, owner.generation);
   }
 });

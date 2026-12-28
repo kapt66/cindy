@@ -2522,11 +2522,12 @@ function CCAgentSessionContent({
   } = useProviderShareAgentDevices([session?.agentDeviceId, pendingAgentDeviceId], remoteDeviceId);
   const pluginEngineAgentDeviceId = pluginEngineTask && session?.agentDeviceId
     ? session.agentDeviceId : undefined;
+  const isCombinableRemoteHost = isPluginEngineRemoteHostId(session?.remoteHostId);
   const controlledModelRoute = useModelRouteDevices({
     controlledDeviceId: remoteDeviceId,
     leadAgentDeviceId: session?.agentDeviceId,
     pendingAgentDeviceId,
-    sshRemote: !!session?.remoteHostId,
+    sshRemote: Boolean(session?.remoteHostId) && !isCombinableRemoteHost,
   });
   const activePluginEngineCatalogueHost = pluginEngineAgentDeviceId
     && isProviderShareAgentDeviceId(pluginEngineAgentDeviceId)
@@ -2712,7 +2713,7 @@ function CCAgentSessionContent({
     ? (session?.agentDeviceId ?? undefined)
     : undefined;
   const remoteAgentDevices = useMemo(() => {
-    if (session?.remoteHostId) return undefined;
+    if (session?.remoteHostId && !isCombinableRemoteHost) return undefined;
     if (remoteDeviceId) {
       if (controlledModelRoute.catalogHostDeviceId) return controlledModelRoute.devices;
       return controlledAgentLocation
@@ -2741,6 +2742,7 @@ function CCAgentSessionContent({
     controlledModelRoute,
     remoteDeviceId,
     session?.remoteHostId,
+    isCombinableRemoteHost,
     controlledAgentLocation,
     controlledAgentDeviceId,
     controlledShareIds,
@@ -3298,7 +3300,10 @@ function CCAgentSessionContent({
           modelId: offer.model,
           ...(offer.effort ? { effort: offer.effort as Effort } : {}),
           ...(offer.fastMode !== undefined ? { fastMode: offer.fastMode } : {}),
-          ...(!session?.remoteHostId ? { agentDeviceId: offer.agentDeviceId ?? null } : {}),
+          ...(!session?.remoteHostId ||
+          canCombineAgentDeviceWithRemoteHost(dbToMakerAgentKind(offer.agentKind), session.remoteHostId)
+            ? { agentDeviceId: offer.agentDeviceId ?? null }
+            : {}),
         });
       }
       if (!applied || !current()) return false;
@@ -3517,7 +3522,10 @@ function CCAgentSessionContent({
           agent: dbToMakerAgentKind(result.route.agentKind), providerId: result.route.providerId, modelId: result.route.model,
           ...(result.route.effort ? { effort: result.route.effort as Effort } : {}),
           ...(result.route.fastMode !== undefined ? { fastMode: result.route.fastMode } : {}),
-          ...(!remoteHostId ? { agentDeviceId: result.route.agentDeviceId ?? null } : {}),
+          ...(!remoteHostId ||
+          canCombineAgentDeviceWithRemoteHost(dbToMakerAgentKind(result.route.agentKind), remoteHostId)
+            ? { agentDeviceId: result.route.agentDeviceId ?? null }
+            : {}),
         });
       }
       if (!applied || !current()) return false;
@@ -3564,7 +3572,7 @@ function CCAgentSessionContent({
         ...(effectiveManagedBinding?.pendingSwitch && !effectiveManagedBinding.isSourceRoute
           ? { onResetDeferredEffort: resetDeferredModelGroupEffort }
           : {}),
-        ...(session?.remoteHostId ? {} : {
+        ...(session?.remoteHostId && !isCombinableRemoteHost ? {} : {
           onPickMerged: (selection: ModelGroupSelection, context: { effort?: string; taskEffort?: true; fastMode?: true | 'ultrafast' }) =>
             switchTaskByModelGroup(selection, context),
         }),
@@ -3574,7 +3582,7 @@ function CCAgentSessionContent({
           ),
         }),
       }
-    : undefined), [modelGroupsInTask, modelGroupsConfig, effectiveManagedBinding, detachTaskModelGroup, taskModelGroupSwitchBusy, switchTaskByModelGroup, resetDeferredModelGroupEffort, session?.remoteHostId, navigate, modelGroupsTaskDeviceId]);
+    : undefined), [modelGroupsInTask, modelGroupsConfig, effectiveManagedBinding, detachTaskModelGroup, taskModelGroupSwitchBusy, switchTaskByModelGroup, resetDeferredModelGroupEffort, session?.remoteHostId, isCombinableRemoteHost, navigate, modelGroupsTaskDeviceId]);
   const rebuildClaudeSubscriptionSessionBeforeRetry = useCallback(
     async (reason: string | null | undefined): Promise<void> => {
       if (
@@ -8725,6 +8733,7 @@ function CCAgentSessionContent({
         companionLaunchContext={companionLaunchContext}
         requireWorkerPermissionModeSupport
         deviceId={remoteDeviceId}
+        remoteHostId={session?.remoteHostId ?? null}
         sshRemote={Boolean(session?.remoteHostId) && !isPluginEngineRemoteHostId(session?.remoteHostId)}
         executionDevicesEnabled={
           !!session && Boolean(remoteDeviceId || !session.deviceLinkDeviceId)

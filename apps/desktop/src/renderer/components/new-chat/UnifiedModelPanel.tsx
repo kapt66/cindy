@@ -105,6 +105,7 @@ import {
   projectMekaHubRows,
   type MekaHubCollectionSelection,
   type MekaHubProjectedRow,
+  type MekaHubTargetContext,
 } from '@/lib/mekaProviderHubModel';
 import { Badge } from '@/components/ui/badge';
 import { Check, ChevronRight, History, LayoutGrid, Loader2, Sparkles, Star, TriangleAlert } from 'lucide-react';
@@ -457,7 +458,15 @@ export interface UnifiedModelPanelProps {
     showCollectionTab: boolean;
     quotaEnabled?: boolean;
     managedShareIds: ReadonlySet<string>;
-    isRemoteWorkspace: boolean;
+    isRemoteWorkspace?: boolean;
+    targetContext?: MekaHubTargetContext;
+    receivedShares?: readonly {
+      shareId: string;
+      status: string;
+      hostOnline?: boolean;
+      hostDeviceOnline?: boolean;
+      hostCapable?: boolean;
+    }[];
     localOnly?: boolean;
     originScopeKey?: string | null;
     currentAgent: MekaHubAgent;
@@ -943,6 +952,8 @@ function UnifiedModelPanelContent({
       livePluginEngines: pluginEngines?.engines,
       allowedBuiltinAgents: agents,
       isRemoteWorkspace: mekaHub.isRemoteWorkspace,
+      targetContext: mekaHub.targetContext,
+      receivedShares: mekaHub.receivedShares,
       scope,
       currentAgent: mekaHub.currentAgent,
       activeDeviceId: mekaHub.activeSelection.deviceId,
@@ -956,6 +967,8 @@ function UnifiedModelPanelContent({
     mekaHub?.showCollectionTab,
     mekaHub?.catalog,
     mekaHub?.isRemoteWorkspace,
+    mekaHub?.targetContext,
+    mekaHub?.receivedShares,
     mekaHub?.currentAgent,
     mekaHub?.activeSelection.deviceId,
     mekaHub?.canSwitchBuiltinAgent,
@@ -1565,7 +1578,7 @@ function UnifiedModelPanelContent({
             providerId: matchedHub.source.localProviderId,
           });
           if (isManagedBuiltin) {
-            const blocked = !matchedHub.selectable || mekaHub.isRemoteWorkspace;
+            const blocked = !matchedHub.selectable;
             return {
               entry: matchedHub.entry,
               favorite,
@@ -1666,7 +1679,7 @@ function UnifiedModelPanelContent({
           homeDeviceId: favoritesHomeDeviceId,
           sharedFavoriteSources,
         });
-        if (mekaHub.isRemoteWorkspace || !matchedAcp || matchedAcp.kind !== 'acp' || !matchedAcp.selectable) {
+        if (!matchedAcp || matchedAcp.kind !== 'acp' || !matchedAcp.selectable) {
           return null;
         }
       }
@@ -2310,7 +2323,6 @@ function UnifiedModelPanelContent({
             candidate.model.modelKey === resolved.row.id),
       );
       if (
-        mekaHub.isRemoteWorkspace ||
         !matchedAcp ||
         !matchedAcp.selectable ||
         !mekaHub.onSelectPluginEngine
@@ -3891,8 +3903,7 @@ function UnifiedModelPanelContent({
                   if (
                     row.unavailable ||
                     !managedHubRow ||
-                    !managedHubRow.selectable ||
-                    mekaHub.isRemoteWorkspace
+                    !managedHubRow.selectable
                   ) {
                     return;
                   }
@@ -4700,7 +4711,9 @@ function UnifiedModelPanelContent({
           </span>
         </div>
       )}
-      {mekaCollectionRailSelected && mekaHub?.isRemoteWorkspace && mekaProjectedRows.length > 0 ? (
+      {mekaCollectionRailSelected &&
+      mekaProjectedRows.length > 0 &&
+      mekaProjectedRows.every((row) => !row.selectable && row.reasonKind === 'local_workspace_only') ? (
         <div
           role="note"
           data-testid="meka-hub-remote-workspace-guidance"

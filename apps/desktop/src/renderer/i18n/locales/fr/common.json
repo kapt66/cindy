@@ -18873,7 +18873,9 @@
         "assignedGroupLabel": "Groupe : {{name}}",
         "unassignedGroupHint": "Aucun groupe de modèles attribué pour le moment. Demandez à un administrateur de vous en attribuer un dans PSB.",
         "statusCannotSwitchEngine": "Moteur verrouillé",
-        "cannotSwitchEngineHint": "Cette tâche ne permet pas de basculer vers le moteur de ce modèle"
+        "cannotSwitchEngineHint": "Cette tâche ne permet pas de basculer vers le moteur de ce modèle",
+        "statusRemoteCodexUnsupported": "Cet hôte distant ne prend pas encore en charge Codex partagé (mettez à jour le moteur d’exécution ou utilisez un modèle compatible Pi)",
+        "statusRemoteEngineUnsupported": "Ce moteur n’est pas pris en charge dans les espaces de travail distants"
       }
     },
     "permissionSelector": {

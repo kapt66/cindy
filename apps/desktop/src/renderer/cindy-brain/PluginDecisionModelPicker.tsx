@@ -17,6 +17,7 @@ import { useTransientModelPickerPreferences } from '@/components/new-chat/modelP
 import { UnifiedModelPanel } from '@/components/new-chat/UnifiedModelPanel';
 import { buildUnifiedRail } from '@/components/new-chat/unifiedModelSelection';
 import { useMekaProviderHubCatalog } from '@/hooks/useMekaProviderHubCatalog';
+import { usePickerPluginEngines } from '@/hooks/usePickerPluginEngines';
 import { useProviders } from '@/hooks/useProviders';
 import {
   hasVisibleLocalSelfMekaHubSource,
@@ -247,6 +248,12 @@ export function PluginDecisionModelPickerPopover({
     [mekaHubCatalog],
   );
   const allowRemote = request.allowRemote === true;
+  const pickerPluginEngines = usePickerPluginEngines({
+    enabled: true,
+    allowRemote,
+    hostDeviceId: request.deviceId,
+    activeDeviceId: request.initial?.agentDeviceId ?? null,
+  });
   const mekaHubLocalOnly = !allowRemote;
   const showMekaCollectionTab =
     !request.deviceId &&
@@ -507,6 +514,36 @@ export function PluginDecisionModelPickerPopover({
       deviceId: request.initial?.agentDeviceId,
       providerId: request.initial?.providerId,
     });
+  const activeDecisionPluginEngine = useMemo(() => {
+    if (hasSelectedExtra || !request.initial?.providerId) return null;
+    const matched = pickerPluginEngines.findEngine(
+      request.initial.providerId,
+      request.initial.agentDeviceId,
+    );
+    if (!matched) return null;
+    return {
+      providerId: matched.providerId,
+      modelId: request.initial.model,
+      ...(matched.deviceId ? { deviceId: matched.deviceId } : {}),
+    };
+  }, [hasSelectedExtra, request.initial, pickerPluginEngines]);
+  const decisionPluginEnginesProp = useMemo<
+    ComponentProps<typeof UnifiedModelPanel>['pluginEngines']
+  >(() => {
+    if (pickerPluginEngines.engines.length === 0) return undefined;
+    return {
+      engines: pickerPluginEngines.engines,
+      active: activeDecisionPluginEngine,
+      onSelect: ({ providerId, modelId, deviceId }) =>
+        answer({
+          kind: 'model',
+          model: modelId,
+          providerId,
+          ...(deviceId ? { agentDeviceId: deviceId } : {}),
+        }),
+      readCatalogue: pickerPluginEngines.readCatalogue,
+    };
+  }, [pickerPluginEngines, activeDecisionPluginEngine, answer]);
   const mekaHubPanelProp: ComponentProps<typeof UnifiedModelPanel>['mekaHub'] = showMekaCollectionTab
     ? {
         catalog: mekaHubCatalog,
@@ -514,7 +551,7 @@ export function PluginDecisionModelPickerPopover({
         managedShareIds: managedHubShareIds,
         isRemoteWorkspace: false,
         localOnly: mekaHubLocalOnly,
-        currentAgent: 'codex',
+        currentAgent: activeDecisionPluginEngine ? 'acp' : 'codex',
         canSwitchBuiltinAgent: true,
         canRelocateSharedDevice: allowRemote,
         activeSelectedViaHub,
@@ -535,6 +572,13 @@ export function PluginDecisionModelPickerPopover({
             ...(deviceId ? { agentDeviceId: deviceId } : {}),
           });
         },
+        onSelectPluginEngine: ({ providerId, modelId, deviceId }) =>
+          answer({
+            kind: 'model',
+            model: modelId,
+            providerId,
+            ...(deviceId ? { agentDeviceId: deviceId } : {}),
+          }),
       }
     : undefined;
 
@@ -732,6 +776,7 @@ export function PluginDecisionModelPickerPopover({
             agents={DECISION_AGENTS}
             scope="draft"
             isVisible={() => true}
+            {...(decisionPluginEnginesProp ? { pluginEngines: decisionPluginEnginesProp } : {})}
             {...(mekaHubPanelProp ? { mekaHub: mekaHubPanelProp } : {})}
             sourceVersion={`${request.requestId}|${remoteBrowse?.deviceId ?? ''}|${remoteBrowse?.providerId ?? ''}|${request.models.length}|${mekaHubCatalog.status}|${mekaHubCatalog.fetchedAt ?? 0}`}
             selected={selected}

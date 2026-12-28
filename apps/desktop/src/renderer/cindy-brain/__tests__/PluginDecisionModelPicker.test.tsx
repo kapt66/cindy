@@ -612,3 +612,64 @@ it('respects allowRemote=false and remote deviceId scope guards for mekaHub', as
   expect(await screen.findByTestId('unified-decision-panel', {}, { timeout: 5000 })).toBeTruthy();
   expect(lastPanelProps?.mekaHub).toBeUndefined();
 });
+
+it('wires onSelectPluginEngine on mekaHub so decision pickers can choose Cindy Meka ACP plugin engines', async () => {
+  mekaHubTesting.setSnapshot({
+    ...buildDecisionMekaHubCatalog(),
+    managedShareIds: ['team', 'team-acp'],
+    sharedSources: [
+      ...buildDecisionMekaHubCatalog().sharedSources,
+      {
+        sourceId: 'mhs_team_acp',
+        ownerPersonId: 3,
+        ownerName: 'Carol',
+        hostDeviceId: 'dev-carol',
+        hostDeviceName: 'Carol Mac',
+        localProviderId: 'acp-plugin:antigravity:agy',
+        providerName: 'Antigravity',
+        providerKind: 'plugin',
+        cindyShareId: 'team-acp',
+        deviceKey: 'share:team-acp',
+        bindMode: 'share',
+        membershipState: 'synced',
+        hostOnline: true,
+        sourceStatus: 'open',
+        models: [
+          {
+            modelId: 'gemini-3-pro',
+            modelKey: 'gemini-3-pro',
+            displayName: 'Gemini 3 Pro',
+            agents: { acp: { wireModelId: 'gemini-3-pro' } },
+            effectiveStatus: 'open',
+          },
+        ],
+      },
+    ],
+  });
+  render(<PluginModelPickerHost />);
+  act(() =>
+    push({
+      ...baseDecisionRequest,
+      requestId: 'dec-hub-acp',
+      allowRemote: true,
+      remoteLoading: false,
+    }),
+  );
+  expect(await screen.findByTestId('unified-decision-panel', {}, { timeout: 5000 })).toBeTruthy();
+  expect(typeof lastPanelProps?.mekaHub?.onSelectPluginEngine).toBe('function');
+  await act(async () => {
+    await lastPanelProps?.mekaHub?.onSelectPluginEngine?.({
+      providerId: 'acp-plugin:antigravity:agy',
+      modelId: 'gemini-3-pro',
+      deviceId: 'share:team-acp',
+    });
+  });
+  expect(resolve).toHaveBeenLastCalledWith('dec-hub-acp', null, {
+    decisionChoice: {
+      kind: 'model',
+      providerId: 'acp-plugin:antigravity:agy',
+      model: 'gemini-3-pro',
+      agentDeviceId: 'share:team-acp',
+    },
+  });
+});
