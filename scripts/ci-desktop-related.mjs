@@ -41,6 +41,23 @@ export const DESKTOP_VITEST_UNIT_INCLUDE = Object.freeze([
 	"scripts/**/*.test.mjs",
 ]);
 
+export const DESKTOP_VITEST_GIT_SMOKE_INCLUDE = Object.freeze([
+	"src/main/git-review/__tests__/gitReviewSmoke.test.ts",
+]);
+
+const DESKTOP_UNIT_INCLUDE_RES = DESKTOP_VITEST_UNIT_INCLUDE.map(globToRegExp);
+const DESKTOP_GIT_SMOKE_INCLUDE_RES = DESKTOP_VITEST_GIT_SMOKE_INCLUDE.map(globToRegExp);
+
+export function desktopVitestProjectName(relPath) {
+	const normalized = normalizeRelPath(relPath);
+	const rel = normalized.startsWith(`${DESKTOP_CWD}/`)
+		? normalized.slice(DESKTOP_CWD.length + 1)
+		: normalized;
+	return DESKTOP_GIT_SMOKE_INCLUDE_RES.some((re) => re.test(rel))
+		? "git-smoke"
+		: "standard";
+}
+
 const CODE_EXTENSIONS = [
 	".ts",
 	".tsx",
@@ -287,16 +304,230 @@ function collectReverseClosure(seedFiles, reverseGraph) {
 	return visited;
 }
 
-export function loadDesktopFileTimings(root = ROOT) {
+export function loadStrictDesktopFileTimings(root = ROOT) {
 	try {
-		const raw = fs.readFileSync(path.join(root, ...DESKTOP_FILE_TIMINGS_REL.split("/")), "utf8");
+		const raw = fs.readFileSync(
+			path.join(root, ...DESKTOP_FILE_TIMINGS_REL.split("/")),
+			"utf8",
+		);
 		const parsed = JSON.parse(raw);
-		if (parsed && typeof parsed.files === "object" && parsed.files !== null) {
+		if (
+			parsed &&
+			typeof parsed.files === "object" &&
+			parsed.files !== null &&
+			!Array.isArray(parsed.files)
+		) {
 			return new Map(Object.entries(parsed.files));
 		}
 	} catch {
 	}
-	return new Map();
+	return null;
+}
+
+export function loadDesktopFileTimings(root = ROOT) {
+	return loadStrictDesktopFileTimings(root) ?? new Map();
+}
+
+const VITEST_IGNORED_DIRS = new Set([
+	"node_modules",
+	".git",
+	"cypress",
+	".idea",
+	".cache",
+	".output",
+	".temp",
+]);
+
+const DESKTOP_VITEST_SCAN_ROOTS = Object.freeze([
+	...new Set(
+		[...DESKTOP_VITEST_UNIT_INCLUDE, ...DESKTOP_VITEST_GIT_SMOKE_INCLUDE]
+			.map((pattern) => pattern.split("/")[0])
+			.filter(Boolean),
+	),
+]);
+
+function walkVitestDesktopFiles(desktopRoot) {
+	const results = [];
+	const walk = (absDir, relPrefix) => {
+		let entries;
+		try {
+			entries = fs.readdirSync(absDir, { withFileTypes: true });
+		} catch {
+			return;
+		}
+		for (const entry of entries) {
+			if (entry.isDirectory()) {
+				if (VITEST_IGNORED_DIRS.has(entry.name)) continue;
+				walk(
+					path.join(absDir, entry.name),
+					relPrefix ? `${relPrefix}/${entry.name}` : entry.name,
+				);
+			} else if (entry.isFile()) {
+				const rel = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+				results.push(`${DESKTOP_CWD}/${rel}`);
+			}
+		}
+	};
+	for (const top of DESKTOP_VITEST_SCAN_ROOTS) {
+		walk(path.join(desktopRoot, top), top);
+	}
+	return results;
+}
+
+export function discoverFullDesktopUnitTestRelPaths({
+	root = ROOT,
+	desktopWorkspace = getDesktopWorkspace(),
+	allFiles,
+} = {}) {
+	const desktopFiles = allFiles
+		? allFiles.map(normalizeRelPath)
+		: walkVitestDesktopFiles(path.join(root, DESKTOP_CWD));
+	const prefix = `${DESKTOP_CWD}/`;
+	const excludeRes = (desktopWorkspace.tiers?.unit?.exclude ?? []).map(globToRegExp);
+	const relPaths = [];
+	for (const file of desktopFiles) {
+		if (!file.startsWith(prefix)) continue;
+		const rel = file.slice(prefix.length);
+		if (
+			!DESKTOP_UNIT_INCLUDE_RES.some((re) => re.test(rel)) &&
+			!DESKTOP_GIT_SMOKE_INCLUDE_RES.some((re) => re.test(rel))
+		) {
+			continue;
+		}
+		if (excludeRes.some((re) => re.test(rel))) continue;
+		relPaths.push(rel);
+	}
+	return relPaths;
+}
+
+export function checkFullDesktopShardIncludes({
+	targetRelPath,
+	shardSpec,
+	root = ROOT,
+	desktopWorkspace = getDesktopWorkspace(),
+	allFiles,
+	timings,
+}) {
+	if (!targetRelPath || typeof targetRelPath !== "string") return true;
+	let shard;
+	try {
+		shard = parseShardSpec(shardSpec);
+	} catch {
+		return true;
+	}
+	if (!shard) return true;
+
+	const resolvedTimings =
+		timings === undefined ? loadStrictDesktopFileTimings(root) : timings;
+	if (!(resolvedTimings instanceof Map)) return true;
+
+	try {
+		const unitRelFiles = discoverFullDesktopUnitTestRelPaths({
+			root,
+			desktopWorkspace,
+			allFiles,
+		});
+		const prefix = `${DESKTOP_CWD}/`;
+		const normalizedTarget = normalizeRelPath(targetRelPath);
+		const targetRel = normalizedTarget.startsWith(prefix)
+			? normalizedTarget.slice(prefix.length)
+			: normalizedTarget;
+		const fallback = medianWeight(resolvedTimings.values());
+		const items = unitRelFiles.map((rel) => ({
+			rel,
+			key: `${desktopVitestProjectName(rel)}:${rel}`,
+			weight: resolvedTimings.get(rel) ?? fallback,
+		}));
+		const shardItems = assignByDuration(items, shard.count)[shard.index - 1] ?? [];
+		return shardItems.some((item) => item.rel === targetRel);
+	} catch {
+		return true;
+	}
+}
+
+export function checkDesktopRunIncludes({
+	mode = "full",
+	targetRelPath,
+	changedFilesJson,
+	shardSpec,
+	root = ROOT,
+	desktopWorkspace = getDesktopWorkspace(),
+	allFiles,
+	timings,
+	readFile,
+	baselineSourceReadTests,
+}) {
+	if (!targetRelPath || typeof targetRelPath !== "string") return true;
+	const prefix = `${DESKTOP_CWD}/`;
+	const normalizedTarget = normalizeRelPath(targetRelPath);
+	const targetFull = normalizedTarget.startsWith(prefix)
+		? normalizedTarget
+		: `${prefix}${normalizedTarget}`;
+
+	if (mode === "full") {
+		return checkFullDesktopShardIncludes({
+			targetRelPath: normalizedTarget,
+			shardSpec,
+			root,
+			desktopWorkspace,
+			allFiles,
+			timings,
+		});
+	}
+
+	let changedFiles;
+	try {
+		changedFiles = parseFilesFromEnv(changedFilesJson);
+	} catch {
+		return true;
+	}
+
+	if (mode === "targeted") {
+		const plan = planTargetedDesktopUnitFiles({
+			root,
+			changedFiles,
+			desktopWorkspace,
+			allFiles,
+			readFile,
+		});
+		if (plan.mode !== "targeted") return true;
+		return plan.selectedFiles.includes(targetFull);
+	}
+
+	if (mode === "scoped") {
+		let shard;
+		try {
+			shard = parseShardSpec(shardSpec);
+		} catch {
+			return true;
+		}
+		const shardCount = shard?.count ?? 1;
+		const shardIndex = shard?.index ?? 1;
+		const plan = planScopedDesktopUnitFiles({
+			root,
+			changedFiles,
+			desktopWorkspace,
+			allFiles,
+			shardCount,
+			timings,
+			baselineSourceReadTests,
+			readFile,
+		});
+		if (plan.mode !== "scoped") {
+			return checkFullDesktopShardIncludes({
+				targetRelPath: normalizedTarget,
+				shardSpec,
+				root,
+				desktopWorkspace,
+				allFiles,
+				timings,
+			});
+		}
+		const slice = plan.shardBins[shardIndex - 1] ?? [];
+		return slice.includes(targetFull);
+	}
+
+	return true;
 }
 
 export function loadBaselineSourceReadUnitTests(root = ROOT, unitTestSet) {
@@ -596,13 +827,18 @@ async function runExplicitDesktopTests(selectedFiles, label, env) {
 	console.log(`PASS ${DESKTOP_CWD} unit (${label}, ${elapsed}s)`);
 }
 
-function parseModeArg(argv) {
+function parseOptionArg(argv, flag) {
+	const prefix = `${flag}=`;
 	for (let index = 0; index < argv.length; index += 1) {
 		const arg = argv[index];
-		if (arg.startsWith("--mode=")) return arg.slice("--mode=".length);
-		if (arg === "--mode" && argv[index + 1]) return argv[index + 1];
+		if (arg.startsWith(prefix)) return arg.slice(prefix.length);
+		if (arg === flag && argv[index + 1]) return argv[index + 1];
 	}
-	return process.env.XDT_CI_DESKTOP_UNIT_MODE || "full";
+	return null;
+}
+
+function parseModeArg(argv) {
+	return parseOptionArg(argv, "--mode") || process.env.XDT_CI_DESKTOP_UNIT_MODE || "full";
 }
 
 function parseFilesFromEnv(raw) {
@@ -615,6 +851,30 @@ function parseFilesFromEnv(raw) {
 }
 
 async function main() {
+	const argv = process.argv.slice(2);
+	const checkFullTarget = parseOptionArg(argv, "--check-full-shard-includes");
+	if (checkFullTarget !== null) {
+		const included = checkFullDesktopShardIncludes({
+			targetRelPath: checkFullTarget,
+			shardSpec: process.env.XDT_UNIT_TEST_SHARD,
+			root: ROOT,
+		});
+		console.log(included ? "true" : "false");
+		return;
+	}
+	const checkIncludesTarget = parseOptionArg(argv, "--check-includes");
+	if (checkIncludesTarget !== null) {
+		const included = checkDesktopRunIncludes({
+			mode: parseModeArg(argv),
+			targetRelPath: checkIncludesTarget,
+			changedFilesJson: process.env.XDT_CI_DESKTOP_FILES_JSON,
+			shardSpec: process.env.XDT_UNIT_TEST_SHARD,
+			root: ROOT,
+		});
+		console.log(included ? "true" : "false");
+		return;
+	}
+
 	const strippedEnv = stripAgentEnvPollutants();
 	if (strippedEnv.length > 0) {
 		console.log(`ENV ignored for tests: ${strippedEnv.join(", ")}`);
@@ -630,7 +890,7 @@ async function main() {
 		return;
 	}
 
-	const mode = parseModeArg(process.argv.slice(2));
+	const mode = parseModeArg(argv);
 	const shard = parseShardSpec(process.env.XDT_UNIT_TEST_SHARD);
 
 	if (mode === "full") {

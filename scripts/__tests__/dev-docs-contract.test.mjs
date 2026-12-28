@@ -14,7 +14,10 @@ import {
 	rulesForFiles,
 } from "../rule-index.mjs";
 import { classifyCiChanges } from "../ci-changes.mjs";
-import { DESKTOP_VITEST_UNIT_INCLUDE } from "../ci-desktop-related.mjs";
+import {
+	DESKTOP_VITEST_GIT_SMOKE_INCLUDE,
+	DESKTOP_VITEST_UNIT_INCLUDE,
+} from "../ci-desktop-related.mjs";
 import { readAllFiles } from "../test-workspaces.mjs";
 
 const ROOT = path.resolve(fileURLToPath(new URL("../..", import.meta.url)));
@@ -277,13 +280,25 @@ test("client CI keeps the complete sharded and targeted unit gates on Windows", 
 	assert.match(shards, /^    needs: changes$/m);
 	assert.match(
 		shards,
-		/^    if: needs\.changes\.outputs\.desktop_unit_mode == 'full' \|\| needs\.changes\.outputs\.desktop_unit_mode == 'scoped'$/m,
+		/^    if: needs\.changes\.outputs\.desktop_unit_mode == 'full'$/m,
 	);
 	assert.match(shards, /^    runs-on: windows-latest$/m);
 	assertCompleteShardMatrix(shards);
 	assert.match(shards, /^        run: pnpm run test:desktop:ci$/m);
 	assert.doesNotMatch(shards, /pnpm test:unit(?:\s|$)/);
 	assert.doesNotMatch(shards, /pnpm test:runner/);
+
+	const scopedShards = workflowJob(workflow, "windows-unit-scoped");
+	assert.ok(scopedShards, "client CI must define Windows desktop scoped unit shards");
+	assert.match(scopedShards, /^    needs: changes$/m);
+	assert.match(
+		scopedShards,
+		/^    if: needs\.changes\.outputs\.desktop_unit_mode == 'scoped'$/m,
+	);
+	assert.match(scopedShards, /^    runs-on: windows-latest$/m);
+	assertCompleteShardMatrix(scopedShards);
+	assert.match(scopedShards, /^        shard: \[1, 2\]$/m);
+	assert.match(scopedShards, /^        run: pnpm run test:desktop:ci$/m);
 
 	const targeted = workflowJob(workflow, "windows-desktop-targeted");
 	assert.ok(targeted, "client CI must define Windows targeted desktop unit tests");
@@ -322,6 +337,11 @@ test("client CI keeps the complete sharded and targeted unit gates on Windows", 
 	assert.match(runnerChecks, /^      - name: Fetch comparison base commit$/m);
 	assert.match(runnerChecks, /^        id: database-changes\r?\n        run: node scripts\/ci-database-tests\.mjs detect$/m);
 	assert.match(runnerChecks, /^        if: needs\.changes\.outputs\.database_maybe == 'true' && steps\.database-changes\.outputs\.required == 'true'\r?\n        run: node scripts\/ci-database-tests\.mjs run$/m);
+	assert.ok(
+		runnerChecks.indexOf("name: Select database regressions") <
+			runnerChecks.indexOf("name: Run companion database regressions"),
+		"Select database regressions must run before Run companion database regressions",
+	);
 	assert.doesNotMatch(runnerChecks, /continue-on-error:/);
 	const events = workflow.slice(workflow.indexOf('\non:'), workflow.indexOf('\npermissions:'));
 	for (const event of ['pull_request', 'merge_group', 'push', 'workflow_dispatch']) {
@@ -337,6 +357,7 @@ test("client CI keeps the complete sharded and targeted unit gates on Windows", 
 	for (const dep of [
 		"changes",
 		"windows-unit-shards",
+		"windows-unit-scoped",
 		"windows-desktop-targeted",
 		"windows-mobile-unit",
 		"windows-packages-unit",
@@ -347,9 +368,10 @@ test("client CI keeps the complete sharded and targeted unit gates on Windows", 
 	assert.match(gate, /^          CHANGES_RESULT: \$\{\{ needs\.changes\.result \}\}$/m);
 	assert.match(gate, /^          test "\$CHANGES_RESULT" = "success"$/m);
 	assert.match(gate, /true:success\|false:skipped/);
-	assert.match(gate, /full:success:skipped\|scoped:success:skipped/);
-	assert.match(gate, /targeted:skipped:success/);
-	assert.match(gate, /none:skipped:skipped/);
+	assert.match(gate, /full:success:skipped:skipped/);
+	assert.match(gate, /scoped:skipped:success:skipped/);
+	assert.match(gate, /targeted:skipped:skipped:success/);
+	assert.match(gate, /none:skipped:skipped:skipped/);
 });
 
 test("client CI runs Linux checks, guards, runner tests, and unit suites in parallel behind stable verify", () => {
@@ -388,9 +410,11 @@ test("client CI runs Linux checks, guards, runner tests, and unit suites in para
 	assert.ok(tcMain, "client CI must run Desktop main typecheck in parallel");
 	assert.match(tcMain, /^    needs: changes$/m);
 	assert.match(tcMain, /^    if: needs\.changes\.outputs\.desktop_main_typecheck == 'true'$/m);
+	assert.match(tcMain, /^          - tsconfig\.main\.json$/m);
+	assert.match(tcMain, /^          - tsconfig\.main-tests\.json$/m);
+	assert.match(tcMain, /^          - tsconfig\.main-tests-b\.json$/m);
 	assert.match(tcMain, /node scripts\/check-typecheck-shards\.mjs/);
-	assert.match(tcMain, /^          node scripts\/typecheck-shard\.mjs tsconfig\.main\.json$/m);
-	assert.match(tcMain, /^          node scripts\/typecheck-shard\.mjs tsconfig\.main-tests\.json$/m);
+	assert.match(tcMain, /^        run: node scripts\/typecheck-shard\.mjs \$\{\{ matrix\.tsconfig \}\}$/m);
 	assert.doesNotMatch(tcMain, /max-old-space-size/);
 
 	const tcRenderer = workflowJob(workflow, "typecheck-desktop-renderer");
@@ -412,12 +436,24 @@ test("client CI runs Linux checks, guards, runner tests, and unit suites in para
 	assert.match(shards, /^    needs: changes$/m);
 	assert.match(
 		shards,
-		/^    if: needs\.changes\.outputs\.desktop_unit_mode == 'full' \|\| needs\.changes\.outputs\.desktop_unit_mode == 'scoped'$/m,
+		/^    if: needs\.changes\.outputs\.desktop_unit_mode == 'full'$/m,
 	);
 	assert.match(shards, /^    runs-on: ubuntu-latest$/m);
 	assertCompleteShardMatrix(shards);
 	assert.match(shards, /^        run: pnpm run test:desktop:ci$/m);
 	assert.doesNotMatch(shards, /pnpm test:(?:unit|runner)/);
+
+	const scopedShards = workflowJob(workflow, "linux-unit-scoped");
+	assert.ok(scopedShards, "client CI must define Linux desktop scoped unit shards");
+	assert.match(scopedShards, /^    needs: changes$/m);
+	assert.match(
+		scopedShards,
+		/^    if: needs\.changes\.outputs\.desktop_unit_mode == 'scoped'$/m,
+	);
+	assert.match(scopedShards, /^    runs-on: ubuntu-latest$/m);
+	assertCompleteShardMatrix(scopedShards);
+	assert.match(scopedShards, /^        shard: \[1, 2\]$/m);
+	assert.match(scopedShards, /^        run: pnpm run test:desktop:ci$/m);
 
 	const targeted = workflowJob(workflow, "linux-desktop-targeted");
 	assert.ok(targeted, "client CI must define Linux targeted desktop unit tests");
@@ -452,6 +488,7 @@ test("client CI runs Linux checks, guards, runner tests, and unit suites in para
 		"typecheck-desktop-renderer",
 		"typecheck-mobile",
 		"linux-unit-shards",
+		"linux-unit-scoped",
 		"linux-desktop-targeted",
 		"linux-mobile-unit",
 		"linux-packages-unit",
@@ -462,9 +499,10 @@ test("client CI runs Linux checks, guards, runner tests, and unit suites in para
 	assert.match(gate, /^          CHANGES_RESULT: \$\{\{ needs\.changes\.result \}\}$/m);
 	assert.match(gate, /^          test "\$CHANGES_RESULT" = "success"$/m);
 	assert.match(gate, /true:success\|false:skipped/);
-	assert.match(gate, /full:success:skipped\|scoped:success:skipped/);
-	assert.match(gate, /targeted:skipped:success/);
-	assert.match(gate, /none:skipped:skipped/);
+	assert.match(gate, /full:success:skipped:skipped/);
+	assert.match(gate, /scoped:skipped:success:skipped/);
+	assert.match(gate, /targeted:skipped:skipped:success/);
+	assert.match(gate, /none:skipped:skipped:skipped/);
 	const host = workflowJob(workflow, "host-regressions");
 	assert.match(host, /^    needs: changes$/m);
 	assert.match(host, /^    if: needs\.changes\.outputs\.host == 'true'$/m);
@@ -475,8 +513,9 @@ test("ci-changes runner classification covers the packaged native ABI smoke entr
 	for (const entry of [
 		"apps/desktop/src/main/nativeAbiSmokeTrace.ts",
 		"apps/desktop/src/main/packagedNativeAbiSmoke.ts",
+		"apps/desktop/src/test/vitest/timingSequencer.ts",
 	]) {
-		assert.equal(classifyCiChanges([entry]).runner_full, true, `ci-changes misses native ABI runner coverage: ${entry}`);
+		assert.equal(classifyCiChanges([entry]).runner_full, true, `ci-changes misses runner coverage: ${entry}`);
 	}
 });
 
@@ -489,6 +528,14 @@ test("cross-app relative references stay covered by ci-changes and Desktop Vites
 		[...DESKTOP_VITEST_UNIT_INCLUDE],
 		configuredPatterns,
 		"DESKTOP_VITEST_UNIT_INCLUDE in scripts/ci-desktop-related.mjs drifted from apps/desktop/vitest.config.ts",
+	);
+	const gitSmokeBlock = vitestConfig.match(/const gitSmokeTestInclude = \[([\s\S]*?)\];/)?.[1];
+	assert.ok(gitSmokeBlock, "apps/desktop/vitest.config.ts must define gitSmokeTestInclude");
+	const configuredGitSmoke = [...gitSmokeBlock.matchAll(/['"]([^'"]+)['"]/g)].map((m) => m[1]);
+	assert.deepEqual(
+		[...DESKTOP_VITEST_GIT_SMOKE_INCLUDE],
+		configuredGitSmoke,
+		"DESKTOP_VITEST_GIT_SMOKE_INCLUDE in scripts/ci-desktop-related.mjs drifted from apps/desktop/vitest.config.ts",
 	);
 
 	const JS_TS_RE = /\.[cm]?[jt]sx?$/;
@@ -893,6 +940,7 @@ test("cross-app relative references stay covered by ci-changes and Desktop Vites
 	const RUNNER_META_TESTS = new Set([
 		"scripts/__tests__/test-workspaces.test.mjs",
 		"scripts/__tests__/check-test-hygiene.test.mjs",
+		"scripts/__tests__/ci-desktop-related.test.mjs",
 	]);
 	for (const file of allRunnerFiles) {
 		if (RUNNER_META_TESTS.has(file)) continue;

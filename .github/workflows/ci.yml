@@ -351,11 +351,18 @@ jobs:
   # Desktop main / renderer 与 Mobile 的类型检查拆为三个并行 job，按实际受影响端门控；
   # 只装当前 Linux x64 依赖并复用主干的 pnpm 锁文件校验结果。
   typecheck-desktop-main:
-    name: Typecheck (Desktop main)
+    name: Typecheck (Desktop main - ${{ matrix.tsconfig }})
     needs: changes
     if: needs.changes.outputs.desktop_main_typecheck == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        tsconfig:
+          - tsconfig.main.json
+          - tsconfig.main-tests.json
+          - tsconfig.main-tests-b.json
 
     steps:
       - name: Checkout client
@@ -389,15 +396,16 @@ jobs:
           pnpm_config_cache_dir: ${{ runner.temp }}/pnpm-cache
         run: pnpm install --frozen-lockfile
 
-      # 主进程分两片依次检查，每片都远离堆上限；上限由 typecheck-shard.mjs 统一给定，
+      # 主进程按 tsconfig 矩阵并行检查，每片都远离堆上限；上限由 typecheck-shard.mjs 统一给定，
       # 它会报出每片堆用量，超过 85% 打 warning（拆分原因见 tsconfig.main.json 开头）。
+      - name: Check desktop typecheck shard coverage
+        if: matrix.tsconfig == 'tsconfig.main.json'
+        working-directory: apps/desktop
+        run: node scripts/check-typecheck-shards.mjs
+
       - name: Typecheck desktop (main)
         working-directory: apps/desktop
-        run: |
-          node scripts/check-typecheck-shards.mjs
-          node scripts/typecheck-shard.mjs tsconfig.main.json
-          node scripts/typecheck-shard.mjs tsconfig.main-tests.json
-          node scripts/typecheck-shard.mjs tsconfig.main-tests-b.json
+        run: node scripts/typecheck-shard.mjs ${{ matrix.tsconfig }}
 
   typecheck-desktop-renderer:
     name: Typecheck (Desktop renderer)
@@ -486,12 +494,12 @@ jobs:
       - name: Typecheck mobile
         run: pnpm mobile:typecheck
 
-  # Linux Desktop 单测使用与 Windows 相同的确定性按耗时 8 分片；Desktop 局部源码改动走
-  # 静态反向依赖图裁剪（scoped），纯 Desktop 单测改动改由单 runner 定向执行（targeted）。
+  # Linux Desktop 全量单测使用与 Windows 相同的确定性按耗时 8 分片；Desktop 局部源码改动走
+  # 独立的 2 分片静态反向依赖图裁剪作业（linux-unit-scoped），纯 Desktop 单测改动改由单 runner 定向执行（targeted）。
   linux-unit-shards:
     name: Linux desktop unit tests (${{ matrix.shard }}/8)
     needs: changes
-    if: needs.changes.outputs.desktop_unit_mode == 'full' || needs.changes.outputs.desktop_unit_mode == 'scoped'
+    if: needs.changes.outputs.desktop_unit_mode == 'full'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     strategy:
@@ -500,7 +508,7 @@ jobs:
         shard: [1, 2, 3, 4, 5, 6, 7, 8]
     env:
       XDT_UNIT_TEST_SHARD: ${{ matrix.shard }}/8
-      XDT_CI_DESKTOP_UNIT_MODE: ${{ needs.changes.outputs.desktop_unit_mode }}
+      XDT_CI_DESKTOP_UNIT_MODE: full
       XDT_CI_DESKTOP_FILES_JSON: ${{ needs.changes.outputs.desktop_files_json }}
 
     steps:
@@ -565,9 +573,13 @@ jobs:
       - name: Install Linux user-installer test tools
         timeout-minutes: 5
         run: |
+          need_tools=$(node scripts/ci-desktop-related.mjs --check-full-shard-includes src/main/__tests__/linuxInstallation.test.ts) || need_tools=true
+          if [ "$need_tools" = "false" ]; then
+            echo "Skipping apt-get: linuxInstallation.test.ts is not in shard ${XDT_UNIT_TEST_SHARD}"
+            exit 0
+          fi
           missing_packages=()
           command -v bsdtar >/dev/null 2>&1 || missing_packages+=(libarchive-tools)
-          command -v ar >/dev/null 2>&1 || missing_packages+=(binutils)
           if ! command -v desktop-file-validate >/dev/null 2>&1 || ! command -v update-desktop-database >/dev/null 2>&1; then
             missing_packages+=(desktop-file-utils)
           fi
@@ -606,6 +618,112 @@ jobs:
           retention-days: 14
 
       # localDb suites are outside the unit tier; exercise these DB boundaries on both OSes.
+      - name: Run companion database regressions
+        if: matrix.shard == 1 && needs.changes.outputs.desktop_companion_db == 'true'
+        run: pnpm --filter desktop exec vitest run src/main/localDb/ipc/__tests__/botCanonicalSession.test.ts src/main/localDb/ipc/__tests__/botRemoteResourceProvider.test.ts src/main/localDb/__tests__/builtinMekaSeed.test.ts
+
+      - name: Run review startup database regressions
+        if: matrix.shard == 1 && needs.changes.outputs.desktop_companion_db == 'true'
+        run: pnpm --filter desktop exec vitest run src/main/localDb/__tests__/reviewStartReceipt.test.ts
+
+  linux-unit-scoped:
+    name: Linux desktop scoped unit tests (${{ matrix.shard }}/2)
+    needs: changes
+    if: needs.changes.outputs.desktop_unit_mode == 'scoped'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    env:
+      XDT_UNIT_TEST_SHARD: ${{ matrix.shard }}/2
+      XDT_CI_DESKTOP_UNIT_MODE: scoped
+      XDT_CI_DESKTOP_FILES_JSON: ${{ needs.changes.outputs.desktop_files_json }}
+
+    steps:
+      - name: Checkout client
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          lfs: true
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
+        with:
+          run_install: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            pnpm-workspace.yaml
+
+      - name: Select Linux x64 unit-test dependencies
+        run: pnpm config set --location=project --json supportedArchitectures "{\"os\":[\"$(node -p process.platform)\"],\"cpu\":[\"$(node -p process.arch)\"],\"libc\":[\"glibc\"]}"
+
+      - name: Restore pnpm lockfile verification
+        id: pnpm-verification
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/pnpm-cache/lockfile-verified.jsonl
+          key: pnpm-verified-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json', '.npmrc') }}
+
+      - name: Install dependencies
+        env:
+          pnpm_config_cache_dir: ${{ runner.temp }}/pnpm-cache
+        run: pnpm install --frozen-lockfile
+
+      - name: Save verified lockfile from main
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/meka/main') && matrix.shard == 1 && steps.pnpm-verification.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/pnpm-cache/lockfile-verified.jsonl
+          key: ${{ steps.pnpm-verification.outputs.cache-primary-key }}
+
+      - name: Cache bundled ripgrep
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: apps/ripgrep-bin
+          key: ripgrep-bin-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/ripgrep/latest.json') }}
+
+      - name: Install bundled ripgrep
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: pnpm install:ripgrep
+
+      - name: Install Linux user-installer test tools
+        timeout-minutes: 5
+        run: |
+          need_tools=$(node scripts/ci-desktop-related.mjs --mode scoped --check-includes src/main/__tests__/linuxInstallation.test.ts) || need_tools=true
+          if [ "$need_tools" = "false" ]; then
+            echo "Skipping apt-get: linuxInstallation.test.ts is not in scoped shard ${XDT_UNIT_TEST_SHARD}"
+            exit 0
+          fi
+          missing_packages=()
+          command -v bsdtar >/dev/null 2>&1 || missing_packages+=(libarchive-tools)
+          if ! command -v desktop-file-validate >/dev/null 2>&1 || ! command -v update-desktop-database >/dev/null 2>&1; then
+            missing_packages+=(desktop-file-utils)
+          fi
+          command -v xdg-mime >/dev/null 2>&1 || missing_packages+=(xdg-utils)
+          if [ "${#missing_packages[@]}" -eq 0 ]; then
+            exit 0
+          fi
+
+          apt_options=(
+            -o Acquire::ForceIPv4=true
+            -o Acquire::Retries=1
+            -o Acquire::http::Timeout=15
+            -o Acquire::https::Timeout=15
+          )
+          sudo apt-get "${apt_options[@]}" update
+          sudo apt-get "${apt_options[@]}" install --yes --no-install-recommends "${missing_packages[@]}"
+
+      - name: Run Desktop unit test shard
+        run: pnpm run test:desktop:ci
+
       - name: Run companion database regressions
         if: matrix.shard == 1 && needs.changes.outputs.desktop_companion_db == 'true'
         run: pnpm --filter desktop exec vitest run src/main/localDb/ipc/__tests__/botCanonicalSession.test.ts src/main/localDb/ipc/__tests__/botRemoteResourceProvider.test.ts src/main/localDb/__tests__/builtinMekaSeed.test.ts
@@ -672,9 +790,13 @@ jobs:
       - name: Install Linux user-installer test tools
         timeout-minutes: 5
         run: |
+          need_tools=$(node scripts/ci-desktop-related.mjs --mode targeted --check-includes src/main/__tests__/linuxInstallation.test.ts) || need_tools=true
+          if [ "$need_tools" = "false" ]; then
+            echo "Skipping apt-get: linuxInstallation.test.ts is not in targeted suite"
+            exit 0
+          fi
           missing_packages=()
           command -v bsdtar >/dev/null 2>&1 || missing_packages+=(libarchive-tools)
-          command -v ar >/dev/null 2>&1 || missing_packages+=(binutils)
           if ! command -v desktop-file-validate >/dev/null 2>&1 || ! command -v update-desktop-database >/dev/null 2>&1; then
             missing_packages+=(desktop-file-utils)
           fi
@@ -995,6 +1117,7 @@ jobs:
       - typecheck-desktop-renderer
       - typecheck-mobile
       - linux-unit-shards
+      - linux-unit-scoped
       - linux-desktop-targeted
       - linux-mobile-unit
       - linux-packages-unit
@@ -1017,6 +1140,7 @@ jobs:
           TYPECHECK_MOBILE_RESULT: ${{ needs.typecheck-mobile.result }}
           DESKTOP_UNIT_MODE: ${{ needs.changes.outputs.desktop_unit_mode }}
           LINUX_UNIT_SHARDS_RESULT: ${{ needs.linux-unit-shards.result }}
+          LINUX_UNIT_SCOPED_RESULT: ${{ needs.linux-unit-scoped.result }}
           LINUX_DESKTOP_TARGETED_RESULT: ${{ needs.linux-desktop-targeted.result }}
           MOBILE_UNIT_REQUIRED: ${{ needs.changes.outputs.mobile_unit }}
           LINUX_MOBILE_UNIT_RESULT: ${{ needs.linux-mobile-unit.result }}
@@ -1033,11 +1157,12 @@ jobs:
             esac
           }
           check_desktop_gate() {
-            case "$1:$2:$3" in
-              full:success:skipped|scoped:success:skipped) ;;
-              targeted:skipped:success) ;;
-              none:skipped:skipped) ;;
-              *) echo "Linux Desktop unit gate did not pass (mode=$1 shards=$2 targeted=$3)"; exit 1 ;;
+            case "$1:$2:$3:$4" in
+              full:success:skipped:skipped) ;;
+              scoped:skipped:success:skipped) ;;
+              targeted:skipped:skipped:success) ;;
+              none:skipped:skipped:skipped) ;;
+              *) echo "Linux Desktop unit gate did not pass (mode=$1 shards=$2 scoped=$3 targeted=$4)"; exit 1 ;;
             esac
           }
           test "$VERIFY_CHECKS_RESULT" = "success"
@@ -1046,19 +1171,19 @@ jobs:
           check_gate "$TYPECHECK_DESKTOP_MAIN_REQUIRED" "$TYPECHECK_DESKTOP_MAIN_RESULT" "typecheck-desktop-main"
           check_gate "$TYPECHECK_DESKTOP_RENDERER_REQUIRED" "$TYPECHECK_DESKTOP_RENDERER_RESULT" "typecheck-desktop-renderer"
           check_gate "$TYPECHECK_MOBILE_REQUIRED" "$TYPECHECK_MOBILE_RESULT" "typecheck-mobile"
-          check_desktop_gate "$DESKTOP_UNIT_MODE" "$LINUX_UNIT_SHARDS_RESULT" "$LINUX_DESKTOP_TARGETED_RESULT"
+          check_desktop_gate "$DESKTOP_UNIT_MODE" "$LINUX_UNIT_SHARDS_RESULT" "$LINUX_UNIT_SCOPED_RESULT" "$LINUX_DESKTOP_TARGETED_RESULT"
           check_gate "$MOBILE_UNIT_REQUIRED" "$LINUX_MOBILE_UNIT_RESULT" "linux-mobile-unit"
           check_gate "$PACKAGES_UNIT_REQUIRED" "$LINUX_PACKAGES_UNIT_RESULT" "linux-packages-unit"
           check_gate "$HOST_REQUIRED" "$HOST_REGRESSIONS_RESULT" "host-regressions"
 
   # Linux 全绿不能覆盖 path separator、盘符、大小写和文件系统能力差异。八个
-  # Windows Desktop 分片并行运行（支持全量与静态依赖图裁剪 scoped），纯 Desktop
-  # 单测改动走单 runner 定向执行（windows-desktop-targeted）。
+  # Windows Desktop 全量分片并行运行，静态依赖图裁剪走独立 2 分片（windows-unit-scoped），
+  # 纯 Desktop 单测改动走单 runner 定向执行（windows-desktop-targeted）。
   # 分片数与实测依据见 docs/dev-rules/desktop-unit-test-performance.md。
   windows-unit-shards:
     name: Windows desktop unit tests (${{ matrix.shard }}/8)
     needs: changes
-    if: needs.changes.outputs.desktop_unit_mode == 'full' || needs.changes.outputs.desktop_unit_mode == 'scoped'
+    if: needs.changes.outputs.desktop_unit_mode == 'full'
     runs-on: windows-latest
     timeout-minutes: 40
     strategy:
@@ -1067,7 +1192,7 @@ jobs:
         shard: [1, 2, 3, 4, 5, 6, 7, 8]
     env:
       XDT_UNIT_TEST_SHARD: ${{ matrix.shard }}/8
-      XDT_CI_DESKTOP_UNIT_MODE: ${{ needs.changes.outputs.desktop_unit_mode }}
+      XDT_CI_DESKTOP_UNIT_MODE: full
       XDT_CI_DESKTOP_FILES_JSON: ${{ needs.changes.outputs.desktop_files_json }}
 
     steps:
@@ -1177,6 +1302,100 @@ jobs:
           path: ${{ runner.temp }}/vitest-file-timings/
           if-no-files-found: ignore
           retention-days: 14
+
+  windows-unit-scoped:
+    name: Windows desktop scoped unit tests (${{ matrix.shard }}/2)
+    needs: changes
+    if: needs.changes.outputs.desktop_unit_mode == 'scoped'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    env:
+      XDT_UNIT_TEST_SHARD: ${{ matrix.shard }}/2
+      XDT_CI_DESKTOP_UNIT_MODE: scoped
+      XDT_CI_DESKTOP_FILES_JSON: ${{ needs.changes.outputs.desktop_files_json }}
+
+    steps:
+      - name: Checkout client
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          lfs: true
+
+      - name: Keep temp files on the workspace drive
+        shell: pwsh
+        run: |
+          $temp = Join-Path (Split-Path -Qualifier $env:GITHUB_WORKSPACE) 'cindy-tmp'
+          New-Item -ItemType Directory -Force -Path $temp | Out-Null
+          "TEMP=$temp" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "TMP=$temp" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
+        with:
+          run_install: false
+
+      - name: Setup Node.js
+        id: setup-node
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            pnpm-workspace.yaml
+
+      - name: Select Windows native unit-test dependencies
+        shell: pwsh
+        run: |
+          $arch = (node -p "process.arch").Trim()
+          pnpm.cmd config set --location=project --json supportedArchitectures ('{\"os\":[\"win32\"],\"cpu\":[\"' + $arch + '\"],\"libc\":[\"glibc\"]}')
+
+      - name: Restore pnpm lockfile verification
+        id: pnpm-verification
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/pnpm-cache/lockfile-verified.jsonl
+          key: pnpm-verified-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json', '.npmrc') }}
+
+      - name: Install dependencies
+        id: install
+        env:
+          PNPM_STORE_CACHE_HIT: ${{ steps.setup-node.outputs.cache-hit }}
+          pnpm_config_cache_dir: ${{ runner.temp }}/pnpm-cache
+        run: ./scripts/ci-windows-install.ps1 -ReportPath (Join-Path $env:RUNNER_TEMP 'pnpm-install.json')
+
+      - name: Upload slow or failed pnpm install diagnostics
+        if: ${{ !cancelled() && steps.install.outputs.report == 'true' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pnpm-install-windows-scoped-shard-${{ matrix.shard }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/pnpm-install.json
+          retention-days: 7
+
+      - name: Save verified lockfile from main
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/meka/main') && matrix.shard == 1 && steps.pnpm-verification.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/pnpm-cache/lockfile-verified.jsonl
+          key: ${{ steps.pnpm-verification.outputs.cache-primary-key }}
+
+      - name: Cache bundled ripgrep
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: apps/ripgrep-bin
+          key: ripgrep-bin-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/ripgrep/latest.json') }}
+
+      - name: Install bundled ripgrep
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: pnpm install:ripgrep
+
+      - name: Run Desktop unit tests
+        run: pnpm run test:desktop:ci
 
   windows-desktop-targeted:
     name: Windows desktop targeted unit tests
@@ -1479,17 +1698,18 @@ jobs:
         if: needs.changes.outputs.windows_git_checks == 'true'
         run: pnpm --dir apps/desktop exec vitest run src/main/maker-ipc/__tests__/botGroupWorkDir.git-integration.test.ts --maxWorkers=1
 
-      # localDb suites are outside the unit tier; exercise these DB boundaries on both OSes.
-      - name: Run companion database regressions
-        if: needs.changes.outputs.desktop_companion_db == 'true'
-        run: pnpm --filter desktop exec vitest run src/main/localDb/ipc/__tests__/botCanonicalSession.test.ts src/main/localDb/ipc/__tests__/botRemoteResourceProvider.test.ts src/main/localDb/__tests__/builtinMekaSeed.test.ts
-
       # Reuse this supported runner and its native dependencies. Do not filter the
       # workflow itself: PRs, merge queue and main pushes must keep the stable gate.
       - name: Select database regressions
         if: needs.changes.outputs.database_maybe == 'true'
         id: database-changes
         run: node scripts/ci-database-tests.mjs detect
+
+      # localDb suites are outside the unit tier; exercise these DB boundaries on both OSes.
+      # Skip when full DB regressions already run the complete desktop db tier.
+      - name: Run companion database regressions
+        if: needs.changes.outputs.desktop_companion_db == 'true' && !(needs.changes.outputs.database_maybe == 'true' && steps.database-changes.outputs.required == 'true' && steps.database-changes.outputs.full_db == 'true')
+        run: pnpm --filter desktop exec vitest run src/main/localDb/ipc/__tests__/botCanonicalSession.test.ts src/main/localDb/ipc/__tests__/botRemoteResourceProvider.test.ts src/main/localDb/__tests__/builtinMekaSeed.test.ts
 
       # Includes real empty/old database upgrades and reopen/idempotency checks.
       # The runner rejects unsupported platforms and skipped migration replay.
@@ -1504,6 +1724,7 @@ jobs:
     needs:
       - changes
       - windows-unit-shards
+      - windows-unit-scoped
       - windows-desktop-targeted
       - windows-mobile-unit
       - windows-packages-unit
@@ -1515,6 +1736,7 @@ jobs:
           CHANGES_RESULT: ${{ needs.changes.result }}
           DESKTOP_UNIT_MODE: ${{ needs.changes.outputs.desktop_unit_mode }}
           WINDOWS_UNIT_SHARDS_RESULT: ${{ needs.windows-unit-shards.result }}
+          WINDOWS_UNIT_SCOPED_RESULT: ${{ needs.windows-unit-scoped.result }}
           WINDOWS_DESKTOP_TARGETED_RESULT: ${{ needs.windows-desktop-targeted.result }}
           MOBILE_UNIT_REQUIRED: ${{ needs.changes.outputs.mobile_unit }}
           WINDOWS_MOBILE_UNIT_RESULT: ${{ needs.windows-mobile-unit.result }}
@@ -1531,14 +1753,15 @@ jobs:
             esac
           }
           check_desktop_gate() {
-            case "$1:$2:$3" in
-              full:success:skipped|scoped:success:skipped) ;;
-              targeted:skipped:success) ;;
-              none:skipped:skipped) ;;
-              *) echo "Windows Desktop unit gate did not pass (mode=$1 shards=$2 targeted=$3)"; exit 1 ;;
+            case "$1:$2:$3:$4" in
+              full:success:skipped:skipped) ;;
+              scoped:skipped:success:skipped) ;;
+              targeted:skipped:skipped:success) ;;
+              none:skipped:skipped:skipped) ;;
+              *) echo "Windows Desktop unit gate did not pass (mode=$1 shards=$2 scoped=$3 targeted=$4)"; exit 1 ;;
             esac
           }
-          check_desktop_gate "$DESKTOP_UNIT_MODE" "$WINDOWS_UNIT_SHARDS_RESULT" "$WINDOWS_DESKTOP_TARGETED_RESULT"
+          check_desktop_gate "$DESKTOP_UNIT_MODE" "$WINDOWS_UNIT_SHARDS_RESULT" "$WINDOWS_UNIT_SCOPED_RESULT" "$WINDOWS_DESKTOP_TARGETED_RESULT"
           check_gate "$MOBILE_UNIT_REQUIRED" "$WINDOWS_MOBILE_UNIT_RESULT" "windows-mobile-unit"
           check_gate "$PACKAGES_UNIT_REQUIRED" "$WINDOWS_PACKAGES_UNIT_RESULT" "windows-packages-unit"
           check_gate "$WINDOWS_RUNNER_CHECKS_REQUIRED" "$WINDOWS_RUNNER_CHECKS_RESULT" "windows-runner-checks"

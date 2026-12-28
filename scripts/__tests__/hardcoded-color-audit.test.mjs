@@ -352,6 +352,7 @@ test('worktree includes staged, unstaged and untracked source; commit mode exclu
     $TYPECHECK_MOBILE_RESULT: 'success',
     $DESKTOP_UNIT_MODE: 'full',
     $LINUX_UNIT_SHARDS_RESULT: 'success',
+    $LINUX_UNIT_SCOPED_RESULT: 'skipped',
     $LINUX_DESKTOP_TARGETED_RESULT: 'skipped',
     $MOBILE_UNIT_REQUIRED: 'true',
     $LINUX_MOBILE_UNIT_RESULT: 'success',
@@ -402,6 +403,7 @@ test('worktree includes staged, unstaged and untracked source; commit mode exclu
     $TYPECHECK_MOBILE_RESULT: 'skipped',
     $DESKTOP_UNIT_MODE: 'none',
     $LINUX_UNIT_SHARDS_RESULT: 'skipped',
+    $LINUX_UNIT_SCOPED_RESULT: 'skipped',
     $LINUX_DESKTOP_TARGETED_RESULT: 'skipped',
     $MOBILE_UNIT_REQUIRED: 'false',
     $LINUX_MOBILE_UNIT_RESULT: 'skipped',
@@ -519,6 +521,7 @@ test('CI design commands feed the existing verify job and preserve Windows aggre
     'typecheck-desktop-renderer',
     'typecheck-mobile',
     'linux-unit-shards',
+    'linux-unit-scoped',
     'linux-desktop-targeted',
     'linux-mobile-unit',
     'linux-packages-unit',
@@ -564,9 +567,9 @@ test('CI design commands feed the existing verify job and preserve Windows aggre
   }
   const windows=workflow.jobs['windows-unit'];
   assert.equal(windows.name,'Windows unit tests');
-  assert.deepEqual(windows.needs,['changes','windows-unit-shards','windows-desktop-targeted','windows-mobile-unit','windows-packages-unit','windows-runner-checks']);
+  assert.deepEqual(windows.needs,['changes','windows-unit-shards','windows-unit-scoped','windows-desktop-targeted','windows-mobile-unit','windows-packages-unit','windows-runner-checks']);
   assert.match(windows.if,/always\(\)/);
-  for(const name of ['linux-unit-shards','windows-unit-shards']) {
+  for(const name of ['linux-unit-shards','windows-unit-shards','linux-unit-scoped','windows-unit-scoped']) {
     const job=workflow.jobs[name];
     const shards=job.strategy.matrix.shard;
     assert.ok(shards.length>=2);
@@ -578,12 +581,21 @@ test('CI design commands feed the existing verify job and preserve Windows aggre
   assert.equal(workflow.jobs['windows-runner-checks'].steps[0].with.filter, undefined);
   assert.ok(workflow.jobs['linux-packages-unit'].steps.some(s => s.run === 'pnpm install:ripgrep'));
   assert.ok(workflow.jobs['linux-unit-shards'].steps.some(s=>s.name==='Run companion database regressions' && s.if==="matrix.shard == 1 && needs.changes.outputs.desktop_companion_db == 'true'"));
-  assert.ok(workflow.jobs['windows-runner-checks'].steps.some(s=>s.name==='Run companion database regressions' && s.if==="needs.changes.outputs.desktop_companion_db == 'true'"));
+  assert.ok(workflow.jobs['linux-unit-scoped'].steps.some(s=>s.name==='Run companion database regressions' && s.if==="matrix.shard == 1 && needs.changes.outputs.desktop_companion_db == 'true'"));
+  const windowsRunnerSteps = workflow.jobs['windows-runner-checks'].steps;
+  const selectDbIndex = windowsRunnerSteps.findIndex(s => s.name === 'Select database regressions');
+  const companionDbIndex = windowsRunnerSteps.findIndex(s => s.name === 'Run companion database regressions');
+  assert.ok(selectDbIndex >= 0 && companionDbIndex > selectDbIndex);
+  assert.equal(
+    windowsRunnerSteps[companionDbIndex].if,
+    "needs.changes.outputs.desktop_companion_db == 'true' && !(needs.changes.outputs.database_maybe == 'true' && steps.database-changes.outputs.required == 'true' && steps.database-changes.outputs.full_db == 'true')",
+  );
 
   const windowsGateVars = {
     $CHANGES_RESULT: 'success',
     $DESKTOP_UNIT_MODE: 'full',
     $WINDOWS_UNIT_SHARDS_RESULT: 'success',
+    $WINDOWS_UNIT_SCOPED_RESULT: 'skipped',
     $WINDOWS_DESKTOP_TARGETED_RESULT: 'skipped',
     $MOBILE_UNIT_REQUIRED: 'true',
     $WINDOWS_MOBILE_UNIT_RESULT: 'success',
@@ -601,24 +613,55 @@ test('CI design commands feed the existing verify job and preserve Windows aggre
       assert.equal(run.status === 0, result === 'success', `${target}=${result}`);
     }
   }
-  const scopedPass = runBash(renderGate(windows.steps[0].run, windowsGateVars, { $DESKTOP_UNIT_MODE: 'scoped' }));
+  const scopedPass = runBash(renderGate(windows.steps[0].run, windowsGateVars, {
+    $DESKTOP_UNIT_MODE: 'scoped',
+    $WINDOWS_UNIT_SHARDS_RESULT: 'skipped',
+    $WINDOWS_UNIT_SCOPED_RESULT: 'success',
+  }));
   if (!scopedPass) return t.skip('Git Bash is unavailable on this host');
   assert.equal(scopedPass.status, 0);
+  const scopedFail = runBash(renderGate(windows.steps[0].run, windowsGateVars, {
+    $DESKTOP_UNIT_MODE: 'scoped',
+    $WINDOWS_UNIT_SHARDS_RESULT: 'skipped',
+    $WINDOWS_UNIT_SCOPED_RESULT: 'failure',
+  }));
+  assert.notEqual(scopedFail.status, 0);
+  const scopedCancelled = runBash(renderGate(windows.steps[0].run, windowsGateVars, {
+    $DESKTOP_UNIT_MODE: 'scoped',
+    $WINDOWS_UNIT_SHARDS_RESULT: 'skipped',
+    $WINDOWS_UNIT_SCOPED_RESULT: 'cancelled',
+  }));
+  assert.notEqual(scopedCancelled.status, 0);
+  const scopedDualConflict = runBash(renderGate(windows.steps[0].run, windowsGateVars, {
+    $DESKTOP_UNIT_MODE: 'scoped',
+    $WINDOWS_UNIT_SHARDS_RESULT: 'success',
+    $WINDOWS_UNIT_SCOPED_RESULT: 'success',
+  }));
+  assert.notEqual(scopedDualConflict.status, 0);
+  const fullDualConflict = runBash(renderGate(windows.steps[0].run, windowsGateVars, {
+    $DESKTOP_UNIT_MODE: 'full',
+    $WINDOWS_UNIT_SHARDS_RESULT: 'success',
+    $WINDOWS_UNIT_SCOPED_RESULT: 'success',
+  }));
+  assert.notEqual(fullDualConflict.status, 0);
   const targetedPass = runBash(renderGate(windows.steps[0].run, windowsGateVars, {
     $DESKTOP_UNIT_MODE: 'targeted',
     $WINDOWS_UNIT_SHARDS_RESULT: 'skipped',
+    $WINDOWS_UNIT_SCOPED_RESULT: 'skipped',
     $WINDOWS_DESKTOP_TARGETED_RESULT: 'success',
   }));
   assert.equal(targetedPass.status, 0);
   const targetedFail = runBash(renderGate(windows.steps[0].run, windowsGateVars, {
     $DESKTOP_UNIT_MODE: 'targeted',
     $WINDOWS_UNIT_SHARDS_RESULT: 'skipped',
+    $WINDOWS_UNIT_SCOPED_RESULT: 'skipped',
     $WINDOWS_DESKTOP_TARGETED_RESULT: 'failure',
   }));
   assert.notEqual(targetedFail.status, 0);
   const docsOnly = {
     $DESKTOP_UNIT_MODE: 'none',
     $WINDOWS_UNIT_SHARDS_RESULT: 'skipped',
+    $WINDOWS_UNIT_SCOPED_RESULT: 'skipped',
     $WINDOWS_DESKTOP_TARGETED_RESULT: 'skipped',
     $MOBILE_UNIT_REQUIRED: 'false',
     $WINDOWS_MOBILE_UNIT_RESULT: 'skipped',
@@ -646,7 +689,8 @@ test('CI design commands feed the existing verify job and preserve Windows aggre
     $TYPECHECK_MOBILE_REQUIRED: 'false',
     $TYPECHECK_MOBILE_RESULT: 'skipped',
     $DESKTOP_UNIT_MODE: 'scoped',
-    $LINUX_UNIT_SHARDS_RESULT: 'success',
+    $LINUX_UNIT_SHARDS_RESULT: 'skipped',
+    $LINUX_UNIT_SCOPED_RESULT: 'success',
     $LINUX_DESKTOP_TARGETED_RESULT: 'skipped',
     $MOBILE_UNIT_REQUIRED: 'false',
     $LINUX_MOBILE_UNIT_RESULT: 'skipped',
@@ -656,16 +700,38 @@ test('CI design commands feed the existing verify job and preserve Windows aggre
     $HOST_REGRESSIONS_RESULT: 'skipped',
   };
   assert.equal(runBash(renderGate(workflow.jobs.verify.steps[0].run, verifyGateVars, {})).status, 0);
+  assert.notEqual(runBash(renderGate(workflow.jobs.verify.steps[0].run, verifyGateVars, {
+    $DESKTOP_UNIT_MODE: 'scoped',
+    $LINUX_UNIT_SHARDS_RESULT: 'skipped',
+    $LINUX_UNIT_SCOPED_RESULT: 'cancelled',
+  })).status, 0);
+  assert.notEqual(runBash(renderGate(workflow.jobs.verify.steps[0].run, verifyGateVars, {
+    $DESKTOP_UNIT_MODE: 'scoped',
+    $LINUX_UNIT_SHARDS_RESULT: 'success',
+    $LINUX_UNIT_SCOPED_RESULT: 'success',
+  })).status, 0);
+  assert.notEqual(runBash(renderGate(workflow.jobs.verify.steps[0].run, verifyGateVars, {
+    $DESKTOP_UNIT_MODE: 'full',
+    $LINUX_UNIT_SHARDS_RESULT: 'success',
+    $LINUX_UNIT_SCOPED_RESULT: 'success',
+  })).status, 0);
+  assert.equal(runBash(renderGate(workflow.jobs.verify.steps[0].run, verifyGateVars, {
+    $DESKTOP_UNIT_MODE: 'full',
+    $LINUX_UNIT_SHARDS_RESULT: 'success',
+    $LINUX_UNIT_SCOPED_RESULT: 'skipped',
+  })).status, 0);
   assert.notEqual(runBash(renderGate(workflow.jobs.verify.steps[0].run, verifyGateVars, { $VERIFY_GUARDS_RESULT: 'failure' })).status, 0);
   assert.notEqual(runBash(renderGate(workflow.jobs.verify.steps[0].run, verifyGateVars, { $RUNNER_FULL_REQUIRED: 'true', $LINUX_RUNNER_TESTS_RESULT: 'skipped' })).status, 0);
   assert.equal(runBash(renderGate(workflow.jobs.verify.steps[0].run, verifyGateVars, {
     $DESKTOP_UNIT_MODE: 'targeted',
     $LINUX_UNIT_SHARDS_RESULT: 'skipped',
+    $LINUX_UNIT_SCOPED_RESULT: 'skipped',
     $LINUX_DESKTOP_TARGETED_RESULT: 'success',
   })).status, 0);
   assert.notEqual(runBash(renderGate(workflow.jobs.verify.steps[0].run, verifyGateVars, {
     $DESKTOP_UNIT_MODE: 'unknown',
     $LINUX_UNIT_SHARDS_RESULT: 'skipped',
+    $LINUX_UNIT_SCOPED_RESULT: 'skipped',
     $LINUX_DESKTOP_TARGETED_RESULT: 'skipped',
   })).status, 0);
 });

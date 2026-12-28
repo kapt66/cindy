@@ -1,15 +1,29 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { createTimingSequencer } from "../../apps/desktop/src/test/vitest/timingSequencer.ts";
 import {
 	buildDesktopReverseImportGraph,
 	buildExplicitDesktopVitestArgs,
+	checkDesktopRunIncludes,
+	checkFullDesktopShardIncludes,
+	DESKTOP_VITEST_GIT_SMOKE_INCLUDE,
+	desktopVitestProjectName,
+	discoverFullDesktopUnitTestRelPaths,
 	extractImportSpecifiers,
+	getDesktopWorkspace,
 	isDesktopUnitTestPath,
 	isSafeDesktopScopedSourceFile,
 	planScopedDesktopUnitFiles,
 	planTargetedDesktopUnitFiles,
 	selectDesktopShardFiles,
 } from "../ci-desktop-related.mjs";
+
+const ROOT = path.resolve(fileURLToPath(new URL("../..", import.meta.url)));
 
 const SYNTHETIC_DESKTOP_WORKSPACE = {
 	name: "desktop",
@@ -320,4 +334,343 @@ test("buildDesktopReverseImportGraph maps @cindy/ext-apps alias cleanly", () => 
 		[...(graph.get("apps/desktop/src/main/mcp-apps/viewStateSdk.js") ?? [])],
 		["apps/desktop/src/main/mcp-apps/__tests__/hook.test.ts"],
 	);
+});
+
+test("checkFullDesktopShardIncludes matches real TimingSequencer across real fileTimings.json and tied weights", async () => {
+	assert.deepEqual(
+		[...DESKTOP_VITEST_GIT_SMOKE_INCLUDE],
+		["src/main/git-review/__tests__/gitReviewSmoke.test.ts"],
+	);
+	assert.equal(
+		desktopVitestProjectName("src/main/git-review/__tests__/gitReviewSmoke.test.ts"),
+		"git-smoke",
+	);
+	assert.equal(
+		desktopVitestProjectName("src/main/__tests__/linuxInstallation.test.ts"),
+		"standard",
+	);
+
+	const desktopRoot = path.join(ROOT, "apps/desktop");
+	const realTimingsPath = path.join(desktopRoot, "src/test/vitest/fileTimings.json");
+	const desktopWorkspace = getDesktopWorkspace();
+	const vitestBin = path.join(ROOT, "node_modules/vitest/vitest.mjs");
+	const vitestExcludeArgs = (desktopWorkspace.tiers?.unit?.exclude ?? []).flatMap(
+		(pattern) => ["--exclude", pattern],
+	);
+	const vitestListOut = execFileSync(
+		process.execPath,
+		[vitestBin, "list", "--filesOnly", ...vitestExcludeArgs],
+		{
+			cwd: desktopRoot,
+			encoding: "utf8",
+			maxBuffer: 20 * 1024 * 1024,
+		},
+	);
+	const vitestEntries = vitestListOut
+		.split(/\r?\n/)
+		.map((line) => line.trim())
+		.filter(Boolean)
+		.map((line) => {
+			const match = /^\[([^\]]+)\]\s+(.+)$/.exec(line);
+			assert.ok(match, `unexpected vitest list line: ${line}`);
+			return {
+				project: match[1],
+				rel: match[2].replace(/\\/g, "/"),
+			};
+		});
+	assert.ok(vitestEntries.length > 0);
+	const vitestRelPaths = vitestEntries.map((entry) => entry.rel).sort();
+	const discoveredRelPaths = discoverFullDesktopUnitTestRelPaths({ root: ROOT }).sort();
+	assert.deepEqual(
+		discoveredRelPaths,
+		vitestRelPaths,
+		"discoverFullDesktopUnitTestRelPaths drifted from real vitest list --filesOnly",
+	);
+	assert.ok(
+		discoveredRelPaths.includes(
+			"src/renderer/features/remote-workspace/release/__tests__/PsbPendingReleaseNotice.test.tsx",
+		),
+	);
+	assert.ok(discoveredRelPaths.includes("src/main/__tests__/linuxInstallation.test.ts"));
+	assert.ok(discoveredRelPaths.includes("src/main/git-review/__tests__/gitReviewSmoke.test.ts"));
+	for (const entry of vitestEntries) {
+		assert.equal(
+			desktopVitestProjectName(entry.rel),
+			entry.project,
+			`project mismatch for ${entry.rel}`,
+		);
+	}
+
+	const allDesktopUnitFiles = discoveredRelPaths.map((rel) => `apps/desktop/${rel}`);
+	const realSpecs = vitestEntries.map((entry) => ({
+		moduleId: path.join(desktopRoot, ...entry.rel.split("/")),
+		project: { name: entry.project },
+	}));
+	const RealSequencer = createTimingSequencer(realTimingsPath);
+	const shardCount = 8;
+	let linuxInstallShard = 0;
+	let linuxInstallMatches = 0;
+	let gitSmokeMatches = 0;
+	for (let shardIndex = 1; shardIndex <= shardCount; shardIndex += 1) {
+		const sequencer = new RealSequencer({
+			config: { root: desktopRoot, shard: { index: shardIndex, count: shardCount } },
+		});
+		const expectedInShard = new Set(
+			(await sequencer.shard(realSpecs)).map((spec) =>
+				path.relative(desktopRoot, spec.moduleId).replace(/\\/g, "/"),
+			),
+		);
+		const shardSpec = `${shardIndex}/${shardCount}`;
+		for (const target of [
+			"src/main/__tests__/linuxInstallation.test.ts",
+			"src/main/git-review/__tests__/gitReviewSmoke.test.ts",
+			"src/renderer/features/remote-workspace/release/__tests__/PsbPendingReleaseNotice.test.tsx",
+			vitestRelPaths[0],
+			vitestRelPaths[Math.floor(vitestRelPaths.length / 2)],
+			vitestRelPaths[vitestRelPaths.length - 1],
+		]) {
+			const actual = checkFullDesktopShardIncludes({
+				targetRelPath: target,
+				shardSpec,
+				root: ROOT,
+				allFiles: allDesktopUnitFiles,
+			});
+			assert.equal(
+				actual,
+				expectedInShard.has(target),
+				`shard ${shardSpec} diverged from TimingSequencer for ${target}`,
+			);
+		}
+		if (expectedInShard.has("src/main/__tests__/linuxInstallation.test.ts")) {
+			linuxInstallShard = shardIndex;
+			linuxInstallMatches += 1;
+		}
+		if (expectedInShard.has("src/main/git-review/__tests__/gitReviewSmoke.test.ts")) {
+			gitSmokeMatches += 1;
+		}
+	}
+	assert.equal(linuxInstallMatches, 1);
+	assert.equal(gitSmokeMatches, 1);
+	assert.ok(linuxInstallShard >= 1 && linuxInstallShard <= shardCount);
+	assert.equal(
+		checkFullDesktopShardIncludes({
+			targetRelPath: "src/main/__tests__/linuxInstallation.test.ts",
+			shardSpec: `${linuxInstallShard}/${shardCount}`,
+			root: ROOT,
+		}),
+		true,
+	);
+	const otherShard = linuxInstallShard === 1 ? 2 : 1;
+	assert.equal(
+		checkFullDesktopShardIncludes({
+			targetRelPath: "src/main/__tests__/linuxInstallation.test.ts",
+			shardSpec: `${otherShard}/${shardCount}`,
+			root: ROOT,
+		}),
+		false,
+	);
+
+	const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cindy-timing-tie-"));
+	try {
+		const tiedFiles = [
+			"apps/desktop/src/main/git-review/__tests__/gitReviewSmoke.test.ts",
+			"apps/desktop/src/main/__tests__/alpha.test.ts",
+			"apps/desktop/src/main/__tests__/linuxInstallation.test.ts",
+			"apps/desktop/src/main/__tests__/zeta.test.ts",
+		];
+		const tiedRel = tiedFiles.map((file) => file.slice("apps/desktop/".length));
+		const tiedTimings = Object.fromEntries(tiedRel.map((rel) => [rel, 1000]));
+		const tiedRoot = path.join(tmpDir, "repo");
+		const tiedTimingsPath = path.join(tiedRoot, "apps/desktop/src/test/vitest/fileTimings.json");
+		fs.mkdirSync(path.dirname(tiedTimingsPath), { recursive: true });
+		fs.writeFileSync(tiedTimingsPath, JSON.stringify({ version: 1, files: tiedTimings }));
+
+		const tiedDesktopRoot = path.join(tiedRoot, "apps/desktop");
+		const tiedSpecs = tiedRel.map((rel) => ({
+			moduleId: path.join(tiedDesktopRoot, ...rel.split("/")),
+			project: { name: desktopVitestProjectName(rel) },
+		}));
+		const TiedSequencer = createTimingSequencer(tiedTimingsPath);
+		for (let shardIndex = 1; shardIndex <= 2; shardIndex += 1) {
+			const sequencer = new TiedSequencer({
+				config: { root: tiedDesktopRoot, shard: { index: shardIndex, count: 2 } },
+			});
+			const expected = new Set(
+				(await sequencer.shard(tiedSpecs)).map((spec) =>
+					path.relative(tiedDesktopRoot, spec.moduleId).replace(/\\/g, "/"),
+				),
+			);
+			for (const rel of tiedRel) {
+				assert.equal(
+					checkFullDesktopShardIncludes({
+						targetRelPath: rel,
+						shardSpec: `${shardIndex}/2`,
+						root: tiedRoot,
+						desktopWorkspace: SYNTHETIC_DESKTOP_WORKSPACE,
+						allFiles: tiedFiles,
+					}),
+					expected.has(rel),
+					`tied-weight shard ${shardIndex}/2 diverged for ${rel}`,
+				);
+			}
+		}
+
+		const missingRoot = path.join(tmpDir, "missing");
+		assert.equal(
+			checkFullDesktopShardIncludes({
+				targetRelPath: "src/main/__tests__/linuxInstallation.test.ts",
+				shardSpec: "1/8",
+				root: missingRoot,
+				desktopWorkspace: SYNTHETIC_DESKTOP_WORKSPACE,
+				allFiles: tiedFiles,
+			}),
+			true,
+		);
+
+		const brokenRoot = path.join(tmpDir, "broken");
+		const brokenTimingsPath = path.join(brokenRoot, "apps/desktop/src/test/vitest/fileTimings.json");
+		fs.mkdirSync(path.dirname(brokenTimingsPath), { recursive: true });
+		fs.writeFileSync(brokenTimingsPath, "{invalid-json");
+		assert.equal(
+			checkFullDesktopShardIncludes({
+				targetRelPath: "src/main/__tests__/linuxInstallation.test.ts",
+				shardSpec: "1/8",
+				root: brokenRoot,
+				desktopWorkspace: SYNTHETIC_DESKTOP_WORKSPACE,
+				allFiles: tiedFiles,
+			}),
+			true,
+		);
+
+		for (const badShard of [undefined, "", "bad", "0/8", "9/8"]) {
+			assert.equal(
+				checkFullDesktopShardIncludes({
+					targetRelPath: "src/main/__tests__/linuxInstallation.test.ts",
+					shardSpec: badShard,
+					root: tiedRoot,
+					desktopWorkspace: SYNTHETIC_DESKTOP_WORKSPACE,
+					allFiles: tiedFiles,
+				}),
+				true,
+				`bad shard ${String(badShard)} must fail closed`,
+			);
+		}
+	} finally {
+		fs.rmSync(tmpDir, { recursive: true, force: true });
+	}
+});
+
+test("checkDesktopRunIncludes and CLI flags accurately gate targeted, scoped, and full Linux installer tools", () => {
+	const repo = createVirtualRepo({
+		"apps/desktop/src/main/linuxInstaller.ts": "export const install = 1;",
+		"apps/desktop/src/main/__tests__/linuxInstallation.test.ts": "import { install } from '../linuxInstaller'; export { install };",
+		"apps/desktop/src/renderer/lib/leaf.ts": "export const leaf = 1;",
+		"apps/desktop/src/renderer/lib/__tests__/leaf.test.ts": "import { leaf } from '../leaf'; export { leaf };",
+	});
+
+	assert.equal(
+		checkDesktopRunIncludes({
+			mode: "targeted",
+			targetRelPath: "src/main/__tests__/linuxInstallation.test.ts",
+			changedFilesJson: JSON.stringify(["apps/desktop/src/renderer/lib/__tests__/leaf.test.ts"]),
+			root: "/virtual",
+			desktopWorkspace: SYNTHETIC_DESKTOP_WORKSPACE,
+			allFiles: repo.allFiles,
+			readFile: repo.readFile,
+		}),
+		false,
+	);
+	assert.equal(
+		checkDesktopRunIncludes({
+			mode: "targeted",
+			targetRelPath: "src/main/__tests__/linuxInstallation.test.ts",
+			changedFilesJson: JSON.stringify(["apps/desktop/src/main/__tests__/linuxInstallation.test.ts"]),
+			root: "/virtual",
+			desktopWorkspace: SYNTHETIC_DESKTOP_WORKSPACE,
+			allFiles: repo.allFiles,
+			readFile: repo.readFile,
+		}),
+		true,
+	);
+	assert.equal(
+		checkDesktopRunIncludes({
+			mode: "scoped",
+			targetRelPath: "src/main/__tests__/linuxInstallation.test.ts",
+			changedFilesJson: JSON.stringify(["apps/desktop/src/renderer/lib/leaf.ts"]),
+			shardSpec: "1/2",
+			root: "/virtual",
+			desktopWorkspace: SYNTHETIC_DESKTOP_WORKSPACE,
+			allFiles: repo.allFiles,
+			readFile: repo.readFile,
+			baselineSourceReadTests: [],
+			timings: new Map(),
+		}),
+		false,
+	);
+	assert.equal(
+		checkDesktopRunIncludes({
+			mode: "scoped",
+			targetRelPath: "src/main/__tests__/linuxInstallation.test.ts",
+			changedFilesJson: "{not-json",
+			shardSpec: "1/2",
+			root: "/virtual",
+			desktopWorkspace: SYNTHETIC_DESKTOP_WORKSPACE,
+			allFiles: repo.allFiles,
+			readFile: repo.readFile,
+		}),
+		true,
+	);
+
+	const cliScript = path.join(ROOT, "scripts/ci-desktop-related.mjs");
+	const relPaths = discoverFullDesktopUnitTestRelPaths({ root: ROOT });
+	const allDesktopUnitFiles = relPaths.map((rel) => `apps/desktop/${rel}`);
+	let hitShard = 0;
+	let missShard = 0;
+	for (let shard = 1; shard <= 8; shard += 1) {
+		const included = checkFullDesktopShardIncludes({
+			targetRelPath: "src/main/__tests__/linuxInstallation.test.ts",
+			shardSpec: `${shard}/8`,
+			root: ROOT,
+			allFiles: allDesktopUnitFiles,
+		});
+		if (included) hitShard = shard;
+		else if (missShard === 0) missShard = shard;
+	}
+	assert.ok(hitShard >= 1 && missShard >= 1);
+
+	const hitOut = execFileSync(
+		process.execPath,
+		[cliScript, "--check-full-shard-includes", "src/main/__tests__/linuxInstallation.test.ts"],
+		{
+			cwd: ROOT,
+			env: { ...process.env, XDT_UNIT_TEST_SHARD: `${hitShard}/8` },
+			encoding: "utf8",
+		},
+	).trim();
+	assert.equal(hitOut, "true");
+
+	const missOut = execFileSync(
+		process.execPath,
+		[cliScript, "--check-full-shard-includes", "src/main/__tests__/linuxInstallation.test.ts"],
+		{
+			cwd: ROOT,
+			env: { ...process.env, XDT_UNIT_TEST_SHARD: `${missShard}/8` },
+			encoding: "utf8",
+		},
+	).trim();
+	assert.equal(missOut, "false");
+
+	const targetedOut = execFileSync(
+		process.execPath,
+		[cliScript, "--mode", "targeted", "--check-includes", "src/main/__tests__/linuxInstallation.test.ts"],
+		{
+			cwd: ROOT,
+			env: {
+				...process.env,
+				XDT_CI_DESKTOP_FILES_JSON: JSON.stringify(["apps/desktop/src/main/__tests__/agentToolPath.test.ts"]),
+			},
+			encoding: "utf8",
+		},
+	).trim();
+	assert.equal(targetedOut, "false");
 });

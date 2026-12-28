@@ -179,6 +179,7 @@ export const CROSS_APP_BUSINESS_TO_RUNNER_PATTERNS = Object.freeze([
 	"apps/desktop/src/main/nativeAbiSmokeTrace.ts",
 	"apps/desktop/src/main/packagedNativeAbiSmoke.ts",
 	"apps/desktop/src/main/localDb/nativeAbiProbe.ts",
+	"apps/desktop/src/test/vitest/timingSequencer.ts",
 	"apps/desktop/src/shared/pluginPageManual.mjs",
 	"apps/mobile/eas.json",
 	"apps/host/scripts/host-package-inputs.ts",

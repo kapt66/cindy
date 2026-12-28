@@ -82,6 +82,7 @@ import {
 	databaseEntrypoints,
 	databaseTestRuns,
 	detectDatabaseChanges,
+	isFullDatabaseRun,
 	needsDatabaseTests,
 	requireDatabasePlatform,
 } from "../ci-database-tests.mjs";
@@ -751,10 +752,63 @@ test("database CI detects a real rename out of the DB tree and writes the Action
 		execFileSync(process.execPath, [path.join(ROOT, "scripts/ci-database-tests.mjs"), "detect"], {
 			env: { ...process.env, GITHUB_EVENT_NAME: "workflow_dispatch", GITHUB_EVENT_PATH: eventFile, GITHUB_OUTPUT: outputFile },
 		});
-		assert.equal(fs.readFileSync(outputFile, "utf8"), "required=true\n");
+		assert.equal(fs.readFileSync(outputFile, "utf8"), "required=true\nfull_db=true\n");
 	} finally {
 		fs.rmSync(root, { recursive: true, force: true });
 	}
+});
+
+test("isFullDatabaseRun and detectDatabaseChanges agree on full_db across non-DB, core, related, and full runs", () => {
+	const files = readAllFiles(path.join(ROOT, "apps/desktop")).map(file => `apps/desktop/${file}`);
+	const entrypoints = databaseEntrypoints(files, ROOT);
+	const base = "a".repeat(40);
+	const head = "b".repeat(40);
+
+	assert.equal(isFullDatabaseRun(files, undefined, entrypoints), true);
+	assert.equal(isFullDatabaseRun(files, [".github/workflows/ci.yml"], entrypoints), false);
+	assert.equal(isFullDatabaseRun(files, ["apps/desktop/drizzle/0145_example.sql"], entrypoints), false);
+	assert.equal(isFullDatabaseRun(files, ["apps/desktop/src/main/localDb/sessionQueries.ts"], entrypoints), false);
+	assert.equal(isFullDatabaseRun(files, ["apps/desktop/src/main/localDb/removed-source.ts"], entrypoints), true);
+	assert.equal(isFullDatabaseRun(files, ["apps/desktop/src/main/localDb/__tests__/fixtures/schemaLeaseChild.ts"], entrypoints), true);
+
+	const docsRes = detectDatabaseChanges({
+		eventName: "push",
+		event: { before: base },
+		head,
+		forceFull: false,
+		git: () => "README.md\0",
+	});
+	assert.equal(docsRes.required, false);
+	assert.equal(docsRes.fullDb, false);
+
+	const coreRes = detectDatabaseChanges({
+		eventName: "push",
+		event: { before: base },
+		head,
+		forceFull: false,
+		git: () => "apps/desktop/drizzle/0145_example.sql\0",
+	});
+	assert.equal(coreRes.required, true);
+	assert.equal(coreRes.fullDb, false);
+
+	const fullRes = detectDatabaseChanges({
+		eventName: "push",
+		event: { before: base },
+		head,
+		forceFull: false,
+		git: () => "apps/desktop/src/main/localDb/removed-source.ts\0",
+	});
+	assert.equal(fullRes.required, true);
+	assert.equal(fullRes.fullDb, true);
+
+	const noBaseRes = detectDatabaseChanges({
+		eventName: "workflow_dispatch",
+		event: {},
+		forceFull: false,
+		git() { assert.fail("must not run git without base"); },
+	});
+	assert.equal(noBaseRes.required, true);
+	assert.equal(noBaseRes.fullDb, true);
 });
 
 test("database CI selects core DB for infrastructure, related DB for sources, and full DB for unknown or removed inputs", () => {

@@ -54,6 +54,17 @@ export function needsDatabaseTests(files, entrypoints = new Set()) {
     || /^apps\/desktop\/src\/main\/__tests__\/(?:.*Migration|schemaDriftRepair|betterSqliteFactory|.*LocalSessions|codexHistoryPromptInit|orcaStaleIndexCleanup)\.test\.ts$/.test(file));
 }
 
+export function isFullDatabaseRun(allFiles, changedFiles, entrypoints) {
+  if (!changedFiles) return true;
+  const relatedFiles = changedFiles.filter(file =>
+    file.startsWith(`${DESKTOP.cwd}/src/`) && /\.[cm]?[jt]sx?$/.test(file)
+    && needsDatabaseTests([file], entrypoints));
+  return relatedFiles.some(file => !allFiles.includes(file))
+    || changedFiles.some(file => file.startsWith(`${DESKTOP.cwd}/src/`)
+      && needsDatabaseTests([file], entrypoints)
+      && (file.includes('/fixtures/') || !/\.[cm]?[jt]sx?$/.test(file)));
+}
+
 export function detectDatabaseChanges({
   eventName,
   event = {},
@@ -80,7 +91,9 @@ export function detectDatabaseChanges({
   const base = eventName === 'pull_request' ? event.pull_request?.base?.sha
     : eventName === 'merge_group' ? event.merge_group?.base_sha
       : eventName === 'push' ? (normalizedVerifiedBase || event.before) : undefined;
-  if (!base || /^0+$/.test(base)) return { required: true, reason: 'No event base; run all database regressions' };
+  if (!base || /^0+$/.test(base)) {
+    return { required: true, fullDb: true, reason: 'No event base; run all database regressions' };
+  }
   if (!/^[a-f0-9]{40}$/i.test(base) || !/^[a-f0-9]{40}$/i.test(head ?? '')) {
     throw new Error('Database CI requires complete event base/head commit SHAs');
   }
@@ -91,7 +104,9 @@ export function detectDatabaseChanges({
   const desktopFiles = fs.existsSync(path.join(root, DESKTOP.cwd))
     ? readAllFiles(path.join(root, DESKTOP.cwd)).map(file => `${DESKTOP.cwd}/${file}`) : [];
   const entrypoints = databaseEntrypoints(desktopFiles, root);
-  return { required: needsDatabaseTests(files, entrypoints), reason: `${files.length} changed paths`, files };
+  const required = needsDatabaseTests(files, entrypoints);
+  const fullDb = required && isFullDatabaseRun(desktopFiles, files, entrypoints);
+  return { required, fullDb, reason: `${files.length} changed paths`, files };
 }
 
 export function requireDatabasePlatform(platform = process.platform) {
@@ -106,10 +121,7 @@ export function databaseTestRuns(root, allFiles, reportDir, changedFiles) {
   const relatedFiles = (changedFiles ?? []).filter(file =>
     file.startsWith(`${DESKTOP.cwd}/src/`) && /\.[cm]?[jt]sx?$/.test(file)
     && needsDatabaseTests([file], entrypoints));
-  const fullDb = !changedFiles || relatedFiles.some(file => !allFiles.includes(file))
-    || changedFiles.some(file => file.startsWith(`${DESKTOP.cwd}/src/`)
-      && needsDatabaseTests([file], entrypoints)
-      && (file.includes('/fixtures/') || !/\.[cm]?[jt]sx?$/.test(file)));
+  const fullDb = isFullDatabaseRun(allFiles, changedFiles, entrypoints);
   const runs = ['migration', 'db'].map(tier => {
     const config = tier === 'db' && !fullDb
       ? { ...dbConfig, include: CORE_DB_INCLUDE } : DESKTOP.tiers[tier];
@@ -181,8 +193,10 @@ function main() {
     ? JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8')) : {};
   const result = detectDatabaseChanges({ eventName: process.env.GITHUB_EVENT_NAME, event, head: process.env.GITHUB_SHA });
   if (mode === 'run') return runDatabaseTests(ROOT, result.files);
-  console.log(`Database CI required=${result.required}: ${result.reason}`);
-  if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, `required=${result.required}\n`);
+  console.log(`Database CI required=${result.required} full_db=${result.fullDb}: ${result.reason}`);
+  if (process.env.GITHUB_OUTPUT) {
+    fs.appendFileSync(process.env.GITHUB_OUTPUT, `required=${result.required}\nfull_db=${result.fullDb}\n`);
+  }
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
