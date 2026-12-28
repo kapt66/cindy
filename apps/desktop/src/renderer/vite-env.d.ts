@@ -1829,7 +1829,12 @@ interface ElectronAPI {
     getP4: () => Promise<import('../shared/meka-settings').MekaP4Settings>;
     setP4Root: (directoryPath: string) => Promise<import('../shared/meka-settings').MekaP4Settings>;
     setLocalServerPath: (directoryPath: string | null) => Promise<import('../shared/meka-settings').MekaP4Settings>;
-    onP4Changed: (listener: (settings: import('../shared/meka-settings').MekaP4Settings) => void) => () => void;
+    onP4Changed: (
+      listener: (
+        settings: import('../shared/meka-settings').MekaP4Settings,
+        ownerStamp?: import('../shared/dataOwnerPush').DataOwnerPushStamp,
+      ) => void,
+    ) => () => void;
     setRevertP4AfterShelve: (enabled: boolean) => Promise<import('../shared/meka-settings').MekaP4Settings>;
     setRemoteProjectBackend: (backend: import('../shared/remoteProjectBackend').RemoteProjectBackend) =>
       Promise<import('../shared/meka-settings').MekaP4Settings>;
@@ -5061,7 +5066,14 @@ interface ElectronAPI {
     getAvailability(): Promise<boolean>;
     onAvailabilityChanged(listener: (available: boolean) => void): () => void;
   };
-  mekaProviderHub: import('../shared/mekaProviderHub').MekaProviderHubBridge;
+  mekaProviderHub: Omit<import('../shared/mekaProviderHub').MekaProviderHubBridge, 'onCatalogChanged'> & {
+    onCatalogChanged: (
+      callback: (
+        snapshot: import('../shared/mekaProviderHub').MekaProviderHubCatalogSnapshot,
+        ownerStamp?: import('../shared/dataOwnerPush').DataOwnerPushStamp,
+      ) => void,
+    ) => () => void;
+  };
   sessionDiscussion: {
     getMode(sessionId: string): Promise<import('../shared/sessionDiscussionMode').SessionDiscussionState>;
     setMode(sessionId: string, mode: import('../shared/sessionDiscussionMode').SessionDiscussionMode, expectedOwnerGeneration?: number): Promise<import('../shared/sessionDiscussionMode').SessionDiscussionState>;

@@ -2,6 +2,8 @@
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 
+import { __testing as dataOwnerTesting, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import type { DataOwnerPushStamp } from '../../../shared/dataOwnerPush';
 import type { MekaP4Settings } from '../../../shared/meka-settings';
 import { useMekaP4Settings } from '../useMekaP4Settings';
 import { useRemoteProjectBackend } from '../useRemoteProjectBackend';
@@ -13,6 +15,7 @@ const initial: MekaP4Settings = {
 
 afterEach(() => {
   cleanup();
+  dataOwnerTesting.reset();
   vi.unstubAllGlobals();
 });
 
@@ -74,4 +77,87 @@ it('keeps newer pushes over delayed reads and save replies and detaches the one 
   expect(unsubscribe).not.toHaveBeenCalled();
   backend.unmount();
   expect(unsubscribe).toHaveBeenCalledOnce();
+});
+
+it('reloads on cold-start owner commit, resets on account switch, drops stale reads/writes/pushes, and clears cache on unmount', async () => {
+  const coldRead = Promise.withResolvers<MekaP4Settings>();
+  const userARead = Promise.withResolvers<MekaP4Settings>();
+  const userAWrite = Promise.withResolvers<MekaP4Settings>();
+  const userBRead = Promise.withResolvers<MekaP4Settings>();
+  const userBSecondRead = Promise.withResolvers<MekaP4Settings>();
+  let pushListener: ((settings: MekaP4Settings, ownerStamp?: DataOwnerPushStamp) => void) | undefined;
+  const getP4 = vi.fn()
+    .mockImplementationOnce(() => coldRead.promise)
+    .mockImplementationOnce(() => userARead.promise)
+    .mockImplementationOnce(() => userBRead.promise)
+    .mockImplementationOnce(() => userBSecondRead.promise);
+  const setP4Root = vi.fn(() => userAWrite.promise);
+  const onP4Changed = vi.fn((listener: (settings: MekaP4Settings, ownerStamp?: DataOwnerPushStamp) => void) => {
+    pushListener = listener;
+    return () => {
+      pushListener = undefined;
+    };
+  });
+  vi.stubGlobal('electronAPI', { mekaSettings: { getP4, setP4Root, onP4Changed } });
+
+  const hook = renderHook(useMekaP4Settings);
+  await waitFor(() => expect(getP4).toHaveBeenCalledTimes(1));
+
+  act(() => {
+    setDataOwnerGeneration('user-a', 1);
+  });
+  await waitFor(() => expect(getP4).toHaveBeenCalledTimes(2));
+
+  const userASettings: MekaP4Settings = { ...initial, p4RootPath: '/user-a/p4' };
+  await act(async () => {
+    coldRead.resolve({ ...initial, p4RootPath: '/cold-stale' });
+    await Promise.resolve();
+  });
+  expect(hook.result.current.settings).toBeNull();
+
+  await act(async () => {
+    userARead.resolve(userASettings);
+  });
+  await waitFor(() => expect(hook.result.current.settings).toEqual(userASettings));
+
+  const pendingWrite = hook.result.current.setP4Root('/user-a/p4-updated');
+  await waitFor(() => expect(setP4Root).toHaveBeenCalledWith('/user-a/p4-updated'));
+
+  act(() => {
+    setDataOwnerGeneration('user-b', 2);
+  });
+  expect(hook.result.current.settings).toBeNull();
+  await waitFor(() => expect(getP4).toHaveBeenCalledTimes(3));
+
+  await act(async () => {
+    userAWrite.resolve({ ...userASettings, p4RootPath: '/user-a/p4-updated' });
+    await pendingWrite;
+  });
+  expect(hook.result.current.settings).toBeNull();
+
+  act(() => {
+    pushListener?.({ ...initial, p4RootPath: '/stale-push' }, { dataOwnerId: 'user-a', ownerGeneration: 1 });
+  });
+  expect(hook.result.current.settings).toBeNull();
+
+  const userBSettings: MekaP4Settings = { ...initial, p4RootPath: '/user-b/p4' };
+  await act(async () => {
+    userBRead.resolve(userBSettings);
+  });
+  await waitFor(() => expect(hook.result.current.settings).toEqual(userBSettings));
+
+  const userBPush: MekaP4Settings = { ...userBSettings, localServerPath: '/user-b/server' };
+  act(() => {
+    pushListener?.(userBPush, { dataOwnerId: 'user-b', ownerGeneration: 2 });
+  });
+  expect(hook.result.current.settings).toEqual(userBPush);
+
+  hook.unmount();
+  const remounted = renderHook(useMekaP4Settings);
+  expect(remounted.result.current.settings).toBeNull();
+  await waitFor(() => expect(getP4).toHaveBeenCalledTimes(4));
+  await act(async () => {
+    userBSecondRead.resolve(userBPush);
+  });
+  await waitFor(() => expect(remounted.result.current.settings).toEqual(userBPush));
 });

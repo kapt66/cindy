@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 
+import { __testing as dataOwnerTesting, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import type { MekaP4Settings } from '../../../../shared/meka-settings';
 import { toast } from '@/lib/toast';
 import { MekaWorkspacePathsSection } from '../MekaWorkspacePathsSection';
@@ -29,6 +30,7 @@ function setup(settings = initial) {
 
 afterEach(() => {
   cleanup();
+  dataOwnerTesting.reset();
   vi.clearAllMocks();
   vi.unstubAllGlobals();
 });
@@ -95,4 +97,27 @@ it('disables both directory writes and clearing for a newer settings format whil
   expect(screen.getAllByRole<HTMLButtonElement>('button', { name: 'settings.meka.p4.browse' }).every(button => button.disabled)).toBe(true);
   expect(screen.getByRole('button', { name: 'settings.meka.localServer.clear' })).toHaveProperty('disabled', true);
   expect(screen.getByRole('button', { name: 'settings.meka.p4.refresh' })).toHaveProperty('disabled', false);
+});
+
+it('clears previous account paths and reloads new account paths on data owner switch', async () => {
+  setDataOwnerGeneration('user-a', 1);
+  const { getP4 } = setup({ ...initial, p4RootPath: '/p4-user-a', localServerPath: '/server-user-a' });
+  render(<MekaWorkspacePathsSection />);
+  expect(await screen.findByText('/p4-user-a')).toBeTruthy();
+  expect(screen.getByText('/server-user-a')).toBeTruthy();
+
+  const nextRead = Promise.withResolvers<MekaP4Settings>();
+  getP4.mockImplementationOnce(() => nextRead.promise);
+  act(() => {
+    setDataOwnerGeneration('user-b', 2);
+  });
+  expect(screen.queryByText('/p4-user-a')).toBeNull();
+  expect(screen.queryByText('/server-user-a')).toBeNull();
+  await waitFor(() => expect(getP4).toHaveBeenCalledTimes(2));
+
+  await act(async () => {
+    nextRead.resolve({ ...initial, p4RootPath: '/p4-user-b', localServerPath: '/server-user-b' });
+  });
+  expect(await screen.findByText('/p4-user-b')).toBeTruthy();
+  expect(screen.getByText('/server-user-b')).toBeTruthy();
 });

@@ -19,6 +19,8 @@ const ports = vi.hoisted(() => ({
   session: { mode: 'cloud' as 'cloud' | 'local' | 'signed-out', dataOwnerId: 'owner-a' as string | null, generation: 1 },
   boundaryPending: false,
   claimedOwnerId: null as string | null,
+  ownerScopedCalls: 0,
+  stableListeners: new Set<() => void>(),
   getAllWindows: vi.fn(),
   handle: vi.fn<(channel: string, handler: (event: IpcMainInvokeEvent, value?: unknown) => unknown) => void>(),
   assertTrustedAppRendererEvent: vi.fn(),
@@ -44,11 +46,29 @@ vi.mock('../../security/trustedAppRenderer.js', () => ({
 vi.mock('../../cindy-brain/scheduleSlot.js', () => ({ isMainShellWindowUrl: vi.fn() }));
 vi.mock('../../appSessionState.js', () => ({
   activeOwnerScopeKey: () => ports.scopeKey,
+  activeStableOwnerScopeKey: () => {
+    if (ports.boundaryPending) return null;
+    if (ports.session.mode === 'signed-out') return null;
+    if (ports.session.mode === 'cloud' && !ports.session.dataOwnerId) return null;
+    return ports.scopeKey;
+  },
   dataOwnerStorageKey: (ownerId: string) => `key-${ownerId}`,
   getActiveAppSession: () => ({ ...ports.session }),
+  getActiveDataOwnerPushStamp: () => ({
+    dataOwnerId: ports.session.dataOwnerId,
+    ownerGeneration: ports.session.generation,
+  }),
   isAppSessionBoundaryPending: () => ports.boundaryPending,
-  ownerScopedUserDataPath: (...parts: string[]) =>
-    path.join(ports.userDataDir, 'owners', ports.session.dataOwnerId ?? 'none', ...parts),
+  onAppSessionStable: (listener: () => void) => {
+    ports.stableListeners.add(listener);
+    return () => {
+      ports.stableListeners.delete(listener);
+    };
+  },
+  ownerScopedUserDataPath: (...parts: string[]) => {
+    ports.ownerScopedCalls += 1;
+    return path.join(ports.userDataDir, 'owners', ports.session.dataOwnerId ?? 'none', ...parts);
+  },
 }));
 vi.mock('../../ownerNamespaceMigration.js', () => ({
   hasLegacyOwnerNamespaceClaim: (ownerId: string) => ports.claimedOwnerId === ownerId,
@@ -108,6 +128,8 @@ beforeEach(() => {
   ports.session = { mode: 'cloud', dataOwnerId: 'owner-a', generation: 1 };
   ports.boundaryPending = false;
   ports.claimedOwnerId = null;
+  ports.ownerScopedCalls = 0;
+  ports.stableListeners.clear();
   ports.createMekaRouterService.mockImplementation((opts: { configPath: string; vault: { read: (key: string) => string | null } }) => ({
     configPath: opts.configPath,
     vault: opts.vault,
@@ -137,7 +159,12 @@ it('broadcasts the returned settings to every trusted window after each successf
     const result = await invoke(channel, trusted, input);
     expect(result).toEqual({ ...view, ...fields });
     for (const win of windows.slice(0, 2)) {
-      expect(win.webContents.send).toHaveBeenNthCalledWith(index + 1, 'meka-settings:p4-changed', result);
+      expect(win.webContents.send).toHaveBeenNthCalledWith(
+        index + 1,
+        'meka-settings:p4-changed',
+        result,
+        { dataOwnerId: 'owner-a', ownerGeneration: 1 },
+      );
     }
   }
   expect(windows[2].webContents.send).not.toHaveBeenCalled();
@@ -279,4 +306,153 @@ it('falls back to copy and unlink when legacy migration hits EXDEV across volume
   } finally {
     renameSpy.mockRestore();
   }
+});
+
+it('backfills machine workspace paths from current owner, legacy owner marker, or root read-only without copying account credentials', async () => {
+  const userDataDir1 = createTempUserData();
+  const ownerADir = path.join(userDataDir1, 'owners', 'owner-a');
+  fs.mkdirSync(ownerADir, { recursive: true });
+  fs.writeFileSync(
+    path.join(ownerADir, 'meka-assistant-settings.json'),
+    JSON.stringify({
+      schemaVersion: 1,
+      p4RootPath: 'C:\\OwnerAP4',
+      localServerPath: 'C:\\OwnerAServer',
+      subfolders: { saga2_design: true },
+      revertP4AfterShelve: false,
+      routerUrl: 'https://secret.router',
+      remoteProjectBackend: 'psb',
+    }),
+    'utf8',
+  );
+
+  const p4FromCurrent = await getMekaP4SettingsService().get();
+  expect(p4FromCurrent.p4RootPath).toBe('C:\\OwnerAP4');
+  expect(p4FromCurrent.localServerPath).toBe('C:\\OwnerAServer');
+  expect(p4FromCurrent.revertP4AfterShelve).toBe(false);
+  expect(p4FromCurrent.remoteProjectBackend).toBe('psb');
+  const machineFile1 = JSON.parse(
+    fs.readFileSync(path.join(userDataDir1, 'meka-workspace-paths.json'), 'utf8'),
+  );
+  expect(machineFile1).toEqual({
+    schemaVersion: 1,
+    p4RootPath: 'C:\\OwnerAP4',
+    localServerPath: 'C:\\OwnerAServer',
+    subfolders: { saga2_design: true },
+    revertP4AfterShelve: false,
+  });
+
+  disposeMekaSettingsServices();
+  const userDataDir2 = createTempUserData();
+  const legacyKeyDir = path.join(userDataDir2, 'owners', 'key-legacy-owner');
+  fs.mkdirSync(legacyKeyDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(userDataDir2, 'meka-settings-legacy-owner.json'),
+    JSON.stringify({ ownerKey: 'key-legacy-owner' }),
+    'utf8',
+  );
+  fs.writeFileSync(
+    path.join(legacyKeyDir, 'meka-assistant-settings.json'),
+    JSON.stringify({ schemaVersion: 1, p4RootPath: 'C:\\LegacyMarkerP4', routerUrl: 'https://legacy' }),
+    'utf8',
+  );
+  ports.session = { mode: 'signed-out', dataOwnerId: null, generation: 1 };
+  ports.scopeKey = 'signed-out:none:1';
+  const p4FromMarker = await getMekaP4SettingsService().get();
+  expect(p4FromMarker.p4RootPath).toBe('C:\\LegacyMarkerP4');
+  expect(p4FromMarker.remoteProjectBackend).toBe('mcpr');
+  expect(fs.existsSync(path.join(legacyKeyDir, 'meka-assistant-settings.json'))).toBe(true);
+
+  disposeMekaSettingsServices();
+  const userDataDir3 = createTempUserData();
+  fs.writeFileSync(
+    path.join(userDataDir3, 'meka-assistant-settings.json'),
+    JSON.stringify({ schemaVersion: 1, p4RootPath: 'C:\\RootLegacyP4', routerUrl: 'https://root' }),
+    'utf8',
+  );
+  const p4FromRoot = await getMekaP4SettingsService().get();
+  expect(p4FromRoot.p4RootPath).toBe('C:\\RootLegacyP4');
+  expect(fs.existsSync(path.join(userDataDir3, 'meka-assistant-settings.json'))).toBe(true);
+  expect(JSON.parse(fs.readFileSync(path.join(userDataDir3, 'meka-workspace-paths.json'), 'utf8'))).toEqual({
+    schemaVersion: 1,
+    p4RootPath: 'C:\\RootLegacyP4',
+  });
+
+  disposeMekaSettingsServices();
+  const userDataDir4 = createTempUserData();
+  fs.writeFileSync(
+    path.join(userDataDir4, 'meka-assistant-settings.json'),
+    JSON.stringify({ schemaVersion: 1, remoteProjectBackend: 'psb' }),
+    'utf8',
+  );
+  await getMekaP4SettingsService().get();
+  expect(fs.existsSync(path.join(userDataDir4, 'meka-workspace-paths.json'))).toBe(false);
+});
+
+it('fails closed without caching or touching ownerScopedUserDataPath when session is signed out or boundary pending', async () => {
+  const userDataDir = createTempUserData();
+  fs.writeFileSync(
+    path.join(userDataDir, 'meka-workspace-paths.json'),
+    JSON.stringify({ schemaVersion: 1, p4RootPath: 'C:\\SharedP4' }),
+    'utf8',
+  );
+  ports.assertTrustedAppRendererEvent.mockImplementation(() => undefined);
+  registerMekaSettingsIpc();
+  const invoke = async (channel: string, value?: unknown) => {
+    const entry = [...ports.handle.mock.calls].reverse().find(([registered]) => registered === channel);
+    if (!entry) throw new Error('Missing test handler ' + channel);
+    return entry[1](trusted, value);
+  };
+
+  ports.session = { mode: 'signed-out', dataOwnerId: null, generation: 1 };
+  ports.scopeKey = 'signed-out:none:1';
+  ports.ownerScopedCalls = 0;
+
+  const p4First = getMekaP4SettingsService();
+  const p4Second = getMekaP4SettingsService();
+  expect(p4First).not.toBe(p4Second);
+  await expect(p4First.get()).resolves.toMatchObject({
+    p4RootPath: 'C:\\SharedP4',
+    remoteProjectBackend: 'mcpr',
+    remoteProjectBackendSource: 'default',
+  });
+  await expect(invoke(MEKA_SETTINGS_CHANNELS.SET_REMOTE_PROJECT_BACKEND, 'psb')).rejects.toMatchObject({
+    code: 'PRECONDITION_FAILED',
+  });
+  await expect(invoke(MEKA_SETTINGS_CHANNELS.ROUTER_GET)).rejects.toMatchObject({
+    code: 'PRECONDITION_FAILED',
+  });
+  expect(ports.ownerScopedCalls).toBe(0);
+
+  ports.session = { mode: 'cloud', dataOwnerId: 'owner-a', generation: 2 };
+  ports.scopeKey = 'cloud:owner-a:2';
+  ports.boundaryPending = true;
+  await expect(invoke(MEKA_SETTINGS_CHANNELS.ROUTER_LIST_INSTANCES)).rejects.toMatchObject({
+    code: 'PRECONDITION_FAILED',
+  });
+  expect(ports.ownerScopedCalls).toBe(0);
+});
+
+it('broadcasts refreshed P4 settings with ownerStamp when app session stabilizes', async () => {
+  const { windows, service } = setup();
+  ports.session = { mode: 'cloud', dataOwnerId: 'owner-b', generation: 4 };
+  ports.scopeKey = 'cloud:owner-b:4';
+  service.get.mockResolvedValueOnce({ ...view, remoteProjectBackend: 'mcpr' });
+
+  for (const listener of ports.stableListeners) {
+    listener();
+  }
+  await vi.waitFor(() => {
+    expect(windows[0].webContents.send).toHaveBeenCalledWith(
+      MEKA_SETTINGS_CHANNELS.P4_CHANGED,
+      { ...view, remoteProjectBackend: 'mcpr' },
+      { dataOwnerId: 'owner-b', ownerGeneration: 4 },
+    );
+  });
+  expect(windows[1].webContents.send).toHaveBeenCalledWith(
+    MEKA_SETTINGS_CHANNELS.P4_CHANGED,
+    { ...view, remoteProjectBackend: 'mcpr' },
+    { dataOwnerId: 'owner-b', ownerGeneration: 4 },
+  );
+  expect(windows[2].webContents.send).not.toHaveBeenCalled();
 });

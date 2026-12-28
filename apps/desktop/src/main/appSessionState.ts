@@ -3,7 +3,7 @@ import { getUserDataDir } from './userDataPath.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { dataOwnerStorageKey } from './dataOwnerPath.js';
-import { configureOwnerContext, ownerScopedPath } from './ownerContext.js';
+import { configureOwnerContext, hasCommittedOwner, ownerScopedPath } from './ownerContext.js';
 
 import { createLogger } from './logger.js';
 import { createOverrideSettingsFile } from './maker-host/override-settings-file.js';
@@ -154,6 +154,11 @@ export function getActiveDataOwnerPushStamp(): DataOwnerPushStamp {
 export function activeOwnerScopeKey(): string {
   const session = ensureLoaded();
   return `${session.mode}:${session.dataOwnerId ?? 'none'}:${session.generation}`;
+}
+
+export function activeStableOwnerScopeKey(): string | null {
+  if (isAppSessionBoundaryPending() || !hasCommittedOwner()) return null;
+  return activeOwnerScopeKey();
 }
 
 export function beginAppSessionBoundary(): () => void {

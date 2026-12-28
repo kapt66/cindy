@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 
-import { renderHook, waitFor } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { __testing as dataOwnerTesting, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -71,6 +73,11 @@ describe('useWorkerDirectoryLabels', () => {
     };
   });
 
+  afterEach(() => {
+    cleanup();
+    dataOwnerTesting.reset();
+  });
+
   it('labels MCPR, PSB, SSH, and local workers accurately without mislabeling remote or empty workers as local', async () => {
     const workers: WorkerInfo[] = [
       makeWorker({
@@ -137,5 +144,65 @@ describe('useWorkerDirectoryLabels', () => {
     expect(result.current.has('w-empty-dir')).toBe(false);
     expect(result.current.has('w-cross-device')).toBe(false);
     expect(listInstances).toHaveBeenCalledTimes(1);
+  });
+
+  it('resets labels on data owner switch, reloads for the new owner, and drops stale listInstances responses', async () => {
+    setDataOwnerGeneration('user-a', 1);
+    const staleInstances = Promise.withResolvers<Array<Record<string, unknown>>>();
+    const userBInstances = Promise.withResolvers<Array<Record<string, unknown>>>();
+    getP4
+      .mockResolvedValueOnce({ p4RootPath: 'D:\\work\\p4-user-a', extraDirs: [] })
+      .mockResolvedValueOnce({ p4RootPath: 'D:\\work\\p4-user-b', extraDirs: [] });
+    listInstances
+      .mockImplementationOnce(() => staleInstances.promise)
+      .mockImplementationOnce(() => userBInstances.promise);
+
+    const workers: WorkerInfo[] = [
+      makeWorker({ workerId: 'w-mcpr', remoteHostId: 'mcpr:saga2-srv', workingDir: '/data/a' }),
+      makeWorker({ workerId: 'w-p4-a', workingDir: 'D:/work/p4-user-a' }),
+      makeWorker({ workerId: 'w-p4-b', workingDir: 'D:/work/p4-user-b' }),
+    ];
+
+    const { result } = renderHook(() => useWorkerDirectoryLabels(workers, true));
+    await waitFor(() => {
+      expect(result.current.get('w-p4-a')).toBe('orca.workerList.dir.p4Root');
+    });
+
+    act(() => {
+      setDataOwnerGeneration('user-b', 2);
+    });
+    await waitFor(() => {
+      expect(result.current.get('w-p4-b')).toBe('orca.workerList.dir.p4Root');
+      expect(result.current.get('w-p4-a')).toBe('orca.workerList.dir.local:{"name":"p4-user-a"}');
+    });
+
+    await act(async () => {
+      staleInstances.resolve([
+        {
+          id: 'inst-stale',
+          instanceId: 'saga2-srv',
+          projectId: 'p-old',
+          projectName: '旧账号实例',
+          remoteHostId: 'mcpr:saga2-srv',
+        },
+      ]);
+      await Promise.resolve();
+    });
+    expect(result.current.get('w-mcpr')).toBe('orca.workerList.dir.remote:{"name":"saga2-srv"}');
+
+    await act(async () => {
+      userBInstances.resolve([
+        {
+          id: 'inst-new',
+          instanceId: 'saga2-srv',
+          projectId: 'p-new',
+          projectName: '新账号实例',
+          remoteHostId: 'mcpr:saga2-srv',
+        },
+      ]);
+    });
+    await waitFor(() => {
+      expect(result.current.get('w-mcpr')).toBe('orca.workerList.dir.remote:{"name":"新账号实例"}');
+    });
   });
 });

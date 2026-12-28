@@ -211,3 +211,130 @@ describe('SAGA2 local server path', () => {
     expect(JSON.parse(files.get(configPath)!)).toMatchObject({ schemaVersion: 1, localServerPath: null, remoteProjectBackend: 'psb', p4RootPath: p4Root });
   });
 });
+
+describe('Meka P4 split-file machine and account storage', () => {
+  const serverPath = path.join(p4Root, 'unrelated');
+
+  function createSplitHarness(options?: {
+    localInitial?: Record<string, unknown>;
+    accountInitial?: Record<string, unknown>;
+    readable?: boolean;
+    writable?: boolean;
+  }) {
+    const files = new Map<string, string>();
+    const localPath = path.join(os.tmpdir(), 'cindy-meka-split', 'meka-workspace-paths.json');
+    const accountPath = path.join(os.tmpdir(), 'cindy-meka-split', 'owners', 'owner-a', 'meka-assistant-settings.json');
+    if (options?.localInitial) files.set(localPath, JSON.stringify(options.localInitial));
+    if (options?.accountInitial) files.set(accountPath, JSON.stringify(options.accountInitial));
+    let readable = options?.readable ?? true;
+    let writable = options?.writable ?? true;
+    const readFile = vi.fn(async (filePath: string) => files.get(filePath) ?? null);
+    const service = createMekaP4SettingsService({
+      configPath: localPath,
+      accountConfigPath: accountPath,
+      isAccountReadable: () => readable,
+      isAccountWritable: () => writable,
+      readFile,
+      writeFile: vi.fn(async (filePath, content) => {
+        files.set(filePath, content);
+      }),
+      mkdir: vi.fn(async () => undefined),
+      rename: vi.fn(async (from, to) => {
+        const content = files.get(from);
+        if (content === undefined) throw new Error('missing temp file');
+        files.set(to, content);
+        files.delete(from);
+      }),
+      unlink: vi.fn(async (filePath) => {
+        files.delete(filePath);
+      }),
+    });
+    return {
+      service,
+      files,
+      localPath,
+      accountPath,
+      readFile,
+      setReadable: (value: boolean) => { readable = value; },
+      setWritable: (value: boolean) => { writable = value; },
+    };
+  }
+
+  it('writes local workspace paths only to the machine file and remote backend only to the account file', async () => {
+    const { service, files, localPath, accountPath } = createSplitHarness({
+      accountInitial: { schemaVersion: 1, routerUrl: 'https://router.example', remoteProjectBackend: 'psb' },
+    });
+
+    await service.setP4RootPath(p4Root);
+    await service.setLocalServerPath(serverPath);
+    await service.setRevertP4AfterShelve(false);
+
+    expect(JSON.parse(files.get(localPath)!)).toMatchObject({
+      schemaVersion: 1,
+      p4RootPath: p4Root,
+      localServerPath: serverPath,
+      revertP4AfterShelve: false,
+    });
+    expect(JSON.parse(files.get(localPath)!)).not.toHaveProperty('remoteProjectBackend');
+    expect(JSON.parse(files.get(accountPath)!)).toEqual({
+      schemaVersion: 1,
+      routerUrl: 'https://router.example',
+      remoteProjectBackend: 'psb',
+    });
+
+    await expect(service.get()).resolves.toMatchObject({
+      p4RootPath: p4Root,
+      localServerPath: serverPath,
+      revertP4AfterShelve: false,
+      remoteProjectBackend: 'psb',
+      remoteProjectBackendSource: 'config',
+    });
+
+    await service.setRemoteProjectBackend('mcpr');
+    expect(JSON.parse(files.get(accountPath)!)).toEqual({
+      schemaVersion: 1,
+      routerUrl: 'https://router.example',
+      remoteProjectBackend: 'mcpr',
+    });
+    expect(JSON.parse(files.get(localPath)!)).not.toHaveProperty('remoteProjectBackend');
+  });
+
+  it('returns default mcpr backend without reading account file when unreadable and rejects backend writes when unwritable', async () => {
+    const { service, files, accountPath, readFile } = createSplitHarness({
+      localInitial: { schemaVersion: 1, p4RootPath: p4Root },
+      accountInitial: { schemaVersion: 1, remoteProjectBackend: 'psb' },
+      readable: false,
+      writable: false,
+    });
+
+    const view = await service.get();
+    expect(view).toMatchObject({
+      p4RootPath: p4Root,
+      remoteProjectBackend: 'mcpr',
+      remoteProjectBackendSource: 'default',
+    });
+    expect(readFile).not.toHaveBeenCalledWith(accountPath);
+
+    await expect(service.setRemoteProjectBackend('psb')).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED',
+    });
+    expect(JSON.parse(files.get(accountPath)!)).toEqual({
+      schemaVersion: 1,
+      remoteProjectBackend: 'psb',
+    });
+  });
+
+  it('enforces future-schema read-only protection independently on both machine and account files', async () => {
+    const futureAccount = createSplitHarness({
+      localInitial: { schemaVersion: 1, p4RootPath: p4Root },
+      accountInitial: { schemaVersion: 2, remoteProjectBackend: 'psb' },
+    });
+    const beforeAccount = futureAccount.files.get(futureAccount.accountPath);
+    await expect(futureAccount.service.get()).resolves.toMatchObject({
+      p4RootPath: p4Root,
+      readOnlyBecauseFutureSchema: true,
+    });
+    await expect(futureAccount.service.setRemoteProjectBackend('mcpr')).rejects.toThrow('read-only');
+    expect(futureAccount.files.get(futureAccount.accountPath)).toBe(beforeAccount);
+  });
+});

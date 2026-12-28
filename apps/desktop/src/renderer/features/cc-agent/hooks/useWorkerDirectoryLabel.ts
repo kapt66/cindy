@@ -1,7 +1,12 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import type { MekaP4Settings } from '../../../../shared/meka-settings';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  subscribeDataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
+import { useMekaP4Settings } from '@/hooks/useMekaP4Settings';
 import { parseMcprRemoteHostId, type MekaRouterInstance } from '../../../../shared/meka-router';
 import { parsePsbRemoteHostId } from '../../../../shared/psb-remote-workspace';
 import type { WorkerInfo } from './useWorkers';
@@ -37,45 +42,32 @@ export function useWorkerDirectoryLabels(
   enabled: boolean,
 ): ReadonlyMap<string, string> {
   const { t } = useTranslation();
-  const [p4, setP4] = useState<MekaP4Settings | null>(null);
+  const { settings: p4 } = useMekaP4Settings();
+  const { generation: dataOwnerGeneration } = useSyncExternalStore(
+    subscribeDataOwnerGeneration,
+    getDataOwnerGeneration,
+  );
   const [instances, setInstances] = useState<MekaRouterInstance[]>([]);
   const hasMcprWorker = enabled && workers.some((worker) => isMcprRemoteHostId(worker.remoteHostId));
 
   useEffect(() => {
-    if (!enabled || workers.length === 0) {
-      setP4(null);
-      return;
-    }
-    let cancelled = false;
-    void window.electronAPI.mekaSettings.getP4()
-      .then((value) => {
-        if (!cancelled) setP4(value);
-      })
-      .catch(() => {
-        if (!cancelled) setP4(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [enabled, workers.length]);
-
-  useEffect(() => {
+    setInstances([]);
     if (!hasMcprWorker) {
-      setInstances([]);
       return;
     }
     let cancelled = false;
+    const owner = getDataOwnerGeneration();
     void window.electronAPI.mekaSettings.router.listInstances()
       .then((value) => {
-        if (!cancelled) setInstances(value);
+        if (!cancelled && isDataOwnerGenerationCurrent(owner)) setInstances(value);
       })
       .catch(() => {
-        if (!cancelled) setInstances([]);
+        if (!cancelled && isDataOwnerGenerationCurrent(owner)) setInstances([]);
       });
     return () => {
       cancelled = true;
     };
-  }, [hasMcprWorker]);
+  }, [dataOwnerGeneration, hasMcprWorker]);
 
   return useMemo(() => {
     const labels = new Map<string, string>();

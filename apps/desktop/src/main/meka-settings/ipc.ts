@@ -13,10 +13,12 @@ import {
   resetMekaRouterLoginWindow,
 } from './routerLoginWindow.js';
 import {
-  activeOwnerScopeKey,
+  activeStableOwnerScopeKey,
   dataOwnerStorageKey,
   getActiveAppSession,
+  getActiveDataOwnerPushStamp,
   isAppSessionBoundaryPending,
+  onAppSessionStable,
   ownerScopedUserDataPath,
 } from '../appSessionState.js';
 import { createLogger } from '../logger.js';
@@ -26,11 +28,20 @@ import { isMainShellWindowUrl } from '../cindy-brain/scheduleSlot.js';
 import { isTrustedAppRendererWindow, assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { isRemoteProjectBackend } from './remoteProjectBackend.js';
 import { requireObject, requireString, throwIpcError } from '../utils/ipcValidate.js';
+import { createIpcError } from '../../shared/ipc-errors.js';
+import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
 import type { MekaP4Settings } from '../../shared/meka-settings.js';
 
 const log = createLogger('meka-settings/ipc');
 const MEKA_SETTINGS_FILE = 'meka-assistant-settings.json';
+const MEKA_WORKSPACE_PATHS_FILE = 'meka-workspace-paths.json';
 const MEKA_SETTINGS_LEGACY_OWNER_MARKER = 'meka-settings-legacy-owner.json';
+const MEKA_LOCAL_PATH_FIELDS = [
+  'p4RootPath',
+  'localServerPath',
+  'subfolders',
+  'revertP4AfterShelve',
+] as const;
 const MEKA_LEGACY_SECRET_KEYS = [
   'meka.router.sessionToken',
   'meka.router.clientKey',
@@ -70,6 +81,100 @@ let routerSingleton: MekaRouterService | null = null;
 let routerScopeKey: string | null = null;
 let p4Singleton: MekaP4SettingsService | null = null;
 let p4ScopeKey: string | null = null;
+let stopStableP4Broadcast: (() => void) | null = null;
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function extractMachineLocalPathPayload(raw: Record<string, unknown>): Record<string, unknown> | null {
+  let hasField = false;
+  const payload: Record<string, unknown> = { schemaVersion: 1 };
+  for (const field of MEKA_LOCAL_PATH_FIELDS) {
+    if (Object.prototype.hasOwnProperty.call(raw, field) && raw[field] !== undefined) {
+      payload[field] = raw[field];
+      hasField = true;
+    }
+  }
+  return hasField ? payload : null;
+}
+
+function backfillMachineWorkspacePathsIfNeeded(
+  userDataDir: string,
+  currentOwnerScopedDir: string | null,
+): void {
+  const targetPath = path.join(userDataDir, MEKA_WORKSPACE_PATHS_FILE);
+  if (fs.existsSync(targetPath)) return;
+
+  const candidates: string[] = [];
+  const pushCandidate = (candidatePath: string | null) => {
+    if (!candidatePath) return;
+    const resolved = path.resolve(candidatePath);
+    if (!candidates.includes(resolved)) candidates.push(resolved);
+  };
+
+  if (currentOwnerScopedDir) {
+    pushCandidate(path.join(currentOwnerScopedDir, MEKA_SETTINGS_FILE));
+  }
+  const legacyOwnerKey = readLegacyMekaSettingsOwnerKey(userDataDir);
+  if (typeof legacyOwnerKey === 'string' && legacyOwnerKey) {
+    pushCandidate(path.join(userDataDir, 'owners', legacyOwnerKey, MEKA_SETTINGS_FILE));
+  }
+  pushCandidate(path.join(userDataDir, MEKA_SETTINGS_FILE));
+
+  for (const candidatePath of candidates) {
+    if (!fs.existsSync(candidatePath)) continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(fs.readFileSync(candidatePath, 'utf-8'));
+    } catch {
+      continue;
+    }
+    if (!isPlainRecord(parsed)) continue;
+    const payload = extractMachineLocalPathPayload(parsed);
+    if (!payload) continue;
+    try {
+      fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+      fs.writeFileSync(targetPath, JSON.stringify(payload, null, 2), {
+        encoding: 'utf-8',
+        flag: 'wx',
+      });
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') {
+        log.warn('failed to backfill machine Meka workspace paths', {
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+    return;
+  }
+}
+
+function createUnavailableMekaRouterService(): MekaRouterService {
+  const failWrite = (): never => {
+    throw createIpcError('PRECONDITION_FAILED', 'Account session is not ready');
+  };
+  return createMekaRouterService({
+    configPath: path.join(app.getPath('userData'), '__unavailable-meka-router__.json'),
+    readFile: async () => null,
+    writeFile: async () => failWrite(),
+    mkdir: async () => failWrite(),
+    rename: async () => failWrite(),
+    unlink: async () => undefined,
+    vault: {
+      read: () => null,
+      store: () => failWrite(),
+      remove: () => undefined,
+    },
+    fetchImpl: net.fetch as unknown as FetchLike,
+  });
+}
+
+function assertStableAccountSession(): void {
+  if (activeStableOwnerScopeKey() === null) {
+    throwIpcError('PRECONDITION_FAILED', 'Account session is not ready');
+  }
+}
 
 function readLegacyMekaSettingsOwnerKey(userDataPath: string): string | null | undefined {
   const result = inspectSettingsJson(
@@ -213,26 +318,44 @@ function createEncryptedVault(userDataPath: string) {
 }
 
 export function getMekaRouterService(): MekaRouterService {
-  const scopeKey = activeOwnerScopeKey();
-  if (routerSingleton && routerScopeKey === scopeKey) return routerSingleton;
+  const stableScope = activeStableOwnerScopeKey();
+  if (!stableScope) {
+    return createUnavailableMekaRouterService();
+  }
+  if (routerSingleton && routerScopeKey === stableScope) return routerSingleton;
   const scopedDir = resolveMekaSettingsScopedDir();
   routerSingleton = createMekaRouterService({
     configPath: path.join(scopedDir, MEKA_SETTINGS_FILE),
     vault: createEncryptedVault(scopedDir),
     fetchImpl: net.fetch as unknown as FetchLike,
   });
-  routerScopeKey = scopeKey;
+  routerScopeKey = stableScope;
   return routerSingleton;
 }
 
 export function getMekaP4SettingsService(): MekaP4SettingsService {
-  const scopeKey = activeOwnerScopeKey();
-  if (p4Singleton && p4ScopeKey === scopeKey) return p4Singleton;
+  const stableScope = activeStableOwnerScopeKey();
+  const userDataDir = app.getPath('userData');
+  const workspacePathsFile = path.join(userDataDir, MEKA_WORKSPACE_PATHS_FILE);
+  if (!stableScope) {
+    backfillMachineWorkspacePathsIfNeeded(userDataDir, null);
+    return createMekaP4SettingsService({
+      configPath: workspacePathsFile,
+      accountConfigPath: () => null,
+      isAccountReadable: () => false,
+      isAccountWritable: () => false,
+    });
+  }
+  if (p4Singleton && p4ScopeKey === stableScope) return p4Singleton;
   const scopedDir = resolveMekaSettingsScopedDir();
+  backfillMachineWorkspacePathsIfNeeded(userDataDir, scopedDir);
   p4Singleton = createMekaP4SettingsService({
-    configPath: path.join(scopedDir, MEKA_SETTINGS_FILE),
+    configPath: workspacePathsFile,
+    accountConfigPath: path.join(scopedDir, MEKA_SETTINGS_FILE),
+    isAccountReadable: () => activeStableOwnerScopeKey() === stableScope,
+    isAccountWritable: () => activeStableOwnerScopeKey() === stableScope,
   });
-  p4ScopeKey = scopeKey;
+  p4ScopeKey = stableScope;
   return p4Singleton;
 }
 
@@ -244,10 +367,16 @@ export function disposeMekaSettingsServices(): void {
   resetMekaRouterLoginWindow();
 }
 
-function broadcastP4Settings(settings: MekaP4Settings): MekaP4Settings {
+function broadcastP4Settings(
+  settings: MekaP4Settings,
+  ownerStamp: DataOwnerPushStamp = getActiveDataOwnerPushStamp(),
+): MekaP4Settings {
   for (const win of BrowserWindow.getAllWindows()) {
     if (!isTrustedAppRendererWindow(win)) continue;
-    try { win.webContents.send(MEKA_SETTINGS_CHANNELS.P4_CHANGED, settings); } catch {}
+    try {
+      win.webContents.send(MEKA_SETTINGS_CHANNELS.P4_CHANGED, settings, ownerStamp);
+    } catch {
+    }
   }
   return settings;
 }
@@ -256,7 +385,28 @@ export function registerMekaSettingsIpc(
   serviceOverride?: MekaP4SettingsService,
 ): void {
   const resolveP4 = () => serviceOverride ?? getMekaP4SettingsService();
-  const resolveRouter = () => getMekaRouterService();
+  const resolveRouter = () => {
+    assertStableAccountSession();
+    return getMekaRouterService();
+  };
+
+  stopStableP4Broadcast?.();
+  stopStableP4Broadcast = onAppSessionStable(() => {
+    const stableScope = activeStableOwnerScopeKey();
+    if (!stableScope) return;
+    const ownerStamp = getActiveDataOwnerPushStamp();
+    void resolveP4()
+      .get()
+      .then((settings) => {
+        if (activeStableOwnerScopeKey() !== stableScope) return;
+        broadcastP4Settings(settings, ownerStamp);
+      })
+      .catch((err) => {
+        log.warn('failed to broadcast Meka P4 settings after session stabilized', {
+          error: err instanceof Error ? err.message : String(err),
+        });
+      });
+  });
 
   ipcMain.handle(MEKA_SETTINGS_CHANNELS.GET_P4, (event) => {
     assertTrustedAppRendererEvent(event);
@@ -264,22 +414,34 @@ export function registerMekaSettingsIpc(
   });
   ipcMain.handle(MEKA_SETTINGS_CHANNELS.SET_P4_ROOT, async (event, directoryPath: unknown) => {
     assertTrustedAppRendererEvent(event);
-    return broadcastP4Settings(await resolveP4().setP4RootPath(requireString(directoryPath, 'directoryPath')));
+    const ownerStamp = getActiveDataOwnerPushStamp();
+    return broadcastP4Settings(
+      await resolveP4().setP4RootPath(requireString(directoryPath, 'directoryPath')),
+      ownerStamp,
+    );
   });
   ipcMain.handle(MEKA_SETTINGS_CHANNELS.SET_LOCAL_SERVER_PATH, async (event, directoryPath: unknown) => {
     assertTrustedAppRendererEvent(event);
     if (directoryPath !== null && typeof directoryPath !== 'string') throwIpcError('INVALID_PARAMS', 'directoryPath must be a string or null');
-    return broadcastP4Settings(await resolveP4().setLocalServerPath(directoryPath));
+    const ownerStamp = getActiveDataOwnerPushStamp();
+    return broadcastP4Settings(await resolveP4().setLocalServerPath(directoryPath), ownerStamp);
   });
   ipcMain.handle(MEKA_SETTINGS_CHANNELS.SET_REMOTE_PROJECT_BACKEND, async (event, backend: unknown) => {
     assertTrustedAppRendererEvent(event);
     if (!isRemoteProjectBackend(backend)) throwIpcError('INVALID_PARAMS', 'Invalid remote project backend');
-    return broadcastP4Settings(await resolveP4().setRemoteProjectBackend(backend));
+    const stableScope = activeStableOwnerScopeKey();
+    const ownerStamp = getActiveDataOwnerPushStamp();
+    const updated = await resolveP4().setRemoteProjectBackend(backend);
+    if (stableScope !== null && activeStableOwnerScopeKey() !== stableScope) {
+      return updated;
+    }
+    return broadcastP4Settings(updated, ownerStamp);
   });
   ipcMain.handle(MEKA_SETTINGS_CHANNELS.SET_REVERT_P4_AFTER_SHELVE, async (event, enabled: unknown) => {
     assertTrustedAppRendererEvent(event);
     if (typeof enabled !== 'boolean') throwIpcError('INVALID_PARAMS', 'enabled must be a boolean');
-    return broadcastP4Settings(await resolveP4().setRevertP4AfterShelve(enabled));
+    const ownerStamp = getActiveDataOwnerPushStamp();
+    return broadcastP4Settings(await resolveP4().setRevertP4AfterShelve(enabled), ownerStamp);
   });
 
   ipcMain.handle(MEKA_SETTINGS_CHANNELS.ROUTER_GET, () => resolveRouter().getSettings());

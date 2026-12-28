@@ -1,7 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { Plug, RefreshCw, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  subscribeDataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 
 import type {
   MekaRouterInstance,
@@ -118,11 +124,15 @@ export function MekaAssistantSettingsSection() {
   const [designUrl, setDesignUrl] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const promptedDesignConflict = useRef<string | null>(null);
+  const ownerSnapshot = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
+  const { dataOwnerId, generation: dataOwnerGeneration } = ownerSnapshot;
 
   const refreshRouter = useCallback(async () => {
+    const owner = getDataOwnerGeneration();
     setRouterRefreshing(true);
     try {
       const next = await window.electronAPI.mekaSettings.router.get();
+      if (!isDataOwnerGenerationCurrent(owner)) return;
       setRouter(next);
       if (!showRouter || !routerVisible.current) return;
       if (next.configured) {
@@ -131,7 +141,7 @@ export function MekaAssistantSettingsSection() {
           window.electronAPI.mekaSettings.router.listTemplates().catch(() => []),
           window.electronAPI.mekaSettings.router.listInstances().catch(() => []),
         ]);
-        if (!routerVisible.current) return;
+        if (!routerVisible.current || !isDataOwnerGenerationCurrent(owner)) return;
         setTools(listed.tools);
         setRoutes(listed.routes);
         setTemplates(nextTemplates);
@@ -152,25 +162,43 @@ export function MekaAssistantSettingsSection() {
             confirmText: t('settings.meka.design.conflict.replace'),
             cancelText: t('settings.meka.design.conflict.keep'),
           });
-          if (replace && routerVisible.current) {
+          if (replace && routerVisible.current && isDataOwnerGenerationCurrent(owner)) {
             await window.electronAPI.mekaSettings.router.useRouterDesign(next.mekaDesignConflictId);
-            setRouter(await window.electronAPI.mekaSettings.router.get());
+            if (!isDataOwnerGenerationCurrent(owner)) return;
+            const updated = await window.electronAPI.mekaSettings.router.get();
+            if (!isDataOwnerGenerationCurrent(owner)) return;
+            setRouter(updated);
           }
         }
       }
     } catch (error) {
+      if (!isDataOwnerGenerationCurrent(owner)) return;
       toast.error(showRouter
         ? extractIpcError(error)?.message ?? t('settings.meka.router.loadFailed')
         : t('settings.meka.remoteBackend.statusFailed'));
     } finally {
-      setRouterRefreshing(false);
+      if (isDataOwnerGenerationCurrent(owner)) {
+        setRouterRefreshing(false);
+      }
     }
   }, [confirm, showRouter, t]);
 
   useEffect(() => {
+    setRouter(null);
+    setTools([]);
+    setRoutes([]);
+    setTemplates([]);
+    setInstances([]);
+    setRouterModal(false);
+    setDesignModal(false);
+    setRouterRefreshing(false);
+    promptedDesignConflict.current = null;
+  }, [dataOwnerId, dataOwnerGeneration]);
+
+  useEffect(() => {
     if (!showRouter) setRouterModal(false);
     if (backendLoaded) void refreshRouter();
-  }, [backendLoaded, refreshRouter, showRouter]);
+  }, [backendLoaded, dataOwnerGeneration, dataOwnerId, refreshRouter, showRouter]);
 
   const changeBackend = async (value: string) => {
     if ((value !== 'psb' && value !== 'mcpr') || value === backend || !backendLoaded ||

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
+import { __testing as dataOwnerTesting, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { toast } from '@/lib/toast';
 import { MekaAssistantSettingsSection } from '../MekaAssistantSettingsSection';
 import {
@@ -9,14 +10,15 @@ import {
   type MekaAutoReviewSettings,
 } from '../../../../shared/meka-automation-readiness';
 
+const confirmMock = vi.hoisted(() => vi.fn().mockResolvedValue(true));
+
 vi.mock('react-i18next', () => {
   const t = (key: string) => key;
   return { useTranslation: () => ({ t }) };
 });
-vi.mock('@/components/ui/confirm-dialog-provider', () => {
-  const confirm = vi.fn().mockResolvedValue(true);
-  return { useConfirmDialog: () => ({ confirm }) };
-});
+vi.mock('@/components/ui/confirm-dialog-provider', () => ({
+  useConfirmDialog: () => ({ confirm: confirmMock }),
+}));
 vi.mock('../MekaRouterConnectDialog', () => ({ MekaRouterConnectDialog: () => null }));
 vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn() } }));
 vi.mock('@/components/ui/select', () => ({
@@ -36,6 +38,7 @@ vi.mock('@/components/ui/select', () => ({
 
 afterEach(() => {
   cleanup();
+  dataOwnerTesting.reset();
   vi.clearAllMocks();
   vi.unstubAllGlobals();
 });
@@ -177,6 +180,46 @@ it('shows specific backend and P4 preference save errors', async () => {
   await waitFor(() => expect(toast.error).toHaveBeenLastCalledWith('当前账户不能切换后端。'));
   fireEvent.click(screen.getByRole('switch', { name: 'mekaReviewPreference.revert' }));
   await waitFor(() => expect(toast.error).toHaveBeenLastCalledWith('P4 settings file is locked.'));
+});
+
+it('clears router state on data owner switch, reloads for the new owner, and drops stale router responses', async () => {
+  setDataOwnerGeneration('user-a', 1);
+  const { router } = stubSettings('default');
+  const staleRouter = Promise.withResolvers<Record<string, unknown>>();
+  const userBRouter = Promise.withResolvers<Record<string, unknown>>();
+  router.get
+    .mockImplementationOnce(() => staleRouter.promise)
+    .mockImplementationOnce(() => userBRouter.promise);
+
+  render(<MekaAssistantSettingsSection />);
+  await waitFor(() => expect(router.get).toHaveBeenCalledTimes(1));
+
+  act(() => {
+    setDataOwnerGeneration('user-b', 2);
+  });
+  await waitFor(() => expect(router.get).toHaveBeenCalledTimes(2));
+
+  await act(async () => {
+    staleRouter.resolve({
+      configured: true,
+      username: 'user-a-account',
+      routerUrl: 'https://router-a.example.com',
+      design: { conflict: { id: 'conflict-a', localName: 'local-a', remoteName: 'remote-a' } },
+    });
+    await Promise.resolve();
+  });
+  expect(confirmMock).not.toHaveBeenCalled();
+  expect(screen.queryByText('user-a-account')).toBeNull();
+
+  await act(async () => {
+    userBRouter.resolve({
+      configured: true,
+      username: 'user-b-account',
+      routerUrl: 'https://router-b.example.com',
+    });
+  });
+  await waitFor(() => expect(router.listTools).toHaveBeenCalledTimes(1));
+  expect(screen.queryByText('user-a-account')).toBeNull();
 });
 
 it('lists MCPRouter first as the default and can switch to PSB', async () => {

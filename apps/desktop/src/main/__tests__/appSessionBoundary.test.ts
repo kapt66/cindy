@@ -37,6 +37,7 @@ import {
   commitVolatileAppSession,
   getActiveAppSession,
   activeOwnerScopeKey,
+  activeStableOwnerScopeKey,
   getActiveDataOwnerPushStamp,
   isAppSessionBoundaryPending,
   setAppSessionCommitBoundaryHook,
@@ -578,6 +579,27 @@ describe('cloud session realm publication', () => {
     expect(postCommitFrames).toEqual([
       { dataOwnerId: 'failed-post-commit-owner', pending: false, shellPending: false },
     ]);
+  });
+
+  it('returns null from activeStableOwnerScopeKey when signed out or boundary pending while preserving activeOwnerScopeKey format', () => {
+    commitActiveAppSession('signed-out');
+    expect(activeOwnerScopeKey()).toMatch(/^signed-out:none:\d+$/);
+    expect(activeStableOwnerScopeKey()).toBeNull();
+
+    commitActiveAppSession('cloud', 'stable-owner-a');
+    const committedKey = activeOwnerScopeKey();
+    expect(committedKey).toMatch(/^cloud:stable-owner-a:\d+$/);
+    expect(activeStableOwnerScopeKey()).toBe(committedKey);
+
+    const releaseBoundary = beginAppSessionBoundary();
+    try {
+      expect(isAppSessionBoundaryPending()).toBe(true);
+      expect(activeOwnerScopeKey()).toBe(committedKey);
+      expect(activeStableOwnerScopeKey()).toBeNull();
+    } finally {
+      releaseBoundary();
+    }
+    expect(activeStableOwnerScopeKey()).toBe(committedKey);
   });
 
 });

@@ -4326,8 +4326,21 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('meka-settings:set-local-server-path', directoryPath),
     setRevertP4AfterShelve: (enabled: boolean): Promise<import('../shared/meka-settings').MekaP4Settings> =>
       ipcRenderer.invoke('meka-settings:set-revert-p4-after-shelve', enabled),
-    onP4Changed: (listener: (settings: import('../shared/meka-settings').MekaP4Settings) => void): (() => void) => {
-      const receive = (_event: Electron.IpcRendererEvent, settings: import('../shared/meka-settings').MekaP4Settings) => listener(settings);
+    onP4Changed: (
+      listener: (
+        settings: import('../shared/meka-settings').MekaP4Settings,
+        ownerStamp?: DataOwnerPushStamp,
+      ) => void,
+    ): (() => void) => {
+      const receive = (
+        _event: Electron.IpcRendererEvent,
+        settings: import('../shared/meka-settings').MekaP4Settings,
+        ownerStamp?: unknown,
+      ) => {
+        if (ownerStamp === undefined || isDataOwnerPushStamp(ownerStamp)) {
+          listener(settings, ownerStamp);
+        }
+      };
       ipcRenderer.on('meka-settings:p4-changed', receive);
       return () => { ipcRenderer.removeListener('meka-settings:p4-changed', receive); };
     },
@@ -4500,10 +4513,19 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke(MEKA_PROVIDER_HUB_IPC.GET_CATALOG),
     refreshCatalog: (): Promise<MekaProviderHubCatalogSnapshot> =>
       ipcRenderer.invoke(MEKA_PROVIDER_HUB_IPC.REFRESH_CATALOG),
-    onCatalogChanged: (callback: (snapshot: MekaProviderHubCatalogSnapshot) => void) =>
-      fanOutMekaProviderHubCatalogChanged((snapshot) => {
-        if (snapshot && typeof snapshot === 'object') {
-          callback(snapshot as MekaProviderHubCatalogSnapshot);
+    onCatalogChanged: (
+      callback: (
+        snapshot: MekaProviderHubCatalogSnapshot,
+        ownerStamp?: DataOwnerPushStamp,
+      ) => void,
+    ) =>
+      fanOutMekaProviderHubCatalogChanged((snapshot, ownerStamp) => {
+        if (
+          snapshot &&
+          typeof snapshot === 'object' &&
+          (ownerStamp === undefined || isDataOwnerPushStamp(ownerStamp))
+        ) {
+          callback(snapshot as MekaProviderHubCatalogSnapshot, ownerStamp);
         }
       }),
   },
