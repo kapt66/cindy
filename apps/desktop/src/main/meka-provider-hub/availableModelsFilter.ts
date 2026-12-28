@@ -1,4 +1,4 @@
-import { unifiedModelKeyId, type AgentKind } from '@cindy/model-providers';
+import { unifiedModelKeyId, type AgentKind, type ProviderView } from '@cindy/model-providers';
 import { MEKA_MANAGED_MODEL_PROVIDER_ID } from '../../shared/meka-model-supply-action.js';
 import {
   mekaProviderHubDeviceKey,
@@ -7,7 +7,7 @@ import {
   type MekaProviderHubSharedModel,
   type MekaProviderHubSharedSource,
 } from '../../shared/mekaProviderHub.js';
-import { PLUGIN_ENGINE_DEFAULT_MODEL } from '../../shared/pluginEngines.js';
+import { PLUGIN_ENGINE_DEFAULT_MODEL, type PluginEngineView } from '../../shared/pluginEngines.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 
 export interface AvailableModelProviderRef {
@@ -316,6 +316,89 @@ export function filterPluginEnginesForDeviceByMekaHub<TEngine extends AvailableP
       ...engine,
       models: defaultModel ? [defaultModel, ...keptConcreteModels] : keptConcreteModels,
     });
+  }
+  return filtered;
+}
+
+const PROVIDER_VIEW_AGENTS: readonly AgentKind[] = ['codex', 'claude-code', 'pi'];
+
+export function filterProviderViewsForDeviceByMekaHub(
+  views: readonly ProviderView[],
+  agentDeviceId: string,
+  catalog: MekaProviderHubCatalogSnapshot | null | undefined,
+): ProviderView[] {
+  if (!hasMekaProviderHubCatalogPolicy(catalog)) return [...views];
+  const isManagedShare = isManagedMekaHubShareDevice(catalog, agentDeviceId);
+  const matchingSources = collectGovernedSourcesForDevice(catalog, agentDeviceId, isManagedShare);
+  if (matchingSources.length === 0) {
+    return isManagedShare ? [] : [...views];
+  }
+  const sourcesByProviderId = new Map<string, MekaProviderHubSharedSource[]>();
+  for (const source of matchingSources) {
+    const list = sourcesByProviderId.get(source.localProviderId) ?? [];
+    list.push(source);
+    sourcesByProviderId.set(source.localProviderId, list);
+  }
+  const filtered: ProviderView[] = [];
+  for (const view of views) {
+    const providerSources = sourcesByProviderId.get(view.id);
+    if (!providerSources) {
+      if (!isManagedShare) filtered.push(view);
+      continue;
+    }
+    const openSources = providerSources.filter((source) => !isMekaHubSourceBlocked(catalog, source));
+    if (openSources.length === 0) continue;
+    const nextModels: ProviderView['models'] = { ...view.models };
+    let hadAny = false;
+    let keptAny = false;
+    for (const agent of PROVIDER_VIEW_AGENTS) {
+      const list = view.models[agent];
+      if (!list) continue;
+      if (list.length > 0) hadAny = true;
+      const kept = list.filter((model) =>
+        isHubProviderModelAllowed(catalog, openSources, agent, model.id, isManagedShare),
+      );
+      nextModels[agent] = kept;
+      if (kept.length > 0) keptAny = true;
+    }
+    if (!keptAny && (hadAny || isManagedShare)) continue;
+    filtered.push({ ...view, models: nextModels });
+  }
+  return filtered;
+}
+
+export function filterPluginEngineViewsForDeviceByMekaHub(
+  engines: readonly PluginEngineView[],
+  agentDeviceId: string,
+  catalog: MekaProviderHubCatalogSnapshot | null | undefined,
+): PluginEngineView[] {
+  if (!hasMekaProviderHubCatalogPolicy(catalog)) return [...engines];
+  const isManagedShare = isManagedMekaHubShareDevice(catalog, agentDeviceId);
+  const matchingSources = collectGovernedSourcesForDevice(catalog, agentDeviceId, isManagedShare);
+  if (matchingSources.length === 0) {
+    return isManagedShare ? [] : [...engines];
+  }
+  const sourcesByProviderId = new Map<string, MekaProviderHubSharedSource[]>();
+  for (const source of matchingSources) {
+    const list = sourcesByProviderId.get(source.localProviderId) ?? [];
+    list.push(source);
+    sourcesByProviderId.set(source.localProviderId, list);
+  }
+  const filtered: PluginEngineView[] = [];
+  for (const engine of engines) {
+    const providerSources = sourcesByProviderId.get(engine.providerId);
+    if (!providerSources) {
+      if (!isManagedShare) filtered.push(engine);
+      continue;
+    }
+    const openSources = providerSources.filter((source) => !isMekaHubSourceBlocked(catalog, source));
+    if (openSources.length === 0) continue;
+    const keptModels = engine.models.filter((item) =>
+      item.id === PLUGIN_ENGINE_DEFAULT_MODEL
+        || isHubProviderModelAllowed(catalog, openSources, 'acp', item.id, isManagedShare),
+    );
+    if (keptModels.length === 0 && (engine.models.length > 0 || isManagedShare)) continue;
+    filtered.push({ ...engine, models: keptModels });
   }
   return filtered;
 }

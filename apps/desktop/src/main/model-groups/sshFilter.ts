@@ -7,8 +7,8 @@ import {
   type RoutingDescriptor,
 } from '@cindy/model-providers';
 import { isDisallowedPluginEngineDeviceId } from '../maker-ipc/pluginEngineSessionAdmission.js';
+import { canCombineAgentDeviceWithRemoteHost } from '../../shared/meka-router.js';
 import { pluginEngineHostProviderIdFromProviderId, pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
-import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import type { ModelGroupCandidate } from '../../shared/modelGroups.js';
 import { remoteCodexProviderAvailability, type RemoteCodexOauthEgressSupport } from '../../shared/remoteCodexAvailability.js';
 import { classifyRemoteSessionTransport } from '../maker-host/remote-session-routing.js';
@@ -78,18 +78,29 @@ export function createMekaTunnelModelGroupFilter(ports: {
   readCodexEgress(remoteHostId: string): Promise<RemoteCodexOauthEgressSupport>;
   claudeByok(providerId: string, model: string): Promise<boolean>;
   piByok(remoteHostId: string, providerId: string, model: string): Promise<boolean>;
+  supportsRemoteCodexExecServer?(remoteHostId: string): boolean | Promise<boolean>;
 }) {
   return (remoteHostId: string) => {
     const transport = classifyRemoteSessionTransport(remoteHostId);
     let egress: Promise<RemoteCodexOauthEgressSupport> | undefined;
+    let remoteCodexExecSupported: Promise<boolean> | undefined;
     return async ({ providerId, agentKind, model, agentDeviceId }: ModelGroupCandidate, view: ProviderView | undefined) => {
       if (transport !== 'psb' && transport !== 'mcpr') return false;
+      const canonicalEngine = agentKind === 'cc' ? 'claude-code' : agentKind;
       if (agentKind === 'acp') {
         return isMekaTunnelPluginEngineProviderAllowed(providerId)
-          && !isProviderShareAgentDeviceId(agentDeviceId)
           && !isDisallowedPluginEngineDeviceId(agentDeviceId);
       }
-      if (agentDeviceId) return false;
+      if (agentDeviceId) {
+        if (!canCombineAgentDeviceWithRemoteHost(canonicalEngine, remoteHostId)
+          || isDisallowedPluginEngineDeviceId(agentDeviceId)) {
+          return false;
+        }
+        if (canonicalEngine === 'codex' && ports.supportsRemoteCodexExecServer) {
+          return await (remoteCodexExecSupported ??= Promise.resolve(ports.supportsRemoteCodexExecServer(remoteHostId)));
+        }
+        return true;
+      }
       const subscriptionDirect = isSubscriptionDirectModel(model);
       if (subscriptionDirect && (transport !== 'mcpr' || agentKind !== 'codex'
         || !model.startsWith(CHATGPT_MODEL_PREFIX) || view?.auth?.method !== 'oauth')) return false;

@@ -1207,7 +1207,11 @@ import {
   unbindSessionRemoteCodex,
 } from '../maker-host/mcpr-codex-capability.js';
 import { buildMekaRemoteCodexBundle } from '../maker-host/meka-remote-codex-bundle.js';
-import { canCombineAgentDeviceWithRemoteHost, parseMcprRemoteHostId } from '../../shared/meka-router.js';
+import {
+  canCombineAgentDeviceWithRemoteHost,
+  isPluginEngineRemoteHostId,
+  parseMcprRemoteHostId,
+} from '../../shared/meka-router.js';
 import { mekaDefaultRoleId } from '../../shared/meka-projects.js';
 import { hasMekaAssistantBinding } from '../../shared/mekaAssistantSession.js';
 import { hasMekaSkillSnapshotEntries } from '../meka-projects/skillSnapshot.js';
@@ -1843,7 +1847,9 @@ import {
 import {
   filterAvailableModelsForDeviceByMekaHub,
   filterLocalAvailableModelsByMekaHub,
+  filterPluginEngineViewsForDeviceByMekaHub,
   filterPluginEnginesForDeviceByMekaHub,
+  filterProviderViewsForDeviceByMekaHub,
   filterWorkerAgentLocationsByMekaHub,
 } from '../meka-provider-hub/availableModelsFilter.js';
 import { getMekaProviderHubService } from '../meka-provider-hub/service.desktop.js';
@@ -20764,9 +20770,24 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   setPluginModelPickerPluginEnginesProvider(listPluginEngineViews);
   setGhostAgentModelLocationSources({
     peerAccessRevision: getPeerAccessRevision,
-    listLocations: readWorkerAgentLocations,
-    readRemoteViews: (agentDeviceId) => readDeviceProviderViews(remoteBackgroundInvoke, agentDeviceId),
-    readRemotePluginEngines,
+    listLocations: async () => {
+      const result = await readWorkerAgentLocations();
+      const catalog = getMekaProviderHubService().getCatalog();
+      return {
+        ...result,
+        locations: filterWorkerAgentLocationsByMekaHub(result.locations, catalog),
+      };
+    },
+    readRemoteViews: async (agentDeviceId) => filterProviderViewsForDeviceByMekaHub(
+      await readDeviceProviderViews(remoteBackgroundInvoke, agentDeviceId),
+      agentDeviceId,
+      getMekaProviderHubService().getCatalog(),
+    ),
+    readRemotePluginEngines: async (agentDeviceId) => filterPluginEngineViewsForDeviceByMekaHub(
+      await readRemotePluginEngines(agentDeviceId),
+      agentDeviceId,
+      getMekaProviderHubService().getCatalog(),
+    ),
     readRemoteStatus: async (agentDeviceId, agent) => {
       const result = await remoteBackgroundInvoke(agentDeviceId, 'maker:agent:status', [agent]);
       if (!result.ok) throw new Error(result.error?.message ?? 'Remote agent status unavailable');
@@ -24807,7 +24828,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         }
         const agents: AgentKind[] = agent === 'acp' ? [] : agent ? [agent] : ['codex', 'claude-code', 'pi'];
         const wantPluginEngines = !agent || agent === 'acp';
-        const sshLead = callerSessionId ? Boolean(await readSessionRemoteHostIdCached(callerSessionId)) : false;
+        const leadRemoteHostId = callerSessionId ? await readSessionRemoteHostIdCached(callerSessionId) : null;
+        const sshLead = Boolean(leadRemoteHostId) && !isPluginEngineRemoteHostId(leadRemoteHostId);
         const readLocalRouteDiscovery = async () => {
           if (sshLead) return { customRoutes: [], mergedProviderRoutes: [] };
           if (!snapshotOnly) await refreshAutoModelGroupRoutes({ waitRemote: false }).catch(() => undefined);

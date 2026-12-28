@@ -102,7 +102,9 @@ export async function openMcprTunnel(
         new Error(
           response.statusCode === 401 || response.statusCode === 403
             ? `[MCPR_TUNNEL_AUTH] authentication rejected (${response.statusCode})`
-            : `[MCPR_TUNNEL_UNREACHABLE] handshake failed (${response.statusCode ?? 0})`,
+            : response.statusCode === 400 && deps.mode === 'codex-exec-server'
+              ? '[MCPR_TUNNEL_MODE_UNSUPPORTED] MCPRouter 实例不支持 codex-exec-server，请升级远端实例或改用 Pi 引擎 (400)'
+              : `[MCPR_TUNNEL_UNREACHABLE] handshake failed (${response.statusCode ?? 0})`,
         ),
       );
     });
@@ -119,10 +121,19 @@ function classifyError(error: Error): Error {
 }
 
 function classifyClose(code: number, reason: Buffer): Error {
-  const detail = reason.length ? `: ${reason.toString('utf8')}` : '';
+  const raw = reason.toString('utf8').trim();
+  const detail = raw ? `: ${raw}` : '';
   if (code === 4003) return new Error(`[MCPR_TUNNEL_AUTH] authentication rejected${detail}`);
   if (code === 4004)
     return new Error(`[MCPR_INSTANCE_NOT_READY] project instance is not ready${detail}`);
+  if (
+    code === 1011
+    && (/unsupported agent-tunnel mode/i.test(raw) || /codex exec-server unsupported/i.test(raw))
+  ) {
+    return new Error(
+      `[MCPR_TUNNEL_MODE_UNSUPPORTED] MCPRouter 实例不支持 codex-exec-server，请升级远端实例或改用 Pi 引擎${detail}`,
+    );
+  }
   return new Error(`[MCPR_TUNNEL_UNREACHABLE] tunnel closed (${code})${detail}`);
 }
 

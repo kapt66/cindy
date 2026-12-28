@@ -186,12 +186,28 @@ describe('MekaRouterService', () => {
         status: 'ready',
         capabilities: { hostEgress: 'yes' },
       },
+      {
+        id: 'exec-server-codex',
+        instanceId: 'exec-server',
+        agentType: 'codex',
+        status: 'ready',
+        capabilities: { hostEgress: true, codexExecServer: true },
+      },
+      {
+        id: 'exec-server-disabled',
+        instanceId: 'exec-server-off',
+        agentType: 'codex',
+        status: 'ready',
+        capabilities: { hostEgress: false, codexExecServer: 'yes' },
+      },
     ]);
 
     const instances = await fixture.service.listInstances();
     expect(instances[0]?.capabilities).toEqual({ hostEgress: true });
     expect(instances[1]?.capabilities).toBeUndefined();
     expect(instances[2]?.capabilities).toEqual({ hostEgress: false });
+    expect(instances[3]?.capabilities).toEqual({ hostEgress: true, codexExecServer: true });
+    expect(instances[4]?.capabilities).toEqual({ hostEgress: false, codexExecServer: false });
   });
 
   it('probes and calls Plugin capabilities with the stored Host session', async () => {

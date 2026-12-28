@@ -28,15 +28,44 @@ describe('PSB auto-review route policy', () => {
     expect(isPsbAutoReviewProviderAllowed({ agentKind: 'codex', provider: { ...meka, suspended: true } })).toBe(false);
   });
 
-  it.each(['claude-code', 'codex', 'pi'] as const)('allows reachable %s BYOK and gateway routes and denies remote built-in devices', agentKind => {
+  it.each(['claude-code', 'codex', 'pi'] as const)('allows reachable local %s BYOK and gateway routes', agentKind => {
     const view = provider(agentKind);
     expect(evaluatePsbAutoReviewCandidate({ agentKind, provider: view, model: model.id })).toEqual({ ok: true });
-    expect(evaluatePsbAutoReviewCandidate({ agentKind, provider: view, agentDeviceId: 'remote' })).toMatchObject({ reason: 'remote-builtin-engine' });
     expect(evaluatePsbAutoReviewCandidate({ agentKind, provider: view, endpoint: 'http://[::ffff:127.0.0.1]/v1' })).toMatchObject({ reason: 'loopback' });
     expect(evaluatePsbAutoReviewCandidate({ agentKind, provider: view, hasApiKey: false })).toMatchObject({ reason: 'credential-unavailable' });
     const gateway = provider(agentKind, { id: 'xd', source: 'builtin', routing: {} });
     expect(evaluatePsbAutoReviewCandidate({ agentKind, provider: gateway, hasGatewayKey: true })).toEqual({ ok: true });
     expect(evaluatePsbAutoReviewCandidate({ agentKind, provider: gateway, hasGatewayKey: false })).toMatchObject({ reason: 'credential-unavailable' });
+  });
+
+  it('allows online remote claude-code, pi, and capable codex on own devices and shares while rejecting unsupported remote codex runtimes', () => {
+    for (const agentKind of ['claude-code', 'pi', 'codex'] as const) {
+      const oauthView = provider(agentKind, { id: 'anthropic', auth: { method: 'oauth', native: agentKind === 'claude-code' ? 'claude' : 'codex' } });
+      expect(evaluatePsbAutoReviewCandidate({
+        agentKind, provider: oauthView, model: model.id, agentDeviceId: 'own-device', deviceOnline: true,
+      })).toEqual({ ok: true });
+      expect(evaluatePsbAutoReviewCandidate({
+        agentKind, provider: oauthView, model: model.id, agentDeviceId: 'own-device', deviceOnline: false,
+      })).toMatchObject({ reason: 'device-offline' });
+      expect(evaluatePsbAutoReviewCandidate({
+        agentKind, provider: oauthView, model: model.id, agentDeviceId: 'share:abc', shareAvailability: 'online',
+      })).toEqual({ ok: true });
+      expect(evaluatePsbAutoReviewCandidate({
+        agentKind, provider: oauthView, model: model.id, agentDeviceId: 'share:abc', shareAvailability: 'offline',
+      })).toMatchObject({ reason: 'device-offline' });
+      expect(evaluatePsbAutoReviewCandidate({
+        agentKind, provider: oauthView, model: model.id, agentDeviceId: 'share:abc', shareAvailability: 'unavailable',
+      })).toMatchObject({ reason: 'provider-unavailable' });
+      expect(evaluatePsbAutoReviewCandidate({
+        agentKind, provider: { ...oauthView, connected: false }, model: model.id, agentDeviceId: 'own-device', deviceOnline: true,
+      })).toMatchObject({ reason: 'provider-unavailable' });
+      expect(evaluatePsbAutoReviewCandidate({
+        agentKind, provider: oauthView, model: 'missing-model', agentDeviceId: 'own-device', deviceOnline: true,
+      })).toMatchObject({ reason: 'model-unavailable' });
+    }
+    expect(evaluatePsbAutoReviewCandidate({
+      agentKind: 'codex', provider: provider('codex'), model: model.id, agentDeviceId: 'own-device', deviceOnline: true, remoteCodexExecServerSupported: false,
+    })).toMatchObject({ reason: 'remote-builtin-engine' });
   });
 
   it('rejects OAuth sources and subscription-only model IDs', () => {
@@ -83,7 +112,7 @@ describe('PSB auto-review route policy', () => {
       pluginEngine: { ...pluginEngine, suspended: true },
     })).toMatchObject({ reason: 'engine-unavailable' });
     expect(evaluatePsbAutoReviewCandidate({
-      agentKind: 'codex', provider: provider('codex'), model: model.id, agentDeviceId: 'share:abc',
+      agentKind: 'codex', provider: provider('codex'), model: model.id, agentDeviceId: 'share:abc', remoteCodexExecServerSupported: false,
     })).toMatchObject({ reason: 'remote-builtin-engine' });
   });
 

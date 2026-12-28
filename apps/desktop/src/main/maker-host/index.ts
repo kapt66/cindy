@@ -277,6 +277,8 @@ import {
 } from './remote-session-routing.js';
 import { resolveRemoteCcTunnelStartParams } from './remote-cc-start.js';
 import { openRemoteTunnel, remoteTunnelExec } from './remote-tunnel-dispatch.js';
+import { getPsbRemoteService } from '../remote-workspace/index.js';
+import { getMekaRouterService } from '../meka-settings/ipc.js';
 import { routeInjectedRemoteMcpApprovalsThroughCindy } from './remote-claude-permission-mode.js';
 import { getRemoteClaudeBinaryPath } from '../remote-ssh/cc-manager-install.js';
 import {
@@ -343,6 +345,7 @@ import {
   resolveClaudeAgentEndpoint,
   setClaudeProxyGatewayKeyReader,
 } from './anthropic-compat-proxy-host.js';
+import { evaluateRemoteCodexExecServerSupport } from './remote-codex-exec-server-support.js';
 import { resolveRemoteClaudeRoute } from './remote-claude-route.js';
 import { resolveDesktopClaudeSubagentModelAccess } from './subagent-model-access.js';
 import { claudeSubagentUsageBridge } from './claude-subagent-usage-bridge.js';
@@ -2584,6 +2587,19 @@ export function getMaker(): Maker {
       listFallbackPluginEngineSkills: desktopPluginEngineSkillLister,
       startDeviceAgentSession: createDeviceAgentStarter({
         remoteTunnelExec,
+        openRemoteTunnel,
+        checkRemoteCodexExecServerSupport: async (remoteHostId) => {
+          const psbService = getPsbRemoteService();
+          return evaluateRemoteCodexExecServerSupport(
+            remoteHostId,
+            {
+              getPsbSessionTarget: (sessionId) => psbService.sessionTarget(sessionId),
+              listPsbClients: () => psbService.listClients(),
+              listMcprInstances: () => getMekaRouterService().listInstances(),
+            },
+            { fallbackOnTransientError: true },
+          );
+        },
         readImageDeliveryEpoch: readGeneratedImageEpoch,
         onRemoteReadInterrupted: recordRemoteReadInterrupted,
         onRemoteRunEnded: recordRemoteRunEnded,

@@ -24,7 +24,10 @@ import { getMekaManagedSupply } from '../maker-host/meka-model-provider.js';
 import { resolvePiNativeProviders } from '../maker-host/pi-host.js';
 import { hasCustomProviderKey, isProviderRouteMutationInProgress, providerRoutingForModel } from '../maker-host/provider-route.js';
 import { resolveRemoteClaudeRoute } from '../maker-host/remote-claude-route.js';
+import { evaluateRemoteCodexExecServerSupport } from '../maker-host/remote-codex-exec-server-support.js';
 import { readRemoteCodexOauthEgressSupport } from '../maker-host/remote-codex-route.js';
+import { getMekaRouterService } from '../meka-settings/ipc.js';
+import { getPsbRemoteService } from '../remote-workspace/index.js';
 import { type RemoteCodexOauthEgressSupport } from '../../shared/remoteCodexAvailability.js';
 import * as pluginEnginesIpc from '../maker-ipc/pluginEnginesIpc.js';
 import { readWorkerAgentLocations } from '../maker-ipc/workerAgentLocations.js';
@@ -714,6 +717,48 @@ async function readMekaModelGroupCodexEgress(remoteHostId: string): Promise<Remo
   return activeOwnerScopeKey() === scope ? support : 'unknown';
 }
 
+let mekaCodexExecServerScope: string | undefined;
+const mekaCodexExecServerCache = new Map<string, {
+  expiresAt: number;
+  supported: Promise<boolean>;
+}>();
+
+async function readMekaModelGroupRemoteCodexExecServerSupport(remoteHostId: string): Promise<boolean> {
+  if (isDeviceLinkInvoke()) return false;
+  const scope = activeOwnerScopeKey();
+  if (mekaCodexExecServerScope !== scope) {
+    mekaCodexExecServerCache.clear();
+    mekaCodexExecServerScope = scope;
+  }
+  const now = Date.now();
+  let entry = mekaCodexExecServerCache.get(remoteHostId);
+  if (!entry || entry.expiresAt <= now) {
+    const psbService = getPsbRemoteService();
+    const snapshot = {
+      expiresAt: Infinity,
+      supported: evaluateRemoteCodexExecServerSupport(
+        remoteHostId,
+        {
+          getPsbSessionTarget: (sessionId) => psbService.sessionTarget(sessionId),
+          listPsbClients: () => psbService.listClients(),
+          listMcprInstances: () => getMekaRouterService().listInstances(),
+        },
+        { fallbackOnTransientError: false, requireOnlinePsbClient: true },
+      ).then((result) => result.supported).catch(() => false),
+    };
+    void snapshot.supported.then(() => { snapshot.expiresAt = Date.now() + MEKA_CODEX_EGRESS_CACHE_TTL_MS; });
+    mekaCodexExecServerCache.delete(remoteHostId);
+    mekaCodexExecServerCache.set(remoteHostId, snapshot);
+    if (mekaCodexExecServerCache.size > MEKA_CODEX_EGRESS_CACHE_MAX_HOSTS) {
+      const oldest = mekaCodexExecServerCache.keys().next();
+      if (!oldest.done) mekaCodexExecServerCache.delete(oldest.value);
+    }
+    entry = snapshot;
+  }
+  const supported = await entry.supported;
+  return activeOwnerScopeKey() === scope ? supported : false;
+}
+
 const mekaTunnelFilter = createMekaTunnelModelGroupFilter({
   codexRouting: (provider, model) => providerRoutingForModel(provider, 'codex', model),
   hasCodexApiKey: (providerId) => hasCustomProviderKey(providerId, 'codex'),
@@ -725,6 +770,7 @@ const mekaTunnelFilter = createMekaTunnelModelGroupFilter({
     return !!lease && !lease.aborted;
   },
   readCodexEgress: readMekaModelGroupCodexEgress,
+  supportsRemoteCodexExecServer: readMekaModelGroupRemoteCodexExecServerSupport,
   claudeByok: async (providerId, model) => !!await resolveRemoteClaudeRoute({ providerId, model }),
   async piByok(remoteHostId, providerId, model) {
     const { providers } = await resolvePiNativeProviders({ remoteHostId, providerId, model, workingDir: '', purpose: 'preview' });

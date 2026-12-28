@@ -32,8 +32,18 @@ function setup() {
   const auxiliary: MekaAutoReviewModelSelection[] = [];
   const groups = new Map<string, ModelGroupRoute>();
   const remoteEngines = vi.fn(async () => [pluginEngine]);
+  const remoteProviders = vi.fn(async () => [
+    provider('claude-code', { id: 'anthropic', auth: { method: 'oauth', native: 'claude' } }),
+    provider('pi', {
+      id: 'openai',
+      auth: { method: 'oauth', native: 'codex' },
+      agents: ['pi', 'codex'],
+      models: { pi: [model], codex: [model] },
+    }),
+  ]);
   const localEngines = vi.fn(() => [pluginEngine]);
   let online: boolean | PsbAutoReviewDeviceAvailability = true;
+  let remoteCodexSupported = true;
   let gatewayKey = true;
   let apiKey = true;
   let scope = 'owner';
@@ -45,14 +55,16 @@ function setup() {
     modelGroup: id => groups.get(id) ?? null,
     overrides: () => overrides,
     isDeviceOnline: () => online,
-    localEngines, remoteEngines,
+    localEngines, remoteEngines, remoteProviders,
+    remoteCodexExecServerSupported: () => remoteCodexSupported,
     hasGatewayKey: () => gatewayKey,
     hasApiKey: () => apiKey,
   });
   const settings = (modelSelection?: MekaAutoReviewModelSelection) => ({ ...DEFAULT_MEKA_AUTO_REVIEW_SETTINGS, enabled: true, modelSelection });
   return {
-    ...admission, settings, providers, auxiliary, groups, localEngines, remoteEngines,
+    ...admission, settings, providers, auxiliary, groups, localEngines, remoteEngines, remoteProviders,
     setOnline(value: boolean | PsbAutoReviewDeviceAvailability) { online = value; },
+    setRemoteCodexSupported(value: boolean) { remoteCodexSupported = value; },
     setGatewayKey(value: boolean) { gatewayKey = value; },
     setApiKey(value: boolean) { apiKey = value; },
     setOverrides(value: ModelDisableOverrides) { overrides = value; },
@@ -100,14 +112,22 @@ it.each([
   await expect(f.resolveAutoReviewExecution(f.settings(selection), signal)).rejects.toThrow();
 });
 
-it('rejects remote built-in engines and skips inadmissible auxiliary routes in order', async () => {
+it('rejects unsupported remote codex and skips inadmissible auxiliary routes in order', async () => {
   const f = setup();
+  f.setRemoteCodexSupported(false);
   f.providers.push(provider('codex', { id: 'oauth', auth: { method: 'oauth', native: 'codex' } }), provider('pi', { id: 'xd', source: 'builtin', routing: {} }));
   const remote = { ...meka, agentDeviceId: 'peer' };
   expect(await f.validateAutoReviewModelSelection(remote)).toMatchObject({ reason: 'remote-builtin-engine' });
   f.auxiliary.push({ ...meka, providerId: 'oauth' }, remote, { ...meka, effort: 'low' }, { agentKind: 'pi', providerId: 'xd', model: model.id });
   await expect(f.resolveAutoReviewExecution(f.settings(), signal)).resolves.toMatchObject({ engine: 'codex', providerId: 'meka' });
   await expect(f.evaluateAutoReviewReadiness(f.settings())).resolves.toEqual({ preferredEngine: 'codex', availableEngines: ['codex', 'pi'] });
+
+  f.setRemoteCodexSupported(true);
+  await expect(f.resolveAutoReviewExecution(f.settings({
+    agentKind: 'codex', providerId: 'openai', model: model.id, effort: 'high', agentDeviceId: 'share:fixture',
+  }), signal)).resolves.toMatchObject({
+    engine: 'codex', providerId: 'openai', model: model.id, reasoningEffort: 'high', agentDeviceId: 'share:fixture',
+  });
 });
 
 it('requires a real model group and dynamically chooses a runnable member without using the saved snapshot', async () => {
@@ -160,8 +180,9 @@ it('checks the chosen ACP device and exact model even with an available local AC
   expect(await f.validateAutoReviewModelSelection({ ...remoteAcp, agentDeviceId: null })).toMatchObject({ ok: true });
 });
 
-it('falls back to an online shared ACP candidate inside a model group and denies remote builtin on share devices', async () => {
+it('falls back to an online shared ACP candidate inside a model group and denies unsupported remote codex on share devices', async () => {
   const f = setup();
+  f.setRemoteCodexSupported(false);
   const sharedAcp = { agentKind: 'acp' as const, providerId: remoteAcp.providerId, model: remoteAcp.model, agentDeviceId: 'share:fixture' };
   expect(await f.validateAutoReviewModelSelection({ ...meka, agentDeviceId: 'share:fixture' }))
     .toMatchObject({ reason: 'remote-builtin-engine' });
@@ -199,5 +220,52 @@ it('rejects ACP metadata that arrived after the account changed', async () => {
   await vi.waitFor(() => expect(f.remoteEngines).toHaveBeenCalledOnce());
   f.switchOwner();
   pending.resolve([pluginEngine]);
+  await expect(resolving).rejects.toThrow('Auto-review account changed');
+});
+
+it('admits online remote claude-code and pi on own devices and shares while validating remote providers and efforts', async () => {
+  const f = setup();
+  const ownCc = { agentKind: 'cc' as const, providerId: 'anthropic', model: model.id, effort: 'high', agentDeviceId: 'target-peer' };
+  const sharedPi = { agentKind: 'pi' as const, providerId: 'openai', model: model.id, effort: 'low', agentDeviceId: 'share:fixture' };
+
+  f.setOnline('offline');
+  expect(await f.validateAutoReviewModelSelection(ownCc)).toMatchObject({ ok: false, reason: 'device-offline' });
+  expect(await f.validateAutoReviewModelSelection(sharedPi)).toMatchObject({ ok: false, reason: 'device-offline' });
+  expect(f.remoteProviders).not.toHaveBeenCalled();
+
+  f.setOnline('unavailable');
+  expect(await f.validateAutoReviewModelSelection(sharedPi)).toMatchObject({ ok: false, reason: 'provider-unavailable' });
+  expect(f.remoteProviders).not.toHaveBeenCalled();
+
+  f.setOnline('online');
+  await expect(f.resolveAutoReviewExecution(f.settings(ownCc), signal)).resolves.toMatchObject({
+    engine: 'claude-code', providerId: 'anthropic', model: model.id, reasoningEffort: 'high', agentDeviceId: 'target-peer',
+  });
+  await expect(f.resolveAutoReviewExecution(f.settings(sharedPi), signal)).resolves.toMatchObject({
+    engine: 'pi', providerId: 'openai', model: model.id, reasoningEffort: 'low', agentDeviceId: 'share:fixture',
+  });
+  expect(f.remoteProviders).toHaveBeenCalledWith('target-peer', expect.any(Function));
+  expect(f.remoteProviders).toHaveBeenCalledWith('share:fixture', expect.any(Function));
+
+  expect(await f.validateAutoReviewModelSelection({ ...ownCc, model: 'missing-model' }))
+    .toMatchObject({ ok: false, reason: 'model-unavailable' });
+  expect(await f.validateAutoReviewModelSelection({ ...ownCc, agentDeviceId: providerShareHostPeer('fixture', 'host') }))
+    .toMatchObject({ ok: false, reason: 'provider-unsupported' });
+  expect(await f.validateAutoReviewModelSelection({ ...ownCc, agentDeviceId: sharedTaskHostPeer('room-1', 'host') }))
+    .toMatchObject({ ok: false, reason: 'provider-unsupported' });
+
+  f.setOverrides({ disabledModels: { [modelDisableKey(remoteProviderDisableKey('target-peer', 'anthropic'), model.id)]: true } });
+  expect(await f.validateAutoReviewModelSelection(ownCc)).toMatchObject({ ok: false, reason: 'model-unavailable' });
+});
+
+it('rejects remote builtin provider metadata that arrived after the account changed', async () => {
+  const f = setup();
+  const pending = Promise.withResolvers<ProviderView[]>();
+  f.remoteProviders.mockReturnValueOnce(pending.promise);
+  const selection = { agentKind: 'cc' as const, providerId: 'anthropic', model: model.id, agentDeviceId: 'target-peer' };
+  const resolving = f.resolveAutoReviewExecution(f.settings(selection), signal);
+  await vi.waitFor(() => expect(f.remoteProviders).toHaveBeenCalledOnce());
+  f.switchOwner();
+  pending.resolve([provider('claude-code', { id: 'anthropic' })]);
   await expect(resolving).rejects.toThrow('Auto-review account changed');
 });

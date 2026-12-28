@@ -48,6 +48,9 @@ export interface PsbAutoReviewProviderCandidate {
   providerId?: string | null;
   model?: string;
   agentDeviceId?: string | null;
+  deviceOnline?: boolean;
+  shareAvailability?: PsbAutoReviewDeviceAvailability;
+  remoteCodexExecServerSupported?: boolean;
   endpoint?: string | null;
   hasApiKey?: boolean;
   hasGatewayKey?: boolean;
@@ -84,7 +87,34 @@ export function evaluatePsbAutoReviewCandidate(candidate: PsbAutoReviewCandidate
     }
     return { ok: true };
   }
-  if (agentDeviceId != null) return unavailable('remote-builtin-engine');
+  if (agentDeviceId != null) {
+    if (agentKind === 'codex' && candidate.remoteCodexExecServerSupported === false) {
+      return unavailable('remote-builtin-engine');
+    }
+    if (candidate.shareAvailability === 'unavailable') return unavailable('provider-unavailable');
+    const remoteOnline = candidate.shareAvailability !== undefined
+      ? candidate.shareAvailability === 'online'
+      : candidate.deviceOnline === true;
+    if (!remoteOnline) return unavailable('device-offline');
+    const provider = candidate.provider;
+    const providerId = candidate.providerId ?? provider?.id;
+    if (!provider || providerId !== provider.id) return unavailable('provider-unavailable');
+    const routing = provider.routing[agentKind];
+    if (!provider.connected || provider.suspended || provider.removed || routing?.disabled) {
+      return unavailable('provider-unavailable');
+    }
+    const models = provider.models[agentKind] ?? [];
+    if (model) {
+      const selectedModel = getModel(provider, model, agentKind);
+      if (!selectedModel || selectedModel.disabled || selectedModel.interfaceUnavailable) {
+        return unavailable('model-unavailable');
+      }
+      return { ok: true };
+    }
+    return models.some(item => !item.disabled && !item.interfaceUnavailable)
+      ? { ok: true }
+      : unavailable('model-unavailable');
+  }
   const provider = candidate.provider;
   const providerId = candidate.providerId ?? provider?.id;
   if (!provider || providerId !== provider.id) return unavailable('provider-unavailable');

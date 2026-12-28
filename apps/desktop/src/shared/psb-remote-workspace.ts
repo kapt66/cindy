@@ -34,7 +34,7 @@ export function isPsbAgentKind(value: unknown): value is PsbAgentKind {
   return typeof value === 'string' && (PSB_AGENT_KINDS as readonly string[]).includes(value);
 }
 
-export const PSB_TUNNEL_MODES = ['cc-mgr', 'codex-appserver', 'pi', 'exec', 'host-egress'] as const;
+export const PSB_TUNNEL_MODES = ['cc-mgr', 'codex-appserver', 'codex-exec-server', 'pi', 'exec', 'host-egress'] as const;
 
 export type PsbTunnelMode = (typeof PSB_TUNNEL_MODES)[number];
 
@@ -57,6 +57,7 @@ export const PSB_TUNNEL_FAILURE_CODES = [
   'PSB_SESSION_INVALID',
   'PSB_AUTH_REQUIRED',
   'PSB_TUNNEL_AUTH',
+  'PSB_TUNNEL_MODE_UNSUPPORTED',
   'PSB_SESSION_NOT_FOUND',
   'PSB_SESSION_NOT_READY',
   'PSB_SESSION_STOPPED',
@@ -430,6 +431,7 @@ export interface PsbRemoteClient {
     readonly streaming: boolean;
     readonly exec: boolean;
     readonly windows: boolean;
+    readonly codexExecServer?: boolean;
   };
   readonly agents: readonly PsbRemoteClientAgent[];
 }
@@ -1131,6 +1133,9 @@ export function parsePsbRemoteClient(value: unknown): PsbRemoteClient | null {
       streaming: readBoolean(capabilities['streaming']),
       exec: readBoolean(capabilities['exec']),
       windows: readBoolean(capabilities['windows']),
+      ...(capabilities['codexExecServer'] !== undefined
+        ? { codexExecServer: readBoolean(capabilities['codexExecServer']) }
+        : {}),
     },
     agents,
   };

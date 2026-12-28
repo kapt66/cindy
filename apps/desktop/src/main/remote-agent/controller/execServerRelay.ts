@@ -2,6 +2,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import {
@@ -12,6 +13,7 @@ import {
   type RemoteAgentPushFrame,
   type RemoteAgentStreamItem,
 } from '@cindy/device-link';
+import type { ExecStreamHandle } from '@cindy/maker-remote-ssh';
 
 import { readExistingTextSync } from '../executor/files';
 import type { ExecutorAction, ExecutorGateDecision } from '../executor/gate';
@@ -22,12 +24,123 @@ import { applyManagedSkillOverlay, managedSkillOverlayRequest, type ManagedSkill
 
 export const EXEC_SERVER_WS_PATH = '/ws/exec-server';
 const MAX_LINE_CHARS = 48 * 1024 * 1024;
+const MAX_PENDING_OPENING_CHARS = 1024 * 1024;
+const MAX_PENDING_OUTBOUND_CHARS = MAX_LINE_CHARS;
+const DEFAULT_OPEN_TIMEOUT_MS = 30_000;
 const FRAME_CHARS = REMOTE_AGENT_MAX_INLINE_PAYLOAD_CHARS - 1024;
 const SLOW_PUSH_MS = 2_000;
 const SLOW_FIRST_REPLY_MS = 2_000;
 
+export interface ExecServerProcessTransport {
+  write(line: string): void;
+  end(): void;
+  kill(): void;
+  pause?(): void;
+  resume?(): void;
+  onData(listener: (chunk: string) => void): () => void;
+  onStderr?(listener: (bytes: number) => void): () => void;
+  onError(listener: (error: Error) => void): () => void;
+  onClose(listener: (info: { code: number | null; signal: string | null }) => void): () => void;
+}
+
+export function adaptExecStreamHandleToTransport(handle: ExecStreamHandle): ExecServerProcessTransport {
+  const onStdoutBytes = handle.onStdoutBytes;
+  if (!onStdoutBytes) {
+    throw new Error('Remote exec-server tunnel requires binary onStdoutBytes support');
+  }
+  const decoder = new StringDecoder('utf8');
+  let activeDataListener: ((chunk: string) => void) | null = null;
+  let decoderFlushed = false;
+  const flushDecoder = (): void => {
+    if (decoderFlushed) return;
+    decoderFlushed = true;
+    const tail = decoder.end();
+    if (tail && activeDataListener) activeDataListener(tail);
+  };
+  return {
+    write(line: string): void {
+      handle.write(Buffer.from(line, 'utf8'));
+    },
+    end(): void {
+      handle.end();
+    },
+    kill(): void {
+      handle.kill();
+    },
+    onData(listener: (chunk: string) => void): () => void {
+      activeDataListener = listener;
+      const dispose = onStdoutBytes.call(handle, (chunk: Buffer) => {
+        const text = decoder.write(chunk);
+        if (text) listener(text);
+      });
+      return () => {
+        if (activeDataListener === listener) activeDataListener = null;
+        dispose();
+      };
+    },
+    onStderr(listener: (bytes: number) => void): () => void {
+      return handle.onStderr((chunk: string) => {
+        listener(Buffer.byteLength(chunk, 'utf8'));
+      });
+    },
+    onError(listener: (error: Error) => void): () => void {
+      return handle.onError(listener);
+    },
+    onClose(listener: (info: { code: number | null; signal: string | null }) => void): () => void {
+      return handle.onClose((info) => {
+        flushDecoder();
+        listener({ code: info.code ?? null, signal: info.signal ?? null });
+      });
+    },
+  };
+}
+
+function wrapLocalExecServerProcess(child: ChildProcessWithoutNullStreams): ExecServerProcessTransport {
+  return {
+    write(line: string): void {
+      child.stdin.write(line);
+    },
+    end(): void {
+      child.stdin.end();
+    },
+    kill(): void {
+      child.kill();
+    },
+    pause(): void {
+      child.stdout.pause();
+    },
+    resume(): void {
+      child.stdout.resume();
+    },
+    onData(listener: (chunk: string) => void): () => void {
+      child.stdout.setEncoding('utf8');
+      child.stdout.on('data', listener);
+      return () => { child.stdout.off('data', listener); };
+    },
+    onStderr(listener: (bytes: number) => void): () => void {
+      const onChunk = (chunk: Buffer) => listener(chunk.length);
+      child.stderr.on('data', onChunk);
+      return () => { child.stderr.off('data', onChunk); };
+    },
+    onError(listener: (error: Error) => void): () => void {
+      child.on('error', listener);
+      return () => { child.off('error', listener); };
+    },
+    onClose(listener: (info: { code: number | null; signal: string | null }) => void): () => void {
+      const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
+        listener({ code, signal: signal ?? null });
+      };
+      child.on('close', onExit);
+      return () => { child.off('close', onExit); };
+    },
+  };
+}
+
 export interface ExecServerRelayDeps {
-  codexPath: string;
+  codexPath?: string;
+  openTransport?: (signal: AbortSignal) => Promise<ExecServerProcessTransport>;
+  onTransportError?: (error: Error) => void;
+  openTimeoutMs?: number;
   cwd: string;
   workspace: ExecutorWorkspace;
   authorize(action: ExecutorAction): ExecutorGateDecision;
@@ -70,7 +183,11 @@ interface Connection {
   reads: Map<string | number, PendingRead>;
   readsByMethod: Map<string, number>;
   lastReadStallLogAt: Map<string, number>;
-  child: ChildProcessWithoutNullStreams;
+  transport: ExecServerProcessTransport | null;
+  opening: boolean;
+  pendingInboundChars: number;
+  pendingOutboundChars: number;
+  disposeListeners: Array<() => void>;
   buffer: string;
   closed: boolean;
   queue?: Promise<void>;
@@ -135,14 +252,45 @@ export function execServerCommand(argv: unknown): string | null {
   return execServerInvocation(argv)?.command ?? null;
 }
 
-function fromFileUrl(value: unknown, base: string): string | null {
+function posixFileUrl(posixPath: string): string {
+  const normalized = path.posix.resolve(posixPath);
+  const encoded = normalized
+    .split('/')
+    .map((segment) => encodeURIComponent(segment))
+    .join('/');
+  return `file://${encoded.startsWith('/') ? encoded : `/${encoded}`}`;
+}
+
+function decodePosixFileUrl(uri: string): string | null {
+  try {
+    const parsed = new URL(uri);
+    if (parsed.protocol !== 'file:') return null;
+    return decodeURIComponent(parsed.pathname);
+  } catch {
+    return null;
+  }
+}
+
+function toLocalFileUrl(localPath: string, remotePosix: boolean): string {
+  return remotePosix ? posixFileUrl(localPath) : pathToFileURL(localPath).href;
+}
+
+function shellDialectFor(workspace: ExecutorWorkspace): 'bash' | 'cmd' {
+  return workspace.isRemotePosix ? 'bash' : resolveExecutorShell().dialect;
+}
+
+function fromFileUrl(value: unknown, base: string, remotePosix = false): string | null {
   if (typeof value !== 'string' || !value) return null;
   if (value.startsWith('file://')) {
+    if (remotePosix) return decodePosixFileUrl(value);
     try {
       return fileURLToPath(value);
     } catch {
       return null;
     }
+  }
+  if (remotePosix) {
+    return path.posix.isAbsolute(value) ? value : path.posix.resolve(base, value);
   }
   return path.isAbsolute(value) ? value : path.resolve(base, value);
 }
@@ -161,13 +309,15 @@ const TRACKED_READ_METHODS = new Set([
   'fs/listDirectory',
 ]);
 
-export function execServerActions(method: string, params: unknown, cwd: string): ExecutorAction[] {
+export function execServerActions(method: string, params: unknown, cwd: string, remotePosix = false): ExecutorAction[] {
   const record = params && typeof params === 'object' ? params as Record<string, unknown> : {};
   if (method === 'process/start') {
     const invocation = execServerInvocation(record.argv);
-    const processCwd = fromFileUrl(record.cwd, cwd) ?? cwd;
+    const processCwd = fromFileUrl(record.cwd, cwd, remotePosix) ?? cwd;
     if (!invocation) return [{ kind: 'exec', command: '<unknown>', cwd: processCwd }];
-    const defaultShell: CatastrophicDeleteShell = resolveExecutorShell().dialect === 'cmd' ? 'cmd' : 'posix';
+    const defaultShell: CatastrophicDeleteShell = remotePosix
+      ? 'posix'
+      : (resolveExecutorShell().dialect === 'cmd' ? 'cmd' : 'posix');
     return [{
       kind: 'exec',
       command: invocation.command,
@@ -181,7 +331,7 @@ export function execServerActions(method: string, params: unknown, cwd: string):
     ...(Array.isArray(record.paths) ? record.paths : []),
   ];
   const paths = rawPaths
-    .map((value) => fromFileUrl(value, cwd))
+    .map((value) => fromFileUrl(value, cwd, remotePosix))
     .filter((value): value is string => !!value);
   if (TREE_READ_METHODS.has(method)) return paths.map((target) => ({ kind: 'read', path: target, scope: 'tree' }));
   const readOnlyOpen = method !== 'fs/open' || record.mode === undefined || record.mode === 'read';
@@ -198,7 +348,7 @@ function mapExecServerPathItem(item: string, workspace: ExecutorWorkspace): stri
     } catch {
       throw new ExecutorPathError('invalid file URI');
     }
-    return pathToFileURL(workspace.resolve(foreign)).href;
+    return toLocalFileUrl(workspace.resolve(foreign), workspace.isRemotePosix);
   }
   return workspace.resolve(item);
 }
@@ -206,6 +356,7 @@ function mapExecServerPathItem(item: string, workspace: ExecutorWorkspace): stri
 export function mapExecServerParams(value: unknown, workspace: ExecutorWorkspace, method?: string, mapFileData = true): unknown {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
   const result = { ...value as Record<string, unknown> };
+  const dialect = shellDialectFor(workspace);
   for (const key of ['cwd', 'path', 'sourcePath', 'destinationPath', 'source', 'destination', 'from', 'to', 'target']) {
     const item = result[key];
     if (typeof item !== 'string') continue;
@@ -216,9 +367,9 @@ export function mapExecServerParams(value: unknown, workspace: ExecutorWorkspace
   }
   if (Array.isArray(result.argv)) result.argv = result.argv.map((part, index) => {
     if (typeof part !== 'string') return part;
-    return index === 0 ? workspace.mapAlias(part) : workspace.mapCommand(part, resolveExecutorShell().dialect);
+    return index === 0 ? workspace.mapAlias(part) : workspace.mapCommand(part, dialect);
   });
-  if (typeof result.command === 'string') result.command = workspace.mapCommand(result.command, resolveExecutorShell().dialect);
+  if (typeof result.command === 'string') result.command = workspace.mapCommand(result.command, dialect);
   if (result.sandbox !== undefined) result.sandbox = mapExecServerSandbox(result.sandbox, workspace);
   return mapFileData ? mapExecServerFileData(result, workspace, method) : result;
 }
@@ -283,8 +434,8 @@ function asJsonRecord(value: unknown): JsonRecord | null {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as JsonRecord : null;
 }
 
-function isLocalAbsolutePath(value: string): boolean {
-  return process.platform === 'win32'
+function isLocalAbsolutePath(value: string, remotePosix = false): boolean {
+  return !remotePosix && process.platform === 'win32'
     ? /^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/])/.test(value)
     : path.posix.isAbsolute(value) && !/^[\\/]{2}/.test(value);
 }
@@ -309,7 +460,7 @@ function agentPathFromUri(value: unknown, windowsAgent: boolean): string | null 
 function localUriFromAgent(value: unknown, { workspace, windowsAgent }: SandboxMapping): string | null {
   const agentPath = agentPathFromUri(value, windowsAgent);
   const local = agentPath === null ? null : workspace.localPathFromAgent(agentPath);
-  return local === null ? null : pathToFileURL(local).href;
+  return local === null ? null : toLocalFileUrl(local, workspace.isRemotePosix);
 }
 
 function mapSandboxDirs(record: JsonRecord, mapping: SandboxMapping): JsonRecord {
@@ -320,7 +471,10 @@ function mapSandboxDirs(record: JsonRecord, mapping: SandboxMapping): JsonRecord
     else result.cwd = local;
   }
   if (result.userHomeDir !== undefined) {
-    result.userHomeDir = localUriFromAgent(result.userHomeDir, mapping) ?? pathToFileURL(os.homedir()).href;
+    const local = localUriFromAgent(result.userHomeDir, mapping);
+    if (local !== null) result.userHomeDir = local;
+    else if (mapping.workspace.isRemotePosix) delete result.userHomeDir;
+    else result.userHomeDir = pathToFileURL(os.homedir()).href;
   }
   for (const key of ['workspaceRoots', 'temporaryDirectories']) {
     const items = result[key];
@@ -338,7 +492,7 @@ function mapSandboxEntry(entry: unknown, mapping: SandboxMapping): unknown[] {
     const local = localUriFromAgent(target.path, mapping);
     if (local !== null) return [{ ...record, path: { ...target, path: local } }];
     const agentPath = agentPathFromUri(target.path, mapping.windowsAgent);
-    return deny && agentPath !== null && isLocalAbsolutePath(agentPath) ? [entry] : [];
+    return deny && agentPath !== null && isLocalAbsolutePath(agentPath, mapping.workspace.isRemotePosix) ? [entry] : [];
   }
   if (target.type === 'glob_pattern' && typeof target.pattern === 'string') {
     const local = mapping.workspace.localGlobFromAgent(target.pattern);
@@ -357,7 +511,7 @@ function mapExecServerSandbox(value: unknown, workspace: ExecutorWorkspace): unk
   const policyContext = asJsonRecord(sandbox.policyContext);
   if (policyContext) sandbox.policyContext = mapSandboxDirs(policyContext, mapping);
   const permissions = asJsonRecord(sandbox.permissions);
-  if (process.platform === 'win32' && !mapping.windowsAgent
+  if (!workspace.isRemotePosix && process.platform === 'win32' && !mapping.windowsAgent
     && sandbox.windowsSandboxLevel === 'disabled' && permissions?.type === 'managed') {
     sandbox.windowsSandboxLevel = 'restricted-token';
   }
@@ -378,7 +532,7 @@ function mapExecServerFileData(value: unknown, workspace: ExecutorWorkspace, met
 }
 
 function existingTextFor(target: unknown, workspace: ExecutorWorkspace): string | null {
-  if (typeof target !== 'string') return null;
+  if (workspace.isRemotePosix || typeof target !== 'string') return null;
   let local: string;
   try {
     local = target.startsWith('file://') ? fileURLToPath(target) : target;
@@ -394,7 +548,7 @@ export async function mapExecServerResult(value: unknown, workspace: ExecutorWor
   const info = asJsonRecord(result?.environmentInfo);
   const shell = asJsonRecord(info?.shell);
   const agentPrefixes = workspace.agentPathPrefixes();
-  if (process.platform === 'win32' && agentPrefixes.length > 0
+  if (!workspace.isRemotePosix && process.platform === 'win32' && agentPrefixes.length > 0
     && !/^(?:[A-Za-z]:|[\\/]{2})/.test(agentPrefixes[0])
     && info?.platformOs === 'windows' && shell?.name === 'powershell'
     && typeof shell.path === 'string' && /[\\/]WindowsApps[\\/]/i.test(shell.path)
@@ -419,35 +573,49 @@ export async function mapExecServerResult(value: unknown, workspace: ExecutorWor
     if (Array.isArray(item)) { item.forEach(collect); return; }
     const record = item as Record<string, unknown>;
     if (record.environmentInfo && typeof record.environmentInfo === 'object') {
-      const info = record.environmentInfo as Record<string, unknown>;
-      for (const dir of [info.userHomeDir, info.tempDir, ...(Array.isArray(info.temporaryDirectories) ? info.temporaryDirectories : [])]) {
+      const envInfo = record.environmentInfo as Record<string, unknown>;
+      for (const dir of [envInfo.userHomeDir, envInfo.tempDir, ...(Array.isArray(envInfo.temporaryDirectories) ? envInfo.temporaryDirectories : [])]) {
         if (typeof dir !== 'string') continue;
-        try { directories.push(dir.startsWith('file://') ? fileURLToPath(dir) : dir); } catch { }
+        try {
+          const decoded = dir.startsWith('file://')
+            ? (workspace.isRemotePosix ? decodePosixFileUrl(dir) : fileURLToPath(dir))
+            : dir;
+          if (decoded) directories.push(decoded);
+        } catch { }
       }
     }
     Object.values(record).forEach(collect);
   };
   collect(value);
-  if (directories.length) await workspace.virtualizeDirsAsync(directories);
-  return projectExecServerResult(value, await workspace.prepareAgentProjection(), method);
+  if (directories.length && !workspace.isRemotePosix) await workspace.virtualizeDirsAsync(directories);
+  return projectExecServerResult(value, await workspace.prepareAgentProjection(), workspace.isRemotePosix, method);
 }
 
-function projectExecServerResult(value: unknown, projection: ExecutorAgentProjection, method?: string): unknown {
+function projectExecServerResult(
+  value: unknown,
+  projection: ExecutorAgentProjection,
+  remotePosix: boolean,
+  method?: string,
+): unknown {
   if (typeof value === 'string') {
     if (value.startsWith('file://')) {
       try {
         const uri = new URL(value);
-        const real = fileURLToPath(uri);
+        const real = remotePosix ? decodePosixFileUrl(value) : fileURLToPath(uri);
+        if (!real) return value;
         const virtual = projection.toAgentPath(real);
         if (virtual === real) return value;
-        uri.host = '';
-        uri.pathname = virtual.replace(/\\/g, '/');
-        return uri.href;
+        if (/^[A-Za-z]:[\\/]|^\\\\/.test(virtual)) {
+          uri.host = '';
+          uri.pathname = virtual.replace(/\\/g, '/');
+          return uri.href;
+        }
+        return posixFileUrl(virtual);
       } catch { return value; }
     }
     return projection.mapTextForAgent(value);
   }
-  if (Array.isArray(value)) return value.map((item) => projectExecServerResult(item, projection, method));
+  if (Array.isArray(value)) return value.map((item) => projectExecServerResult(item, projection, remotePosix, method));
   if (!value || typeof value !== 'object') return value;
   const record = value as Record<string, unknown>;
   const currentMethod = typeof record.method === 'string' ? record.method : method;
@@ -455,7 +623,7 @@ function projectExecServerResult(value: unknown, projection: ExecutorAgentProjec
     if (currentMethod === 'process/output' && key === 'chunk' && typeof item === 'string') {
       return [key, projection.mapOutputForAgent(Buffer.from(item, 'base64')).toString('base64')];
     }
-    return [key, projectExecServerResult(item, projection, currentMethod)];
+    return [key, projectExecServerResult(item, projection, remotePosix, currentMethod)];
   }));
 }
 
@@ -502,7 +670,7 @@ export class ExecServerRelay {
 
   private hasWork(): boolean {
     for (const connection of this.connections.values()) {
-      if (connection.processes.size || connection.starting.size || connection.queue) return true;
+      if (connection.opening || connection.processes.size || connection.starting.size || connection.queue) return true;
     }
     return false;
   }
@@ -526,6 +694,80 @@ export class ExecServerRelay {
       this.send({ connId, kind: 'close' });
       return;
     }
+    const now = this.deps.now ?? Date.now;
+    const openedAt = now();
+    const connection: Connection = {
+      abort: new AbortController(),
+      transport: null,
+      opening: Boolean(this.deps.openTransport),
+      pendingInboundChars: 0,
+      pendingOutboundChars: 0,
+      disposeListeners: [],
+      buffer: '',
+      closed: false,
+      processes: new Set(),
+      starting: new Map(),
+      overlays: new Map(),
+      batchReassembly: new Map(),
+      reads: new Map(),
+      readsByMethod: new Map(),
+      lastReadStallLogAt: new Map(),
+    };
+    if (this.deps.openTransport) {
+      const openTransport = this.deps.openTransport;
+      this.connections.set(connId, connection);
+      const openAbort = new AbortController();
+      let timedOut = false;
+      const timeoutMs = this.deps.openTimeoutMs ?? DEFAULT_OPEN_TIMEOUT_MS;
+      const timer = timeoutMs > 0
+        ? setTimeout(() => {
+            timedOut = true;
+            openAbort.abort(new Error(`Remote exec-server open timed out after ${timeoutMs}ms`));
+          }, timeoutMs)
+        : undefined;
+      timer?.unref?.();
+      const onConnectionAbort = () => {
+        if (timer) clearTimeout(timer);
+        openAbort.abort(connection.abort.signal.reason);
+      };
+      connection.abort.signal.addEventListener('abort', onConnectionAbort, { once: true });
+      let openPromise: Promise<ExecServerProcessTransport>;
+      try {
+        openPromise = Promise.resolve(openTransport(openAbort.signal));
+      } catch (error) {
+        openPromise = Promise.reject(error);
+      }
+      openPromise.catch(() => {});
+      this.enqueue(connection, async () => {
+        try {
+          const transport = await openPromise;
+          if (connection.closed || this.closed || this.connections.get(connId) !== connection) {
+            try { transport.kill(); } catch { }
+            return;
+          }
+          this.attachTransport(connId, connection, transport, now, openedAt);
+          connection.opening = false;
+        } catch (error) {
+          const err = timedOut
+            ? new Error(`Remote exec-server open timed out after ${timeoutMs}ms`)
+            : (error instanceof Error ? error : new Error(String(error)));
+          if (!connection.closed && this.connections.get(connId) === connection) {
+            this.deps.log?.warn('remote agent: exec-server transport failed to open', { connId, error: err.message });
+            this.deps.onTransportError?.(err);
+            this.dropConnection(connId, true);
+          }
+        } finally {
+          if (timer) clearTimeout(timer);
+          connection.abort.signal.removeEventListener('abort', onConnectionAbort);
+        }
+      });
+      return;
+    }
+    if (!this.deps.codexPath) {
+      this.deps.log?.warn('remote agent: exec-server failed to start', { error: 'codexPath is missing' });
+      this.send({ connId, kind: 'close' });
+      return;
+    }
     let child: ChildProcessWithoutNullStreams;
     try {
       child = spawn(this.deps.codexPath, ['exec-server', '--listen', 'stdio://'], {
@@ -539,29 +781,26 @@ export class ExecServerRelay {
       this.send({ connId, kind: 'close' });
       return;
     }
-    const connection: Connection = {
-      abort: new AbortController(),
-      child,
-      buffer: '',
-      closed: false,
-      processes: new Set(),
-      starting: new Map(),
-      overlays: new Map(),
-      batchReassembly: new Map(),
-      reads: new Map(),
-      readsByMethod: new Map(),
-      lastReadStallLogAt: new Map(),
-    };
     this.connections.set(connId, connection);
-    const now = this.deps.now ?? Date.now;
-    const openedAt = now();
+    this.attachTransport(connId, connection, wrapLocalExecServerProcess(child), now, openedAt);
+  }
+
+  private attachTransport(
+    connId: string,
+    connection: Connection,
+    transport: ExecServerProcessTransport,
+    now: () => number,
+    openedAt: number,
+  ): void {
+    connection.transport = transport;
     let firstReplyMs: number | undefined;
     let stderrBytes = 0;
-    child.stdout.setEncoding('utf8');
-    child.stdout.on('data', (chunk: string) => {
+    const disposeData = transport.onData((chunk: string) => {
       if (firstReplyMs === undefined) {
         firstReplyMs = now() - openedAt;
-        if (firstReplyMs >= SLOW_FIRST_REPLY_MS) this.deps.log?.warn('remote agent: exec-server first reply slow', { connId, firstReplyMs });
+        if (firstReplyMs >= SLOW_FIRST_REPLY_MS) {
+          this.deps.log?.warn('remote agent: exec-server first reply slow', { connId, firstReplyMs });
+        }
       }
       if (connection.closed) return;
       connection.buffer += chunk;
@@ -580,15 +819,20 @@ export class ExecServerRelay {
         this.dropConnection(connId, true);
       }
     });
-    child.stderr.on('data', (chunk: Buffer) => {
-      stderrBytes += chunk.length;
+    const disposeStderr = transport.onStderr?.((bytes: number) => {
+      stderrBytes += bytes;
     });
-    child.on('error', (error) => {
+    const disposeError = transport.onError((error: Error) => {
       if (this.connections.get(connId) !== connection) return;
-      this.deps.log?.warn('remote agent: exec-server process error', { connId, code: (error as NodeJS.ErrnoException).code ?? 'unknown' });
+      this.deps.log?.warn('remote agent: exec-server process error', {
+        connId,
+        code: (error as NodeJS.ErrnoException).code ?? 'unknown',
+        error: error.message,
+      });
+      this.deps.onTransportError?.(error);
       this.dropConnection(connId, true);
     });
-    child.on('close', (exitCode, signal) => {
+    const disposeClose = transport.onClose(({ code: exitCode, signal }) => {
       if (!connection.closed) {
         this.deps.log?.warn('remote agent: exec-server exited', {
           connId, exitCode, signal, stderrBytes, uptimeMs: now() - openedAt, answered: firstReplyMs !== undefined,
@@ -598,6 +842,8 @@ export class ExecServerRelay {
         if (this.connections.get(connId) === connection) this.dropConnection(connId, true);
       });
     });
+    connection.disposeListeners.push(disposeData, disposeError, disposeClose);
+    if (disposeStderr) connection.disposeListeners.push(disposeStderr);
   }
 
   private forward(connId: string, data: string): void {
@@ -640,7 +886,7 @@ export class ExecServerRelay {
       }
       if (TRACKED_READ_METHODS.has(message.method)) read = this.trackRead(connection, message.id, message.method);
       data = JSON.stringify(message);
-      actions = execServerActions(message.method, message.params, this.deps.cwd);
+      actions = execServerActions(message.method, message.params, this.deps.cwd, this.deps.workspace.isRemotePosix);
       if (message.method === 'process/start') {
         const processId = (message.params as { processId?: unknown } | undefined)?.processId;
         if (typeof processId === 'string') connection.starting.set(key, processId);
@@ -654,8 +900,17 @@ export class ExecServerRelay {
       }
       return data + '\n';
     };
-    if (connection.queue) {
-      this.enqueue(connection, () => this.deliver(connId, connection, id, line, actions));
+    if (connection.opening || connection.queue) {
+      if (connection.opening) {
+        connection.pendingInboundChars += data.length;
+        if (connection.pendingInboundChars > MAX_PENDING_OPENING_CHARS) {
+          this.deps.log?.warn('remote agent: exec-server opening queue overflow; closing', { connId });
+          this.dropConnection(connId, true);
+          return;
+        }
+      }
+      const queuedChars = connection.opening ? data.length : 0;
+      this.enqueue(connection, () => this.deliver(connId, connection, id, line, actions, queuedChars));
       return;
     }
     for (const [index, action] of actions.entries()) {
@@ -666,10 +921,22 @@ export class ExecServerRelay {
         return;
       }
       const rest = actions.slice(index);
-      this.enqueue(connection, () => this.deliver(connId, connection, id, line, rest));
+      this.enqueue(connection, () => this.deliver(connId, connection, id, line, rest, 0));
       return;
     }
-    connection.child.stdin.write(line());
+    this.writeTransport(connId, connection, line());
+  }
+
+  private writeTransport(connId: string, connection: Connection, payload: string): void {
+    if (connection.closed || !connection.transport) return;
+    try {
+      connection.transport.write(payload);
+    } catch (error) {
+      const err = error instanceof Error ? error : new Error(String(error));
+      this.deps.log?.warn('remote agent: exec-server write failed; closing', { connId, error: err.message });
+      this.deps.onTransportError?.(err);
+      this.dropConnection(connId, true);
+    }
   }
 
   private trackRead(connection: Connection, id: unknown, method: string): PendingRead | undefined {
@@ -721,7 +988,17 @@ export class ExecServerRelay {
     });
   }
 
-  private async deliver(connId: string, connection: Connection, id: unknown, line: () => string, actions: ExecutorAction[]): Promise<void> {
+  private async deliver(
+    connId: string,
+    connection: Connection,
+    id: unknown,
+    line: () => string,
+    actions: ExecutorAction[],
+    queuedChars: number,
+  ): Promise<void> {
+    if (queuedChars > 0) {
+      connection.pendingInboundChars = Math.max(0, connection.pendingInboundChars - queuedChars);
+    }
     for (const action of actions) {
       if (connection.closed) return;
       let decision = this.deps.authorize(action);
@@ -742,7 +1019,7 @@ export class ExecServerRelay {
         return;
       }
     }
-    if (!connection.closed) connection.child.stdin.write(line());
+    if (!connection.closed) this.writeTransport(connId, connection, line());
   }
 
   private trackOutbound(connection: Connection, line: string): void {
@@ -814,6 +1091,14 @@ export class ExecServerRelay {
   }
 
   private enqueueOutput(connId: string, connection: Connection, line: string): void {
+    connection.pendingOutboundChars += line.length;
+    if (connection.transport?.pause) {
+      connection.transport.pause();
+    } else if (connection.pendingOutboundChars > MAX_PENDING_OUTBOUND_CHARS) {
+      this.deps.log?.warn('remote agent: exec-server outbound buffer overflow; closing', { connId });
+      this.dropConnection(connId, true);
+      return;
+    }
     let value: unknown;
     if (connection.reads.size) {
       try { value = JSON.parse(line); } catch { }
@@ -823,12 +1108,15 @@ export class ExecServerRelay {
     const read = (typeof id === 'string' || typeof id === 'number') && reply?.method === undefined
       ? connection.reads.get(id) : undefined;
     if (read) read.phase = 'preparing-reply';
-    connection.child.stdout.pause();
     const next = (connection.output ?? Promise.resolve()).then(async () => {
-      if (connection.closed) return;
-      const projected = await this.projectOutbound(line, connId, connection, value);
-      if (connection.closed) return;
-      this.sendMessage(connId, projected, read && connection.reads.get(id as string | number) === read ? this.observePush(connection, id) : undefined);
+      try {
+        if (connection.closed) return;
+        const projected = await this.projectOutbound(line, connId, connection, value);
+        if (connection.closed) return;
+        this.sendMessage(connId, projected, read && connection.reads.get(id as string | number) === read ? this.observePush(connection, id) : undefined);
+      } finally {
+        connection.pendingOutboundChars = Math.max(0, connection.pendingOutboundChars - line.length);
+      }
     }).catch(() => {
       if (!connection.closed) {
         this.deps.log?.warn('remote agent: exec-server output projection failed; closing connection', { connId });
@@ -839,7 +1127,7 @@ export class ExecServerRelay {
     void next.then(() => {
       if (connection.output !== next) return;
       connection.output = undefined;
-      if (!connection.closed) connection.child.stdout.resume();
+      if (!connection.closed) connection.transport?.resume?.();
     });
   }
 
@@ -854,7 +1142,7 @@ export class ExecServerRelay {
     const error = asJsonRecord(reply?.error);
     if (error?.code === -32602 && error.message === 'sandbox intent cannot be enforced on this executor') {
       this.deps.log?.warn('remote agent: exec-server cannot enforce sandbox', {
-        connId, platform: process.platform, code: error.code,
+        connId, platform: this.deps.workspace.isRemotePosix ? 'linux' : process.platform, code: error.code,
       });
       error.message += '. Check sandbox support and the Codex version on the executing computer before retrying with the requested restrictions.';
     }
@@ -883,13 +1171,23 @@ export class ExecServerRelay {
     connection.lastReadStallLogAt.clear();
     connection.overlays.clear();
     connection.batchReassembly.clear();
+    connection.opening = false;
+    connection.pendingInboundChars = 0;
+    connection.pendingOutboundChars = 0;
     connection.closed = true;
     connection.abort.abort();
     this.connections.delete(connId);
-    try {
-      connection.child.stdin.end();
-      connection.child.kill();
-    } catch {
+    for (const dispose of connection.disposeListeners.splice(0, connection.disposeListeners.length)) {
+      try { dispose(); } catch { }
+    }
+    const transport = connection.transport;
+    connection.transport = null;
+    if (transport) {
+      try {
+        transport.end();
+        transport.kill();
+      } catch {
+      }
     }
     if (notifyRemote) this.send({ connId, kind: 'close' });
     this.settleWork(hadWork);

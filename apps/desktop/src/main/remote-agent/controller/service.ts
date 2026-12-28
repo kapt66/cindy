@@ -40,6 +40,7 @@ import { createSleepTimeoutGate, isLocalSleepExecution, REMOTE_AGENT_WAKE_GATE, 
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../appSessionState.js';
 import { getClientEndpoint } from '../../clientEndpointsService.js';
 import { canSwitchSharedHistoryOnRestoreFailure } from '../../../shared/sharedTaskRecovery.js';
+import { canCombineAgentDeviceWithRemoteHost } from '../../../shared/meka-router.js';
 import type { SharedProviderCredentialTrustInfo } from '../../../shared/providerShareCredentialConsent.js';
 import { assertReceivedShareNotRemoved, findReceivedShare, findReceivedShareForExecution, getConfirmedReceivedShareIds,
   isReceivedShareExplicitlyLeft, onProviderShareReceivedChanged, parseProviderShareAgentDeviceId, providerShareAccessEpoch } from '../../device-link/providerShareGuest.js';
@@ -68,7 +69,8 @@ import { isGitRepo, mcpTargets, prepareRemoteMemorySnapshot, psbAutoReportMcpTar
 import { RemoteAgentPoller, RemoteAgentRunClient, RemoteAgentRemoteError, remoteAgentInvoker, remoteAgentLinkError } from './runClient';
 import { decideProviderGroupFailure, ProviderGroupUsageLimitError } from '../../provider-group/failurePolicy.js';
 import { readProviderGroupBinding } from '../../provider-group/bindings.desktop.js';
-import { registerPendingRemoteStart, startRemoteAgentSession, type PreparedRemoteMcp } from './startRemote';
+import { registerPendingRemoteStart, startRemoteAgentSession, type PreparedRemoteMcp, type StartRemoteAgentDeps } from './startRemote';
+import type { RemoteTunnelOpener } from '../../maker-host/remote-tunnel-dispatch.js';
 import type { RemoteExecBackgroundContinuation } from './backgroundJobWakeup';
 import { authorizeSharedTaskExecutor, authorizeSharedTaskHistory, sharedTaskLeaseDeadline,
   trackActiveSharedTaskProbe, trackLiveSharedTaskTarget, rememberSharedTaskAuthorization, forgetSharedTaskAuthorization,
@@ -78,6 +80,8 @@ import { workingDirEquals } from '../../../shared/workingDir.js';
 
 export interface DeviceAgentServiceDeps {
   remoteTunnelExec?: McprExecRunner;
+  openRemoteTunnel?: RemoteTunnelOpener;
+  checkRemoteCodexExecServerSupport?: StartRemoteAgentDeps['checkRemoteCodexExecServerSupport'];
   attachmentPreservation?(sessionId: string): PreserveAttachmentBatch;
   attachmentStorageRoots?(sessionId: string): Record<string, string>;
   readImageDeliveryEpoch?(sessionId: string): Promise<number>;
@@ -814,6 +818,8 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
     }
     const handle = await startRemoteAgentSession(input.agentKind, opts, {
       remoteTunnelExec: deps.remoteTunnelExec,
+      openRemoteTunnel: deps.openRemoteTunnel,
+      checkRemoteCodexExecServerSupport: deps.checkRemoteCodexExecServerSupport,
       readProviderGroupBinding: id => readProviderGroupBinding(id),
       ...(!shared ? { runtimeSelectionDeviceId: input.deviceId } : {}),
       startupSignal: attempt.signal,
@@ -969,7 +975,9 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
           servers: new Map([[client.mcpName ?? 'client', { url: client.url, headers: { authorization: `Bearer ${client.token}` } }]]),
           dispose() {},
         };
-        const reportTarget = pluginEngine ? psbAutoReportMcpTarget(startOpts) : undefined;
+        const reportTarget = canCombineAgentDeviceWithRemoteHost(input.agentKind, startOpts.remoteHostId)
+          ? psbAutoReportMcpTarget(startOpts)
+          : undefined;
         const extra = await deps.prepareMcpBridge(deps.mcpProviders(), deps.logger, {
           agentKind: kind,
           sessionId: startOpts.sessionId,

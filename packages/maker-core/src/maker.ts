@@ -800,7 +800,12 @@ export class Maker {
             : (opts.userPrompt ?? startOpts.hostStartupPreferences?.userPrompt);
       }
       if (startOpts.agentDeviceId) {
-        const supportsCombinedRemoteWorkspace = opts.agentKind === 'acp'
+        const supportsCombinedRemoteWorkspace = (
+          opts.agentKind === 'acp'
+          || opts.agentKind === 'claude-code'
+          || opts.agentKind === 'pi'
+          || opts.agentKind === 'codex'
+        )
           && typeof startOpts.remoteHostId === 'string'
           && (
             (startOpts.remoteHostId.startsWith('mcpr:') && startOpts.remoteHostId.length > 'mcpr:'.length)

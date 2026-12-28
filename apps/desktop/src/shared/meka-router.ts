@@ -47,6 +47,7 @@ export interface MekaRouterInstance {
   workingDir: string;
   capabilities?: {
     hostEgress?: boolean;
+    codexExecServer?: boolean;
   };
 }
 
@@ -68,11 +69,15 @@ export function isPluginEngineRemoteHostId(remoteHostId: string | null | undefin
   return parseMcprRemoteHostId(remoteHostId) !== null || parsePsbRemoteHostId(remoteHostId) !== null;
 }
 
+const COMBINABLE_AGENT_DEVICE_REMOTE_KINDS = new Set(['acp', 'claude-code', 'cc', 'pi', 'codex']);
+
 export function canCombineAgentDeviceWithRemoteHost(
   agentKind: string | null | undefined,
   remoteHostId: string | null | undefined,
 ): boolean {
-  return agentKind === 'acp' && isPluginEngineRemoteHostId(remoteHostId);
+  return typeof agentKind === 'string'
+    && COMBINABLE_AGENT_DEVICE_REMOTE_KINDS.has(agentKind)
+    && isPluginEngineRemoteHostId(remoteHostId);
 }
 
 export function isMekaRouterInstanceAvailable(status: string | null | undefined): boolean {

@@ -8,7 +8,9 @@ import { PLUGIN_ENGINE_DEFAULT_MODEL } from '../../../shared/pluginEngines.js';
 import {
   filterAvailableModelsForDeviceByMekaHub,
   filterLocalAvailableModelsByMekaHub,
+  filterPluginEngineViewsForDeviceByMekaHub,
   filterPluginEnginesForDeviceByMekaHub,
+  filterProviderViewsForDeviceByMekaHub,
   filterWorkerAgentLocationsByMekaHub,
   hasMekaProviderHubCatalogPolicy,
   isManagedMekaHubShareDevice,
@@ -593,5 +595,131 @@ describe('availableModelsFilter (Meka Provider Hub)', () => {
     expect(
       filterAvailableModelsForDeviceByMekaHub(input, 'claude-code', 'share:sh-1', staleErrorCatalog),
     ).toEqual([]);
+  });
+
+  it('filters ProviderView and PluginEngineView arrays for GET /agent-models governance', () => {
+    const catalog = makeReadyCatalog({
+      sharedSources: [
+        makeSource({
+          sourceId: 'mhs_cc',
+          cindyShareId: 'sh-active',
+          deviceKey: 'share:sh-active',
+          localProviderId: 'anthropic',
+          models: [
+            {
+              modelId: 'm-cc-open',
+              modelKey: 'claude-sonnet-4-5',
+              displayName: 'Sonnet 4.5',
+              agents: { 'claude-code': { wireModelId: 'claude-sonnet-4-5' } },
+              effectiveStatus: 'open',
+            },
+            {
+              modelId: 'm-cc-paused',
+              modelKey: 'claude-opus-4',
+              displayName: 'Opus 4',
+              agents: { 'claude-code': { wireModelId: 'claude-opus-4' } },
+              effectiveStatus: 'paused',
+            },
+          ],
+        }),
+        makeSource({
+          sourceId: 'mhs_plugin',
+          cindyShareId: 'sh-plugin',
+          deviceKey: 'share:sh-plugin',
+          localProviderId: 'acp-plugin:antigravity:agy',
+          providerKind: 'plugin',
+          models: [
+            {
+              modelId: 'm-acp-open',
+              modelKey: 'gemini-2.5-pro',
+              displayName: 'Gemini 2.5 Pro',
+              agents: { acp: { wireModelId: 'gemini-2.5-pro' } },
+              effectiveStatus: 'open',
+            },
+            {
+              modelId: 'm-acp-paused',
+              modelKey: 'gemini-2.5-flash',
+              displayName: 'Gemini 2.5 Flash',
+              agents: { acp: { wireModelId: 'gemini-2.5-flash' } },
+              effectiveStatus: 'paused',
+            },
+          ],
+        }),
+      ],
+      managedShareIds: ['sh-active', 'sh-plugin', 'sh-paused'],
+    });
+    const providers = [
+      {
+        id: 'anthropic',
+        name: 'Anthropic',
+        source: 'builtin' as const,
+        auth: { method: 'oauth' as const },
+        agents: ['claude-code' as const],
+        connected: true,
+        models: {
+          'claude-code': [
+            { id: 'claude-sonnet-4-5', name: 'Sonnet 4.5', contextWindow: 200_000, efforts: [], defaultEffort: null },
+            { id: 'claude-opus-4', name: 'Opus 4', contextWindow: 200_000, efforts: [], defaultEffort: null },
+          ],
+        },
+        routing: {},
+      },
+    ];
+    const filteredProviders = filterProviderViewsForDeviceByMekaHub(providers, 'share:sh-active', catalog);
+    expect(filteredProviders).toHaveLength(1);
+    expect(filteredProviders[0]?.models['claude-code']?.map((m) => m.id)).toEqual(['claude-sonnet-4-5']);
+    expect(filterProviderViewsForDeviceByMekaHub(providers, 'share:sh-paused', catalog)).toEqual([]);
+
+    const engines = [
+      {
+        key: 'antigravity:agy',
+        providerId: 'acp-plugin:antigravity:agy',
+        ghostId: 'antigravity',
+        harnessId: 'agy',
+        name: 'Antigravity',
+        availability: { state: 'available' as const },
+        models: [
+          { id: 'gemini-2.5-pro', displayName: 'Gemini 2.5 Pro' },
+          { id: 'gemini-2.5-flash', displayName: 'Gemini 2.5 Flash' },
+        ],
+        permissionModes: [],
+        defaultPermissionMode: 'ask' as const,
+      },
+    ];
+    const filteredEngines = filterPluginEngineViewsForDeviceByMekaHub(engines, 'share:sh-plugin', catalog);
+    expect(filteredEngines).toHaveLength(1);
+    expect(filteredEngines[0]?.models.map((m) => m.id)).toEqual(['gemini-2.5-pro']);
+    expect(filterPluginEngineViewsForDeviceByMekaHub(engines, 'share:sh-paused', catalog)).toEqual([]);
+
+    const ownPausedCatalog = makeReadyCatalog({
+      sharedSources: [
+        makeSource({
+          sourceId: 'mhs_own_paused_models',
+          bindMode: 'own_device',
+          cindyShareId: null,
+          hostDeviceId: 'dev-own',
+          deviceKey: 'dev-own',
+          localProviderId: 'anthropic',
+          models: [
+            {
+              modelId: 'm-1',
+              modelKey: 'claude-sonnet-4-5',
+              displayName: 'Sonnet 4.5',
+              agents: { 'claude-code': { wireModelId: 'claude-sonnet-4-5' } },
+              effectiveStatus: 'paused',
+            },
+            {
+              modelId: 'm-2',
+              modelKey: 'claude-opus-4',
+              displayName: 'Opus 4',
+              agents: { 'claude-code': { wireModelId: 'claude-opus-4' } },
+              effectiveStatus: 'paused',
+            },
+          ],
+        }),
+      ],
+      managedShareIds: [],
+    });
+    expect(filterProviderViewsForDeviceByMekaHub(providers, 'dev-own', ownPausedCatalog)).toEqual([]);
   });
 });

@@ -48,6 +48,7 @@ import {
   PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE,
   type SharedProviderCredentialTrustInfo,
 } from '../../../shared/providerShareCredentialConsent';
+import { canCombineAgentDeviceWithRemoteHost } from '../../../shared/meka-router.js';
 import {
   isTunnelRemoteSessionTransport,
   remoteSessionHostOwnsCwd,
@@ -60,6 +61,7 @@ import {
   probeMcprGitRepo,
   probeRemoteTunnelWorkspace,
   type McprExecRunner,
+  type McprRemoteExecutorOptions,
 } from '../executor/mcprExecutor';
 import { findMekaAutoReviewWorkspaceBinding } from '../../meka-psb/mekaAutoReviewWorkspaceBinding';
 import type { PdfTextExtractor } from '../executor/files';
@@ -106,7 +108,8 @@ import {
   type RemoteStartedInfo,
   type SharedReconnectSendEvidence,
 } from './proxyHandle';
-import { ExecServerRelay } from './execServerRelay';
+import type { RemoteTunnelOpener } from '../../maker-host/remote-tunnel-dispatch.js';
+import { adaptExecStreamHandleToTransport, ExecServerRelay } from './execServerRelay';
 import type { ManagedSkillOverlay } from './managedSkillOverlay';
 import { createReverseHttpRouter, type LocalMcpTarget } from './router';
 import { RemoteAgentPoller, RemoteAgentRemoteError, RemoteAgentRunClient, type RemoteAgentInvoke } from './runClient';
@@ -182,6 +185,11 @@ export interface PreparedRemoteMcp {
 
 export interface StartRemoteAgentDeps {
   remoteTunnelExec?: McprExecRunner;
+  openRemoteTunnel?: RemoteTunnelOpener;
+  checkRemoteCodexExecServerSupport?: (
+    remoteHostId: string,
+    signal?: AbortSignal,
+  ) => Promise<{ supported: true } | { supported: false; reason: string }>;
   runtimeSelectionDeviceId?: string;
   readProviderGroupBinding?(sessionId: string): ProviderGroupBinding | null;
   attachmentPreservation?(sessionId: string): PreserveAttachmentBatch;
@@ -552,12 +560,24 @@ async function prepareAndStartRemoteAgentSession(
   const assertQuotaReopenOffer = startupHandoff?.sessionId === opts.sessionId ? startupHandoff?.assertQuotaReopenOffer : undefined;
   const hostToolsOnly = applicationClient?.hostToolsOnly === true;
   const pluginEngine = kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND;
-  const tunnelRemoteHostId = pluginEngine && isTunnelRemoteSessionTransport(opts.remoteHostId)
+  const tunnelRemoteHostId = canCombineAgentDeviceWithRemoteHost(kind, opts.remoteHostId)
+    && isTunnelRemoteSessionTransport(opts.remoteHostId)
     ? opts.remoteHostId!
     : null;
   const tunnelExec = deps.remoteTunnelExec;
   if (tunnelRemoteHostId && !tunnelExec) {
     throw new Error('[REMOTE_AGENT_UNSUPPORTED] Remote workspace tunnel execution is unavailable.');
+  }
+  if (kind === 'codex' && tunnelRemoteHostId && !hostToolsOnly) {
+    if (!deps.openRemoteTunnel) {
+      throw new Error('[REMOTE_AGENT_UNSUPPORTED] Remote Codex exec-server tunnel is unavailable.');
+    }
+    if (deps.checkRemoteCodexExecServerSupport) {
+      const support = await deps.checkRemoteCodexExecServerSupport(tunnelRemoteHostId, signal);
+      if (!support.supported) {
+        throw new Error(support.reason);
+      }
+    }
   }
   const tunnel = tunnelRemoteHostId && tunnelExec ? { hostId: tunnelRemoteHostId, exec: tunnelExec } : null;
   const probedTunnelWorkspace = tunnel && remoteSessionHostOwnsCwd(tunnel.hostId)
@@ -584,12 +604,53 @@ async function prepareAndStartRemoteAgentSession(
   const credentialConsent = deps.credentialConsent;
   const gate = new ExecutorGate(workspace, executorGateModeFor(permissionMode, planMode), Date.now, {
     confirmCredentials: credentialConsent ? () => credentialConsent.skip?.() !== true : false,
+    ...(tunnelRemoteHostId ? { shell: 'posix' as const } : {}),
   });
   const grant = credentialConsent?.grant;
   const grantPermission = () => credentialGrantPermission(permissionMode, planMode);
   if (grant?.restore(grantPermission())) gate.restoreCredentialsForSession();
   let controller: RemoteAgentHandleController | null = null;
   let providerId = opts.providerId;
+  const confirmExecutorAction: NonNullable<McprRemoteExecutorOptions['confirm']> = async (
+    action,
+    confirmSignal,
+    credential,
+    catastrophic,
+  ) => {
+    if (credentialConsent && credential) {
+      const trustInfo = credentialConsent.trustInfo?.() ?? null;
+      const description = typeof credentialConsent.description === 'function'
+        ? credentialConsent.description(trustInfo?.ownerName)
+        : credentialConsent.description;
+      return controller?.confirm(
+        credentialConfirmation(
+          action,
+          description,
+          trustInfo && credentialConsent.trust
+            ? { info: trustInfo, onTrustShare: credentialConsent.trust }
+            : undefined,
+        ),
+        confirmSignal,
+      ) ?? false;
+    }
+    if (catastrophic) {
+      return controller?.confirm(
+        catastrophicDeleteConfirmation(
+          action,
+          `Dangerous recursive delete targets protected path "${catastrophic.resolvedPath}" on this computer. Confirm before running.`,
+        ),
+        confirmSignal,
+      ) ?? false;
+    }
+    return controller?.confirm(approvalConfirmation(action), confirmSignal) ?? false;
+  };
+  const executorCredentialGrant = credentialConsent && grant
+    ? {
+        remember: () => grant.remember(grantPermission()),
+        forget: () => grant.forget(),
+        watch: (revoke: () => void) => grant.watch(revoke),
+      }
+    : undefined;
   const backgroundNotifier = !hostToolsOnly && !tunnelRemoteHostId && opts.sessionId && deps.backgroundContinuation
     ? new RemoteExecBackgroundNotifier({
         sessionId: opts.sessionId,
@@ -645,53 +706,22 @@ async function prepareAndStartRemoteAgentSession(
           ? { readTaskMedia: (url, mediaSignal) => deps.readTaskMedia!(opts.sessionId!, url, mediaSignal) }
           : {}),
         ...(kind === 'claude-code' && deps.webFetch ? { webFetch: deps.webFetch } : {}),
-        confirm: async (action, signal, credential, catastrophic) => {
-          if (credentialConsent && credential) {
-            const trustInfo = credentialConsent.trustInfo?.() ?? null;
-            const description = typeof credentialConsent.description === 'function'
-              ? credentialConsent.description(trustInfo?.ownerName)
-              : credentialConsent.description;
-            return controller?.confirm(
-              credentialConfirmation(
-                action,
-                description,
-                trustInfo && credentialConsent.trust
-                  ? { info: trustInfo, onTrustShare: credentialConsent.trust }
-                  : undefined,
-              ),
-              signal,
-            ) ?? false;
-          }
-          if (catastrophic) {
-            return controller?.confirm(
-              catastrophicDeleteConfirmation(
-                action,
-                `Dangerous recursive delete targets protected path "${catastrophic.resolvedPath}" on this computer. Confirm before running.`,
-              ),
-              signal,
-            ) ?? false;
-          }
-          return controller?.confirm(approvalConfirmation(action), signal) ?? false;
-        },
+        confirm: confirmExecutorAction,
         ...(credentialConsent
           ? {
               gitCredentials: sharedGitCredentials,
-              ...(grant
-                ? {
-                    credentialGrant: {
-                      remember: () => grant.remember(grantPermission()),
-                      forget: () => grant.forget(),
-                      watch: (revoke: () => void) => grant.watch(revoke),
-                    },
-                  }
-                : {}),
+              ...(executorCredentialGrant ? { credentialGrant: executorCredentialGrant } : {}),
             }
           : {}),
       });
   const executor = tunnel ? new McprRemoteExecutor({
     remoteHostId: tunnel.hostId,
     workspace,
-    compactToolCatalog: () => isAntigravityProviderId(providerId),
+    gate,
+    confirm: confirmExecutorAction,
+    ...(executorCredentialGrant ? { credentialGrant: executorCredentialGrant } : {}),
+    ...(kind === 'claude-code' && deps.webFetch ? { webFetch: deps.webFetch } : {}),
+    compactToolCatalog: () => pluginEngine && isAntigravityProviderId(providerId),
     ...(opts.sessionId && findMekaAutoReviewWorkspaceBinding(opts.sessionId)
       ? { foregroundDefaultTimeoutMs: AUTO_REVIEW_FOREGROUND_DEFAULT_TIMEOUT_MS }
       : {}),
@@ -788,14 +818,44 @@ async function prepareAndStartRemoteAgentSession(
     if (stateNow() === 'closed') throw new Error('[REMOTE_AGENT_EXPIRED] The task has ended on this computer.');
   };
   const activeNow = (): RemoteAgentRunClient | null => active;
-  const codexPath = kind === 'codex' && !hostToolsOnly ? deps.codexPath?.() : undefined;
-  const relay = codexPath && localExecutor
+  const execServerTransportError = { current: null as Error | null, emitted: false };
+  const readExecServerTransportError = (): Error | null => execServerTransportError.current;
+  const codexPath = kind === 'codex' && !hostToolsOnly && !tunnelRemoteHostId ? deps.codexPath?.() : undefined;
+  const remoteCodexTunnelOpener = kind === 'codex' && !hostToolsOnly && tunnelRemoteHostId
+    ? deps.openRemoteTunnel
+    : undefined;
+  const relay = !hostToolsOnly && ((remoteCodexTunnelOpener && tunnelRemoteHostId) || (codexPath && localExecutor))
     ? new ExecServerRelay({
-        codexPath,
+        ...(remoteCodexTunnelOpener && tunnelRemoteHostId
+          ? {
+              openTransport: async (openSignal) => adaptExecStreamHandleToTransport(
+                await remoteCodexTunnelOpener(tunnelRemoteHostId, 'codex-exec-server', { signal: openSignal }),
+              ),
+              onTransportError: (error) => {
+                execServerTransportError.current = error;
+                execServerTransportError.emitted = false;
+                deps.log?.warn('remote agent: remote codex exec-server transport error', {
+                  remoteHostId: tunnelRemoteHostId,
+                  error: error.message,
+                });
+                if (!controller || linkState === 'closed' || linkState === 'releasing') return;
+                execServerTransportError.emitted = true;
+                controller.emitLocalEvent({
+                  type: 'error',
+                  source: builtinKind,
+                  data: {
+                    message: error.message,
+                    isTerminal: false,
+                    sdkError: error.message,
+                  },
+                });
+              },
+            }
+          : { codexPath }),
         cwd: workspace.workingDir,
         workspace,
-        authorize: (action) => localExecutor.check(action),
-        confirm: (...args) => localExecutor.confirm(...args),
+        authorize: (action) => executor.check(action),
+        confirm: (...args) => executor.confirm(...args),
         push: async (frames) => {
           await active?.push(frames);
         },
@@ -909,6 +969,8 @@ async function prepareAndStartRemoteAgentSession(
   ): Promise<RemoteAgentRunClient> {
     let projectionReady = false;
     let opened = false;
+    execServerTransportError.current = null;
+    execServerTransportError.emitted = false;
     const early: Array<{ type: 'event'; value: unknown } | { type: 'state'; value: Record<string, unknown> }> = [];
     const startupHandshakes = createMcpHandshakeTracker();
     const prewarmForStartup = async (signal: AbortSignal): Promise<RemoteAgentReply> => {
@@ -1105,7 +1167,7 @@ async function prepareAndStartRemoteAgentSession(
         if (active !== client || linkState === 'releasing' || linkState === 'closed') return;
         if (isConfirmedRunEnd(reason, idleReclaimed)) closeRunMcpInstance(client.runId);
         if (!opened) {
-          closedEarly = { reason, message: error?.message };
+          closedEarly = { reason, message: readExecServerTransportError()?.message ?? error?.message };
           return;
         }
         deps.onTaskGrantRenewable?.(false);
@@ -1169,7 +1231,7 @@ async function prepareAndStartRemoteAgentSession(
           return;
         }
         linkState = 'closed';
-        if (controller) controller.onClosed(reason, error?.message, client.runId);
+        if (controller) controller.onClosed(reason, readExecServerTransportError()?.message ?? error?.message, client.runId);
         else void disposeLocal();
       },
       walkApproval: () => isCurrent() ? relay?.walkApproval() : undefined,
@@ -1195,7 +1257,13 @@ async function prepareAndStartRemoteAgentSession(
       remoteStarted = true;
       if (!reconnect) requireOpen();
       if (quotaProbe) throw new Error('Shared quota probe opened without a switch offer');
-      if (closedEarly) throw new Error((closedEarly as { message?: string }).message ?? '[REMOTE_AGENT_UNAVAILABLE] The agent stopped right after starting.');
+      if (closedEarly) {
+        throw new Error(
+          readExecServerTransportError()?.message
+            ?? (closedEarly as { message?: string }).message
+            ?? '[REMOTE_AGENT_UNAVAILABLE] The agent stopped right after starting.',
+        );
+      }
       if (stateNow() === 'closed') {
         await closeStartedRun(client).catch(() => undefined);
         throw new Error('[REMOTE_AGENT_EXPIRED] The task has ended on this computer.');
@@ -1254,6 +1322,19 @@ async function prepareAndStartRemoteAgentSession(
       for (const item of early.splice(0)) {
         if (item.type === 'event') controller?.onEvent(item.value, runId);
         else controller?.onState(item.value);
+      }
+      const pendingTransportError = readExecServerTransportError();
+      if (pendingTransportError && !execServerTransportError.emitted && controller) {
+        execServerTransportError.emitted = true;
+        controller.emitLocalEvent({
+          type: 'error',
+          source: builtinKind,
+          data: {
+            message: pendingTransportError.message,
+            isTerminal: false,
+            sdkError: pendingTransportError.message,
+          },
+        });
       }
       if (reconnect && expectedResume && isNativeSessionId(started.id) && started.id !== expectedResume && !resumeLost) {
         resumeLost = true;
@@ -1338,6 +1419,10 @@ async function prepareAndStartRemoteAgentSession(
       if (pluginEngine && deps.groupAssigned && !reconnect && startupStopped
         && error.info.code === PLUGIN_ENGINE_ACCOUNT_MODEL_UNAVAILABLE) {
         throw new PluginGroupStartNotDispatchedError(error, true);
+      }
+      const transportError = readExecServerTransportError();
+      if (transportError && !accountStartupStopped && !(error instanceof AgentStartupCleanupPendingError)) {
+        throw transportError;
       }
       throw error;
     }

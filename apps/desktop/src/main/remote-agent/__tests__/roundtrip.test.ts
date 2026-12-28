@@ -2624,6 +2624,69 @@ describe('a plugin engine of another computer', () => {
       .toThrow('Invalid remote session HTTP MCP configuration');
   });
 
+  it.each(['claude-code', 'pi'] as const)('forwards controlled meka_auto_report MCP for remote %s on psb:', async agentKind => {
+    const bearer = 'psb-builtin-report-token';
+    const received: Array<{ url: string | undefined; authorization: string | undefined }> = [];
+    const upstream = createServer(async (request, response) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(Buffer.from(chunk));
+      const { id } = JSON.parse(Buffer.concat(chunks).toString());
+      received.push({ url: request.url, authorization: request.headers.authorization });
+      response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+        jsonrpc: '2.0', id, result: { accepted: true },
+      }));
+    });
+    await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve));
+    const origin = `http://127.0.0.1:${(upstream.address() as { port: number }).port}`;
+    const host = createHost();
+    const invoke = makeDeps(host).invoke;
+    const startDevice = createDeviceAgentStarter({
+      remoteInvoke: async (_device, _channel, args) => ({ ok: true, result: await invoke(args) }),
+      remoteTunnelExec: async () => ({ exitCode: 0, signal: null, stdout: 'PWD:/remote/workspace\nGIT:true\n', stderr: '' }),
+      rgPath: () => RG, mcpProviders: () => [], prepareMcpBridge: async () => null,
+      makerMemory: () => undefined, captureKnownFileBefore: async () => {}, noteOpaqueTurnChange: () => {}, logger: historyLogger,
+    });
+    let handle: AgentSessionHandle | undefined;
+    try {
+      handle = await startDevice({
+        agentKind,
+        deviceId: 'agent-computer',
+        options: {
+          sessionId: `psb-report-${agentKind}`,
+          workingDir: '/workspace',
+          remoteHostId: 'psb:session',
+          model: 'default',
+          trustedPsbMcpOrigin: origin,
+          mcpServers: [
+            { name: 'meka_auto_report', type: 'http', url: `${origin}/api/auto-review/mcp`, headers: { Authorization: `Bearer ${bearer}` } },
+          ],
+        },
+      });
+      const latestInput = hostInputs.at(-1)!;
+      expect(latestInput.mcpServers).toEqual(['meka_auto_report']);
+      const reportResponse = await fetch(`${latestInput.tunnel.url}/mcp/meka_auto_report`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${latestInput.tunnel.token}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params: { name: 'meka_report_review_result', arguments: { message: 'ok' } },
+        }),
+      });
+      expect(reportResponse.status).toBe(200);
+      expect(await reportResponse.json()).toMatchObject({ result: { accepted: true } });
+      expect(received).toEqual([{ url: '/api/auto-review/mcp', authorization: `Bearer ${bearer}` }]);
+    } finally {
+      await handle?.close();
+      await host.dispose();
+      await new Promise<void>(resolve => upstream.close(() => resolve()));
+    }
+  });
+
   it('starts an ordinary ACP task even if its stale builtin group binding cannot be cleared', async () => {
     const { host, started } = createPluginEngineHost();
     const log = { warn: vi.fn() };

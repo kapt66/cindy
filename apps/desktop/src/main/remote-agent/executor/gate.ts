@@ -176,15 +176,27 @@ export class ExecutorGate {
     return !this.credentialsAllowedForSession && this.isCredentialAction(action);
   }
 
+  private targetPlatform(): NodeJS.Platform {
+    return this.workspace.isRemotePosix ? 'linux' : process.platform;
+  }
+
+  private resolveCredentialFilePath(operand: string, cwd: string): string {
+    const resolved = this.workspace.resolve(operand, cwd);
+    return this.workspace.isRemotePosix ? resolved : fs.realpathSync.native(resolved);
+  }
+
   private isCredentialAction(action: ExecutorAction): boolean {
     if (!this.confirmsCredentials()) return false;
     if (action.kind === 'fetch') return false;
     if (action.kind === 'exec') {
       return isShareCredentialCommand(action.command, this.workspace.allRoots(), {
         cwd: action.cwd,
-        platform: process.platform,
-        resolveFilePath: (operand, cwd) => fs.realpathSync.native(this.workspace.resolve(operand, cwd)),
+        platform: this.targetPlatform(),
+        resolveFilePath: (operand, cwd) => this.resolveCredentialFilePath(operand, cwd),
       });
+    }
+    if (this.workspace.isRemotePosix) {
+      return isShareCredentialPath(path.posix.resolve(action.path));
     }
     return isShareCredentialPath(path.resolve(action.path)) || isShareCredentialPath(realPathOrAncestor(action.path));
   }
@@ -193,8 +205,8 @@ export class ExecutorGate {
     if (!this.confirmsCredentials() || action.kind !== 'exec') return null;
     return shareCredentialGitReads(action.command, this.workspace.allRoots(), {
       cwd: action.cwd,
-      platform: process.platform,
-      resolveFilePath: (operand, cwd) => fs.realpathSync.native(this.workspace.resolve(operand, cwd)),
+      platform: this.targetPlatform(),
+      resolveFilePath: (operand, cwd) => this.resolveCredentialFilePath(operand, cwd),
     });
   }
 
@@ -203,6 +215,7 @@ export class ExecutorGate {
     const option = this.options.shell;
     if (typeof option === 'function') return option();
     if (option) return option;
+    if (this.workspace.isRemotePosix) return 'posix';
     return resolveExecutorShell().dialect === 'cmd' ? 'cmd' : 'posix';
   }
 
@@ -210,7 +223,7 @@ export class ExecutorGate {
     if (action.kind !== 'exec') return null;
     return findCatastrophicDeleteTarget(action.command, this.workspace.allRoots(), {
       cwd: action.cwd,
-      platform: process.platform,
+      platform: this.targetPlatform(),
       shell: this.execShell(action),
       ...(this.options.homeDir !== undefined ? { homeDir: this.options.homeDir } : {}),
     });
@@ -254,7 +267,7 @@ export class ExecutorGate {
     if (action.kind === 'exec') {
       const verdict = classifyShellCommand(action.command, this.workspace.allRoots(), {
         cwd: action.cwd,
-        platform: process.platform,
+        platform: this.targetPlatform(),
       });
       if (verdict === 'prompt-each-time') return true;
       return this.mode === 'plan' && verdict !== 'auto-approve';

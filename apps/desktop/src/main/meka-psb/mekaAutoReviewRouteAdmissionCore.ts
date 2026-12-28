@@ -54,6 +54,8 @@ interface AdmissionDeps {
   isDeviceOnline(deviceId: string): boolean | PsbAutoReviewDeviceAvailability | Promise<boolean | PsbAutoReviewDeviceAvailability>;
   localEngines(): readonly PluginEngineView[];
   remoteEngines(deviceId: string, assertCurrent: () => void): Promise<readonly PluginEngineView[]>;
+  remoteProviders?(deviceId: string, assertCurrent: () => void): Promise<readonly ProviderView[]>;
+  remoteCodexExecServerSupported?(): boolean | Promise<boolean>;
   hasApiKey(providerId: string, agent: AgentKind): boolean;
   hasGatewayKey(): boolean;
 }
@@ -90,6 +92,7 @@ export function createMekaAutoReviewRouteAdmission(deps: AdmissionDeps) {
     assertCurrent();
     const overrides = deps.overrides();
     const deviceEngines = new Map<string, Promise<readonly PluginEngineView[]>>();
+    const deviceProviders = new Map<string, Promise<readonly ProviderView[]>>();
     const isDisabled = (providerId: string, model: string, deviceId?: string | null) => {
       if (isProviderShareAgentDeviceId(deviceId)) return false;
       const key = deviceId ? remoteProviderDisableKey(deviceId, providerId) : providerId;
@@ -108,6 +111,62 @@ export function createMekaAutoReviewRouteAdmission(deps: AdmissionDeps) {
       const model = selection.model;
       if (!engine || !providerId || !model) return denied('model-unavailable');
       if (engine !== 'acp') {
+        if (agentDeviceId) {
+          if (isSharedTaskPeer(agentDeviceId) || parseProviderSharePeer(agentDeviceId)) {
+            return denied('provider-unsupported');
+          }
+          if (engine === 'codex') {
+            const supported = deps.remoteCodexExecServerSupported
+              ? await deps.remoteCodexExecServerSupported()
+              : true;
+            assertCurrent();
+            if (!supported) return denied('remote-builtin-engine');
+          }
+          const initialAvailability = normalizeDeviceAvailability(await deps.isDeviceOnline(agentDeviceId));
+          assertCurrent();
+          if (initialAvailability === 'unavailable') return denied('provider-unavailable');
+          if (initialAvailability === 'offline') return denied('device-offline');
+          if (isDisabled(providerId, model, agentDeviceId)) return denied('model-unavailable');
+          if (!deviceProviders.has(agentDeviceId)) {
+            deviceProviders.set(
+              agentDeviceId,
+              deps.remoteProviders
+                ? deps.remoteProviders(agentDeviceId, assertCurrent).catch(() => [])
+                : Promise.resolve([]),
+            );
+          }
+          const remoteList = await deviceProviders.get(agentDeviceId);
+          assertCurrent();
+          const availability = normalizeDeviceAvailability(await deps.isDeviceOnline(agentDeviceId));
+          assertCurrent();
+          if (availability === 'unavailable') return denied('provider-unavailable');
+          if (availability === 'offline') return denied('device-offline');
+          const remoteProvider = remoteList?.find(item => item.id === providerId);
+          const decision = evaluatePsbAutoReviewCandidate({
+            agentKind: engine,
+            providerId,
+            provider: remoteProvider,
+            model,
+            agentDeviceId,
+            deviceOnline: true,
+            ...(isProviderShareAgentDeviceId(agentDeviceId) ? { shareAvailability: availability } : {}),
+          });
+          if (!decision.ok) return decision;
+          const row = remoteProvider && getModel(remoteProvider, model, engine);
+          if (!row || isDisabled(providerId, model, agentDeviceId)) return denied('model-unavailable');
+          return {
+            ok: true,
+            efforts: row.efforts ?? [],
+            execution: {
+              engine,
+              model,
+              providerId,
+              agentDeviceId,
+              reasoningEffort: selectedEffort(selection.effort, row.efforts ?? [], row.effortsUnknown === true),
+              fastMode: selection.fastMode,
+            },
+          };
+        }
         const provider = providers.find(item => item.id === providerId);
         const decision = evaluatePsbAutoReviewCandidate({
           agentKind: engine, providerId, provider, model, agentDeviceId,

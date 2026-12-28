@@ -68,4 +68,40 @@ describe('Meka MCPRouter tunnel', () => {
     );
     expect(url.searchParams.get('bundleVersion')).toBe('0.0.12');
   });
+
+  it('omits bundleVersion for codex-exec-server and classifies 1011 mode-unsupported closes as MCPR_TUNNEL_MODE_UNSUPPORTED', async () => {
+    const url = new URL(
+      buildMcprTunnelUrl('https://router.example', 'instance-1', 'codex-exec-server'),
+    );
+    expect(url.searchParams.get('mode')).toBe('codex-exec-server');
+    expect(url.searchParams.get('bundleVersion')).toBeNull();
+
+    for (const reason of ['unsupported agent-tunnel mode: codex-exec-server', 'codex exec-server unsupported on this instance']) {
+      class ClosingSocket {
+        readyState = 1;
+        binaryType?: string;
+        private readonly events = new EventEmitter();
+
+        constructor() {
+          queueMicrotask(() => this.events.emit('close', 1011, Buffer.from(reason, 'utf8')));
+        }
+
+        send() {}
+        close() {}
+        terminate() {}
+        on(event: string, callback: (...args: unknown[]) => void) {
+          this.events.on(event, callback);
+          return this;
+        }
+      }
+
+      await expect(
+        openMcprTunnel('mcpr:instance-1', {
+          mode: 'codex-exec-server',
+          getAuth: async () => ({ baseUrl: 'https://router.example', sessionToken: 'tok' }),
+          WebSocketCtor: ClosingSocket as never,
+        }),
+      ).rejects.toThrow('[MCPR_TUNNEL_MODE_UNSUPPORTED]');
+    }
+  });
 });

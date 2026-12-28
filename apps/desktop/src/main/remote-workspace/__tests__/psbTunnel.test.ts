@@ -4,7 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   PsbTunnelError,
+  buildPsbTunnelUrl,
   classifyPsbClose,
+  classifyPsbHandshakeStatus,
   openPsbTunnel,
   readPsbTunnelReadyFrameCapability,
   resetPsbTunnelReadyFrameProbeForTest,
@@ -91,7 +93,7 @@ describe('openPsbTunnel — 握手拒绝与就绪帧', () => {
           },
         }),
       ),
-    ).rejects.toThrow(/\[PSB_TUNNEL_UNREACHABLE\] handshake failed \(400\): .*mode 必须是/);
+    ).rejects.toThrow(/\[PSB_TUNNEL_MODE_UNSUPPORTED\].*mode 必须是/);
   });
 
   it.each([
@@ -314,5 +316,22 @@ describe('classifyPsbClose — 4004 的结构化原因', () => {
     expect((errors[0] as PsbTunnelError).mekaCloseInfo).toEqual({ code: 1011, signal: reason });
     expect(errors[0]!.message).toContain('tunnel closed (1011)');
     expect(errors[0]!.message).toContain(reason);
+  });
+
+  it('omits bundleVersion for codex-exec-server and classifies HTTP 400 and WS 1011 mode-unsupported errors as PSB_TUNNEL_MODE_UNSUPPORTED', () => {
+    const url = new URL(buildPsbTunnelUrl('session-1', 'codex-exec-server'));
+    expect(url.searchParams.get('mode')).toBe('codex-exec-server');
+    expect(url.searchParams.get('bundleVersion')).toBeNull();
+
+    const http400 = classifyPsbHandshakeStatus(400, '{"code":"BAD_REQUEST","message":"mode 必须是 cc-mgr|codex-appserver|pi|exec"}');
+    expect(http400.code).toBe('PSB_TUNNEL_MODE_UNSUPPORTED');
+
+    const notWired = classifyPsbClose(1011, Buffer.from('[PSB_AT_MODE_NOT_WIRED] mode=codex-exec-server'));
+    expect(notWired.code).toBe('PSB_TUNNEL_MODE_UNSUPPORTED');
+    expect(notWired.mekaCloseInfo).toEqual({ code: 1011, signal: '[PSB_AT_MODE_NOT_WIRED] mode=codex-exec-server' });
+
+    const oldCodex = classifyPsbClose(1011, Buffer.from('[PSB_AT_CODEX_EXEC_SERVER_UNSUPPORTED] codex binary too old'));
+    expect(oldCodex.code).toBe('PSB_TUNNEL_MODE_UNSUPPORTED');
+    expect(oldCodex.mekaCloseInfo).toEqual({ code: 1011, signal: '[PSB_AT_CODEX_EXEC_SERVER_UNSUPPORTED] codex binary too old' });
   });
 });

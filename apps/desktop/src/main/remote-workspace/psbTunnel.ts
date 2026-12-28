@@ -355,7 +355,7 @@ export async function openPsbTunnel(
         if (settled || responseSettled) return;
         responseSettled = true;
         response.resume();
-        fail(withUpgradeDetail(classifyPsbHandshakeStatus(status), body));
+        fail(withUpgradeDetail(classifyPsbHandshakeStatus(status, body), body));
       };
       upgradeTimer = setTimeout(finish, PSB_TUNNEL_UPGRADE_BODY_TIMEOUT_MS);
       upgradeTimer.unref?.();
@@ -371,8 +371,22 @@ export async function openPsbTunnel(
   });
 }
 
-export function classifyPsbHandshakeStatus(statusCode: number | undefined): PsbTunnelError {
+export function classifyPsbHandshakeStatus(
+  statusCode: number | undefined,
+  body?: string,
+): PsbTunnelError {
   switch (statusCode) {
+    case 400: {
+      const normalized = (body ?? '').trim();
+      if (!normalized || /BAD_REQUEST|mode\s*必须是|unsupported.*mode|invalid.*mode/i.test(normalized)) {
+        return new PsbTunnelError(
+          'PSB_TUNNEL_MODE_UNSUPPORTED',
+          'PSB 服务端版本不支持 codex-exec-server，请升级 PSB 服务端或改用 Pi 引擎',
+          null,
+        );
+      }
+      return new PsbTunnelError('PSB_TUNNEL_UNREACHABLE', 'handshake failed (400)');
+    }
     case 401:
     case 403:
       return new PsbTunnelError(
@@ -466,6 +480,17 @@ export function classifyPsbClose(code: number, reason: Buffer): PsbTunnelError {
   }
   const signal = reason.toString('utf8').trim();
   const detail = signal ? `: ${signal}` : '';
+  if (
+    code === 1011
+    && (signal.includes('[PSB_AT_MODE_NOT_WIRED]') || signal.includes('[PSB_AT_CODEX_EXEC_SERVER_UNSUPPORTED]'))
+  ) {
+    return new PsbTunnelError(
+      'PSB_TUNNEL_MODE_UNSUPPORTED',
+      `PSB 远端节点或 Codex 版本不支持 codex-exec-server，请升级远端客户端或改用 Pi 引擎${detail}`,
+      null,
+      { code: 1011, signal },
+    );
+  }
   return new PsbTunnelError('PSB_TUNNEL_UNREACHABLE', `tunnel closed (${code})${detail}`, null,
     code === 1011 ? { code, signal } : undefined);
 }

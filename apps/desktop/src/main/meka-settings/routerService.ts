@@ -179,7 +179,12 @@ function normalizeInstance(raw: JsonRecord): MekaRouterInstance {
   const supported = (agentType === 'claude' || agentType === 'codex') && !!id;
   const capabilitiesRaw = isRecord(raw.capabilities) ? raw.capabilities : null;
   const capabilities = capabilitiesRaw
-    ? { hostEgress: capabilitiesRaw.hostEgress === true }
+    ? {
+        hostEgress: capabilitiesRaw.hostEgress === true,
+        ...(capabilitiesRaw.codexExecServer !== undefined
+          ? { codexExecServer: capabilitiesRaw.codexExecServer === true }
+          : {}),
+      }
     : undefined;
   return {
     id,
