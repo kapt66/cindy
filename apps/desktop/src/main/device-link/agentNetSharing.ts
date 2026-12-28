@@ -52,6 +52,22 @@ const providerListLog = createLogger('provider-share:authority');
 const SHARING_4XX_BACKOFF_MS = [60_000, 2 * 60_000, 5 * 60_000, 15 * 60_000, 30 * 60_000] as const;
 const RENEW_TRANSIENT_BACKOFF_MS = [5_000, 10_000, 30_000, 60_000, 2 * 60_000, 5 * 60_000] as const;
 const MAX_EXECUTOR_404_BACKOFF_ENTRIES = 512;
+const MAX_AGENT_NET_INVITATION_ALIASES = 512;
+
+function mergeInvitationAliases(
+  existing: readonly string[] | undefined,
+  links: readonly { linkId?: string }[] | undefined,
+  requests: readonly { linkId?: string }[] | undefined,
+): string[] {
+  const active = [...new Set([
+    ...(links?.flatMap(l => l.linkId ? [l.linkId] : []) ?? []),
+    ...(requests?.flatMap(r => r.linkId ? [r.linkId] : []) ?? []),
+  ])];
+  const activeSet = new Set(active);
+  const historyOnly = [...new Set(existing ?? [])].filter(id => !activeSet.has(id));
+  const budget = Math.max(0, MAX_AGENT_NET_INVITATION_ALIASES - active.length);
+  return [...(budget > 0 ? historyOnly.slice(-budget) : []), ...active];
+}
 
 function httpStatusOf(error: unknown): number | undefined {
   const row = error as { status?: unknown; statusCode?: unknown; httpStatus?: unknown } | null | undefined;
@@ -1595,11 +1611,7 @@ export async function listAgentNetProviderShares(received: boolean, legacy: () =
         }
         if (route) rememberAgentNetSharingAliases(route, { members: row.memberId ? [row.memberId] : row.members?.map(m => m.memberId) ?? [],
           requests: row.requests?.map(r => r.requestId) ?? route.aliases?.requests ?? [],
-          invitations: [...new Set([
-            ...(route.aliases?.invitations ?? []),
-            ...(row.requests?.flatMap(r => r.linkId ? [r.linkId] : []) ?? []),
-            ...(row.links?.flatMap(l => l.linkId ? [l.linkId] : []) ?? []),
-          ])] });
+          invitations: mergeInvitationAliases(route.aliases?.invitations, row.links, row.requests) });
         if (received && row.memberId) {
           const shareKey = keyOf('provider-share', row.shareId);
           const online = Boolean(row.hostDeviceOnline ?? row.hostOnline);

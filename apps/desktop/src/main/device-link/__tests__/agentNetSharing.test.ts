@@ -78,7 +78,7 @@ vi.mock('../agentNetRuntime.js', () => ({ supportsPrivateAgentNetSharing: () => 
   openScopedAgentNetAppSocket: vi.fn(), setAgentNetScopedSessionRoute: (route: (peer: string) => unknown) => { state.sessionRoute = route; } }));
 import { selectedAgentNetSharingRoute, rememberAgentNetSharingService, requestAgentNetSharing,
   joinAgentNetSharedTask, agentNetSharingRoute, stopAgentNetSharing, captureAgentNetSharingBoundaryClose, bindAgentNetSharing,
-  listAgentNetSharedTasks, rememberAgentNetSharingHost, retireAgentNetSharingGuest, forgetAgentNetSharingRelay,
+  listAgentNetSharedTasks, rememberAgentNetSharingAliases, rememberAgentNetSharingHost, retireAgentNetSharingGuest, forgetAgentNetSharingRelay,
   waitAgentNetProviderExecutorProof, checkAgentNetProviderExecutor, wakeAgentNetSharing,
   agentNetSharingVaultUnreadable, backupUnreadableAgentNetSharingVaults, takePendingAgentNetProviderShareDiscovery } from '../agentNetSharing.js';
 import { checkProviderShareDelegation, isAgentNetProviderShare, isLegacyProviderShareAvailabilityAllowed, resolveAgentNetProviderShareLink, providerShareApi, providerShareLinkFor, providerShareHiddenByEncryptedOnly } from '../providerShareApi.js';
@@ -2226,6 +2226,96 @@ it('indexes unused link ids from listOwned so revokeLink routes to the private r
   expect(owned[0]?.links?.map(item => item.linkId)).toEqual([linkId]);
   await providerShareApi.revokeLink(linkId);
   expect(state.http.mock.calls.some(([url]) => String(url).endsWith(`/provider-shares/links/${linkId}/revoke`))).toBe(true);
+});
+
+it('retains all active invitation aliases and trims only oldest historical entries on listOwned sync', async () => {
+  const shareId = 'private-host-share-prune';
+  const baseRoute = selectedAgentNetSharingRoute('provider-share')!;
+  const hostRoute = { ...baseRoute, resourceId: shareId, hostDeviceId: 'self-device' };
+  const historical = Array.from({ length: 600 }, (_, i) => `hist-${String(i).padStart(4, '0')}`);
+  const activeLink = 'a'.repeat(64);
+  const activeReqLink = 'b'.repeat(64);
+  rememberAgentNetSharingHost('provider-share', shareId, hostRoute);
+  rememberAgentNetSharingAliases(agentNetSharingRoute('provider-share', shareId)!, {
+    invitations: [...historical, activeLink],
+  });
+
+  state.http.mockImplementation(async (url: string, init?: RequestInit) => {
+    const pathname = new URL(String(url)).pathname;
+    if (pathname.endsWith('/provider-shares') && (!init?.method || init.method === 'GET')) {
+      return Response.json({
+        shares: [{
+          shareId,
+          providerId: 'claude',
+          providerLabel: 'Claude',
+          hostDeviceId: 'self-device',
+          createdAt: '2026-10-01T00:00:00.000Z',
+          requests: [{
+            requestId: 'req-prune-1',
+            linkId: activeReqLink,
+            displayName: 'Guest',
+            avatarUrl: null,
+            region: 'global',
+            pairingCode: '1234',
+            createdAt: '2026-10-01T00:00:00.000Z',
+            expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+          }],
+          members: [],
+          links: [{ linkId: activeLink, createdAt: '2026-10-01T00:00:00.000Z', expiresAt: new Date(Date.now() + 86_400_000).toISOString() }],
+        }],
+      });
+    }
+    throw new Error(`Unexpected request: ${init?.method ?? 'GET'} ${url}`);
+  });
+
+  await providerShareApi.listOwned();
+  const updated = agentNetSharingRoute('provider-share', shareId)?.aliases?.invitations ?? [];
+  expect(updated).toHaveLength(512);
+  expect(updated[0]).toBe('hist-0090');
+  expect(updated[509]).toBe('hist-0599');
+  expect(updated.slice(-2)).toEqual([activeLink, activeReqLink]);
+});
+
+it('drops all historical invitation aliases without slice(-0) overflow when active links reach or exceed 512', async () => {
+  const shareId = 'private-host-share-overflow';
+  const baseRoute = selectedAgentNetSharingRoute('provider-share')!;
+  const hostRoute = { ...baseRoute, resourceId: shareId, hostDeviceId: 'self-device' };
+  const historical = ['hist-old-1', 'hist-old-2', 'hist-old-3'];
+  const activeLinks = Array.from({ length: 520 }, (_, i) => i.toString(16).padStart(64, '0'));
+  rememberAgentNetSharingHost('provider-share', shareId, hostRoute);
+  rememberAgentNetSharingAliases(agentNetSharingRoute('provider-share', shareId)!, {
+    invitations: historical,
+  });
+
+  state.http.mockImplementation(async (url: string, init?: RequestInit) => {
+    const pathname = new URL(String(url)).pathname;
+    if (pathname.endsWith('/provider-shares') && (!init?.method || init.method === 'GET')) {
+      return Response.json({
+        shares: [{
+          shareId,
+          providerId: 'claude',
+          providerLabel: 'Claude',
+          hostDeviceId: 'self-device',
+          createdAt: '2026-10-01T00:00:00.000Z',
+          requests: [],
+          members: [],
+          links: activeLinks.map(id => ({
+            linkId: id,
+            createdAt: '2026-10-01T00:00:00.000Z',
+            expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+          })),
+        }],
+      });
+    }
+    throw new Error(`Unexpected request: ${init?.method ?? 'GET'} ${url}`);
+  });
+
+  await providerShareApi.listOwned();
+  const updated = agentNetSharingRoute('provider-share', shareId)?.aliases?.invitations ?? [];
+  expect(updated).toEqual(activeLinks);
+  for (const oldId of historical) {
+    expect(updated).not.toContain(oldId);
+  }
 });
 
 it.each([false, true])('waits for Retry-After in received lists (healthy second origin: %s)', async (partial) => {

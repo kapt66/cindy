@@ -4,6 +4,7 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 import type { AgentNetSharingRoute, ProviderShareMemberCommit } from './agentNetSharing.js';
 
 export const PRIVATE_PROVIDER_SHARE_IDENTITY_CARD = 'private-device';
+export const MAX_PROVIDER_SHARE_INVITATION_ALIASES = 512;
 
 export type ProviderShareAliasCategory = 'members' | 'requests' | 'invitations';
 type MemberStatus = 'active' | 'paused' | 'removed';
@@ -52,7 +53,13 @@ export function addProviderShareAlias(
   id: string,
 ): void {
   const latest = ports.route(route.resourceId) ?? route;
-  ports.rememberAliases(latest, { [category]: [...new Set([...(latest.aliases?.[category] ?? []), id])] });
+  const existing = latest.aliases?.[category] ?? [];
+  if (category === 'invitations') {
+    const next = [...existing.filter(entry => entry !== id), id].slice(-MAX_PROVIDER_SHARE_INVITATION_ALIASES);
+    ports.rememberAliases(latest, { invitations: next });
+    return;
+  }
+  ports.rememberAliases(latest, { [category]: [...new Set([...existing, id])] });
 }
 
 export function createProviderShareAliasApi(ports: ProviderShareAliasPorts): ProviderShareAliasApi {
@@ -94,10 +101,21 @@ export function createProviderShareAliasApi(ports: ProviderShareAliasPorts): Pro
       ports.rememberService(route);
       const result = await ports.scoped(route).createLink(payload);
       ports.rememberHost(result.shareId, route);
-      addAlias({ ...route, resourceId: result.shareId }, 'invitations', ports.sha256Hex(result.invitation));
+      const hostRoute = { ...route, resourceId: result.shareId };
+      const invitationDigest = ports.sha256Hex(result.invitation);
+      addAlias(hostRoute, 'invitations', invitationDigest);
+      if (result.linkId && result.linkId !== invitationDigest) {
+        addAlias(hostRoute, 'invitations', result.linkId);
+      }
       return result;
     },
-    revokeLink: id => aliasApi('invitations', id).api.revokeLink(id),
+    async revokeLink(id) {
+      const { route, api } = aliasApi('invitations', id);
+      if (!route && !ports.allowsLegacy()) {
+        throwIpcError('NOT_FOUND', 'Share link not found');
+      }
+      return api.revokeLink(id);
+    },
     preview: invitation => aliasApi('invitations', ports.sha256Hex(invitation), { allowLegacyOnUnreadableVault: true }).api.preview(invitation),
     async sendRequest(invitation, card) {
       const { route, api } = aliasApi('invitations', ports.sha256Hex(invitation), { allowLegacyOnUnreadableVault: true });

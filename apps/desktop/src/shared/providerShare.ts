@@ -154,6 +154,7 @@ export interface ProviderShareLinkCreated {
   link: string;
   expiresAt: string;
   linkId?: string;
+  shareId?: string;
 }
 
 export interface ProviderShareRequestedEvent {

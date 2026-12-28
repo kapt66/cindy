@@ -60,7 +60,7 @@ export interface ProviderShareCreateLinkPorts {
   listProviders(): Promise<readonly ProviderView[]>;
   deviceId(): string | null | undefined;
   createLink(input: { providerId: string; providerLabel: string; deviceName: string }, assertCurrent: () => void):
-    Promise<{ invitation: string; expiresAt: string; linkId?: string }>;
+    Promise<{ invitation: string; expiresAt: string; linkId?: string; shareId?: string }>;
   markActive(): void;
   refresh(reason: string): Promise<void>;
   linkFor(invitation: string): string;
@@ -113,7 +113,12 @@ export async function createProviderShareLink(
   ports.markActive();
   void ports.refresh('link');
   const link = ports.linkFor(created.invitation);
-  return { link, expiresAt: created.expiresAt, ...(created.linkId ? { linkId: created.linkId } : {}) };
+  return {
+    link,
+    expiresAt: created.expiresAt,
+    ...(created.linkId ? { linkId: created.linkId } : {}),
+    ...(created.shareId ? { shareId: created.shareId } : {}),
+  };
 }
 
 export interface ProviderShareOwnerWritePorts {

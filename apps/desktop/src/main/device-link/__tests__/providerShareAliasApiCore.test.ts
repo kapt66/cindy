@@ -2,7 +2,13 @@ import { describe, expect, it } from 'vitest';
 import type { ProviderShareApi } from '@cindy/device-link';
 
 import type { AgentNetSharingRoute } from '../agentNetSharing.js';
-import { createProviderShareAliasApi, PRIVATE_PROVIDER_SHARE_IDENTITY_CARD, type ProviderShareAliasPorts } from '../providerShareAliasApiCore.js';
+import {
+  addProviderShareAlias,
+  createProviderShareAliasApi,
+  MAX_PROVIDER_SHARE_INVITATION_ALIASES,
+  PRIVATE_PROVIDER_SHARE_IDENTITY_CARD,
+  type ProviderShareAliasPorts,
+} from '../providerShareAliasApiCore.js';
 
 const route: AgentNetSharingRoute = { v: 3, kind: 'provider-share', resourceId: 'pending-resource', server: 'https://relay.example',
   networkId: 'private:n', rootPublicKey: 'root', hostDeviceId: 'host-device', region: 'global' };
@@ -120,5 +126,48 @@ describe('provider share alias api', () => {
     const strict = ports({ alias: unreadable, allowsLegacy: () => false });
     expect(() => createProviderShareAliasApi(strict.value).withdraw('req-1')).toThrow('AGENT_NET_SHARING_VAULT_UNREADABLE');
     expect(strict.log).toEqual([]);
+  });
+
+  it('records both sha256Hex(invitation) and distinct linkId on createLink without duplicating identical values', async () => {
+    const distinct = ports();
+    distinct.responses.createLink = { shareId: 'share-1', invitation: 'inv', linkId: 'link-id-1' };
+    await createProviderShareAliasApi(distinct.value).createLink({ providerId: 'p' } as never);
+    expect(distinct.vault[0].aliases?.invitations).toEqual(['h(inv)', 'link-id-1']);
+
+    const same = ports();
+    same.responses.createLink = { shareId: 'share-1', invitation: 'inv', linkId: 'h(inv)' };
+    await createProviderShareAliasApi(same.value).createLink({ providerId: 'p' } as never);
+    expect(same.vault[0].aliases?.invitations).toEqual(['h(inv)']);
+  });
+
+  it('throws NOT_FOUND on revokeLink alias miss when legacy is disabled, without calling legacy', async () => {
+    const strict = ports({ allowsLegacy: () => false });
+    await expect(createProviderShareAliasApi(strict.value).revokeLink('missing-link')).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+      message: expect.stringContaining('Share link not found'),
+    });
+    expect(strict.log).toEqual([]);
+
+    const withLegacy = ports({ allowsLegacy: () => true });
+    await createProviderShareAliasApi(withLegacy.value).revokeLink('legacy-link');
+    expect(withLegacy.log).toEqual(['revokeLink:["legacy-link"]']);
+  });
+
+  it('caps invitation aliases to 512 keeping newest entries at tail and promoting reused ids to tail', () => {
+    const p = ports();
+    const initial = Array.from({ length: MAX_PROVIDER_SHARE_INVITATION_ALIASES }, (_, i) => `id-${i}`);
+    p.vault.push({ ...route, resourceId: 'share-1', aliases: { invitations: initial } });
+
+    addProviderShareAlias(p.value, { ...route, resourceId: 'share-1' }, 'invitations', 'id-0');
+    const afterPromote = p.vault[0].aliases?.invitations ?? [];
+    expect(afterPromote).toHaveLength(MAX_PROVIDER_SHARE_INVITATION_ALIASES);
+    expect(afterPromote[0]).toBe('id-1');
+    expect(afterPromote[afterPromote.length - 1]).toBe('id-0');
+
+    addProviderShareAlias(p.value, { ...route, resourceId: 'share-1' }, 'invitations', 'id-new');
+    const afterAppend = p.vault[0].aliases?.invitations ?? [];
+    expect(afterAppend).toHaveLength(MAX_PROVIDER_SHARE_INVITATION_ALIASES);
+    expect(afterAppend[0]).toBe('id-2');
+    expect(afterAppend.slice(-2)).toEqual(['id-0', 'id-new']);
   });
 });
