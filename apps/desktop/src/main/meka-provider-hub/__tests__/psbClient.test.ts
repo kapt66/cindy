@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { MekaPsbModelAccessDeps } from '../../meka-psb/mekaPsbModelAccess.js';
-import { createMekaProviderHubPsbClient } from '../psbClient.js';
+import { createMekaProviderHubPsbClient, MekaProviderHubPsbError } from '../psbClient.js';
 
 function makeJsonResponse(body: unknown, url: string, status = 200): Response {
   const response = new Response(JSON.stringify(body), {
@@ -335,5 +335,258 @@ describe('createMekaProviderHubPsbClient response envelope unwrapping', () => {
         windows: [{ windowMinutes: 525_600 }],
       },
     });
+  });
+
+  it('safely parses optional localProviderId in getPendingPairings', async () => {
+    const fetcher = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      return makeJsonResponse({
+        data: {
+          ok: true,
+          jobs: [
+            {
+              jobId: 'mhp_1',
+              sourceId: 'mhs_1',
+              localProviderId: '  anthropic  ',
+              providerName: 'Anthropic',
+              cindyShareId: 'sh-1',
+            },
+            {
+              jobId: 'mhp_2',
+              sourceId: 'mhs_2',
+              localProviderId: '   ',
+              providerName: 'OpenAI',
+              cindyShareId: null,
+            },
+            {
+              jobId: 'mhp_3',
+              sourceId: 'mhs_3',
+              providerName: 'Gemini',
+              cindyShareId: null,
+            },
+          ],
+        },
+      }, url);
+    }) as unknown as typeof fetch;
+
+    const client = createMekaProviderHubPsbClient(makeDeps(fetcher));
+    const pending = await client.getPendingPairings({ cindyAccountHash: 'h1', authRealm: 'cn' });
+    expect(pending.jobs[0]?.localProviderId).toBe('anthropic');
+    expect(pending.jobs[1]?.localProviderId).toBeUndefined();
+    expect('localProviderId' in pending.jobs[1]!).toBe(false);
+    expect(pending.jobs[2]?.localProviderId).toBeUndefined();
+  });
+
+  it('supports adoptMembership and retryMembershipConflict with separate cooldowns, MEKA_HUB_SOURCE_NOT_FOUND preservation, and resetCooldowns', async () => {
+    let nowMs = 1_700_000_000_000;
+    let adoptStatus = 200;
+    let adoptBody: unknown = { data: { ok: true, sourceId: 'mhs_1', membershipState: 'guest_joined', adopted: true } };
+    let retryStatus = 200;
+    let retryBody: unknown = { data: { ok: true, sourceId: 'mhs_1', reset: true, membershipState: 'need_invite' } };
+    let quotaStatus = 403;
+    let adoptCalls = 0;
+    let retryCalls = 0;
+    let quotaCalls = 0;
+
+    const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.endsWith('/api/meka/provider-hub/memberships/adopt')) {
+        adoptCalls += 1;
+        expect(init?.method).toBe('POST');
+        return makeJsonResponse(adoptBody, url, adoptStatus);
+      }
+      if (url.endsWith('/api/meka/provider-hub/memberships/retry')) {
+        retryCalls += 1;
+        expect(init?.method).toBe('POST');
+        return makeJsonResponse(retryBody, url, retryStatus);
+      }
+      if (url.endsWith('/api/meka/provider-hub/sharer/quota')) {
+        quotaCalls += 1;
+        return makeJsonResponse(
+          quotaStatus === 200 ? { data: { ok: true, updated: 1 } } : { error: 'Forbidden' },
+          url,
+          quotaStatus,
+        );
+      }
+      return makeJsonResponse({ ok: true }, url, 200);
+    }) as unknown as typeof fetch;
+
+    const client = createMekaProviderHubPsbClient(makeDeps(fetcher), { now: () => nowMs });
+
+    const adoptOk = await client.adoptMembership({
+      sourceId: 'mhs_1',
+      cindyShareId: 'sh-1',
+      cindyMemberId: 'mem-1',
+      cindyAccountHash: 'hash-1',
+      authRealm: 'cn',
+    });
+    expect(adoptOk).toEqual({
+      supported: true,
+      sourceId: 'mhs_1',
+      membershipState: 'guest_joined',
+      adopted: true,
+    });
+
+    const retryOk = await client.retryMembershipConflict({
+      sourceId: 'mhs_1',
+      cindyAccountHash: 'hash-1',
+      authRealm: 'cn',
+    });
+    expect(retryOk).toEqual({
+      supported: true,
+      sourceId: 'mhs_1',
+      reset: true,
+      membershipState: 'need_invite',
+    });
+
+    adoptStatus = 404;
+    adoptBody = {
+      error: {
+        code: 'NOT_FOUND',
+        message: 'Source not found',
+        details: { code: 'MEKA_HUB_SOURCE_NOT_FOUND' },
+      },
+    };
+    await expect(
+      client.adoptMembership({
+        sourceId: 'mhs_deleted',
+        cindyShareId: 'sh-deleted',
+        cindyMemberId: 'mem-deleted',
+      }),
+    ).rejects.toSatisfy((error: unknown) => (
+      error instanceof MekaProviderHubPsbError
+      && error.status === 404
+      && error.code === 'MEKA_HUB_SOURCE_NOT_FOUND'
+    ));
+
+    adoptStatus = 409;
+    adoptBody = {
+      error: {
+        code: 'CONFLICT',
+        message: 'Member already bound',
+        details: { code: 'MEMBER_ALREADY_BOUND' },
+      },
+    };
+    await expect(
+      client.adoptMembership({
+        sourceId: 'mhs_bound',
+        cindyShareId: 'sh-bound',
+        cindyMemberId: 'mem-bound',
+      }),
+    ).rejects.toSatisfy((error: unknown) => (
+      error instanceof MekaProviderHubPsbError
+      && error.status === 409
+      && error.code === 'MEMBER_ALREADY_BOUND'
+    ));
+
+    adoptStatus = 200;
+    adoptBody = { data: { ok: true, sourceId: 'mhs_2', membershipState: 'guest_joined', adopted: true } };
+    const afterSourceNotFound = await client.adoptMembership({
+      sourceId: 'mhs_2',
+      cindyShareId: 'sh-2',
+      cindyMemberId: 'mem-2',
+    });
+    expect(afterSourceNotFound).toEqual({
+      supported: true,
+      sourceId: 'mhs_2',
+      membershipState: 'guest_joined',
+      adopted: true,
+    });
+    expect(adoptCalls).toBe(4);
+
+    retryStatus = 404;
+    retryBody = {
+      error: {
+        code: 'NOT_FOUND',
+        message: 'Source not found',
+        details: { code: 'MEKA_HUB_SOURCE_NOT_FOUND' },
+      },
+    };
+    await expect(
+      client.retryMembershipConflict({ sourceId: 'mhs_deleted' }),
+    ).rejects.toSatisfy((error: unknown) => (
+      error instanceof MekaProviderHubPsbError
+      && error.status === 404
+      && error.code === 'MEKA_HUB_SOURCE_NOT_FOUND'
+    ));
+
+    adoptStatus = 404;
+    adoptBody = { error: { code: 'NOT_FOUND', message: 'Route not found' } };
+    expect(
+      await client.adoptMembership({
+        sourceId: 'mhs_1',
+        cindyShareId: 'sh-1',
+        cindyMemberId: 'mem-1',
+      }),
+    ).toEqual({ supported: false });
+    expect(adoptCalls).toBe(5);
+
+    nowMs += 5 * 60_000;
+    expect(
+      await client.adoptMembership({
+        sourceId: 'mhs_1',
+        cindyShareId: 'sh-1',
+        cindyMemberId: 'mem-1',
+      }),
+    ).toEqual({ supported: false });
+    expect(adoptCalls).toBe(5);
+
+    retryStatus = 200;
+    retryBody = { data: { ok: true, sourceId: 'mhs_1', reset: false, membershipState: 'need_invite' } };
+    expect(
+      await client.retryMembershipConflict({ sourceId: 'mhs_1' }),
+    ).toEqual({
+      supported: true,
+      sourceId: 'mhs_1',
+      reset: false,
+      membershipState: 'need_invite',
+    });
+    expect(retryCalls).toBe(3);
+
+    retryStatus = 403;
+    retryBody = { error: 'Forbidden' };
+    expect(await client.retryMembershipConflict({ sourceId: 'mhs_1' })).toEqual({ supported: false });
+    expect(retryCalls).toBe(4);
+    expect(await client.retryMembershipConflict({ sourceId: 'mhs_1' })).toEqual({ supported: false });
+    expect(retryCalls).toBe(4);
+
+    const quotaItem = {
+      hostDeviceId: 'dev-1',
+      localProviderId: 'anthropic',
+      quotaSummary: {
+        state: 'available' as const,
+        updatedAt: nowMs,
+        windows: [],
+      },
+    };
+    expect(await client.reportSharerQuota([quotaItem])).toEqual({ supported: false });
+    expect(quotaCalls).toBe(1);
+    expect(await client.reportSharerQuota([quotaItem])).toEqual({ supported: false });
+    expect(quotaCalls).toBe(1);
+
+    client.resetCooldowns();
+    adoptStatus = 200;
+    adoptBody = { data: { ok: true, sourceId: 'mhs_1', membershipState: 'guest_joined', adopted: true } };
+    retryStatus = 200;
+    retryBody = { data: { ok: true, sourceId: 'mhs_1', reset: true, membershipState: 'need_invite' } };
+    quotaStatus = 200;
+
+    expect(
+      await client.adoptMembership({
+        sourceId: 'mhs_1',
+        cindyShareId: 'sh-1',
+        cindyMemberId: 'mem-1',
+      }),
+    ).toEqual({ supported: true, sourceId: 'mhs_1', membershipState: 'guest_joined', adopted: true });
+    expect(await client.retryMembershipConflict({ sourceId: 'mhs_1' })).toEqual({
+      supported: true,
+      sourceId: 'mhs_1',
+      reset: true,
+      membershipState: 'need_invite',
+    });
+    expect(await client.reportSharerQuota([quotaItem])).toEqual({ supported: true, updated: 1 });
+    expect(adoptCalls).toBe(6);
+    expect(retryCalls).toBe(5);
+    expect(quotaCalls).toBe(2);
   });
 });

@@ -1,12 +1,24 @@
 import { BrowserWindow } from 'electron';
-import { MEKA_PROVIDER_HUB_IPC, type MekaProviderHubCapabilitiesData, type MekaProviderHubCatalogSnapshot, type MekaProviderHubDeviceLinkIssue } from '../../shared/mekaProviderHub.js';
+import {
+  MEKA_PROVIDER_HUB_IPC,
+  type MekaHubMembershipState,
+  type MekaProviderHubCapabilitiesData,
+  type MekaProviderHubCatalogSnapshot,
+  type MekaProviderHubDeviceLinkIssue,
+} from '../../shared/mekaProviderHub.js';
 import { isAppSessionBoundaryPending, onAppSessionInvalidated } from '../appSessionState.js';
 import { getActiveAuthRealm, getAuthState, getDeviceId, onAuthStateChange } from '../authManager.js';
 import { getConnectionTokenProvider } from '../cindy-brain/index.js';
 import { deviceName } from '../device-link/deviceName.js';
 import { getDeviceLinkStatus, remoteInvoke } from '../device-link/index.js';
 import { defaultDeps as deviceDirectoryDeps, handleListDevices } from '../device-link/ipc.js';
-import { getReceivedShares, refreshReceivedShares, sendProviderShareRequest } from '../device-link/providerShareGuest.js';
+import {
+  getConfirmedReceivedShareIds,
+  getReceivedShares,
+  onProviderShareReceivedChanged,
+  refreshReceivedShares,
+  sendProviderShareRequest,
+} from '../device-link/providerShareGuest.js';
 import { getProviderShareHostSnapshot, onProviderShareHostChanged, refreshProviderShareHost } from '../device-link/providerShareHost.js';
 import { setProviderShareMemberReadyFence } from '../device-link/providerShareMemberReady.js';
 import {
@@ -49,6 +61,33 @@ import { desktopMekaProviderHubStateStore } from './stateStore.js';
 
 const log = createLogger('meka-provider-hub');
 const BACKGROUND_SYNC_INTERVAL_MS = 30_000;
+const RECEIVED_SHARE_CONSUMER_REFRESH_DEBOUNCE_MS = 1_000;
+const RECEIVED_SHARE_CONSUMER_REFRESH_COOLDOWN_MS = 5_000;
+const ELIGIBLE_RECEIVED_REFRESH_STATES = new Set<MekaHubMembershipState>([
+  'unpaired',
+  'need_invite',
+  'invite_issued',
+  'guest_joined',
+  'manual_conflict',
+  'removed',
+]);
+
+function computeReceivedSharesFingerprint(): string {
+  return getReceivedShares()
+    .map((s) => `${s.shareId}:${s.memberId}:${s.hostDeviceId}:${s.providerId}`)
+    .sort()
+    .join('|');
+}
+
+function hasEligibleCatalogCandidate(snapshot: MekaProviderHubCatalogSnapshot): boolean {
+  return snapshot.sharedSources.some(
+    (source) =>
+      source.bindMode === 'share'
+      && source.sourceStatus !== 'closed'
+      && ELIGIBLE_RECEIVED_REFRESH_STATES.has(source.membershipState)
+      && source.models.some((model) => model.effectiveStatus === 'open'),
+  );
+}
 
 const psbDeps: MekaPsbModelAccessDeps = {
   getAuthState,
@@ -133,6 +172,7 @@ function createDesktopService(): MekaProviderHubDesktopService {
     sendSilentShareRequest: (link) => sendProviderShareRequest(link, { silent: true }),
     getReceivedShares,
     refreshReceivedShares,
+    isReceivedSharesConfirmed: () => getConfirmedReceivedShareIds() !== null,
     onCatalogChanged(snapshot) {
       notifyMekaManagedProviderChanged();
       broadcastCatalogChanged(snapshot);
@@ -335,6 +375,15 @@ export function startMekaProviderHubLifecycle(): void {
     return scope ? `${scope.authRealm}:${scope.dataOwnerId}` : null;
   };
   let lastScopeKey = scopeKeyOf();
+  let lastReceivedFingerprint = computeReceivedSharesFingerprint();
+  let lastReceivedRefreshAt = -Infinity;
+  let receivedRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+  const clearReceivedRefreshTimer = () => {
+    if (receivedRefreshTimer) {
+      clearTimeout(receivedRefreshTimer);
+      receivedRefreshTimer = null;
+    }
+  };
   const timer = setInterval(() => {
     void service.tickBackground();
   }, BACKGROUND_SYNC_INTERVAL_MS);
@@ -344,6 +393,8 @@ export function startMekaProviderHubLifecycle(): void {
     const nextScopeKey = scopeKeyOf();
     if (!nextScopeKey || nextScopeKey !== lastScopeKey) {
       lastScopeKey = nextScopeKey;
+      clearReceivedRefreshTimer();
+      lastReceivedFingerprint = computeReceivedSharesFingerprint();
       service.clearSession();
     }
     if (nextScopeKey) {
@@ -352,6 +403,8 @@ export function startMekaProviderHubLifecycle(): void {
   });
   const stopInvalidation = onAppSessionInvalidated(() => {
     lastScopeKey = scopeKeyOf();
+    clearReceivedRefreshTimer();
+    lastReceivedFingerprint = computeReceivedSharesFingerprint();
     service.clearSession();
     void service.tickBackground();
   });
@@ -360,6 +413,31 @@ export function startMekaProviderHubLifecycle(): void {
     if (state?.hubEnabled || (state && Object.keys(state.pendingInvites).length > 0)) {
       service.scheduleAutoSync('share-host');
     }
+  });
+  const stopReceivedShares = onProviderShareReceivedChanged((changed) => {
+    if (!changed) return;
+    const nextFingerprint = computeReceivedSharesFingerprint();
+    if (nextFingerprint === lastReceivedFingerprint) return;
+    lastReceivedFingerprint = nextFingerprint;
+    if (!readAuthScope()) return;
+    if (!hasEligibleCatalogCandidate(service.getCatalog())) return;
+    if (receivedRefreshTimer) return;
+    const elapsedMs = Date.now() - lastReceivedRefreshAt;
+    const delayMs = Math.max(
+      RECEIVED_SHARE_CONSUMER_REFRESH_DEBOUNCE_MS,
+      RECEIVED_SHARE_CONSUMER_REFRESH_COOLDOWN_MS - elapsedMs,
+    );
+    receivedRefreshTimer = setTimeout(() => {
+      receivedRefreshTimer = null;
+      lastReceivedRefreshAt = Date.now();
+      if (!readAuthScope()) return;
+      void service.refreshCatalog().catch((error: unknown) => {
+        log.warn('Meka Provider Hub consumer refresh failed after received shares changed', {
+          error: String(error),
+        });
+      });
+    }, delayMs);
+    receivedRefreshTimer.unref?.();
   });
   const stopActiveCatalog = onActiveCatalogChanged(() => {
     service.scheduleAutoSync('local-catalog');
@@ -380,10 +458,12 @@ export function startMekaProviderHubLifecycle(): void {
 
   disposeLifecycle = () => {
     clearInterval(timer);
+    clearReceivedRefreshTimer();
     service.cancelAutoSync();
     stopAuth();
     stopInvalidation();
     stopHostSnapshot();
+    stopReceivedShares();
     stopActiveCatalog();
     stopProviderDisable();
     stopPluginEngines();

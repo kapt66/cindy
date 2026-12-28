@@ -22,7 +22,9 @@ import {
 } from '../meka-psb/mekaPsbModelAccess.js';
 
 const PSB_HUB_MAX_JSON_BYTES = 4 * 1024 * 1024;
+const PSB_HUB_MAX_ERROR_BYTES = 16 * 1024;
 const PSB_HUB_TIMEOUT_MS = 25_000;
+const PSB_ERROR_CODE_RE = /^[A-Za-z0-9_.:-]{1,128}$/;
 
 export interface PsbHubSyncSourceInput {
   hostDeviceId: string;
@@ -132,6 +134,7 @@ export interface PsbHubPendingPairingItem {
   ownerName: string;
   hostDeviceId: string;
   hostDeviceName: string;
+  localProviderId?: string;
   providerName: string;
   cindyShareId: string | null;
   inviteUrl: string;
@@ -200,8 +203,76 @@ export type PsbHubSharerQuotaReportResult =
   | { readonly supported: true; readonly updated: number }
   | { readonly supported: false };
 
+export interface PsbHubAdoptMembershipInput {
+  sourceId: string;
+  cindyShareId: string;
+  cindyMemberId: string;
+  cindyAccountHash?: string;
+  authRealm?: 'cn' | 'global';
+  memberJoinedAt?: number | null;
+}
+
+export type PsbHubAdoptMembershipResult =
+  | { readonly supported: false }
+  | {
+      readonly supported: true;
+      readonly sourceId: string;
+      readonly membershipState: MekaHubMembershipState;
+      readonly adopted: boolean;
+    };
+
+export interface PsbHubRetryMembershipConflictInput {
+  sourceId: string;
+  cindyAccountHash?: string;
+  authRealm?: 'cn' | 'global';
+}
+
+export type PsbHubRetryMembershipConflictResult =
+  | { readonly supported: false }
+  | {
+      readonly supported: true;
+      readonly sourceId: string;
+      readonly reset: boolean;
+      readonly membershipState: MekaHubMembershipState;
+    };
+
 const PSB_QUOTA_UNSUPPORTED_COOLDOWN_MS = 10 * 60_000;
+const PSB_ADOPT_UNSUPPORTED_COOLDOWN_MS = 10 * 60_000;
+const PSB_RETRY_UNSUPPORTED_COOLDOWN_MS = 10 * 60_000;
 const MAX_PSB_QUOTA_REPORT_BATCH = 100;
+
+function asPlainRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function readValidPsbErrorCode(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return PSB_ERROR_CODE_RE.test(trimmed) ? trimmed : undefined;
+}
+
+function extractPsbErrorCode(parsed: unknown): string | undefined {
+  const record = asPlainRecord(parsed);
+  if (!record) return undefined;
+  const nested = asPlainRecord(record.error);
+  const nestedDetails = nested ? asPlainRecord(nested.details) : null;
+  const topDetails = asPlainRecord(record.details);
+  return (
+    readValidPsbErrorCode(nestedDetails?.code)
+    ?? readValidPsbErrorCode(topDetails?.code)
+    ?? readValidPsbErrorCode(nested?.code)
+    ?? readValidPsbErrorCode(record.code)
+  );
+}
+
+function isUnsupportedHubEndpointError(error: unknown): boolean {
+  return (
+    error instanceof MekaProviderHubPsbError
+    && (error.status === 403 || (error.status === 404 && error.code !== 'MEKA_HUB_SOURCE_NOT_FOUND'))
+  );
+}
 
 export function createMekaProviderHubPsbClient(
   deps: MekaPsbModelAccessDeps,
@@ -209,6 +280,8 @@ export function createMekaProviderHubPsbClient(
 ) {
   const now = () => options?.now?.() ?? Date.now();
   let quotaEndpointUnsupportedUntil = 0;
+  let adoptEndpointUnsupportedUntil = 0;
+  let retryEndpointUnsupportedUntil = 0;
   async function requestJson<T>(
     method: 'GET' | 'POST' | 'PUT' | 'DELETE',
     pathWithQuery: string,
@@ -246,8 +319,22 @@ export function createMekaProviderHubPsbClient(
       }
       const failure = mekaBearerHttpFailure(response, url);
       if (failure) {
-        mekaCancelResponse(response);
-        throw new MekaProviderHubPsbError(failure, `PSB hub request failed (${response.status})`, response.status);
+        if (failure === 'redirect') {
+          mekaCancelResponse(response);
+          throw new MekaProviderHubPsbError(failure, `PSB hub request failed (${response.status})`, response.status);
+        }
+        let parsedErrorCode: string | undefined;
+        try {
+          const parsedError = await mekaReadJson(response, PSB_HUB_MAX_ERROR_BYTES);
+          parsedErrorCode = extractPsbErrorCode(parsedError);
+        } catch {
+          mekaCancelResponse(response);
+        }
+        const errorCode = parsedErrorCode ?? failure;
+        const message = parsedErrorCode
+          ? `PSB hub request failed (${response.status}: ${parsedErrorCode})`
+          : `PSB hub request failed (${response.status})`;
+        throw new MekaProviderHubPsbError(errorCode, message, response.status);
       }
       const parsed = await mekaReadJson(response, PSB_HUB_MAX_JSON_BYTES);
       const unwrapped =
@@ -330,7 +417,7 @@ export function createMekaProviderHubPsbClient(
         signal,
       );
     },
-    getPendingPairings(
+    async getPendingPairings(
       query: { cindyAccountHash?: string; authRealm?: 'cn' | 'global' } = {},
       signal?: AbortSignal,
     ): Promise<{ ok: true; jobs: PsbHubPendingPairingItem[] }> {
@@ -338,12 +425,31 @@ export function createMekaProviderHubPsbClient(
       if (query.cindyAccountHash) params.set('cindyAccountHash', query.cindyAccountHash);
       if (query.authRealm) params.set('authRealm', query.authRealm);
       const qs = params.toString();
-      return requestJson(
+      const response = await requestJson<{ ok: true; jobs?: PsbHubPendingPairingItem[] }>(
         'GET',
         `/api/meka/provider-hub/pairings/pending${qs ? `?${qs}` : ''}`,
         undefined,
         signal,
       );
+      return {
+        ...response,
+        jobs: (response.jobs ?? []).map((job) => {
+          const rawLocalProviderId = (job as { localProviderId?: unknown }).localProviderId;
+          const localProviderId =
+            typeof rawLocalProviderId === 'string' && rawLocalProviderId.trim().length > 0
+              ? rawLocalProviderId.trim()
+              : undefined;
+          if (localProviderId !== undefined) {
+            return { ...job, localProviderId };
+          }
+          if ('localProviderId' in job) {
+            const cleaned = { ...job };
+            delete cleaned.localProviderId;
+            return cleaned;
+          }
+          return job;
+        }),
+      };
     },
     claimPairingJob(
       jobId: string,
@@ -363,6 +469,77 @@ export function createMekaProviderHubPsbClient(
         input,
         signal,
       );
+    },
+    async adoptMembership(
+      input: PsbHubAdoptMembershipInput,
+      signal?: AbortSignal,
+    ): Promise<PsbHubAdoptMembershipResult> {
+      if (now() < adoptEndpointUnsupportedUntil) {
+        return { supported: false };
+      }
+      try {
+        const response = await requestJson<{
+          ok?: boolean;
+          sourceId: string;
+          membershipState: MekaHubMembershipState;
+          adopted: boolean;
+        }>(
+          'POST',
+          '/api/meka/provider-hub/memberships/adopt',
+          input,
+          signal,
+        );
+        return {
+          supported: true,
+          sourceId: response.sourceId,
+          membershipState: response.membershipState,
+          adopted: Boolean(response.adopted),
+        };
+      } catch (error) {
+        if (isUnsupportedHubEndpointError(error)) {
+          adoptEndpointUnsupportedUntil = now() + PSB_ADOPT_UNSUPPORTED_COOLDOWN_MS;
+          return { supported: false };
+        }
+        throw error;
+      }
+    },
+    async retryMembershipConflict(
+      input: PsbHubRetryMembershipConflictInput,
+      signal?: AbortSignal,
+    ): Promise<PsbHubRetryMembershipConflictResult> {
+      if (now() < retryEndpointUnsupportedUntil) {
+        return { supported: false };
+      }
+      try {
+        const response = await requestJson<{
+          ok?: boolean;
+          sourceId: string;
+          reset: boolean;
+          membershipState: MekaHubMembershipState;
+        }>(
+          'POST',
+          '/api/meka/provider-hub/memberships/retry',
+          input,
+          signal,
+        );
+        return {
+          supported: true,
+          sourceId: response.sourceId,
+          reset: Boolean(response.reset),
+          membershipState: response.membershipState,
+        };
+      } catch (error) {
+        if (isUnsupportedHubEndpointError(error)) {
+          retryEndpointUnsupportedUntil = now() + PSB_RETRY_UNSUPPORTED_COOLDOWN_MS;
+          return { supported: false };
+        }
+        throw error;
+      }
+    },
+    resetCooldowns(): void {
+      quotaEndpointUnsupportedUntil = 0;
+      adoptEndpointUnsupportedUntil = 0;
+      retryEndpointUnsupportedUntil = 0;
     },
     reportMembershipReconcile(
       reports: PsbHubReconcileReportItem[],
