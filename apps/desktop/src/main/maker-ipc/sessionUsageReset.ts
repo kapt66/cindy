@@ -1,6 +1,7 @@
 import type { AgentKind, NativeSubscriptionAuth, ProviderView } from '@cindy/model-providers';
 import { effectiveSourceIdForModel, NATIVE_SUBSCRIPTION_DEFAULT_PROVIDER_IDS } from '@cindy/model-providers';
 import type { AccountUsageLimit } from '../../shared/accountUsageLimit.js';
+import { isAgentRunningOnOtherDevice } from '../../shared/meka-router.js';
 import { readTurnUsageResetAt } from '../goal-host/usageLimit.js';
 import { readSessionSubscriptionAccountBinding } from '../subscription-accounts/session.js';
 import type { InterruptedTurnErrorSignals } from './interruptedTurnAutoResume.js';
@@ -55,11 +56,12 @@ export async function resolveSessionUsageReset(
   const isCurrent = () => scope === deps.scopeKey() && (!binding || localClaudeBinding(route.sessionId) === binding);
   let providerId = route.providerId ?? binding?.account.contextProviderId ?? null;
   let family: NativeSubscriptionAuth | null;
-  if (route.agentDeviceId && !route.remoteHostId) {
+  const agentOnOtherDevice = isAgentRunningOnOtherDevice(route.agentKind, route.agentDeviceId, route.remoteHostId);
+  if (agentOnOtherDevice) {
     family = defaultSubscriptionFamily(providerId);
     if (!family) {
       try {
-        const views = await deps.readRemoteProviders(route.agentDeviceId);
+        const views = await deps.readRemoteProviders(route.agentDeviceId!);
         if (scope !== deps.scopeKey()) return null;
         providerId ??= route.modelId
           ? effectiveSourceIdForModel(views, null, route.modelId, route.agentKind) : null;
@@ -96,9 +98,10 @@ export async function resolveSessionUsageReset(
   let boundReset = fromError;
   if (fromError === null || signals.usageResetAt === undefined) {
     try {
-      const limit = route.remoteHostId ? null : route.agentDeviceId
-        ? providerId ? await deps.readRemoteLimit({ ...route, providerId, agentDeviceId: route.agentDeviceId }, family) : null
-        : await deps.readLocalLimit({ ...route, providerId }, family);
+      const limit = agentOnOtherDevice
+        ? providerId ? await deps.readRemoteLimit({ ...route, providerId, agentDeviceId: route.agentDeviceId! }, family) : null
+        : route.remoteHostId ? null
+          : await deps.readLocalLimit({ ...route, providerId }, family);
       if (limit?.limited && limit.resetAtMs !== null) boundReset = limit.resetAtMs;
     } catch (error) {
       deps.unavailable(error);

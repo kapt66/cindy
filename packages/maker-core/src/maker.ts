@@ -163,8 +163,8 @@ export type MakerEvent =
 
 export type MakerEventListener = (event: MakerEvent) => void;
 
-function codexThreadOwnerKey(opts: { remoteHostId?: string; agentDeviceId?: string }): string | undefined {
-  return opts.remoteHostId ?? (opts.agentDeviceId ? `device:${opts.agentDeviceId}` : undefined);
+export function codexThreadOwnerKey(opts: { remoteHostId?: string; agentDeviceId?: string }): string | undefined {
+  return opts.agentDeviceId ? `device:${opts.agentDeviceId}` : opts.remoteHostId;
 }
 
 function captureProjectQueryFullAccess(session: Session, isCurrentOwner: () => boolean): (() => boolean) | undefined {

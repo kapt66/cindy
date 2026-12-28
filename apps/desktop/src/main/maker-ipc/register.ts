@@ -1209,6 +1209,7 @@ import {
 import { buildMekaRemoteCodexBundle } from '../maker-host/meka-remote-codex-bundle.js';
 import {
   canCombineAgentDeviceWithRemoteHost,
+  isAgentRunningOnOtherDevice,
   isPluginEngineRemoteHostId,
   parseMcprRemoteHostId,
 } from '../../shared/meka-router.js';
@@ -11763,7 +11764,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (providerGroupStart?.agentKind === 'acp' && providerGroupStart.retryable) o.preserveStartupStoppedError = true;
     startTimer.lap('providerGroup');
     assertAccess?.();
-    const agentOnOtherDevice = Boolean(o.agentDeviceId) && !o.remoteHostId;
+    const agentOnOtherDevice = isAgentRunningOnOtherDevice(o.agentKind, o.agentDeviceId, o.remoteHostId);
     if (o.id && !o.remoteHostId) worktreeManager.assertPrecreatedSessionNotCancelled(o.id);
     if (o.id && o.workingDir && !o.remoteHostId) {
       o.workingDir = workingDirectoryRecovery.resolve(o.id, o.workingDir);
@@ -11942,13 +11943,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       skillSnapshot && hasNativeSkills ? buildMekaRemoteCodexBundle(skillSnapshot) : null;
     let remoteCapabilityRetained = false;
     let previousRemoteHandle: ReturnType<typeof bindSessionRemoteCodex>;
-    if (hasNativeSkills && o.remoteHostId && !mcprInstanceId) {
+    if (hasNativeSkills && o.remoteHostId && !mcprInstanceId && !agentOnOtherDevice) {
       throwIpcError(
         'INVALID_PARAMS',
         'Meka native Skills are not available on legacy SSH sessions; use a local or MCPRouter Worker task',
       );
     }
-    if (remoteBundle && mcprInstanceId && o.agentKind !== 'acp') {
+    if (remoteBundle && mcprInstanceId && o.agentKind !== 'acp' && !agentOnOtherDevice) {
       try {
         const remotePluginPath = await ensureRemoteCodexCapability(mcprInstanceId, remoteBundle);
         o.nativeSkillPluginPath = remotePluginPath;
@@ -22020,11 +22021,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     createWorkerWorktree,
     discardWorkerWorktree,
     getAvailableModels: (agent) => maker.getCapabilities(agent).availableModels,
-    getProviderRoutingContext: async (agent, remoteHostId, agentDeviceId) => agentDeviceId && !remoteHostId
+    getProviderRoutingContext: async (agent, remoteHostId, agentDeviceId) =>
+      isAgentRunningOnOtherDevice(agent, agentDeviceId, remoteHostId)
       ? {
-          ...deviceWorkerRoutingContext(await readDeviceProviderViews(remoteBackgroundInvoke, agentDeviceId), agent ?? 'claude-code'),
+          ...deviceWorkerRoutingContext(await readDeviceProviderViews(remoteBackgroundInvoke, agentDeviceId!), agent ?? 'claude-code'),
           getVisibleProviderResolver: async (kind) => {
-            const views = await readDeviceProviderViews(remoteBackgroundInvoke, agentDeviceId, { visibleOnly: true });
+            const views = await readDeviceProviderViews(remoteBackgroundInvoke, agentDeviceId!, { visibleOnly: true });
             const visible = views.filter(view => !view.hidden);
             return model => effectiveSourceIdForModel(visible, null, model, kind);
           },

@@ -5,6 +5,7 @@ import {
   isLocalOnlyProviderForAgent,
   type ProviderView,
 } from '@cindy/model-providers';
+import { isAgentRunningOnOtherDevice } from '../../shared/meka-router.js';
 import { isPluginEngineEffort } from '../../shared/pluginEngines.js';
 import type { ScheduledModelBaseline } from '../../shared/scheduledModelBaseline.js';
 import { isDeviceLinkInvoke } from '../device-link/invoke-context.js';
@@ -88,7 +89,7 @@ export async function applyScheduledBaselineSelection(input: {
       || (providerId != null && providerId !== baseline.providerId)) {
       throwIpcError('PRECONDITION_FAILED', 'a plugin engine task cannot switch to another engine or model source');
     }
-    const engineElsewhere = !!baselineDeviceId && !remoteHostId;
+    const engineElsewhere = isAgentRunningOnOtherDevice('acp', baselineDeviceId, remoteHostId);
     if (engineElsewhere && !agentSwitchDeps.admitRemotePluginEngineTarget) {
       throwIpcError('PRECONDITION_FAILED', 'switching to a plugin engine on another computer is not available here');
     }
@@ -102,7 +103,7 @@ export async function applyScheduledBaselineSelection(input: {
     assertRuntimeOwnerCurrent();
     assertSharedTaskCurrent.admit();
     const target = engineElsewhere
-      ? await agentSwitchDeps.admitRemotePluginEngineTarget!(baselineDeviceId, {
+      ? await agentSwitchDeps.admitRemotePluginEngineTarget!(baselineDeviceId!, {
           providerId: baseline.providerId,
           model,
           effort: atomicSelection?.effort,
@@ -192,19 +193,20 @@ export async function applyScheduledBaselineSelection(input: {
     baseline.providerId,
   );
   let effectiveProviderId = requestedProviderId;
-  const sshCodexProviders = remoteHostId && baselineAgent === 'codex'
+  const baselineOnOtherDevice = isAgentRunningOnOtherDevice(baselineAgent, baselineDeviceId, remoteHostId);
+  const sshCodexProviders = !baselineOnOtherDevice && remoteHostId && baselineAgent === 'codex'
     ? await readSshCodexModelList({ id: remoteHostId }, listSshCodexProviders)
     : null;
   let nextEffort = atomicSelection ? atomicSelection.effort : baseline.effort;
   let nextFastMode = atomicSelection ? atomicSelection.fastMode : baseline.fastMode;
   let runtimeProviders: ProviderView[];
 
-  if (baselineDeviceId && !remoteHostId) {
+  if (baselineOnOtherDevice) {
     if (!readUsableAgentDeviceProviders) {
       throwIpcError('UNSUPPORTED_CAPABILITY', 'remote execution is not available here');
     }
     runtimeProviders = await readUsableAgentDeviceProviders(
-      baselineDeviceId,
+      baselineDeviceId!,
       baselineAgent,
       model,
       guardProviderId,

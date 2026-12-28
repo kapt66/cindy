@@ -1342,6 +1342,13 @@ describe('maker:set-model while a temporary scheduledModelBaseline is active', (
     const { resolveVerifiedContextWindow } = await import('../../../shared/sessionContextWindow.js');
     const resolveVerifiedContextWindowForSelection: SelectionPorts['resolveConfiguredContextWindow'] =
       (catalog, agent, providerId, model, budget) => resolveVerifiedContextWindow(catalog, agent, providerId, model, budget);
+    const applyAgentDeviceRuntimeSelection = vi.fn(async () => ({
+      deferred: false,
+      superseded: false,
+      persistedRoute: true as const,
+      effectiveModelId: 'gpt-6.2-astra',
+      effectiveProviderId: 'openai',
+    }));
     const handleSetModel = createHandleSetModel(() => ({
       maker,
       agentSwitchPending: pending,
@@ -1353,7 +1360,7 @@ describe('maker:set-model while a temporary scheduledModelBaseline is active', (
       broadcastSessionRuntimeProjection,
       assertReviewSettingsUnlocked: async () => {},
       canApplyAutomaticRuntimeSelection: () => true,
-      applyAgentDeviceRuntimeSelection: vi.fn(),
+      applyAgentDeviceRuntimeSelection,
       assertModelRouteUsable,
       ...(portOverrides.disableRemoteProviders ? {} : { readUsableAgentDeviceProviders }),
       resolvePendingRuntimeAxisPatch: vi.fn(),
@@ -1394,6 +1401,7 @@ describe('maker:set-model while a temporary scheduledModelBaseline is active', (
       selectSameAgentModel,
       providers,
       assertModelRouteUsable,
+      applyAgentDeviceRuntimeSelection,
       admitPluginEngineTarget,
       admitRemotePluginEngineTarget,
       readUsableAgentDeviceProviders,
@@ -1873,6 +1881,175 @@ describe('maker:set-model while a temporary scheduledModelBaseline is active', (
     } finally {
       withRemoteBuiltIn.cleanup();
     }
+  });
+
+  it('routes MCPR/PSB + agentDeviceId set-model and effort changes through applyAgentDeviceRuntimeSelection without local admission', async () => {
+    for (const remoteHostId of ['mcpr:inst-1', 'psb:sess-1']) {
+      for (const agentKind of ['codex', 'cc', 'pi'] as const) {
+        const h = await setupSetModelHarness({
+          agentKind,
+          model: 'gpt-6.2-astra',
+          providerId: 'openai',
+          remoteHostId,
+          agentDeviceId: 'share:hub-1',
+          scheduledModelBaseline: null,
+        });
+        try {
+          const result = await h.handleSetModel(
+            h.id,
+            'gpt-6.2-astra',
+            'openai',
+            undefined,
+            { effort: 'max', fastMode: false },
+            { source: 'user' },
+          );
+          expect(result).toMatchObject({ deferred: false, superseded: false });
+          expect(h.applyAgentDeviceRuntimeSelection).toHaveBeenCalledTimes(1);
+          expect(h.applyAgentDeviceRuntimeSelection).toHaveBeenCalledWith(expect.objectContaining({
+            sessionId: h.id,
+            model: 'gpt-6.2-astra',
+            providerId: 'openai',
+            atomicSelection: { effort: 'max', fastMode: false },
+            runtimeStatus: expect.objectContaining({
+              remoteHostId,
+              agentDeviceId: 'share:hub-1',
+            }),
+          }));
+          expect(h.assertModelRouteUsable).not.toHaveBeenCalled();
+        } finally {
+          h.cleanup();
+        }
+      }
+    }
+
+    const sshHarness = await setupSetModelHarness({
+      agentKind: 'codex',
+      model: 'gpt-6.2-astra',
+      providerId: 'openai',
+      remoteHostId: 'ssh:devbox',
+      agentDeviceId: 'share:hub-1',
+      scheduledModelBaseline: null,
+    });
+    try {
+      await expect(
+        sshHarness.handleSetModel(
+          sshHarness.id,
+          'gpt-6.2-astra',
+          'openai',
+          undefined,
+          { effort: 'max', fastMode: false },
+          { source: 'user' },
+        ),
+      ).rejects.toThrow();
+      expect(sshHarness.applyAgentDeviceRuntimeSelection).not.toHaveBeenCalled();
+    } finally {
+      sshHarness.cleanup();
+    }
+
+    const baselineOnMcpr = await setupSetModelHarness({
+      agentKind: 'codex',
+      model: 'gpt-6.2-astra',
+      providerId: 'openai',
+      remoteHostId: 'mcpr:inst-1',
+      agentDeviceId: 'share:hub-1',
+      scheduledModelBaseline: JSON.stringify({
+        scopeId: 'sched-mcpr-share',
+        agentKind: 'codex',
+        agentDeviceId: 'share:hub-1',
+        model: 'gpt-6.2-astra',
+        providerId: 'openai',
+        effort: 'high',
+        fastMode: false,
+      }),
+    });
+    try {
+      const result = await baselineOnMcpr.handleSetModel(
+        baselineOnMcpr.id,
+        'gpt-6.2-astra',
+        'openai',
+        undefined,
+        { effort: 'max', fastMode: false },
+        { source: 'user' },
+      );
+      expect(result).toMatchObject({ deferred: false, superseded: false, effectiveModelId: 'gpt-6.2-astra' });
+      expect(baselineOnMcpr.readUsableAgentDeviceProviders).toHaveBeenCalledWith(
+        'share:hub-1',
+        'codex',
+        'gpt-6.2-astra',
+        'openai',
+      );
+      expect(baselineOnMcpr.assertModelRouteUsable).not.toHaveBeenCalled();
+    } finally {
+      baselineOnMcpr.cleanup();
+    }
+  });
+
+  it('resolves MCPR/PSB + agentDeviceId scheduled selections via readRemoteProviders instead of SSH Codex or local resolution', async () => {
+    const remoteCodexProvider: ProviderView = {
+      ...provider('openai'),
+      agents: ['codex'],
+      routing: { codex: { upstream: 'https://api.openai.com/v1', authStrategy: 'oauth-token' } },
+      models: {
+        codex: [
+          { id: 'gpt-6.2-astra', name: 'GPT-6.2 Astra', mode: 'chat', efforts: ['low', 'high'], defaultEffort: 'high', supportsFastMode: false } as CatalogModel,
+        ],
+      },
+    };
+    const readRemoteProviders = vi.fn(async () => [remoteCodexProvider]);
+    const readSshCodexProviders = vi.fn(async () => [remoteCodexProvider]);
+    const resolveLocalSelection = vi.fn(async (selection: ScheduledModelSelection) => selection);
+    const resolveSelection = createScheduledModelSelectionResolver({
+      readRemoteProviders,
+      readSshCodexProviders,
+      resolveLocalSelection,
+    });
+
+    for (const remoteHostId of ['mcpr:inst-1', 'psb:sess-1']) {
+      readRemoteProviders.mockClear();
+      readSshCodexProviders.mockClear();
+      resolveLocalSelection.mockClear();
+      const resolved = await resolveSelection(
+        {
+          agentKind: 'codex',
+          model: 'gpt-6.2-astra',
+          providerId: 'openai',
+          effort: 'high',
+          fastMode: false,
+        },
+        {
+          agentKind: 'codex',
+          remoteHostId,
+          agentDeviceId: 'share:hub-1',
+          status: 'active',
+          source: 'desktop',
+        },
+      );
+      expect(resolved.model).toBe('gpt-6.2-astra');
+      expect(readRemoteProviders).toHaveBeenCalledWith('share:hub-1', 'codex', 'gpt-6.2-astra', 'openai');
+      expect(readSshCodexProviders).not.toHaveBeenCalled();
+      expect(resolveLocalSelection).not.toHaveBeenCalled();
+    }
+
+    readRemoteProviders.mockClear();
+    readSshCodexProviders.mockClear();
+    await resolveSelection(
+      {
+        agentKind: 'codex',
+        model: 'gpt-6.2-astra',
+        providerId: 'openai',
+        effort: 'high',
+        fastMode: false,
+      },
+      {
+        agentKind: 'codex',
+        remoteHostId: 'ssh:devbox',
+        agentDeviceId: 'share:hub-1',
+        status: 'active',
+        source: 'desktop',
+      },
+    );
+    expect(readSshCodexProviders).toHaveBeenCalledWith('ssh:devbox');
+    expect(readRemoteProviders).not.toHaveBeenCalled();
   });
 });
 

@@ -5277,4 +5277,57 @@ describe('Worker hidden inheritance and workspace placement', () => {
     }));
     expect(vi.mocked(deps.bootstrapSession).mock.lastCall?.[0]).not.toHaveProperty('projectDir');
   });
+
+  it('preserves and inherits agentDeviceId for MCPR/PSB Leads using a shared provider while stripping it for pure SSH Leads', async () => {
+    for (const remoteHostId of ['mcpr:inst-1', 'psb:sess-1']) {
+      const snapshot = buildOrcaLeadSessionSnapshot({
+        id: 'lead-meka-share',
+        agentKind: 'codex',
+        workspaceKind: 'project',
+        workingDir: '/home/dev/repo',
+        model: 'gpt-5.5',
+        effort: 'high',
+        permissionMode: 'auto',
+        providerId: 'openai',
+        remoteHostId,
+        agentDeviceId: 'share:hub-1',
+      });
+      expect(snapshot.agentDeviceId).toBe('share:hub-1');
+
+      const { service, deps } = createDeps({
+        getActiveTeamByLead: vi.fn(async (leadSessionId) => ({ id: 'team-1', leadSessionId })),
+        getProviderRoutingContext: vi.fn(async () => providerRoutingContext({
+          codex: [{ id: 'openai', name: 'OpenAI Shared', models: ['gpt-5.5'], localOnlyForSsh: true }],
+        })),
+      });
+      vi.mocked(deps.getLeadSessionRow).mockResolvedValue(snapshot);
+      const res = await service.createWorker({
+        leadSessionId: 'lead-meka-share',
+        role: 'developer',
+        label: 'worker-shared',
+        agent: 'codex',
+      });
+      expect(res.ok).toBe(true);
+      expect(deps.getProviderRoutingContext).toHaveBeenCalledWith('codex', remoteHostId, 'share:hub-1');
+      expect(deps.bootstrapSession).toHaveBeenLastCalledWith(expect.objectContaining({
+        remoteHostId,
+        agentDeviceId: 'share:hub-1',
+        providerId: 'openai',
+      }));
+    }
+
+    const sshSnapshot = buildOrcaLeadSessionSnapshot({
+      id: 'lead-ssh',
+      agentKind: 'codex',
+      workspaceKind: 'project',
+      workingDir: '/home/dev/repo',
+      model: 'gpt-5.5',
+      effort: 'high',
+      permissionMode: 'auto',
+      providerId: 'openai',
+      remoteHostId: 'ssh:devbox',
+      agentDeviceId: 'share:hub-1',
+    });
+    expect(sshSnapshot.agentDeviceId).toBeUndefined();
+  });
 });

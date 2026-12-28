@@ -80,6 +80,15 @@ export function canCombineAgentDeviceWithRemoteHost(
     && isPluginEngineRemoteHostId(remoteHostId);
 }
 
+export function isAgentRunningOnOtherDevice(
+  agentKind: string | null | undefined,
+  agentDeviceId: string | null | undefined,
+  remoteHostId: string | null | undefined,
+): boolean {
+  return Boolean(agentDeviceId)
+    && (!remoteHostId || canCombineAgentDeviceWithRemoteHost(agentKind, remoteHostId));
+}
+
 export function isMekaRouterInstanceAvailable(status: string | null | undefined): boolean {
   return status === 'running' || status === 'ready' || status === 'online';
 }

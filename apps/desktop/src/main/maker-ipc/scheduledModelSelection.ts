@@ -11,6 +11,7 @@ import { isIpcError } from '../../shared/ipc-errors';
 import { fastModeToStorage } from '@cindy/maker-shared';
 import { makerToDbEngineKind } from '../../shared/agentKindConversion';
 import { scheduledCompanionModelWarning } from '../../shared/scheduledCompanionModel';
+import { isAgentRunningOnOtherDevice } from '../../shared/meka-router';
 import { parsePluginEngineProviderId } from '../../shared/pluginEngineProviderId';
 import type { PluginEngineView } from '../../shared/pluginEngines';
 
@@ -432,14 +433,19 @@ export function createScheduledModelSelectionResolver(deps: {
       return deps.resolvePluginEngineSelection({ ...selection, agentDeviceId, fastMode: false });
     }
     const builtinSelection: BuiltinScheduledModelSelection = { ...selection, agentKind: selection.agentKind };
-    if (target?.remoteHostId && builtinSelection.agentKind === 'codex') {
-      return resolveScheduledModelSelection(builtinSelection, await deps.readSshCodexProviders(target.remoteHostId));
-    }
     const agentDeviceId = builtinSelection.agentDeviceId === undefined
       ? target?.agentDeviceId : builtinSelection.agentDeviceId;
-    if (agentDeviceId && !target?.remoteHostId) {
+    const agentOnOtherDevice = isAgentRunningOnOtherDevice(
+      builtinSelection.agentKind,
+      agentDeviceId,
+      target?.remoteHostId,
+    );
+    if (!agentOnOtherDevice && target?.remoteHostId && builtinSelection.agentKind === 'codex') {
+      return resolveScheduledModelSelection(builtinSelection, await deps.readSshCodexProviders(target.remoteHostId));
+    }
+    if (agentOnOtherDevice) {
       const providers = await deps.readRemoteProviders(
-        agentDeviceId, builtinSelection.agentKind, builtinSelection.model, builtinSelection.providerId,
+        agentDeviceId!, builtinSelection.agentKind, builtinSelection.model, builtinSelection.providerId,
       );
       return resolveScheduledModelSelection(builtinSelection, providers);
     }

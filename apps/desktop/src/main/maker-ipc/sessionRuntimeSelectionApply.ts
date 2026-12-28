@@ -7,7 +7,7 @@ import { normalizeSessionProviderId, getSessionProvider, hasSessionProvider, set
 import { dbToMakerAgentKind } from '../../shared/agentKindConversion.js';
 import { parseScheduledModelBaseline } from '../../shared/scheduledModelBaseline.js';
 import { PLUGIN_ENGINE_DEFAULT_MODEL, isPluginEngineEffort } from '../../shared/pluginEngines.js';
-import { canCombineAgentDeviceWithRemoteHost } from '../../shared/meka-router.js';
+import { canCombineAgentDeviceWithRemoteHost, isAgentRunningOnOtherDevice } from '../../shared/meka-router.js';
 import { getSessionFastMode, getSessionEffort, setSessionEffort, setSessionFastMode } from '../maker-host/session-effort-store.js';
 import { customProviderExists } from '../maker-host/custom-provider-store.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
@@ -693,7 +693,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
       }
       if (live?.agentKind === 'acp') return { deferred: false, superseded: true };
       const maker = makerPort as BuiltinSessionsMaker;
-      if (runtimeStatus.agentDeviceId && !runtimeStatus.remoteHostId) {
+      if (isAgentRunningOnOtherDevice(runtimeStatus.agentKind, runtimeStatus.agentDeviceId, runtimeStatus.remoteHostId)) {
         return applyAgentDeviceRuntimeSelection({
           sessionId, model, providerId, atomicSelection, internalOptions, runtimeStatus,
           assertRuntimeOwnerCurrent, assertSharedTaskCurrent, supersededByOwnerBoundary,

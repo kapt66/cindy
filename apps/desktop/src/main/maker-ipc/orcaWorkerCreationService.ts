@@ -12,7 +12,7 @@ import { revokedWorkerModelAccess } from './orcaServiceFailure.js';
 
 import { isCredentialModeSwitchBusyError } from '../maker-host/credentialSwitchError.js';
 import { classifyRemoteSessionTransport } from '../maker-host/remote-session-routing.js';
-import { canCombineAgentDeviceWithRemoteHost } from '../../shared/meka-router.js';
+import { canCombineAgentDeviceWithRemoteHost, isAgentRunningOnOtherDevice } from '../../shared/meka-router.js';
 import { remoteCodexProviderAvailability } from '../../shared/remoteCodexAvailability.js';
 import type { RemoteCodexOauthEgressSupport } from '../../shared/remoteCodexAvailability.js';
 import {
@@ -176,7 +176,9 @@ export function buildOrcaLeadSessionSnapshot(
     fastMode: isAcpLead ? false : (leadRow.fastMode ?? false),
     providerId: leadRow.providerId ?? null,
     remoteHostId: leadRow.remoteHostId ?? null,
-    ...(leadRow.agentDeviceId && !leadRow.remoteHostId ? { agentDeviceId: leadRow.agentDeviceId } : {}),
+    ...(isAgentRunningOnOtherDevice(leadRow.agentKind, leadRow.agentDeviceId, leadRow.remoteHostId)
+      ? { agentDeviceId: leadRow.agentDeviceId }
+      : {}),
     mekaProjectId: leadRow.mekaProjectId ?? null,
     mekaRoleId: leadRow.mekaRoleId ?? null,
   };
@@ -825,8 +827,10 @@ export function pickWorkerAgentDeviceId(value: unknown): { agentDeviceId?: strin
   return {};
 }
 
-function leadAgentDeviceId(lead: OrcaLeadSessionSnapshot): string | null {
-  return lead.remoteHostId ? null : (lead.agentDeviceId ?? null);
+function leadAgentDeviceId(lead: OrcaLeadSessionSnapshot, agentKind?: string | null): string | null {
+  return isAgentRunningOnOtherDevice(agentKind ?? lead.agentKind, lead.agentDeviceId, lead.remoteHostId)
+    ? (lead.agentDeviceId ?? null)
+    : null;
 }
 
 export function resolveRequestedAgentDeviceId(params: {
@@ -852,7 +856,7 @@ function resolveWorkerAgentDeviceId(
 ): { ok: true; agentDeviceId: string | null } | { ok: false; message: string } {
   const resolved = resolveRequestedAgentDeviceId({
     requested: params.agentDeviceId,
-    inherited: leadAgentDeviceId(lead),
+    inherited: leadAgentDeviceId(lead, params.agent),
     sourceIsSsh: Boolean(lead.remoteHostId) && !canCombineAgentDeviceWithRemoteHost(params.agent, lead.remoteHostId),
     ...(params.executionDeviceId === undefined && isSelfDeviceId ? { isSelfDeviceId } : {}),
   });
@@ -1806,7 +1810,8 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
         ?? (inheritedLeadProviderUnusable ? leadProviderId : defaultProviderId),
     };
     const isRemoteMcprCodex =
-      params.agent === 'codex'
+      !workerAgentDeviceId
+      && params.agent === 'codex'
       && classifyRemoteSessionTransport(target.remoteHostId) === 'mcpr';
     const remoteCodexEgressSupport: RemoteCodexOauthEgressSupport =
       isRemoteMcprCodex && deps.getRemoteCodexEgressSupport && target.remoteHostId
@@ -1928,7 +1933,7 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
       };
     }
 
-    if (target.remoteHostId) {
+    if (target.remoteHostId && !workerAgentDeviceId) {
       const oauthEgressModel =
         isRemoteMcprCodex
         && resolved.model.startsWith(CHATGPT_MODEL_PREFIX)

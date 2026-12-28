@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
-import { canCombineAgentDeviceWithRemoteHost } from '../meka-router.js';
+import {
+  canCombineAgentDeviceWithRemoteHost,
+  isAgentRunningOnOtherDevice,
+} from '../meka-router.js';
 
 describe('canCombineAgentDeviceWithRemoteHost', () => {
   it('allows acp, claude-code, cc, pi, and codex on psb: and mcpr: remote workspaces', () => {
@@ -19,6 +22,27 @@ describe('canCombineAgentDeviceWithRemoteHost', () => {
       expect(canCombineAgentDeviceWithRemoteHost('claude-code', host)).toBe(false);
       expect(canCombineAgentDeviceWithRemoteHost('pi', host)).toBe(false);
       expect(canCombineAgentDeviceWithRemoteHost('codex', host)).toBe(false);
+    }
+  });
+});
+
+describe('isAgentRunningOnOtherDevice', () => {
+  it('returns true for agentDeviceId without remoteHostId and for combinable psb:/mcpr: hosts', () => {
+    for (const kind of ['codex', 'claude-code', 'cc', 'pi', 'acp']) {
+      expect(isAgentRunningOnOtherDevice(kind, 'share:hub-1', null)).toBe(true);
+      expect(isAgentRunningOnOtherDevice(kind, 'share:hub-1', undefined)).toBe(true);
+      expect(isAgentRunningOnOtherDevice(kind, 'share:hub-1', 'mcpr:inst-1')).toBe(true);
+      expect(isAgentRunningOnOtherDevice(kind, 'share:hub-1', 'psb:sess-1')).toBe(true);
+      expect(isAgentRunningOnOtherDevice(kind, 'peer-device-1', 'mcpr:inst-1')).toBe(true);
+    }
+  });
+
+  it('returns false for pure SSH hosts or when agentDeviceId is absent', () => {
+    for (const kind of ['codex', 'claude-code', 'cc', 'pi', 'acp']) {
+      expect(isAgentRunningOnOtherDevice(kind, 'share:hub-1', 'ssh:devbox')).toBe(false);
+      expect(isAgentRunningOnOtherDevice(kind, null, 'mcpr:inst-1')).toBe(false);
+      expect(isAgentRunningOnOtherDevice(kind, undefined, 'psb:sess-1')).toBe(false);
+      expect(isAgentRunningOnOtherDevice(kind, '', null)).toBe(false);
     }
   });
 });
