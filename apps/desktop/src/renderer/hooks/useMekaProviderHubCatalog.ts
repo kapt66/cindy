@@ -3,6 +3,7 @@ import { unifiedModelKeyId } from '@cindy/model-providers';
 import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
+  isDataOwnerPushCurrent,
   subscribeDataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import {
@@ -67,8 +68,9 @@ const VALID_AGENTS: readonly MekaHubAgent[] = ['claude-code', 'codex', 'pi', 'ac
 
 const EMPTY_CATALOG = createEmptyMekaProviderHubCatalogSnapshot();
 
-function ownerScopedKey(base: string, ownerId: string | null): string {
-  return ownerId ? `${base}:${encodeURIComponent(ownerId)}` : base;
+function ownerScopedKey(base: string, ownerId: string | null): string | null {
+  const normalized = typeof ownerId === 'string' ? ownerId.trim() : '';
+  return normalized ? `${base}:${encodeURIComponent(normalized)}` : null;
 }
 
 function normalizeScopeKey(scopeKey?: string | null): string {
@@ -243,8 +245,10 @@ function sanitizeCacheableCatalog(catalog: MekaProviderHubCatalogSnapshot): Meka
 
 function readCachedCatalog(ownerId: string | null): MekaProviderHubCatalogSnapshot {
   if (typeof window === 'undefined') return EMPTY_CATALOG;
+  const key = ownerScopedKey(CATALOG_CACHE_STORAGE_KEY, ownerId);
+  if (!key) return EMPTY_CATALOG;
   try {
-    const raw = window.localStorage.getItem(ownerScopedKey(CATALOG_CACHE_STORAGE_KEY, ownerId));
+    const raw = window.localStorage.getItem(key);
     if (!raw) return EMPTY_CATALOG;
     const parsed = JSON.parse(raw) as Partial<MekaProviderHubCatalogSnapshot>;
     if (!parsed || typeof parsed !== 'object' || parsed.status !== 'ready') return EMPTY_CATALOG;
@@ -256,11 +260,10 @@ function readCachedCatalog(ownerId: string | null): MekaProviderHubCatalogSnapsh
 
 function writeCachedCatalog(ownerId: string | null, catalog: MekaProviderHubCatalogSnapshot): void {
   if (typeof window === 'undefined' || catalog.status !== 'ready') return;
+  const key = ownerScopedKey(CATALOG_CACHE_STORAGE_KEY, ownerId);
+  if (!key) return;
   try {
-    window.localStorage.setItem(
-      ownerScopedKey(CATALOG_CACHE_STORAGE_KEY, ownerId),
-      JSON.stringify(sanitizeCacheableCatalog(catalog)),
-    );
+    window.localStorage.setItem(key, JSON.stringify(sanitizeCacheableCatalog(catalog)));
   } catch {
   }
 }
@@ -283,8 +286,10 @@ function sanitizeOrigin(raw: unknown): MekaHubSelectionOrigin | null {
 
 function readPersistedOrigins(ownerId: string | null): ScopedOriginMap {
   if (typeof window === 'undefined') return {};
+  const key = ownerScopedKey(SELECTION_ORIGIN_STORAGE_KEY, ownerId);
+  if (!key) return {};
   try {
-    const raw = window.localStorage.getItem(ownerScopedKey(SELECTION_ORIGIN_STORAGE_KEY, ownerId));
+    const raw = window.localStorage.getItem(key);
     if (!raw) return {};
     const parsed = JSON.parse(raw) as Record<string, unknown>;
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
@@ -324,8 +329,9 @@ function pruneOriginMap(map: ScopedOriginMap): ScopedOriginMap {
 
 function writePersistedOrigins(ownerId: string | null, map: ScopedOriginMap): void {
   if (typeof window === 'undefined') return;
+  const key = ownerScopedKey(SELECTION_ORIGIN_STORAGE_KEY, ownerId);
+  if (!key) return;
   try {
-    const key = ownerScopedKey(SELECTION_ORIGIN_STORAGE_KEY, ownerId);
     if (Object.keys(map).length === 0) {
       window.localStorage.removeItem(key);
       return;
@@ -565,7 +571,8 @@ function ensureStarted(): void {
   }
   const bridge = window.electronAPI?.mekaProviderHub;
   if (bridge?.onCatalogChanged) {
-    unsubIpc = bridge.onCatalogChanged((snapshot) => {
+    unsubIpc = bridge.onCatalogChanged((snapshot, ownerStamp) => {
+      if (!isDataOwnerPushCurrent(ownerStamp)) return;
       applyIncomingCatalogSnapshot(snapshot);
     });
   }
@@ -694,10 +701,10 @@ export const __testing = {
     state = { catalog: normalizeSnapshot(catalog), refreshing };
     emit();
   },
-  catalogCacheStorageKey(ownerId: string | null = currentOwnerId()): string {
+  catalogCacheStorageKey(ownerId: string | null = currentOwnerId()): string | null {
     return ownerScopedKey(CATALOG_CACHE_STORAGE_KEY, ownerId);
   },
-  selectionOriginStorageKey(ownerId: string | null = currentOwnerId()): string {
+  selectionOriginStorageKey(ownerId: string | null = currentOwnerId()): string | null {
     return ownerScopedKey(SELECTION_ORIGIN_STORAGE_KEY, ownerId);
   },
 };

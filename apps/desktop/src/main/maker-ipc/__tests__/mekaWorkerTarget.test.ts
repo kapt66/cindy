@@ -570,4 +570,83 @@ describe('Meka Worker target resolver', () => {
       }),
     ).resolves.toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
   });
+
+  it('resolves dynamic p4 and router getters against the latest account services after switching accounts', async () => {
+    let activeAccount: 'a' | 'b' = 'a';
+    const p4Services = {
+      a: { get: vi.fn(async () => ({ p4RootPath: 'C:\\P4-A', extraDirs: [] })) },
+      b: { get: vi.fn(async () => ({ p4RootPath: 'C:\\P4-B', extraDirs: [] })) },
+    };
+    const routerServices = {
+      a: {
+        listProjectBindings: vi.fn(async () => ['inst-a']),
+        listInstances: vi.fn(async () => [{
+          id: 'inst-a',
+          instanceId: 'worker-a',
+          projectId: 'project-1',
+          projectName: 'Project A',
+          projectDescription: null,
+          agentType: 'claude',
+          agentMode: 'ask',
+          status: 'running',
+          workspaceRef: '/workspace/a',
+          supported: true,
+          available: true,
+          remoteHostId: 'mcpr:inst-a',
+          workingDir: '/workspace/a',
+        }]),
+      },
+      b: {
+        listProjectBindings: vi.fn(async () => ['inst-b']),
+        listInstances: vi.fn(async () => [{
+          id: 'inst-b',
+          instanceId: 'worker-b',
+          projectId: 'project-1',
+          projectName: 'Project B',
+          projectDescription: null,
+          agentType: 'claude',
+          agentMode: 'ask',
+          status: 'running',
+          workspaceRef: '/workspace/b',
+          supported: true,
+          available: true,
+          remoteHostId: 'mcpr:inst-b',
+          workingDir: '/workspace/b',
+        }]),
+      },
+    };
+    const resolve = createMekaWorkerTargetResolver({
+      p4: () => p4Services[activeAccount],
+      router: () => routerServices[activeAccount],
+      getBackend: () => 'mcpr',
+    });
+
+    await expect(resolve({ lead: mekaLead, agent: 'claude-code' })).resolves.toEqual({
+      ok: true,
+      workingDir: 'C:\\P4-A',
+    });
+    await expect(
+      resolve({ lead: mekaLead, agent: 'claude-code', requestedRemoteHostId: 'mcpr:inst-a' }),
+    ).resolves.toEqual({
+      ok: true,
+      workingDir: '/workspace/a',
+      remoteHostId: 'mcpr:inst-a',
+    });
+
+    activeAccount = 'b';
+    await expect(resolve({ lead: mekaLead, agent: 'claude-code' })).resolves.toEqual({
+      ok: true,
+      workingDir: 'C:\\P4-B',
+    });
+    await expect(
+      resolve({ lead: mekaLead, agent: 'claude-code', requestedRemoteHostId: 'mcpr:inst-a' }),
+    ).resolves.toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
+    await expect(
+      resolve({ lead: mekaLead, agent: 'claude-code', requestedRemoteHostId: 'mcpr:inst-b' }),
+    ).resolves.toEqual({
+      ok: true,
+      workingDir: '/workspace/b',
+      remoteHostId: 'mcpr:inst-b',
+    });
+  });
 });

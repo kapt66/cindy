@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { __testing as dataOwnerTesting, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import {
   __testing,
   flushPsbSessionReleases,
@@ -26,6 +27,10 @@ function legacyBridge() {
 beforeEach(() => {
   __testing.reset();
   __testing.setBridge(null);
+});
+
+afterEach(() => {
+  dataOwnerTesting.reset();
 });
 
 describe('PSB session-end occupancy release', () => {
@@ -279,6 +284,53 @@ describe('main pending-release ledger view', () => {
     __testing.setBridge(() => ({}) as never);
     await expect(refreshPendingWorkspaceReleases()).resolves.toEqual([]);
     expect(watchPendingWorkspaceReleases()).toBeTypeOf('function');
+  });
+
+  it('clears main pending releases on owner switch, drops stale reads and pushes, and re-fetches for the new owner', async () => {
+    setDataOwnerGeneration('user-a', 1);
+    const staleRefresh = Promise.withResolvers<{ releases: readonly (typeof pending)[] }>();
+    const nextOwnerPending = { ...pending, key: 'local-8\u0000session-archived', workspaceId: 'ws-8' };
+    const nextRefresh = Promise.withResolvers<{ releases: readonly (typeof pending)[] }>();
+    const pushHandler: {
+      current: ((event: { releases: readonly (typeof pending)[] }, ownerStamp?: unknown) => void) | null;
+    } = { current: null };
+    const pendingWorkspaceReleases = vi.fn()
+      .mockImplementationOnce(() => staleRefresh.promise)
+      .mockImplementationOnce(() => nextRefresh.promise);
+    const onPendingWorkspaceReleasesChanged = vi.fn(
+      (handler: (event: { releases: readonly (typeof pending)[] }, ownerStamp?: unknown) => void) => {
+        pushHandler.current = handler;
+        return () => {
+          pushHandler.current = null;
+        };
+      },
+    );
+    __testing.setBridge(() => ({
+      pendingWorkspaceReleases,
+      onPendingWorkspaceReleasesChanged,
+    }) as never);
+
+    const stop = watchPendingWorkspaceReleases();
+    pushHandler.current?.({ releases: [pending] }, { dataOwnerId: 'user-a', ownerGeneration: 1 });
+    expect(listPendingWorkspaceReleasesFromMain()).toEqual([pending]);
+
+    setDataOwnerGeneration('user-b', 2);
+    expect(listPendingWorkspaceReleasesFromMain()).toEqual([]);
+    expect(pendingWorkspaceReleases).toHaveBeenCalledTimes(2);
+
+    staleRefresh.resolve({ releases: [pending] });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(listPendingWorkspaceReleasesFromMain()).toEqual([]);
+
+    pushHandler.current?.({ releases: [pending] }, { dataOwnerId: 'user-a', ownerGeneration: 1 });
+    expect(listPendingWorkspaceReleasesFromMain()).toEqual([]);
+
+    nextRefresh.resolve({ releases: [nextOwnerPending] });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(listPendingWorkspaceReleasesFromMain()).toEqual([nextOwnerPending]);
+    stop();
   });
 });
 

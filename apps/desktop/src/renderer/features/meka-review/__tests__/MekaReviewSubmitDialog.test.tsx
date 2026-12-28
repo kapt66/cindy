@@ -2308,6 +2308,22 @@ describe('MekaReviewSubmitDialog', () => {
     expect(readReviewSubmitSessionDraft(sharedScope, 'owner-b')).toEqual(draftB);
   });
 
+  it('never reads or writes the default public draft bucket when signed out or unowned', async () => {
+    collab.email = '';
+    const defaultScope = JSON.stringify(['default', 'session-1', 'local']);
+    saveReviewSubmitSessionDraft(defaultScope, { jira, analysisHint: 'leaked default draft' }, 'default');
+    setDataOwnerGeneration(null, 2);
+
+    const { user } = renderDialog();
+    await screen.findByText('GameDepot');
+    expect(screen.queryByText(jira.summary)).toBeNull();
+    await selectJira(user);
+    await user.type(screen.getByRole('textbox', { name: 'AI 分析提示' }), '未登录输入');
+
+    expect(localStorage.getItem(REVIEW_SUBMIT_SESSION_DRAFT_KEY)).toBeNull();
+    expect(localStorage.getItem(reviewSubmitSessionDraftStorageKey('default'))).not.toContain('未登录输入');
+  });
+
   it('loads collaboration details for the app-level host outside the layout provider', async () => {
     setDataOwnerGeneration('current-account', 4);
     const getSession = vi.fn(async () => ({

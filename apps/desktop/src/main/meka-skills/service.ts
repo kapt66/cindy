@@ -68,6 +68,10 @@ export class MekaSkillMarketService {
     private readonly fetchPreview: PreviewFetch = (url, init) => net.fetch(url, init),
   ) {}
 
+  clearPreviewCache(): void {
+    this.previewCache = null;
+  }
+
   private async projectItems(items: VisibleMekaSkill[]): Promise<MekaSkillMarketSnapshot['items']> {
     const installs = await registryService.listAllInstalls();
     const mekaByResource = new Map(

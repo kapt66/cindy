@@ -3,6 +3,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { __testing as dataOwnerTesting, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import {
   __testing,
   listPendingWorkspaceReleasesFromMain,
@@ -107,6 +108,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  dataOwnerTesting.reset();
   vi.clearAllMocks();
   delete (window as unknown as { electronAPI?: unknown }).electronAPI;
   window.history.replaceState({}, '', '/');
@@ -424,5 +426,40 @@ describe('PsbPendingReleaseNotice', () => {
     recordPsbPendingRelease('ws-older', workspaceFailure());
     render(<PsbPendingReleaseNotice />);
     expect(screen.getByTestId('psb-pending-release-count').textContent).toBe('2');
+  });
+
+  it('切号时同步清空三层待释放账本与 dismiss 状态，并按新账号重新拉取 main 账本', async () => {
+    setDataOwnerGeneration('user-a', 1);
+    const mainA = mainRelease({ key: 'a-1\u0000session-archived', workspaceId: 'ws-a' });
+    const mainB = mainRelease({ key: 'b-1\u0000session-archived', psbSessionId: 'psb-b', workspaceId: 'ws-b' });
+    const { bridge } = installBridge();
+    bridge.pendingWorkspaceReleases
+      .mockResolvedValueOnce({ releases: [mainA] })
+      .mockResolvedValueOnce({ releases: [mainB] });
+
+    render(<PsbPendingReleaseNotice />);
+    await flushPendingReads();
+    await act(async () => {
+      recordPsbPendingRelease('ws-local-a', workspaceFailure('account A fail'));
+    });
+    expect(screen.getByTestId('psb-pending-release-count').textContent).toBe('2');
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'common.dismiss' }));
+    });
+    expect(screen.queryByTestId('psb-pending-release-notice-host')).toBeNull();
+
+    await act(async () => {
+      setDataOwnerGeneration('user-b', 2);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(listPsbPendingReleases()).toEqual([]);
+    expect(bridge.pendingWorkspaceReleases).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId('psb-pending-release-count').textContent).toBe('1');
+    const rows = reasonRows();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.getAttribute('data-workspace-id')).toBe('ws-b');
   });
 });

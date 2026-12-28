@@ -1,6 +1,5 @@
 import { readFileSync } from 'node:fs';
-import path from 'node:path';
-import { app, ipcMain } from 'electron';
+import { ipcMain } from 'electron';
 import { eq } from 'drizzle-orm';
 
 import { MEKA_WORKSPACE_SERVER_START_CHANNEL, type MekaWorkspaceServerStartRequest } from '../../shared/meka-workspace-server-start.js';
@@ -10,7 +9,11 @@ import { mcprRouteMatches } from '../../shared/mcpr-plugin-capability.js';
 import { hasMekaAssistantBinding } from '../../shared/mekaAssistantSession.js';
 import { readMekaWorkspaceBindings } from '../../shared/meka-workspace-bindings.js';
 import { parsePsbRemoteHostId } from '../../shared/psb-remote-workspace.js';
-import { isAppSessionBoundaryPending } from '../appSessionState.js';
+import {
+  activeStableOwnerScopeKey,
+  isAppSessionBoundaryPending,
+  ownerScopedUserDataPath,
+} from '../appSessionState.js';
 import { getAuthState } from '../authManager.js';
 import { findGhostForInstanceId, getGhostPipeDispatcher } from '../cindy-brain/index.js';
 import { isGhostDisabledForWorkdir } from '../cindy-brain/ghostWorkdirPrefs.js';
@@ -27,8 +30,9 @@ const MEKA_SERVER_PLUGIN = 'mcpr-project-manager';
 const MEKA_SERVER_START_ROUTES = ['server-runtime.build.status', 'server-runtime.build.start', 'server-runtime.build.artifact'] as const;
 
 function isCurrentServerBinding(projectId: string, instanceId: string): boolean {
+  if (activeStableOwnerScopeKey() === null) return false;
   try {
-    const settings = JSON.parse(readFileSync(path.join(app.getPath('userData'), 'meka-assistant-settings.json'), 'utf8')) as
+    const settings = JSON.parse(readFileSync(ownerScopedUserDataPath('meka-assistant-settings.json'), 'utf8')) as
       { projectRemoteInstanceIds?: Record<string, unknown> } | null;
     const values = settings?.projectRemoteInstanceIds?.[projectId];
     if (!Array.isArray(values)) return false;

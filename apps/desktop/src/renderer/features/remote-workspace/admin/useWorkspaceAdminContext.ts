@@ -1,5 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  isDataOwnerPushCurrent,
+  subscribeDataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 import type { PsbWorkspaceAdminContext } from '../../../../shared/psb-workspace-admin';
 import {
   normalizeWorkspaceAdminContext,
@@ -25,12 +31,26 @@ export function useWorkspaceAdminContext(input: {
   const enabled = input.enabled !== false;
   const localSessionIdRef = useRef(localSessionId);
   localSessionIdRef.current = localSessionId;
+  const { generation: dataOwnerGeneration } = useSyncExternalStore(
+    subscribeDataOwnerGeneration,
+    getDataOwnerGeneration,
+  );
   const [context, setContext] = useState<PsbWorkspaceAdminContext | null>(null);
   const [status, setStatus] = useState<WorkspaceAdminContextStatus>('loading');
   const [refreshToken, setRefreshToken] = useState(0);
   const generation = useRef(0);
   const contextRef = useRef<PsbWorkspaceAdminContext | null>(null);
   contextRef.current = context;
+  const prevOwnerGenerationRef = useRef(dataOwnerGeneration);
+
+  useEffect(() => {
+    if (prevOwnerGenerationRef.current === dataOwnerGeneration) return;
+    prevOwnerGenerationRef.current = dataOwnerGeneration;
+    generation.current += 1;
+    contextRef.current = null;
+    setContext(null);
+    setStatus('loading');
+  }, [dataOwnerGeneration]);
 
   const load = useCallback((bridge: PsbWorkspaceAdminBridge | null): Promise<void> => {
     if (!bridge) {
@@ -41,16 +61,17 @@ export function useWorkspaceAdminContext(input: {
       return Promise.resolve();
     }
     const token = ++generation.current;
+    const owner = getDataOwnerGeneration();
     return bridge
       .adminContext({ localSessionId })
       .then((next) => {
-        if (token !== generation.current) return;
+        if (token !== generation.current || !isDataOwnerGenerationCurrent(owner)) return;
         const normalized = normalizeWorkspaceAdminContext(next);
         setContext(normalized);
         setStatus(normalized ? 'ready' : 'empty');
       })
       .catch(() => {
-        if (token !== generation.current) return;
+        if (token !== generation.current || !isDataOwnerGenerationCurrent(owner)) return;
         setStatus(contextRef.current ? 'ready' : 'failed');
       });
   }, [localSessionId]);
@@ -64,7 +85,7 @@ export function useWorkspaceAdminContext(input: {
     }
     generation.current += 1;
     void load(bridge);
-  }, [enabled, load, refreshToken]);
+  }, [dataOwnerGeneration, enabled, load, refreshToken]);
 
   useEffect(() => {
     const bridge = tryGetPsbWorkspaceAdminBridge();
@@ -72,14 +93,18 @@ export function useWorkspaceAdminContext(input: {
       setStatus('unavailable');
       return undefined;
     }
-    return bridge.onAdminContextChanged((next) => {
+    const owner = getDataOwnerGeneration();
+    return bridge.onAdminContextChanged((next, ownerStamp?: unknown) => {
+      if (!isDataOwnerGenerationCurrent(owner)) return;
+      const stamp = ownerStamp ?? (next as { ownerStamp?: unknown } | null)?.ownerStamp;
+      if (!isDataOwnerPushCurrent(stamp)) return;
       const eventSessionId = next.localSessionId ?? null;
       if (eventSessionId !== null && eventSessionId !== localSessionIdRef.current) return;
       const normalized = normalizeWorkspaceAdminContext(next);
       setContext(normalized);
       setStatus(normalized ? 'ready' : 'empty');
     });
-  }, []);
+  }, [dataOwnerGeneration]);
 
   useEffect(() => {
     if (!enabled) return undefined;

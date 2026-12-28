@@ -1,3 +1,8 @@
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  subscribeDataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 import { createLogger } from '@/lib/logger';
 
 import type { PsbRemoteBridge } from '../bridge';
@@ -25,6 +30,12 @@ const listeners = new Set<() => void>();
 function emit(): void {
   for (const listener of listeners) listener();
 }
+
+subscribeDataOwnerGeneration(() => {
+  if (entries.length === 0) return;
+  entries = [];
+  emit();
+});
 
 export function listPsbPendingReleases(): readonly PsbPendingReleaseEntry[] {
   return entries;
@@ -70,11 +81,14 @@ export async function releasePsbWorkspaceOccupancy(
     recordPsbPendingRelease(workspaceId, null);
     return false;
   }
+  const owner = getDataOwnerGeneration();
   try {
     await bridge.releaseWorkspace({ workspaceId });
+    if (!isDataOwnerGenerationCurrent(owner)) return true;
     clearPsbPendingRelease(workspaceId);
     return true;
   } catch (error) {
+    if (!isDataOwnerGenerationCurrent(owner)) return false;
     recordPsbPendingRelease(workspaceId, error);
     log.warn(`psb: release workspace failed (${reason}); user may still hold the lock`, error);
     return false;
@@ -86,12 +100,16 @@ export async function retryPsbPendingReleases(
 ): Promise<readonly string[]> {
   const bridge = getBridge();
   if (!bridge) return entries.map((entry) => entry.workspaceId);
+  const owner = getDataOwnerGeneration();
   const pending = [...entries];
   for (const entry of pending) {
+    if (!isDataOwnerGenerationCurrent(owner)) return [];
     try {
       await bridge.releaseWorkspace({ workspaceId: entry.workspaceId });
+      if (!isDataOwnerGenerationCurrent(owner)) return [];
       clearPsbPendingRelease(entry.workspaceId);
     } catch (error) {
+      if (!isDataOwnerGenerationCurrent(owner)) return [];
       recordPsbPendingRelease(entry.workspaceId, error);
       log.warn('psb: retry release workspace failed', error);
     }

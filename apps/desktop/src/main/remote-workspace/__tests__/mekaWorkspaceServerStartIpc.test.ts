@@ -19,12 +19,18 @@ const ports = vi.hoisted(() => ({
   project: vi.fn(),
   owner: vi.fn(),
   boundaryPending: vi.fn(),
+  stableScope: vi.fn(),
+  ownerScopedPath: vi.fn(),
 }));
 
 vi.mock('node:fs', async importOriginal => ({ ...await importOriginal<typeof import('node:fs')>(), readFileSync: ports.readSettings }));
 vi.mock('electron', () => ({ app: { getPath: () => '.' }, ipcMain: { handle: ports.handle } }));
 vi.mock('../../security/trustedAppRenderer.js', () => ({ assertTrustedAppRendererEvent: ports.assertRenderer }));
-vi.mock('../../appSessionState.js', () => ({ isAppSessionBoundaryPending: ports.boundaryPending }));
+vi.mock('../../appSessionState.js', () => ({
+  activeStableOwnerScopeKey: ports.stableScope,
+  isAppSessionBoundaryPending: ports.boundaryPending,
+  ownerScopedUserDataPath: ports.ownerScopedPath,
+}));
 vi.mock('../../authManager.js', () => ({ getAuthState: ports.owner }));
 vi.mock('../../localDb/client/current.js', () => ({
   getDbClient: () => ({ drizzle: { select: () => ({
@@ -59,6 +65,8 @@ beforeEach(() => {
   vi.resetAllMocks();
   ports.owner.mockReturnValue(authState(1));
   ports.boundaryPending.mockReturnValue(false);
+  ports.stableScope.mockReturnValue('cloud:account:1');
+  ports.ownerScopedPath.mockImplementation((...parts: string[]) => ['owners', 'account', ...parts].join('/'));
   ports.readSession.mockResolvedValue([{
     remoteHostId: 'psb:server-session', mekaProjectId: null, mekaRoleId: null,
     agentDeviceId: null, workingDir: '/psb-remote/display-only', status: 'active',
@@ -220,4 +228,38 @@ it('selects and starts a local project instance with no project config and a clo
   expect([...started]).toEqual(['instance-A']);
   expect(ports.project).not.toHaveBeenCalled();
   expect(ports.workspaceServerAction).not.toHaveBeenCalled();
+  expect(ports.ownerScopedPath).toHaveBeenCalledWith('meka-assistant-settings.json');
+  expect(ports.readSettings).toHaveBeenCalledWith('owners/account/meka-assistant-settings.json', 'utf8');
+});
+
+it('rejects MCPRouter server start when session becomes unstable before binding check', async () => {
+  ports.readSession.mockResolvedValue([{
+    remoteHostId: null, mekaProjectId: input.projectId, mekaRoleId: 'role',
+    agentDeviceId: null, workingDir: '/checkout', status: 'active',
+  }]);
+  ports.project.mockResolvedValue({ path: '/checkout' });
+  ports.findGhost.mockReturnValue({
+    instanceKey: 'mcpr-project-manager', enabled: true, approval: { state: 'approved', revision: 'revision' },
+    manifest: { version: '1.0.0', tools: [{ name: 'call_tool' }], mcpr: { routes: [
+      'server-runtime.build.status', 'server-runtime.build.start', 'server-runtime.build.artifact',
+    ] } },
+  });
+  ports.router.mockReturnValue({
+    listProjectBindings: async () => ['instance-A'], getConnectionStatus: async () => ({ configured: true }),
+    listInstances: async () => [{ id: 'instance-A', available: true }],
+  });
+  ports.readSettings.mockReturnValue(JSON.stringify({ projectRemoteInstanceIds: { [input.projectId]: ['instance-A'] } }));
+  const sendStart = vi.fn();
+  ports.callGhostTool.mockImplementation(async ({ args, isCurrent }) => {
+    if (args.name !== 'start_servers') return { ok: true, result: { result: { instanceId: 'instance-A', status: 'ready' } } };
+    ports.stableScope.mockReturnValue(null);
+    if (!isCurrent()) return { ok: false, errorCode: 'PERMISSION_DENIED' };
+    sendStart(args.args.instanceId);
+    return { ok: true, result: { result: { instanceId: 'instance-A', status: 'running' } } };
+  });
+
+  await expect(invoke({ ...input, action: 'start', expectedInstanceId: 'instance-A' })).resolves.toEqual({
+    status: 'unavailable',
+  });
+  expect(sendStart).not.toHaveBeenCalled();
 });

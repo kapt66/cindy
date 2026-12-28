@@ -121,14 +121,21 @@ export async function resolveUniqueBoundMekaServerTarget(deps: {
   return ready.length === 1 ? ready[0]! : null;
 }
 
+type MekaWorkerTargetP4Port = {
+  get(): Promise<Pick<Awaited<ReturnType<MekaP4SettingsService['get']>>, 'p4RootPath' | 'extraDirs'>>;
+};
+type MekaWorkerTargetRouterPort = Pick<MekaRouterService, 'listProjectBindings' | 'listInstances'>;
+
 export function createMekaWorkerTargetResolver(deps: {
-  p4: { get(): Promise<Pick<Awaited<ReturnType<MekaP4SettingsService['get']>>, 'p4RootPath' | 'extraDirs'>> };
-  router: Pick<MekaRouterService, 'listProjectBindings' | 'listInstances'>;
+  p4: MekaWorkerTargetP4Port | (() => MekaWorkerTargetP4Port);
+  router: MekaWorkerTargetRouterPort | (() => MekaWorkerTargetRouterPort);
   psb?: PsbWorkerTargetPort;
   project?: Pick<PsbRemoteProjectBridge, 'getProject' | 'createProjectAgentSession'> & Partial<Pick<PsbRemoteProjectBridge, 'listProjects'>>;
   getBackend?: GetBackend;
   captureScope?: () => () => boolean;
 }) {
+  const resolveP4 = () => (typeof deps.p4 === 'function' ? deps.p4() : deps.p4);
+  const resolveRouter = () => (typeof deps.router === 'function' ? deps.router() : deps.router);
   const normalizeLocalPath = (value: string) => {
     const normalized = path.resolve(value);
     return process.platform === 'win32' ? normalized.toLocaleLowerCase() : normalized;
@@ -166,9 +173,10 @@ export function createMekaWorkerTargetResolver(deps: {
       };
     }
     try {
+      const router = resolveRouter();
       const [bindings, instances] = await Promise.all([
-        deps.router.listProjectBindings(projectId),
-        deps.router.listInstances(),
+        router.listProjectBindings(projectId),
+        router.listInstances(),
       ]);
       if (!bindings.includes(instanceId)) {
         return {
@@ -327,7 +335,7 @@ export function createMekaWorkerTargetResolver(deps: {
       return resolveRemoteWorkerTarget(lead.mekaProjectId, remoteHostId, agent);
     }
 
-    const p4 = await deps.p4.get();
+    const p4 = await resolveP4().get();
     if (!p4.p4RootPath) {
       return {
         ok: false,

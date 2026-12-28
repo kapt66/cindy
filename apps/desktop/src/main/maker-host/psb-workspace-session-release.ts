@@ -5,6 +5,7 @@ import {
   type PsbSessionReleaseReason,
   type PsbSessionStatusResult,
 } from '../../shared/psb-remote-workspace.js';
+import { onAppSessionInvalidated, onAppSessionStable } from '../appSessionState.js';
 
 export type { PsbSessionReleaseReason };
 
@@ -101,7 +102,18 @@ export function resetPsbWorkspaceReleaseForTests(): void {
 }
 
 export function listPendingWorkspaceReleases(): PsbPendingWorkspaceRelease[] {
-  return [...pending.values()].map((entry) => entry.info);
+  if (!ports?.currentDataOwnerScope) {
+    return [...pending.values()].map((entry) => entry.info);
+  }
+  const scope = currentOwnerScope(ports);
+  if (scope === null) return [];
+  const results: PsbPendingWorkspaceRelease[] = [];
+  for (const entry of pending.values()) {
+    if (entry.dataOwnerScope === scope) {
+      results.push(entry.info);
+    }
+  }
+  return results;
 }
 
 export function hasPendingWorkspaceRelease(key: string): boolean {
@@ -609,3 +621,11 @@ export async function releaseActivePsbWorkspacesForQuit(input: {
   }
   return { attempted: targets.length, released, failed };
 }
+
+onAppSessionInvalidated(() => {
+  notifyPendingChanged();
+});
+
+onAppSessionStable(() => {
+  notifyPendingChanged();
+});

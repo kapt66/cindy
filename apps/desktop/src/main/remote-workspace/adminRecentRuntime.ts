@@ -1,5 +1,9 @@
 import type { PsbRemoteWorkspace } from '../../shared/psb-remote-workspace.js';
-import { ownerScopedUserDataPath } from '../appSessionState.js';
+import {
+  activeStableOwnerScopeKey,
+  onAppSessionInvalidated,
+  ownerScopedUserDataPath,
+} from '../appSessionState.js';
 import { createLogger } from '../logger.js';
 import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
 import {
@@ -14,7 +18,7 @@ export const PSB_ADMIN_RECENT_WORKSPACE_FILE = 'psb-remote-workspace-admin.json'
 
 const log = createLogger('psb-remote-admin');
 
-function createRecentWorkspaceIo(): PsbAdminRecentWorkspaceIo {
+function createRecentWorkspaceIo(expectedScopeKey: string | null): PsbAdminRecentWorkspaceIo {
   const defaults: PsbAdminRecentWorkspaceFile = {
     lastWorkspaceId: null,
     sessions: [],
@@ -37,8 +41,13 @@ function createRecentWorkspaceIo(): PsbAdminRecentWorkspaceIo {
     label: 'psb-remote-admin',
     maxBytes: 64 * 1024,
   });
+  const isScopeActive = (): boolean => {
+    const current = activeStableOwnerScopeKey();
+    return current !== null && (expectedScopeKey === null || current === expectedScopeKey);
+  };
   return {
     read: () => {
+      if (!isScopeActive()) return null;
       try {
         return file.read();
       } catch (error) {
@@ -49,6 +58,7 @@ function createRecentWorkspaceIo(): PsbAdminRecentWorkspaceIo {
       }
     },
     write: (next) => {
+      if (!isScopeActive()) return;
       try {
         file.writePatch(next);
       } catch (error) {
@@ -61,15 +71,31 @@ function createRecentWorkspaceIo(): PsbAdminRecentWorkspaceIo {
 }
 
 let storeSingleton: PsbAdminRecentWorkspaceStore | null = null;
+let storeScopeKey: string | null = null;
 
 export function getPsbAdminRecentWorkspaceStore(): PsbAdminRecentWorkspaceStore {
-  if (!storeSingleton) storeSingleton = createPsbAdminRecentWorkspaceStore(createRecentWorkspaceIo());
+  const stableScope = activeStableOwnerScopeKey();
+  if (!stableScope) {
+    return createPsbAdminRecentWorkspaceStore(createRecentWorkspaceIo(null));
+  }
+  if (storeSingleton && storeScopeKey !== stableScope) {
+    disposePsbAdminRecentWorkspaceStore();
+  }
+  if (!storeSingleton) {
+    storeSingleton = createPsbAdminRecentWorkspaceStore(createRecentWorkspaceIo(stableScope));
+    storeScopeKey = stableScope;
+  }
   return storeSingleton;
 }
 
 export function disposePsbAdminRecentWorkspaceStore(): void {
   storeSingleton = null;
+  storeScopeKey = null;
 }
+
+onAppSessionInvalidated(() => {
+  disposePsbAdminRecentWorkspaceStore();
+});
 
 export type PsbWorkspaceObservation = Pick<
   PsbRemoteWorkspace,

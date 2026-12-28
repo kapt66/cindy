@@ -1,4 +1,9 @@
 import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  subscribeDataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
+import {
   listPendingWorkspaceReleasesFromMain,
   retryPendingWorkspaceReleasesInMain,
   subscribePendingWorkspaceReleases,
@@ -148,6 +153,11 @@ function invalidatePendingReleaseNotice(): void {
   }
 }
 
+subscribeDataOwnerGeneration(() => {
+  dismissedFingerprint = null;
+  invalidatePendingReleaseNotice();
+});
+
 export function readPendingReleaseNoticeSnapshot(): PendingReleaseNoticeSnapshot {
   const items = mergePendingReleaseNoticeItems(
     listPendingWorkspaceReleasesFromMain(),
@@ -206,10 +216,20 @@ function mainLedgerWorkspaces(
 export async function retryPendingPsbReleasesEverywhere(
   deps: PendingReleaseNoticeDeps = {},
 ): Promise<PendingReleaseRetrySummary> {
+  const owner = getDataOwnerGeneration();
   const mainBefore = listPendingWorkspaceReleasesFromMain();
   const workspaceBefore = listPsbPendingReleases();
   const mainResult: PsbPendingWorkspaceReleasesRetryResult | null =
     await retryPendingWorkspaceReleasesInMain(deps);
+  if (!isDataOwnerGenerationCurrent(owner)) {
+    return {
+      attempted: mainResult?.attempted ?? 0,
+      released: mainResult?.released ?? 0,
+      failed: mainResult?.failed ?? 0,
+      remaining: readPendingReleaseNoticeSnapshot().count,
+      mainRetryUnavailable: mainResult === null,
+    };
+  }
   if (mainResult) {
     const coveredByMain = mainLedgerWorkspaces(mainBefore);
     for (const entry of workspaceBefore) {
@@ -221,6 +241,15 @@ export async function retryPendingPsbReleasesEverywhere(
   const workspaceRemaining = bridge
     ? await retryPsbPendingReleases(() => bridge)
     : workspaceTargets.map((entry) => entry.workspaceId);
+  if (!isDataOwnerGenerationCurrent(owner)) {
+    return {
+      attempted: (mainResult?.attempted ?? 0) + (bridge ? workspaceTargets.length : 0),
+      released: mainResult?.released ?? 0,
+      failed: mainResult?.failed ?? 0,
+      remaining: readPendingReleaseNoticeSnapshot().count,
+      mainRetryUnavailable: mainResult === null,
+    };
+  }
   const workspaceReleased = bridge ? Math.max(0, workspaceTargets.length - workspaceRemaining.length) : 0;
   const workspaceFailed = bridge ? workspaceRemaining.length : 0;
   invalidatePendingReleaseNotice();

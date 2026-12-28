@@ -8,7 +8,12 @@ import {
   tryGetPsbRemoteBridge,
   type PsbRemoteBridge,
 } from '@/features/remote-workspace/bridge';
-import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  isDataOwnerPushCurrent,
+  subscribeDataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 import { createLogger } from '@/lib/logger';
 
 const log = createLogger('psbOccupancyRelease');
@@ -330,6 +335,11 @@ function setMainPendingReleases(next: readonly PsbPendingWorkspaceReleaseInfo[])
   }
 }
 
+subscribeDataOwnerGeneration(() => {
+  if (mainPendingReleases.length === 0) return;
+  setMainPendingReleases([]);
+});
+
 export function listPendingWorkspaceReleasesFromMain(): readonly PsbPendingWorkspaceReleaseInfo[] {
   return mainPendingReleases;
 }
@@ -346,10 +356,13 @@ export async function refreshPendingWorkspaceReleases(
 ): Promise<readonly PsbPendingWorkspaceReleaseInfo[]> {
   const bridge = (deps.getBridge ?? bridgeOverride ?? defaultBridge)();
   if (!psbBridgeHasMethod(bridge, 'pendingWorkspaceReleases')) return mainPendingReleases;
+  const owner = getDataOwnerGeneration();
   try {
     const snapshot = await bridge.pendingWorkspaceReleases();
+    if (!isDataOwnerGenerationCurrent(owner)) return mainPendingReleases;
     setMainPendingReleases(snapshot.releases);
   } catch (error) {
+    if (!isDataOwnerGenerationCurrent(owner)) return mainPendingReleases;
     const warn = deps.logWarn ?? ((message: string, cause: unknown) => log.warn(message, cause));
     warn('[psb] reading the pending workspace releases failed', error);
   }
@@ -361,11 +374,14 @@ export async function retryPendingWorkspaceReleasesInMain(
 ): Promise<PsbPendingWorkspaceReleasesRetryResult | null> {
   const bridge = (deps.getBridge ?? bridgeOverride ?? defaultBridge)();
   if (!psbBridgeHasMethod(bridge, 'retryPendingWorkspaceReleases')) return null;
+  const owner = getDataOwnerGeneration();
   try {
     const result = await bridge.retryPendingWorkspaceReleases();
+    if (!isDataOwnerGenerationCurrent(owner)) return null;
     setMainPendingReleases(result.releases);
     return result;
   } catch (error) {
+    if (!isDataOwnerGenerationCurrent(owner)) return null;
     const warn = deps.logWarn ?? ((message: string, cause: unknown) => log.warn(message, cause));
     warn('[psb] retrying the pending workspace releases failed', error);
     return null;
@@ -379,11 +395,19 @@ export function watchPendingWorkspaceReleases(
   if (!psbBridgeHasMethod(bridge, 'onPendingWorkspaceReleasesChanged')) {
     return () => undefined;
   }
-  const unsubscribe = bridge.onPendingWorkspaceReleasesChanged((event) => {
+  const unsubscribeBridge = bridge.onPendingWorkspaceReleasesChanged((event, ownerStamp?: unknown) => {
+    const stamp = ownerStamp ?? (event as { ownerStamp?: unknown } | null)?.ownerStamp;
+    if (!isDataOwnerPushCurrent(stamp)) return;
     setMainPendingReleases(event.releases);
   });
+  const unsubscribeOwner = subscribeDataOwnerGeneration(() => {
+    void refreshPendingWorkspaceReleases(deps).catch(() => undefined);
+  });
   void refreshPendingWorkspaceReleases(deps).catch(() => undefined);
-  return unsubscribe;
+  return () => {
+    unsubscribeBridge();
+    unsubscribeOwner();
+  };
 }
 
 export const __testing = {

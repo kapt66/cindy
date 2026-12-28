@@ -152,6 +152,7 @@ describe('useMekaProviderHubCatalog', () => {
   });
 
   it('prewarms cold-start catalog synchronously from localStorage cache before IPC resolves', async () => {
+    setDataOwnerGeneration('user-1', 1);
     const initial = makeSnapshot({
       assignedGroup: { groupId: 'mhg_1', name: 'Test', status: 'open' },
       sharedSources: [makeSource({ lastError: 'sensitive-internal-detail' })],
@@ -174,7 +175,9 @@ describe('useMekaProviderHubCatalog', () => {
     });
     first.unmount();
 
-    const rawCached = window.localStorage.getItem(hubTesting.catalogCacheStorageKey());
+    const cacheKey = hubTesting.catalogCacheStorageKey();
+    expect(cacheKey).toBeTruthy();
+    const rawCached = window.localStorage.getItem(cacheKey!);
     expect(rawCached).toBeTruthy();
     expect(rawCached).not.toContain('sensitive-internal-detail');
 
@@ -249,6 +252,7 @@ describe('useMekaProviderHubCatalog', () => {
   });
 
   it('isolates selectionOrigin per scope, persists across restart, and determines managed share/own_device ownership deterministically', () => {
+    setDataOwnerGeneration('user-1', 1);
     const draftHook = renderHook(() => useMekaHubSelectionOrigin('draft'));
     const sessionHook = renderHook(() => useMekaHubSelectionOrigin('session-1'));
     expect(draftHook.result.current).toBeNull();
@@ -384,5 +388,67 @@ describe('useMekaProviderHubCatalog', () => {
       setDataOwnerGeneration('user-3', 3);
     });
     expect(getMekaHubSelectionOrigin('session-1')).toBeNull();
+  });
+
+  it('skips localStorage persistence when dataOwnerId is null and rejects stale ownerStamp catalog pushes', async () => {
+    let pushedHandler:
+      | ((snapshot: MekaProviderHubCatalogSnapshot, ownerStamp?: { dataOwnerId: string | null; ownerGeneration: number }) => void)
+      | null = null;
+    const getCatalog = vi
+      .fn()
+      .mockResolvedValueOnce(makeSnapshot({ managedShareIds: ['sh-anon'] }))
+      .mockResolvedValueOnce(makeSnapshot({ managedShareIds: ['sh-user-1'] }))
+      .mockResolvedValueOnce(makeSnapshot({ managedShareIds: ['sh-user-2'] }));
+    Object.assign(window, {
+      electronAPI: {
+        mekaProviderHub: {
+          getCatalog,
+          refreshCatalog: vi.fn(),
+          onCatalogChanged: vi.fn((cb: typeof pushedHandler) => {
+            pushedHandler = cb;
+            return () => undefined;
+          }),
+        },
+      },
+    });
+
+    expect(hubTesting.catalogCacheStorageKey()).toBeNull();
+    expect(hubTesting.selectionOriginStorageKey()).toBeNull();
+
+    const { result } = renderHook(() => useMekaProviderHubCatalog());
+    await waitFor(() => {
+      expect(result.current.catalog.managedShareIds).toEqual(['sh-anon']);
+    });
+    act(() => {
+      markSelectedFromMekaHub({ deviceId: null, providerId: 'openai', modelId: 'gpt-5.4' }, 'draft');
+    });
+    expect(getMekaHubSelectionOrigin('draft')?.providerId).toBe('openai');
+    expect(window.localStorage.length).toBe(0);
+
+    act(() => {
+      setDataOwnerGeneration('user-1', 1);
+    });
+    await waitFor(() => {
+      expect(result.current.catalog.managedShareIds).toEqual(['sh-user-1']);
+    });
+
+    act(() => {
+      setDataOwnerGeneration('user-2', 2);
+    });
+    await waitFor(() => {
+      expect(result.current.catalog.managedShareIds).toEqual(['sh-user-2']);
+    });
+
+    act(() => {
+      pushedHandler?.(makeSnapshot({ managedShareIds: ['sh-stale-from-user-1'] }), {
+        dataOwnerId: 'user-1',
+        ownerGeneration: 1,
+      });
+    });
+    expect(result.current.catalog.managedShareIds).toEqual(['sh-user-2']);
+    const user2Key = hubTesting.catalogCacheStorageKey('user-2');
+    expect(user2Key).toBeTruthy();
+    expect(window.localStorage.getItem(user2Key!)).toContain('sh-user-2');
+    expect(window.localStorage.getItem(user2Key!)).not.toContain('sh-stale-from-user-1');
   });
 });

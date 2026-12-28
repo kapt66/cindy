@@ -6,7 +6,13 @@ import {
   type MekaProviderHubCatalogSnapshot,
   type MekaProviderHubDeviceLinkIssue,
 } from '../../shared/mekaProviderHub.js';
-import { isAppSessionBoundaryPending, onAppSessionInvalidated } from '../appSessionState.js';
+import {
+  getActiveDataOwnerPushStamp,
+  isAppSessionBoundaryPending,
+  onAppSessionInvalidated,
+  onAppSessionStable,
+} from '../appSessionState.js';
+import { isTrustedAppRendererWindow } from '../security/trustedAppRenderer.js';
 import { getActiveAuthRealm, getAuthState, getDeviceId, onAuthStateChange } from '../authManager.js';
 import { getConnectionTokenProvider } from '../cindy-brain/index.js';
 import { deviceName } from '../device-link/deviceName.js';
@@ -101,10 +107,11 @@ const psbDeps: MekaPsbModelAccessDeps = {
 };
 
 function broadcastCatalogChanged(snapshot: MekaProviderHubCatalogSnapshot): void {
+  const ownerStamp = getActiveDataOwnerPushStamp();
   for (const win of BrowserWindow.getAllWindows()) {
-    if (win.isDestroyed() || win.webContents.isDestroyed()) continue;
+    if (!isTrustedAppRendererWindow(win)) continue;
     try {
-      win.webContents.send(MEKA_PROVIDER_HUB_IPC.CATALOG_CHANGED, snapshot);
+      win.webContents.send(MEKA_PROVIDER_HUB_IPC.CATALOG_CHANGED, snapshot, ownerStamp);
     } catch {
     }
   }
@@ -406,6 +413,9 @@ export function startMekaProviderHubLifecycle(): void {
     clearReceivedRefreshTimer();
     lastReceivedFingerprint = computeReceivedSharesFingerprint();
     service.clearSession();
+  });
+  const stopStable = onAppSessionStable(() => {
+    lastScopeKey = scopeKeyOf();
     void service.tickBackground();
   });
   const stopHostSnapshot = onProviderShareHostChanged(() => {
@@ -462,6 +472,7 @@ export function startMekaProviderHubLifecycle(): void {
     service.cancelAutoSync();
     stopAuth();
     stopInvalidation();
+    stopStable();
     stopHostSnapshot();
     stopReceivedShares();
     stopActiveCatalog();

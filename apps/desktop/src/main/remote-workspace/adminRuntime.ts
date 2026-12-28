@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
-import { activeOwnerScopeKey, onAppSessionInvalidated } from '../appSessionState.js';
+import { activeStableOwnerScopeKey, onAppSessionInvalidated } from '../appSessionState.js';
 import { getSessionRowSnapshot } from '../localDb/sessionDispatchSnapshot.js';
 import { createLogger } from '../logger.js';
 import {
@@ -61,7 +61,10 @@ let adminSingleton: PsbWorkspaceAdminService | null = null;
 let adminScopeKey: string | null = null;
 
 export function getPsbWorkspaceAdminService(): PsbWorkspaceAdminService {
-  const scopeKey = activeOwnerScopeKey();
+  const scopeKey = activeStableOwnerScopeKey();
+  if (!scopeKey) {
+    return createPsbWorkspaceAdminService(createDefaultDeps());
+  }
   if (adminSingleton && adminScopeKey !== scopeKey) {
     disposePsbWorkspaceAdminService();
   }

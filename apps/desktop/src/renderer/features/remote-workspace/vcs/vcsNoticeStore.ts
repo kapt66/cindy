@@ -1,5 +1,11 @@
 import { useEffect, useMemo, useSyncExternalStore } from 'react';
 
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  isDataOwnerPushCurrent,
+  subscribeDataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 import type { PsbRemoteBridge } from '../bridge';
 import { tryGetPsbRemoteBridge } from '../bridge';
 import type {
@@ -32,6 +38,14 @@ const MAX_WORKSPACE_LABELS = 64;
 let revisionCounter = 0;
 
 let snapshot: readonly WorkspaceVcsNoticeState[] = [];
+
+subscribeDataOwnerGeneration(() => {
+  entries.clear();
+  workspaceRevisions.clear();
+  workspaceLabels.clear();
+  revisionCounter += 1;
+  notifyListeners();
+});
 
 function buildSnapshot(): readonly WorkspaceVcsNoticeState[] {
   return Object.freeze(
@@ -70,7 +84,9 @@ function setEntry(
 
 export function ingestWorkspaceVcsNoticeEvent(
   event: PsbWorkspaceVcsNoticeEvent | null | undefined,
+  ownerStamp?: unknown,
 ): void {
+  if (!isDataOwnerPushCurrent(ownerStamp)) return;
   if (!event || typeof event.workspaceId !== 'string' || !event.workspaceId) return;
   if (event.notice) {
     setEntry(event.workspaceId, event.operation, event.notice);
@@ -189,8 +205,12 @@ export async function hydrateWorkspaceVcsNotice(
   const target = bridge ?? tryGetPsbRemoteBridge();
   if (!target || typeof target.workspaceVcsNotice !== 'function') return null;
   const startedRevision = workspaceRevisions.get(id) ?? 0;
+  const owner = getDataOwnerGeneration();
   try {
     const result = await target.workspaceVcsNotice({ workspaceId: id });
+    if (!isDataOwnerGenerationCurrent(owner)) {
+      return null;
+    }
     if ((workspaceRevisions.get(id) ?? 0) !== startedRevision) {
       return readWorkspaceVcsNoticeState(id)?.notice ?? null;
     }

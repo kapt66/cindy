@@ -140,6 +140,7 @@ export function registerMekaSkillIpc(): void {
   const service = new MekaSkillMarketService();
   const sourceManager = new MekaSkillSourceManager();
   onAppSessionInvalidated(() => {
+    service.clearPreviewCache();
     sourceManager.clear();
   });
 

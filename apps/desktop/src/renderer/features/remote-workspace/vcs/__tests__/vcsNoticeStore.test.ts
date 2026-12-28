@@ -2,6 +2,7 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { __testing as dataOwnerTesting, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import type { PsbRemoteBridge } from '../../bridge';
 import type { WorkspaceVcsNotice } from '../../../../../shared/psb-workspace-vcs';
 import {
@@ -51,6 +52,7 @@ function push(workspaceId: string, notice: WorkspaceVcsNotice | null): void {
 
 afterEach(() => {
   resetWorkspaceVcsNoticeStoreForTest();
+  dataOwnerTesting.reset();
 });
 
 describe('版本控制通知 store', () => {
@@ -211,5 +213,48 @@ describe('版本控制通知 store', () => {
     resolveRead({ workspaceId: 'ws-1', notice: makeNotice() });
     await pending;
     expect(readWorkspaceVcsNoticeState('ws-1')).toBeNull();
+  });
+
+  it('切号时清空全部通知、标签与修订计数，并丢弃旧账号的在途 hydrate 与过期 ownerStamp 推送', async () => {
+    setDataOwnerGeneration('user-a', 1);
+    const listener = vi.fn();
+    subscribeWorkspaceVcsNotices(listener);
+    rememberWorkspaceVcsNoticeWorkspaceLabel('ws-1', '账号A工作区');
+    push('ws-1', makeNotice({ messageZh: '账号A脏文件' }));
+    expect(readWorkspaceVcsNoticeState('ws-1')?.workspaceLabel).toBe('账号A工作区');
+
+    let resolveRead: (value: { workspaceId: string; notice: WorkspaceVcsNotice }) => void = () => {};
+    const bridge = fakeBridge({
+      workspaceVcsNotice: vi.fn(
+        () =>
+          new Promise((resolve) => {
+            resolveRead = resolve;
+          }),
+      ) as unknown as PsbRemoteBridge['workspaceVcsNotice'],
+    });
+    const pending = hydrateWorkspaceVcsNotice('ws-1', bridge);
+
+    listener.mockClear();
+    setDataOwnerGeneration('user-b', 2);
+    expect(readWorkspaceVcsNoticeStates()).toEqual([]);
+    expect(readWorkspaceVcsNoticeState('ws-1')).toBeNull();
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    resolveRead({ workspaceId: 'ws-1', notice: makeNotice({ messageZh: '旧账号迟到响应' }) });
+    await expect(pending).resolves.toBeNull();
+    expect(readWorkspaceVcsNoticeState('ws-1')).toBeNull();
+
+    ingestWorkspaceVcsNoticeEvent(
+      { workspaceId: 'ws-1', operation: 'occupy', notice: makeNotice({ messageZh: '旧账号推送' }) },
+      { dataOwnerId: 'user-a', ownerGeneration: 1 },
+    );
+    expect(readWorkspaceVcsNoticeState('ws-1')).toBeNull();
+
+    ingestWorkspaceVcsNoticeEvent(
+      { workspaceId: 'ws-1', operation: 'occupy', notice: makeNotice({ messageZh: '新账号推送' }) },
+      { dataOwnerId: 'user-b', ownerGeneration: 2 },
+    );
+    expect(readWorkspaceVcsNoticeState('ws-1')?.notice.messageZh).toBe('新账号推送');
+    expect(readWorkspaceVcsNoticeState('ws-1')?.workspaceLabel).toBeNull();
   });
 });

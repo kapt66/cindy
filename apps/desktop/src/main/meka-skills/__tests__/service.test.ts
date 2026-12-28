@@ -170,6 +170,17 @@ describe('MekaSkillMarketService preview adapter', () => {
     expect(fixture.fetchPreview).toHaveBeenCalledOnce();
   });
 
+  it('clears the verified preview cache when clearPreviewCache is called', async () => {
+    const fixture = await contentService();
+    await fixture.service.file('skill-1', 'SKILL.md');
+    expect(fixture.fetchPreview).toHaveBeenCalledTimes(1);
+
+    fixture.service.clearPreviewCache();
+
+    await fixture.service.file('skill-1', 'SKILL.md');
+    expect(fixture.fetchPreview).toHaveBeenCalledTimes(2);
+  });
+
   it('rejects oversized uncompressed packages before downloading preview bytes', async () => {
     const oversizedDetail = {
       ...detail,

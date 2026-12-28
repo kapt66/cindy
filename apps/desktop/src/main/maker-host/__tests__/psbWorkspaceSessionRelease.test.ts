@@ -1,11 +1,32 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+const sessionEvents = vi.hoisted(() => ({
+  invalidated: new Set<() => void>(),
+  stable: new Set<() => void>(),
+}));
+
+vi.mock('../../appSessionState.js', () => ({
+  onAppSessionInvalidated: (listener: () => void) => {
+    sessionEvents.invalidated.add(listener);
+    return () => {
+      sessionEvents.invalidated.delete(listener);
+    };
+  },
+  onAppSessionStable: (listener: () => void) => {
+    sessionEvents.stable.add(listener);
+    return () => {
+      sessionEvents.stable.delete(listener);
+    };
+  },
+}));
+
 import {
   clearPendingWorkspaceReleases,
   handleMekaPsbTerminalSessionStatus,
   hasPendingWorkspaceRelease,
   installPsbWorkspaceReleasePorts,
   listPendingWorkspaceReleases,
+  onPendingWorkspaceReleasesChanged,
   releaseActivePsbWorkspacesForQuit,
   releasePsbWorkspaceForSession,
   resetPsbWorkspaceReleaseForTests,
@@ -647,5 +668,45 @@ function ports(overrides: Partial<PsbWorkspaceReleasePorts> = {}) {
       remoteHostId: 'psb:psb-session',
       reason: 'session-deleted',
     })).resolves.toEqual({ ok: true, released: false, reason: 'not-wired' });
+  });
+
+  it('filters pending workspace releases strictly by active dataOwnerScope and notifies listeners on session transitions', async () => {
+    let scope: string | null = 'cloud:owner-a:1';
+    ports({
+      currentDataOwnerScope: () => scope,
+      releaseWorkspace: vi.fn(async () => {
+        throw Object.assign(new Error('network blip'), { code: 'TRANSIENT' });
+      }),
+    });
+
+    await expect(releasePsbWorkspaceForSession({
+      sessionId: 'local-a',
+      remoteHostId: 'psb:psb-session-a',
+      reason: 'session-deleted',
+    })).resolves.toMatchObject({ ok: false });
+
+    expect(listPendingWorkspaceReleases()).toHaveLength(1);
+    expect(listPendingWorkspaceReleases()[0]?.psbSessionId).toBe('psb-session-a');
+
+    const received: number[] = [];
+    const stop = onPendingWorkspaceReleasesChanged((releases) => {
+      received.push(releases.length);
+    });
+
+    scope = null;
+    expect(listPendingWorkspaceReleases()).toEqual([]);
+    for (const listener of sessionEvents.invalidated) listener();
+    expect(received).toEqual([0]);
+
+    scope = 'cloud:owner-b:2';
+    expect(listPendingWorkspaceReleases()).toEqual([]);
+    for (const listener of sessionEvents.stable) listener();
+    expect(received).toEqual([0, 0]);
+
+    scope = 'cloud:owner-a:1';
+    expect(listPendingWorkspaceReleases()).toHaveLength(1);
+    for (const listener of sessionEvents.stable) listener();
+    expect(received).toEqual([0, 0, 1]);
+    stop();
   });
 });

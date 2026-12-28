@@ -7,18 +7,23 @@ const state = vi.hoisted(() => ({
   userDataDir: '',
   ownerId: 'owner-a',
   scopeKey: 'cloud:owner-a:1',
+  unstable: false,
+  ownerScopedCalls: 0,
   invalidationListeners: new Set<() => void>(),
   adminDispose: vi.fn(),
 }));
 
 vi.mock('../../appSessionState.js', () => ({
   activeOwnerScopeKey: () => state.scopeKey,
+  activeStableOwnerScopeKey: () => (state.unstable ? null : state.scopeKey),
   onAppSessionInvalidated: (listener: () => void) => {
     state.invalidationListeners.add(listener);
     return () => { state.invalidationListeners.delete(listener); };
   },
-  ownerScopedUserDataPath: (...parts: string[]) =>
-    path.join(state.userDataDir, 'owners', state.ownerId, ...parts),
+  ownerScopedUserDataPath: (...parts: string[]) => {
+    state.ownerScopedCalls += 1;
+    return path.join(state.userDataDir, 'owners', state.ownerId, ...parts);
+  },
 }));
 vi.mock('../../localDb/sessionDispatchSnapshot.js', () => ({
   getSessionRowSnapshot: vi.fn(async () => null),
@@ -56,6 +61,8 @@ beforeEach(() => {
   state.userDataDir = dir;
   state.ownerId = 'owner-a';
   state.scopeKey = 'cloud:owner-a:1';
+  state.unstable = false;
+  state.ownerScopedCalls = 0;
   disposePsbWorkspaceAdminService();
   disposePsbAdminRecentWorkspaceStore();
 });
@@ -121,5 +128,28 @@ describe('adminRecentRuntime owner isolation and disposal', () => {
     expect(state.adminDispose).toHaveBeenCalledTimes(2);
     const adminBAfterInvalidate = getPsbWorkspaceAdminService();
     expect(adminBAfterInvalidate).not.toBe(adminB);
+  });
+
+  it('returns uncached no-op stores and uncached admin service without touching ownerScopedUserDataPath when session is unstable', () => {
+    state.unstable = true;
+    state.ownerScopedCalls = 0;
+
+    const firstStore = getPsbAdminRecentWorkspaceStore();
+    const secondStore = getPsbAdminRecentWorkspaceStore();
+    expect(firstStore).not.toBe(secondStore);
+    expect(firstStore.read().lastWorkspaceId).toBeNull();
+    firstStore.rememberWorkspace('ws-during-boundary');
+    expect(firstStore.read().lastWorkspaceId).toBeNull();
+
+    const firstAdmin = getPsbWorkspaceAdminService();
+    const secondAdmin = getPsbWorkspaceAdminService();
+    expect(firstAdmin).not.toBe(secondAdmin);
+    expect(state.ownerScopedCalls).toBe(0);
+
+    state.unstable = false;
+    const stableStore = getPsbAdminRecentWorkspaceStore();
+    expect(getPsbAdminRecentWorkspaceStore()).toBe(stableStore);
+    for (const listener of state.invalidationListeners) listener();
+    expect(getPsbAdminRecentWorkspaceStore()).not.toBe(stableStore);
   });
 });

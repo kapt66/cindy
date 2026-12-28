@@ -524,6 +524,7 @@ import { isSecondaryAppWindow } from '../secondary-windows.js';
 import { createBotGroupOutboxIpc } from './botGroupOutboxIpc.js';
 import {
   activeOwnerScopeKey,
+  activeStableOwnerScopeKey,
   onAppSessionCommitted,
   onAppSessionInvalidated,
   getActiveAppSession,
@@ -21830,8 +21831,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   });
 
   const resolveMekaWorkerTarget = createMekaWorkerTargetResolver({
-    p4: getMekaP4SettingsService(),
-    router: getMekaRouterService(),
+    p4: () => getMekaP4SettingsService(),
+    router: () => getMekaRouterService(),
     getBackend: () => getMekaP4SettingsService().getRemoteProjectBackend(),
     captureScope: () => {
       const { dataOwnerId, ownerGeneration } = getActiveDataOwnerPushStamp();
@@ -25087,7 +25088,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         return null;
       }
     },
-    currentDataOwnerScope: () => activeOwnerScopeKey(),
+    currentDataOwnerScope: () => activeStableOwnerScopeKey(),
     log,
   });
   setTerminalSessionStatusObserver((sessionId, status) => {
