@@ -10,6 +10,12 @@ import { pipeline } from 'node:stream/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+import {
+  pinnedArchiveCachePath,
+  resolvePinnedArchiveCacheDir,
+  saveVerifiedCachedArchive,
+  tryCopyVerifiedCachedArchive,
+} from '../shared/pinned-archive-cache.mjs';
 import { verifyFileSha256OrRemove } from '../shared/verify-sha256.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -457,7 +463,16 @@ export async function ensurePlatform({ version, platformKey, force = false }) {
   promoteOnePlatform(v, platform);
 }
 
-export async function installPinnedPlatform(platformKey, { pin = JSON.parse(fs.readFileSync(CACHE_FILE, 'utf8')), fetchImpl = fetch, platforms = PLATFORMS } = {}) {
+export async function installPinnedPlatform(
+  platformKey,
+  {
+    pin = JSON.parse(fs.readFileSync(CACHE_FILE, 'utf8')),
+    fetchImpl = fetch,
+    platforms = PLATFORMS,
+    cacheDir = resolvePinnedArchiveCacheDir(),
+    binDir = BIN_DIR,
+  } = {},
+) {
   const version = normalizeVersion(pin.version ?? '');
   const platform = platforms.find((p) => p.key === platformKey);
   if (!platform) throw new Error(`Unknown platform key for ripgrep: ${platformKey}`);
@@ -466,7 +481,7 @@ export async function installPinnedPlatform(platformKey, { pin = JSON.parse(fs.r
   const officialUrl = `https://github.com/${REPO}/releases/download/${version}/${archiveName(version, platform)}`;
   if (asset?.url !== officialUrl) throw new Error(`${label}: pin url ${asset?.url ?? '(none)'} is not ${officialUrl}`);
 
-  const destDir = path.join(BIN_DIR, platformKey);
+  const destDir = path.join(binDir, platformKey);
   if (fs.lstatSync(destDir, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error(`${destDir} is a symlink; refusing to stage ripgrep into it`);
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), `ripgrep-pinned-${platformKey}-`));
   const tmpArchive = path.join(tmpRoot, archiveName(version, platform));
@@ -474,12 +489,46 @@ export async function installPinnedPlatform(platformKey, { pin = JSON.parse(fs.r
   const tmpSuffix = `.pinned-${randomUUID()}`;
   const writes = [];
   try {
-    const res = await fetchReleaseAsset(asset.url, { fetchImpl });
-    if (!res.body) throw new Error(`Download returned no body: ${asset.url}`);
-    await pipeline(Readable.fromWeb(res.body), fs.createWriteStream(tmpArchive));
+    const cachedPath = cacheDir
+      ? pinnedArchiveCachePath({
+          cacheDir,
+          kind: 'ripgrep',
+          version,
+          platformKey,
+          sha256: asset.sha256,
+        })
+      : null;
+    const usedCache = Boolean(
+      cachedPath &&
+      (await tryCopyVerifiedCachedArchive({
+        cacheDir,
+        kind: 'ripgrep',
+        version,
+        platformKey,
+        expectedSha256: asset.sha256,
+        expectedSize: asset.size ?? null,
+        destPath: tmpArchive,
+      })),
+    );
+    if (!usedCache) {
+      const res = await fetchReleaseAsset(asset.url, { fetchImpl });
+      if (!res.body) throw new Error(`Download returned no body: ${asset.url}`);
+      await pipeline(Readable.fromWeb(res.body), fs.createWriteStream(tmpArchive));
+    }
     verifyFileSha256OrRemove(tmpArchive, asset.sha256, label);
     const size = fs.statSync(tmpArchive).size;
     if (asset.size != null && size !== asset.size) throw new Error(`Size mismatch for ${label}: expected ${asset.size}, got ${size}`);
+    if (!usedCache && cacheDir) {
+      saveVerifiedCachedArchive({
+        cacheDir,
+        kind: 'ripgrep',
+        version,
+        platformKey,
+        expectedSha256: asset.sha256,
+        expectedSize: asset.size ?? null,
+        sourcePath: tmpArchive,
+      });
+    }
 
     fs.mkdirSync(extractDir);
     await extractArchive(tmpArchive, platform.archiveExt, extractDir);
@@ -497,7 +546,9 @@ export async function installPinnedPlatform(platformKey, { pin = JSON.parse(fs.r
     fs.renameSync(tmpBin, stagedBin);
     fs.renameSync(tmpMarker, path.join(destDir, '.version'));
     if (sha256File(stagedBin) !== sha256File(extractedBin)) throw new Error(`Staged ${stagedBin} differs from ${label}`);
-    console.log(`  [${platformKey}] -> ${stagedBin} (${formatMB(fs.statSync(stagedBin).size)}, pinned sha256 ok)`);
+    console.log(
+      `  [${platformKey}] -> ${stagedBin} (${formatMB(fs.statSync(stagedBin).size)}, pinned sha256 ok${usedCache ? ', cached archive' : ''})`,
+    );
     return stagedBin;
   } finally {
     for (const file of writes) fs.rmSync(file, { force: true });

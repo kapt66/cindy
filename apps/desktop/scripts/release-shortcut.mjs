@@ -6,12 +6,13 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { ensurePublishedRuntimes } from '../../../scripts/ensure-agent-binaries.mjs';
+import { loadDotenv } from './ci/lib.mjs';
 import {
   packageArgsForShortcut,
   parseReleaseShortcutArgs,
-  publishArgsForShortcut,
   targetArchs,
 } from './ci/release-shortcut-lib.mjs';
+import { executeDesktopPublish, prepareDesktopPublish } from './publish-desktop.mjs';
 
 const DESKTOP_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const ARTIFACT_ROOT = path.join(DESKTOP_ROOT, 'release', 'artifacts');
@@ -80,6 +81,39 @@ function findFreshBuildInfos(options, startedAt) {
   return selected.map((entry) => entry.filePath);
 }
 
+export async function runTwoPhasePublish(
+  buildInfos,
+  options,
+  {
+    prepareImpl = prepareDesktopPublish,
+    executeImpl = executeDesktopPublish,
+    log = console.log,
+  } = {},
+) {
+  log('==> 本轮产物全部完成；先逐架构执行本地发布校验...');
+  const preparedList = [];
+  for (const buildInfo of buildInfos) {
+    preparedList.push(
+      await prepareImpl(
+        {
+          buildInfo,
+          execute: true,
+          releaseNotesFile: options.releaseNotesFile ?? '',
+          requireRelogin: Boolean(options.requireRelogin),
+        },
+        { skipEnsureRuntimes: true },
+      ),
+    );
+  }
+
+  log('==> 本地校验全部通过；开始逐架构发布 canary...');
+  const results = [];
+  for (const prepared of preparedList) {
+    results.push(await executeImpl(prepared));
+  }
+  return results;
+}
+
 async function main() {
   const options = parseReleaseShortcutArgs(process.argv.slice(2));
   if (process.platform !== options.platform) {
@@ -98,26 +132,15 @@ async function main() {
   runNodeScript('package-desktop.mjs', packageArgsForShortcut(options));
 
   const buildInfos = findFreshBuildInfos(options, startedAt);
-  console.log('==> 本轮产物全部完成；先逐架构执行本地发布校验...');
-  for (const buildInfo of buildInfos) {
-    runNodeScript(
-      'publish-desktop.mjs',
-      publishArgsForShortcut(buildInfo, options),
-    );
-  }
-
-  console.log('==> 本地校验全部通过；开始逐架构发布 canary...');
-  for (const buildInfo of buildInfos) {
-    runNodeScript(
-      'publish-desktop.mjs',
-      publishArgsForShortcut(buildInfo, options, { execute: true }),
-    );
-  }
+  loadDotenv(undefined, { refreshReleaseConfig: false });
+  await runTwoPhasePublish(buildInfos, options);
 }
 
-try {
-  await main();
-} catch (error) {
-  console.error(error instanceof Error ? error.message : error);
-  process.exitCode = 1;
+if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))) {
+  try {
+    await main();
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : error);
+    process.exitCode = 1;
+  }
 }

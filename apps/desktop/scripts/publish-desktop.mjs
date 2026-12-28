@@ -9,10 +9,12 @@ import {
   assertPublishVersionOrder,
   buildCanaryManifest,
   buildPublishedEndpointManifest,
+  createConcurrencyLimiter,
   manifestKey,
   putImmutableArtifact,
   readStoredManifest,
-  validateBuildInfo,
+  resolvePublishUploadConcurrency,
+  validateBuildInfoAsync,
   verifyCdnText,
   verifyCdnManifest,
 } from './ci/release-lib.mjs';
@@ -22,7 +24,7 @@ import {
   DIR_DIST_RUNTIME_DEFINITIONS,
   RELEASE_RUNTIME_DEFINITIONS,
   assertRuntimeManifestAssets,
-  collectLocalRuntimeAssets,
+  collectLocalRuntimeAssetsAsync,
   collectPinnedDirDistAssets,
   publishDirDistAssets,
   publishRuntimeAssets,
@@ -36,13 +38,13 @@ const ENDPOINT_MANIFEST_FILE_BY_REGION = Object.freeze({
   dev: 'endpoint.dev.json',
 });
 
-function endpointManifestPath(region) {
+function endpointManifestPath(region, projectRoot = PROJECT_ROOT) {
   const fileName = ENDPOINT_MANIFEST_FILE_BY_REGION[region];
   if (!fileName) throw new Error(`不支持的 endpoint manifest region: ${region}`);
-  return path.join(PROJECT_ROOT, 'config', fileName);
+  return path.join(projectRoot, 'config', fileName);
 }
 
-function parseArgs(argv) {
+export function parsePublishArgs(argv) {
   const result = {
     buildInfo: '',
     execute: false,
@@ -61,15 +63,23 @@ function parseArgs(argv) {
   return result;
 }
 
-async function main() {
-  loadDotenv(undefined, { refreshReleaseConfig: false });
-  const args = parseArgs(process.argv.slice(2));
-  const release = validateBuildInfo(args.buildInfo);
-  await ensurePublishedRuntimes(release.platformKey);
-  const localRuntimeAssets = collectLocalRuntimeAssets(release.platformKey);
-  const dirDistAssets = collectPinnedDirDistAssets(release.platformKey);
+export async function prepareDesktopPublish(
+  args,
+  {
+    skipEnsureRuntimes = false,
+    ensureRuntimesImpl = ensurePublishedRuntimes,
+    projectRoot = PROJECT_ROOT,
+    log = console.log,
+  } = {},
+) {
+  const release = await validateBuildInfoAsync(args.buildInfo);
+  if (!skipEnsureRuntimes) {
+    await ensureRuntimesImpl(release.platformKey);
+  }
+  const localRuntimeAssets = await collectLocalRuntimeAssetsAsync(release.platformKey, { projectRoot });
+  const dirDistAssets = collectPinnedDirDistAssets(release.platformKey, { projectRoot });
   const endpointManifestText = buildPublishedEndpointManifest(
-    fs.readFileSync(endpointManifestPath(release.region), 'utf8'),
+    fs.readFileSync(endpointManifestPath(release.region, projectRoot), 'utf8'),
   );
   const releaseNotes = args.releaseNotesFile
     ? fs.readFileSync(path.resolve(args.releaseNotesFile), 'utf8').trim()
@@ -78,30 +88,61 @@ async function main() {
   const installerKey = `app/${release.platformKey}/${release.installer.name}`;
   const hotfixKey = `hotfix/${release.platformKey}/${release.hotfix.name}`;
   const canaryKey = manifestKey(release.platformKey, 'canary');
-  console.log(`Cindy Meka ${release.version} (${release.region}/${release.platformKey})`);
-  console.log(`  installer -> ${installerKey}`);
-  console.log(`  hotfix    -> ${hotfixKey}`);
-  console.log('  endpoints -> endpoint.json');
-  console.log(`  manifest  -> ${canaryKey}`);
-  console.log(
+  log(`Cindy Meka ${release.version} (${release.region}/${release.platformKey})`);
+  log(`  installer -> ${installerKey}`);
+  log(`  hotfix    -> ${hotfixKey}`);
+  log('  endpoints -> endpoint.json');
+  log(`  manifest  -> ${canaryKey}`);
+  log(
     `  runtimes  -> Claude ${localRuntimeAssets.claudeCode.version}, ` +
       `Codex ${localRuntimeAssets.codex.version}, ` +
       `ripgrep ${localRuntimeAssets.ripgrep.version}`,
   );
-  console.log(
+  log(
     `  codex 目录分发 -> codexPackage ${dirDistAssets.codexPackage.version} ` +
       `(${dirDistAssets.codexPackage.file})`,
   );
-  console.log(
+  log(
     `  pi 目录分发    -> pi ${dirDistAssets.pi.version} (${dirDistAssets.pi.file})`,
   );
 
-  if (!args.execute) {
-    console.log('\n本地校验通过；未写入 RustFS。确认后追加 --execute。');
-    return;
-  }
+  return {
+    args,
+    release,
+    localRuntimeAssets,
+    dirDistAssets,
+    endpointManifestText,
+    releaseNotes,
+    installerKey,
+    hotfixKey,
+    canaryKey,
+  };
+}
 
-  const storage = createMekaReleaseStorage(resolveMekaS3Config(release.region));
+export async function executeDesktopPublish(
+  prepared,
+  {
+    storage: injectedStorage,
+    env = process.env,
+    uploadConcurrency,
+    verifyCdnTextImpl = verifyCdnText,
+    verifyCdnManifestImpl = verifyCdnManifest,
+    download,
+    log = console.log,
+  } = {},
+) {
+  const {
+    args,
+    release,
+    localRuntimeAssets,
+    dirDistAssets,
+    endpointManifestText,
+    releaseNotes,
+    installerKey,
+    hotfixKey,
+    canaryKey,
+  } = prepared;
+  const storage = injectedStorage ?? createMekaReleaseStorage(resolveMekaS3Config(release.region));
   const [canary, stable] = await Promise.all([
     readStoredManifest(storage, release.platformKey, 'canary'),
     readStoredManifest(storage, release.platformKey, 'stable'),
@@ -110,18 +151,32 @@ async function main() {
 
   const baseManifest = canary?.json ?? stable?.json;
   const runtimeOutputDir = path.join(path.dirname(release.buildInfoPath), 'runtime');
-  const runtime = await publishRuntimeAssets(
-    storage,
-    localRuntimeAssets,
-    baseManifest,
-    runtimeOutputDir,
-  );
-  const dirDist = await publishDirDistAssets(
-    storage,
-    dirDistAssets,
-    baseManifest,
-    runtimeOutputDir,
-  );
+  const concurrency = uploadConcurrency ?? resolvePublishUploadConcurrency(env);
+  const runLimited = createConcurrencyLimiter(concurrency);
+
+  const [runtime, dirDist, installerResult, hotfixResult] = await Promise.all([
+    publishRuntimeAssets(
+      storage,
+      localRuntimeAssets,
+      baseManifest,
+      runtimeOutputDir,
+      { runLimited },
+    ),
+    publishDirDistAssets(
+      storage,
+      dirDistAssets,
+      baseManifest,
+      runtimeOutputDir,
+      {
+        runLimited,
+        ...(download ? { download } : {}),
+        log,
+      },
+    ),
+    runLimited(() => putImmutableArtifact(storage, installerKey, release.installer)),
+    runLimited(() => putImmutableArtifact(storage, hotfixKey, release.hotfix)),
+  ]);
+
   const manifest = buildCanaryManifest(baseManifest, release, {
     releaseNotes,
     requireRelogin: args.requireRelogin,
@@ -134,31 +189,52 @@ async function main() {
   const localManifestPath = path.join(path.dirname(release.buildInfoPath), canaryKey);
   fs.writeFileSync(localManifestPath, manifestText);
 
-  const installerResult = await putImmutableArtifact(storage, installerKey, release.installer);
-  const hotfixResult = await putImmutableArtifact(storage, hotfixKey, release.hotfix);
   await storage.putText('endpoint.json', endpointManifestText);
-  await verifyCdnText(storage, 'endpoint.json', endpointManifestText);
+  await verifyCdnTextImpl(storage, 'endpoint.json', endpointManifestText);
   await storage.putText(canaryKey, manifestText, {
     metadata: { version: release.version },
   });
-  await verifyCdnManifest(storage, release.platformKey, 'canary', manifestText);
+  await verifyCdnManifestImpl(storage, release.platformKey, 'canary', manifestText);
 
-  console.log('\nCanary 发布完成：');
-  console.log(`  installer: ${installerResult.reused ? 'reused' : 'uploaded'}`);
-  console.log(`  hotfix:    ${hotfixResult.reused ? 'reused' : 'uploaded'}`);
-  console.log(`  claude:    ${runtime.results.claudeCode}`);
-  console.log(`  codex:     ${runtime.results.codex}`);
-  console.log(`  ripgrep:   ${runtime.results.ripgrep}`);
-  console.log(`  codexPackage: ${dirDist.results.codexPackage}`);
-  console.log(`  pi:           ${dirDist.results.pi}`);
-  console.log(`  installer: ${storage.cdnUrl(installerKey)}`);
-  console.log(`  hotfix:    ${storage.cdnUrl(hotfixKey)}`);
-  console.log(`  endpoints: ${storage.cdnUrl('endpoint.json')}`);
-  console.log(`  manifest:  ${storage.cdnUrl(canaryKey)}`);
-  console.log('下一步先做 canary 升级验收，再运行 release:promote。');
+  log('\nCanary 发布完成：');
+  log(`  installer: ${installerResult.reused ? 'reused' : 'uploaded'}`);
+  log(`  hotfix:    ${hotfixResult.reused ? 'reused' : 'uploaded'}`);
+  log(`  claude:    ${runtime.results.claudeCode}`);
+  log(`  codex:     ${runtime.results.codex}`);
+  log(`  ripgrep:   ${runtime.results.ripgrep}`);
+  log(`  codexPackage: ${dirDist.results.codexPackage}`);
+  log(`  pi:           ${dirDist.results.pi}`);
+  log(`  installer: ${storage.cdnUrl(installerKey)}`);
+  log(`  hotfix:    ${storage.cdnUrl(hotfixKey)}`);
+  log(`  endpoints: ${storage.cdnUrl('endpoint.json')}`);
+  log(`  manifest:  ${storage.cdnUrl(canaryKey)}`);
+  log('下一步先做 canary 升级验收，再运行 release:promote。');
+
+  return {
+    installerResult,
+    hotfixResult,
+    runtime,
+    dirDist,
+    manifest,
+    manifestText,
+    localManifestPath,
+  };
 }
 
-main().catch((error) => {
-  console.error(error instanceof Error ? error.message : error);
-  process.exitCode = 1;
-});
+async function main() {
+  loadDotenv(undefined, { refreshReleaseConfig: false });
+  const args = parsePublishArgs(process.argv.slice(2));
+  const prepared = await prepareDesktopPublish(args);
+  if (!args.execute) {
+    console.log('\n本地校验通过；未写入 RustFS。确认后追加 --execute。');
+    return;
+  }
+  await executeDesktopPublish(prepared);
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))) {
+  main().catch((error) => {
+    console.error(error instanceof Error ? error.message : error);
+    process.exitCode = 1;
+  });
+}

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -11,12 +12,22 @@ import {
   buildPublishedEndpointManifest,
   canaryBackupKey,
   compareReleaseVersions,
+  createConcurrencyLimiter,
   putImmutableArtifact,
+  resolvePublishUploadConcurrency,
   sha256File,
   sha256FileAsync,
   validateBuildInfo,
   validateManifestForPlatform,
 } from "../../apps/desktop/scripts/ci/release-lib.mjs";
+import {
+  executeDesktopPublish,
+  parsePublishArgs,
+  prepareDesktopPublish,
+} from "../../apps/desktop/scripts/publish-desktop.mjs";
+import { runTwoPhasePublish } from "../../apps/desktop/scripts/release-shortcut.mjs";
+import { installPinnedPlatform as installPinnedRipgrep } from "../../tools/ripgrep/update.mjs";
+import { pinnedArchiveCachePath } from "../../tools/shared/pinned-archive-cache.mjs";
 import {
   contentTypeForReleaseFile,
   MekaReleaseStorage,
@@ -849,6 +860,364 @@ test("chunked and streaming SHA-256 helpers agree across multi-chunk files", asy
     assert.equal(await sha256FileAsync(filePath), expected);
     assert.equal(sha256(filePath), expected);
     assert.equal(await sha256Async(filePath), expected);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("publish upload concurrency resolver clamps to [1, 4] and defaults to 3", () => {
+  assert.equal(resolvePublishUploadConcurrency({}), 3);
+  assert.equal(resolvePublishUploadConcurrency({ CINDY_PUBLISH_UPLOAD_CONCURRENCY: "" }), 3);
+  assert.equal(resolvePublishUploadConcurrency({ CINDY_PUBLISH_UPLOAD_CONCURRENCY: "1" }), 1);
+  assert.equal(resolvePublishUploadConcurrency({ CINDY_PUBLISH_UPLOAD_CONCURRENCY: "4" }), 4);
+  assert.equal(resolvePublishUploadConcurrency({ CINDY_PUBLISH_UPLOAD_CONCURRENCY: "9" }), 4);
+  assert.equal(resolvePublishUploadConcurrency({ CINDY_PUBLISH_UPLOAD_CONCURRENCY: "0" }), 3);
+  assert.equal(resolvePublishUploadConcurrency({ CINDY_PUBLISH_UPLOAD_CONCURRENCY: "abc" }), 3);
+});
+
+test("publish-desktop two-phase prepare/execute shares one upload limiter and writes manifests last", async () => {
+  assert.deepEqual(
+    parsePublishArgs(["--build-info", "a.json", "--require-relogin", "--execute"]),
+    {
+      buildInfo: "a.json",
+      execute: true,
+      releaseNotesFile: "",
+      requireRelogin: true,
+    },
+  );
+
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "cindy-meka-publish-two-phase-"));
+  try {
+    const artifactDir = path.join(root, "artifacts");
+    fs.mkdirSync(artifactDir, { recursive: true });
+    const dmgPath = path.join(artifactDir, "cindy-meka-1.2.3-arm64.dmg");
+    const zipPath = path.join(artifactDir, "cindy-meka-1.2.3-arm64.zip");
+    fs.writeFileSync(dmgPath, "signed-dmg");
+    fs.writeFileSync(zipPath, "signed-hotfix-zip");
+    const buildInfoPath = makeBuildInfo(artifactDir, {
+      platform: "darwin",
+      arch: "arm64",
+      platformKey: "darwin-arm64",
+      files: [
+        {
+          role: "installer",
+          name: path.basename(dmgPath),
+          sha256: sha256File(dmgPath),
+          size: fs.statSync(dmgPath).size,
+        },
+        {
+          role: "hotfix",
+          name: path.basename(zipPath),
+          sha256: sha256File(zipPath),
+          size: fs.statSync(zipPath).size,
+        },
+      ],
+      signing: { mode: "developer-id+notarized" },
+    });
+
+    for (const [dir, binary, version] of [
+      ["claude-code-bin", "claude", "2.1.1"],
+      ["codex-bin", "codex", "0.50.0"],
+      ["ripgrep-bin", "rg", "15.1.0"],
+    ]) {
+      const target = path.join(root, "apps", dir, "darwin-arm64");
+      fs.mkdirSync(target, { recursive: true });
+      fs.writeFileSync(path.join(target, ".version"), `${version}\n`);
+      fs.writeFileSync(path.join(target, binary), Buffer.alloc(2048, dir));
+    }
+
+    const codexTarBytes = Buffer.from("fake-codex-package-tar-gz-bytes");
+    const codexTarSha = crypto.createHash("sha256").update(codexTarBytes).digest("hex");
+    fs.mkdirSync(path.join(root, "tools", "codex-package"), { recursive: true });
+    fs.writeFileSync(
+      path.join(root, "tools", "codex-package", "latest.json"),
+      JSON.stringify({
+        version: "0.50.0",
+        runtimeAssets: {
+          "darwin-arm64": {
+            url: "https://github.com/openai/codex/releases/download/rust-v0.50.0/codex-package-aarch64-apple-darwin.tar.gz",
+            size: codexTarBytes.length,
+            sha256: codexTarSha,
+            target: "aarch64-apple-darwin",
+            entrypoint: "bin/codex",
+          },
+        },
+      }),
+    );
+
+    const piSrcDir = path.join(root, "pi-src");
+    const piInnerDir = path.join(piSrcDir, "pi");
+    fs.mkdirSync(piInnerDir, { recursive: true });
+    fs.writeFileSync(path.join(piInnerDir, "pi"), "fake-pi-binary");
+    fs.mkdirSync(path.join(piInnerDir, "theme"), { recursive: true });
+    fs.writeFileSync(path.join(piInnerDir, "theme", "dark.json"), "{}");
+    fs.writeFileSync(path.join(piInnerDir, "theme", "light.json"), "{}");
+    const piUpstreamTar = path.join(piSrcDir, "pi-darwin-arm64.tar.gz");
+    execFileSync("tar", ["-czf", "pi-darwin-arm64.tar.gz", "pi"], { cwd: piSrcDir });
+    const piUpstreamBytes = fs.readFileSync(piUpstreamTar);
+    const piUpstreamSha = crypto.createHash("sha256").update(piUpstreamBytes).digest("hex");
+    fs.mkdirSync(path.join(root, "tools", "pi"), { recursive: true });
+    fs.writeFileSync(
+      path.join(root, "tools", "pi", "latest.json"),
+      JSON.stringify({
+        version: "0.85.1",
+        runtimeAssets: {
+          "darwin-arm64": {
+            url: "https://github.com/earendil-works/pi/releases/download/v0.85.1/pi-darwin-arm64.tar.gz",
+            size: piUpstreamBytes.length,
+            sha256: piUpstreamSha,
+          },
+        },
+      }),
+    );
+
+    fs.mkdirSync(path.join(root, "config"), { recursive: true });
+    fs.writeFileSync(
+      path.join(root, "config", "endpoint.json"),
+      JSON.stringify({ schemaVersion: 1, authApiBaseUrl: "https://auth.example.test" }),
+    );
+
+    let ensureCalled = 0;
+    const prepared = await prepareDesktopPublish(
+      { buildInfo: buildInfoPath, execute: true, releaseNotesFile: "", requireRelogin: false },
+      {
+        skipEnsureRuntimes: true,
+        ensureRuntimesImpl: async () => {
+          ensureCalled += 1;
+        },
+        projectRoot: root,
+        log: () => {},
+      },
+    );
+    assert.equal(ensureCalled, 0);
+
+    const objects = new Map();
+    const putOrder = [];
+    let activePutFiles = 0;
+    let maxActivePutFiles = 0;
+    const waiters = [];
+    const flushWaiters = () => {
+      while (waiters.length > 0) {
+        waiters.shift()();
+      }
+    };
+    const storage = {
+      cdnUrl(key) {
+        return `https://cdn.example.test/cindy-meka/${key}`;
+      },
+      async head(key) {
+        return objects.get(key) ?? null;
+      },
+      async getText(key) {
+        return objects.get(key).text;
+      },
+      async putFile(key, filePath, options) {
+        activePutFiles += 1;
+        maxActivePutFiles = Math.max(maxActivePutFiles, activePutFiles);
+        if (activePutFiles === 2) {
+          flushWaiters();
+        } else {
+          await Promise.race([
+            new Promise((resolve) => waiters.push(resolve)),
+            Promise.resolve(),
+          ]);
+        }
+        objects.set(key, {
+          size: fs.statSync(filePath).size,
+          metadata: options?.metadata ?? {},
+        });
+        putOrder.push(`file:${key}`);
+        activePutFiles -= 1;
+      },
+      async putText(key, text, options) {
+        objects.set(key, {
+          size: Buffer.byteLength(text, "utf8"),
+          metadata: options?.metadata ?? {},
+          text,
+        });
+        putOrder.push(`text:${key}`);
+      },
+    };
+
+    const result = await executeDesktopPublish(prepared, {
+      storage,
+      uploadConcurrency: 2,
+      verifyCdnTextImpl: async () => {},
+      verifyCdnManifestImpl: async () => {},
+      download: async (url, destPath) => {
+        if (url.includes("codex-package")) {
+          fs.writeFileSync(destPath, codexTarBytes);
+        } else {
+          fs.writeFileSync(destPath, piUpstreamBytes);
+        }
+      },
+      log: () => {},
+    });
+
+    assert.ok(maxActivePutFiles <= 2, `expected maxActivePutFiles <= 2, got ${maxActivePutFiles}`);
+    assert.equal(result.installerResult.uploaded, true);
+    assert.equal(result.hotfixResult.uploaded, true);
+    const firstTextIndex = putOrder.findIndex((item) => item.startsWith("text:"));
+    const lastFileIndex = putOrder.reduce(
+      (last, item, index) => (item.startsWith("file:") ? index : last),
+      -1,
+    );
+    assert.ok(lastFileIndex >= 0 && firstTextIndex > lastFileIndex);
+    assert.deepEqual(putOrder.slice(firstTextIndex), [
+      "text:endpoint.json",
+      "text:manifest-darwin-arm64-canary.json",
+    ]);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("release-shortcut runTwoPhasePublish aborts all remote writes if any arch fails Phase 1", async () => {
+  const preparedOrder = [];
+  const executedOrder = [];
+  await assert.rejects(
+    () =>
+      runTwoPhasePublish(
+        ["arm64/build-info.json", "x64/build-info.json"],
+        { releaseNotesFile: "", requireRelogin: false },
+        {
+          prepareImpl: async (args, opts) => {
+            assert.equal(opts.skipEnsureRuntimes, true);
+            preparedOrder.push(args.buildInfo);
+            if (args.buildInfo.startsWith("x64/")) {
+              throw new Error("x64 sha256 mismatch");
+            }
+            return { id: args.buildInfo };
+          },
+          executeImpl: async (prepared) => {
+            executedOrder.push(prepared.id);
+          },
+          log: () => {},
+        },
+      ),
+    /x64 sha256 mismatch/,
+  );
+  assert.deepEqual(preparedOrder, ["arm64/build-info.json", "x64/build-info.json"]);
+  assert.deepEqual(executedOrder, []);
+
+  preparedOrder.length = 0;
+  executedOrder.length = 0;
+  await runTwoPhasePublish(
+    ["arm64/build-info.json", "x64/build-info.json"],
+    { releaseNotesFile: "notes.md", requireRelogin: true },
+    {
+      prepareImpl: async (args, opts) => {
+        assert.equal(opts.skipEnsureRuntimes, true);
+        assert.equal(args.releaseNotesFile, "notes.md");
+        assert.equal(args.requireRelogin, true);
+        preparedOrder.push(args.buildInfo);
+        return { id: args.buildInfo };
+      },
+      executeImpl: async (prepared) => {
+        executedOrder.push(prepared.id);
+      },
+      log: () => {},
+    },
+  );
+  assert.deepEqual(preparedOrder, ["arm64/build-info.json", "x64/build-info.json"]);
+  assert.deepEqual(executedOrder, ["arm64/build-info.json", "x64/build-info.json"]);
+});
+
+test("createConcurrencyLimiter bounds active work and releases slots on failure", async () => {
+  const limit = createConcurrencyLimiter(2);
+  let active = 0;
+  let maxActive = 0;
+  const results = await Promise.allSettled(
+    [1, 2, 3, 4, 5].map((index) =>
+      limit(async () => {
+        active += 1;
+        maxActive = Math.max(maxActive, active);
+        await Promise.resolve();
+        active -= 1;
+        if (index === 2) throw new Error("boom");
+        return index;
+      }),
+    ),
+  );
+  assert.equal(maxActive, 2);
+  assert.equal(results[1].status, "rejected");
+  assert.equal(results[4].status, "fulfilled");
+  assert.equal(results[4].value, 5);
+});
+
+test("installPinnedRipgrep reuses verified pinned archive cache and recovers from corruption", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "cindy-rg-cache-"));
+  try {
+    const version = "15.1.0";
+    const platformKey = "darwin-arm64";
+    const inner = `ripgrep-${version}-test-cache`;
+    const binBytes = Buffer.alloc(2048, 0x41);
+    fs.mkdirSync(path.join(root, "src", inner), { recursive: true });
+    fs.writeFileSync(path.join(root, "src", inner, "rg"), binBytes);
+    const srcDir = path.join(root, "src");
+    const archivePath = path.join(srcDir, `${inner}.tar.gz`);
+    execFileSync("tar", ["-czf", `${inner}.tar.gz`, inner], { cwd: srcDir });
+    const archiveBytes = fs.readFileSync(archivePath);
+    const archiveSha = crypto.createHash("sha256").update(archiveBytes).digest("hex");
+    const url = `https://github.com/BurntSushi/ripgrep/releases/download/${version}/${inner}.tar.gz`;
+    const pin = {
+      version,
+      runtimeAssets: {
+        [platformKey]: { url, sha256: archiveSha, size: archiveBytes.length },
+      },
+    };
+    const platforms = [{ key: platformKey, triple: "test-cache", archiveExt: "tar.gz", binFile: "rg" }];
+    const cacheDir = path.join(root, "archive-cache");
+    const binDir = path.join(root, "ripgrep-bin");
+
+    let fetchCount = 0;
+    const fetchImpl = async (requestedUrl) => {
+      assert.equal(requestedUrl, url);
+      fetchCount += 1;
+      return new Response(archiveBytes);
+    };
+
+    const firstStaged = await installPinnedRipgrep(platformKey, {
+      pin,
+      fetchImpl,
+      platforms,
+      cacheDir,
+      binDir,
+    });
+    assert.equal(fetchCount, 1);
+    assert.ok(fs.readFileSync(firstStaged).equals(binBytes));
+
+    const cachedFile = pinnedArchiveCachePath({
+      cacheDir,
+      kind: "ripgrep",
+      version,
+      platformKey,
+      sha256: archiveSha,
+    });
+    assert.ok(cachedFile && fs.existsSync(cachedFile));
+
+    const secondStaged = await installPinnedRipgrep(platformKey, {
+      pin,
+      fetchImpl: async () => {
+        throw new Error("should not fetch when cache is valid");
+      },
+      platforms,
+      cacheDir,
+      binDir,
+    });
+    assert.equal(secondStaged, firstStaged);
+    assert.ok(fs.readFileSync(secondStaged).equals(binBytes));
+
+    fs.writeFileSync(cachedFile, Buffer.from("corrupted"));
+    const thirdStaged = await installPinnedRipgrep(platformKey, {
+      pin,
+      fetchImpl,
+      platforms,
+      cacheDir,
+      binDir,
+    });
+    assert.equal(fetchCount, 2);
+    assert.ok(fs.readFileSync(thirdStaged).equals(binBytes));
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

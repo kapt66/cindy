@@ -89,7 +89,48 @@ function requireObject(value, label) {
   return value;
 }
 
-export function validateBuildInfo(buildInfoPath) {
+export const PUBLISH_UPLOAD_CONCURRENCY_ENV = 'CINDY_PUBLISH_UPLOAD_CONCURRENCY';
+
+export function resolvePublishUploadConcurrency(env = process.env) {
+  const raw = env?.[PUBLISH_UPLOAD_CONCURRENCY_ENV]?.trim();
+  if (!raw) return 3;
+  if (!/^\d+$/.test(raw)) return 3;
+  const parsed = Number.parseInt(raw, 10);
+  if (!Number.isSafeInteger(parsed) || parsed < 1) return 3;
+  return Math.min(4, Math.max(1, parsed));
+}
+
+export function createConcurrencyLimiter(limit) {
+  const max = Math.max(1, Math.floor(Number(limit) || 1));
+  let active = 0;
+  const queue = [];
+  const next = () => {
+    if (active >= max || queue.length === 0) return;
+    const item = queue.shift();
+    active += 1;
+    Promise.resolve()
+      .then(item.fn)
+      .then(
+        (value) => {
+          active -= 1;
+          next();
+          item.resolve(value);
+        },
+        (error) => {
+          active -= 1;
+          next();
+          item.reject(error);
+        },
+      );
+  };
+  return (fn) =>
+    new Promise((resolve, reject) => {
+      queue.push({ fn, resolve, reject });
+      next();
+    });
+}
+
+function parseBuildInfoHeader(buildInfoPath) {
   const absolutePath = path.resolve(buildInfoPath);
   const raw = JSON.parse(fs.readFileSync(absolutePath, 'utf8'));
   requireObject(raw, 'build-info');
@@ -137,10 +178,6 @@ export function validateBuildInfo(buildInfoPath) {
     if (!stat.isFile() || stat.size !== entry.size) {
       throw new Error(`产物大小与 build-info 不一致: ${entry.name}`);
     }
-    const actualSha256 = sha256File(filePath);
-    if (actualSha256 !== entry.sha256) {
-      throw new Error(`产物 SHA256 与 build-info 不一致: ${entry.name}`);
-    }
     entriesByRole.set(entry.role, { ...entry, filePath });
   }
   for (const role of ['installer', 'hotfix']) {
@@ -163,7 +200,38 @@ export function validateBuildInfo(buildInfoPath) {
       throw new Error(`${role} 产物名必须是版本化的 ${expectedName}，当前为 ${actualName}`);
     }
   }
+  return { absolutePath, raw, entriesByRole };
+}
 
+export function validateBuildInfo(buildInfoPath) {
+  const { absolutePath, raw, entriesByRole } = parseBuildInfoHeader(buildInfoPath);
+  for (const entry of entriesByRole.values()) {
+    const actualSha256 = sha256File(entry.filePath);
+    if (actualSha256 !== entry.sha256) {
+      throw new Error(`产物 SHA256 与 build-info 不一致: ${entry.name}`);
+    }
+  }
+  return Object.freeze({
+    buildInfoPath: absolutePath,
+    raw,
+    version: raw.version,
+    region: raw.region,
+    platformKey: raw.platformKey,
+    installer: entriesByRole.get('installer'),
+    hotfix: entriesByRole.get('hotfix'),
+  });
+}
+
+export async function validateBuildInfoAsync(buildInfoPath) {
+  const { absolutePath, raw, entriesByRole } = parseBuildInfoHeader(buildInfoPath);
+  await Promise.all(
+    [...entriesByRole.values()].map(async (entry) => {
+      const actualSha256 = await sha256FileAsync(entry.filePath);
+      if (actualSha256 !== entry.sha256) {
+        throw new Error(`产物 SHA256 与 build-info 不一致: ${entry.name}`);
+      }
+    }),
+  );
   return Object.freeze({
     buildInfoPath: absolutePath,
     raw,
@@ -288,12 +356,12 @@ async function inspectRemoteObject(storage, relativeKey) {
 
   const tempPath = path.join(
     os.tmpdir(),
-    `cindy-meka-release-verify-${process.pid}-${Date.now()}-${path.basename(relativeKey)}`,
+    `cindy-meka-release-verify-${process.pid}-${Date.now()}-${crypto.randomUUID()}-${path.basename(relativeKey)}`,
   );
   try {
     await storage.download(relativeKey, tempPath);
     return {
-      sha256: sha256File(tempPath),
+      sha256: await sha256FileAsync(tempPath),
       size: fs.statSync(tempPath).size,
     };
   } finally {

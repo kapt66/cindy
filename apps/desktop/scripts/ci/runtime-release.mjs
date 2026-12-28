@@ -23,7 +23,7 @@ import {
   saveVerifiedCachedArchive,
   tryCopyVerifiedCachedArchive,
 } from '../../../../tools/shared/pinned-archive-cache.mjs';
-import { sha256File } from './release-lib.mjs';
+import { sha256File, sha256FileAsync } from './release-lib.mjs';
 
 const PROJECT_ROOT = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -139,6 +139,50 @@ export function collectLocalRuntimeAssets(
       ];
     }),
   );
+}
+
+export async function collectLocalRuntimeAssetsAsync(
+  platformKey,
+  { projectRoot = PROJECT_ROOT, definitions = RUNTIME_DEFINITIONS } = {},
+) {
+  const entries = await Promise.all(
+    definitions.map(async (definition) => {
+      const sourceRoot = path.join(projectRoot, 'apps', definition.sourceDir, platformKey);
+      const versionFile = path.join(sourceRoot, '.version');
+      if (!fs.existsSync(versionFile)) {
+        throw new Error(
+          `${definition.field} 本地 runtime 未就位：缺少 ${versionFile}。` +
+            `发布物里的 runtime 是单文件形态，需先执行 ` +
+            `"node scripts/ensure-agent-binaries.mjs --kinds=claude,codex-single,ripgrep --platform=${platformKey}"。`,
+        );
+      }
+      const version = fs.readFileSync(versionFile, 'utf8').trim();
+      if (!VERSION_RE.test(version)) {
+        throw new Error(`${definition.field} 本地版本非法: ${version || '<empty>'}`);
+      }
+      const binaryName = runtimeBinaryName(platformKey, definition.binaryBaseName);
+      const binaryPath = path.join(sourceRoot, binaryName);
+      const stat = fs.statSync(binaryPath);
+      if (!stat.isFile() || stat.size <= 1024) {
+        throw new Error(`${definition.field} 本地二进制缺失或无效: ${binaryPath}`);
+      }
+      const binarySha256 = await sha256FileAsync(binaryPath);
+      const file = `${definition.objectRoot}/${version}/${platformKey}/${binaryName}.gz`;
+      return [
+        definition.field,
+        Object.freeze({
+          ...definition,
+          version,
+          platformKey,
+          binaryName,
+          binaryPath,
+          binarySha256,
+          file,
+        }),
+      ];
+    }),
+  );
+  return Object.fromEntries(entries);
 }
 
 function validRuntimeManifestAsset(asset, platformKey) {
@@ -359,7 +403,7 @@ async function prepareCompressedAsset(local, outputDir) {
       cache.binarySha256 === local.binarySha256 &&
       stat.isFile() &&
       stat.size === cache.size &&
-      sha256File(outputPath) === cache.sha256
+      (await sha256FileAsync(outputPath)) === cache.sha256
     ) {
       return {
         filePath: outputPath,
@@ -373,7 +417,7 @@ async function prepareCompressedAsset(local, outputDir) {
   await gzipFile(local.binaryPath, outputPath);
   const compressed = {
     filePath: outputPath,
-    sha256: sha256File(outputPath),
+    sha256: await sha256FileAsync(outputPath),
     size: fs.statSync(outputPath).size,
   };
   fs.writeFileSync(
@@ -455,30 +499,34 @@ export async function publishRuntimeAssets(
   localAssets,
   baseManifest,
   outputDir,
-  { definitions = RUNTIME_DEFINITIONS } = {},
+  { definitions = RUNTIME_DEFINITIONS, runLimited = (fn) => fn() } = {},
 ) {
   const manifestAssets = {};
   const results = {};
 
-  for (const definition of definitions) {
-    const local = localAssets[definition.field];
-    const existing = baseManifest?.[definition.field];
-    if (
-      validRuntimeManifestAsset(existing, local.platformKey) &&
-      existing.version === local.version &&
-      (!existing.binarySha256 || existing.binarySha256 === local.binarySha256) &&
-      (await storage.head(existing.file))
-    ) {
-      manifestAssets[definition.field] = existing;
-      results[definition.field] = 'reused';
-      continue;
-    }
+  await Promise.all(
+    definitions.map((definition) =>
+      runLimited(async () => {
+        const local = localAssets[definition.field];
+        const existing = baseManifest?.[definition.field];
+        if (
+          validRuntimeManifestAsset(existing, local.platformKey) &&
+          existing.version === local.version &&
+          (!existing.binarySha256 || existing.binarySha256 === local.binarySha256) &&
+          (await storage.head(existing.file))
+        ) {
+          manifestAssets[definition.field] = existing;
+          results[definition.field] = 'reused';
+          return;
+        }
 
-    const compressed = await prepareCompressedAsset(local, outputDir);
-    const published = await putImmutableRuntimeAsset(storage, local, compressed);
-    manifestAssets[definition.field] = published.manifestAsset;
-    results[definition.field] = published.uploaded ? 'uploaded' : 'reused';
-  }
+        const compressed = await prepareCompressedAsset(local, outputDir);
+        const published = await putImmutableRuntimeAsset(storage, local, compressed);
+        manifestAssets[definition.field] = published.manifestAsset;
+        results[definition.field] = published.uploaded ? 'uploaded' : 'reused';
+      }),
+    ),
+  );
 
   assertRuntimeManifestAssets(
     { ...baseManifest, ...manifestAssets },
@@ -665,7 +713,7 @@ export async function prepareRepackedDirDistArchive(
     await createDeterministicTarGz(extractDir, outputPath);
     const prepared = {
       filePath: outputPath,
-      sha256: sha256File(outputPath),
+      sha256: await sha256FileAsync(outputPath),
       size: fs.statSync(outputPath).size,
     };
     log(
@@ -845,20 +893,29 @@ export async function publishDirDistAssets(
   localAssets,
   baseManifest,
   outputDir,
-  { definitions = DIR_DIST_RUNTIME_DEFINITIONS, download = downloadToFileWithTimeout, log = console.log } = {},
+  {
+    definitions = DIR_DIST_RUNTIME_DEFINITIONS,
+    download = downloadToFileWithTimeout,
+    log = console.log,
+    runLimited = (fn) => fn(),
+  } = {},
 ) {
   const manifestAssets = {};
   const results = {};
-  for (const definition of definitions) {
-    const local = localAssets[definition.field];
-    if (!local) throw new Error(`缺少 ${definition.field} 待发布资产`);
-    const existing = baseManifest?.[definition.field];
-    const published = definition.repack
-      ? await publishRepackedDirDistAsset(storage, definition, local, existing, outputDir, { download, log })
-      : await publishForwardedDirDistAsset(storage, definition, local, existing, outputDir, { download, log });
-    manifestAssets[definition.field] = published.manifestAsset;
-    results[definition.field] = published.result;
-  }
+  await Promise.all(
+    definitions.map((definition) =>
+      runLimited(async () => {
+        const local = localAssets[definition.field];
+        if (!local) throw new Error(`缺少 ${definition.field} 待发布资产`);
+        const existing = baseManifest?.[definition.field];
+        const published = definition.repack
+          ? await publishRepackedDirDistAsset(storage, definition, local, existing, outputDir, { download, log })
+          : await publishForwardedDirDistAsset(storage, definition, local, existing, outputDir, { download, log });
+        manifestAssets[definition.field] = published.manifestAsset;
+        results[definition.field] = published.result;
+      }),
+    ),
+  );
 
   return { manifestAssets: Object.freeze(manifestAssets), results: Object.freeze(results) };
 }
