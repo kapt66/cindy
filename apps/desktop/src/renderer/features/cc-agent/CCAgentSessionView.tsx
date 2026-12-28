@@ -90,6 +90,7 @@ import { useRemoteProviderDisable } from '@/lib/remoteProviderDisable';
 import { useMekaProviderHubCatalog } from '@/hooks/useMekaProviderHubCatalog';
 import {
   buildHydratedHubPluginEngineChoices,
+  buildMekaHubDeviceLinkContext,
   managedMekaHubShareDeviceIds,
   mergeHydratedHubPluginEngineChoices,
   selectEagerRemotePluginEngineCatalogueKeys,
@@ -334,7 +335,10 @@ import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 import { canAccessBillingSettings } from '@/components/settings/billingVisibility';
 import { useDeviceProviders } from '@/hooks/useDeviceProviders';
 import { useSelectableDevices, deviceLinkDisplayName } from '@/hooks/useControllableDevices';
-import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
+import {
+  useDeviceLinkConnectionStatus,
+  useDeviceLinkDeviceList,
+} from '@/features/device-link/useDeviceLinkDeviceList';
 import { useModelRouteDevices } from '@/hooks/useModelRouteDevices';
 import { modelCatalogKey } from '../../../shared/controlledModelCatalog';
 import {
@@ -2509,8 +2513,27 @@ function CCAgentSessionContent({
     draftKey: composerDraftKey ?? '',
   });
   const agentDeviceId = remoteDeviceId ? undefined : (session?.agentDeviceId ?? undefined);
-  const { devices: selectableDevices } = useSelectableDevices();
+  const { devices: selectableDevices, loaded: selectableDevicesLoaded } = useSelectableDevices();
   const deviceDirectory = useDeviceLinkDeviceList();
+  const deviceLinkStatus = useDeviceLinkConnectionStatus();
+  const mekaHubDeviceLink = useMemo(
+    () =>
+      buildMekaHubDeviceLinkContext({
+        linkStatus: deviceLinkStatus.linkStatus,
+        allDevices: deviceDirectory,
+        selectableDevices,
+        selectableDevicesLoaded,
+        selfDeviceId: selfDeviceId ?? deviceLinkStatus.selfDeviceId,
+      }),
+    [
+      deviceLinkStatus.linkStatus,
+      deviceLinkStatus.selfDeviceId,
+      deviceDirectory,
+      selectableDevices,
+      selectableDevicesLoaded,
+      selfDeviceId,
+    ],
+  );
   const deviceDirectoryRef = useRef(deviceDirectory);
   deviceDirectoryRef.current = deviceDirectory;
   const pendingAgentDeviceId = storedAgentSwitchIntent?.agentDeviceId;
@@ -2624,8 +2647,11 @@ function CCAgentSessionContent({
   const remoteDisable = useRemoteProviderDisable();
   const { catalog: mekaHubCatalog } = useMekaProviderHubCatalog();
   const hydratedHubPluginEngines = useMemo(
-    () => (pluginEngineDeviceId ? [] : buildHydratedHubPluginEngineChoices(mekaHubCatalog)),
-    [pluginEngineDeviceId, mekaHubCatalog],
+    () =>
+      pluginEngineDeviceId
+        ? []
+        : buildHydratedHubPluginEngineChoices(mekaHubCatalog, { deviceLink: mekaHubDeviceLink }),
+    [pluginEngineDeviceId, mekaHubCatalog, mekaHubDeviceLink],
   );
   const managedHubShareDeviceIds = useMemo(
     () => managedMekaHubShareDeviceIds(mekaHubCatalog),

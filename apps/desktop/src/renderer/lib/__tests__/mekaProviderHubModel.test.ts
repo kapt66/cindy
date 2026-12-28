@@ -6,6 +6,7 @@ import {
   buildHydratedHubGroup,
   buildHydratedHubPluginEngineChoices,
   buildHydratedHubProviderView,
+  buildMekaHubDeviceLinkContext,
   collectHubCatalogAgents,
   collectMekaHubBrandsFromProjectedRows,
   encodeMekaHubRecentProviderId,
@@ -1377,5 +1378,197 @@ describe('mekaProviderHubModel', () => {
     expect(multiFallback?.entry.recommended).toBe('pi');
     expect(codexOnlyBlocked?.selectable).toBe(false);
     expect(codexOnlyBlocked?.reasonKind).toBe('remote_codex_unsupported');
+  });
+
+  it('evaluates own_device reachability via DeviceLink without affecting selfDeviceId or share sources', () => {
+    const ownRemoteBuiltin = makeSource({
+      sourceId: 'mhs_own_remote',
+      bindMode: 'own_device',
+      membershipState: 'self_account',
+      hostDeviceId: 'dev-oregon',
+      hostDeviceName: 'Oregon',
+      cindyShareId: null,
+      deviceKey: 'dev-oregon',
+      localProviderId: 'openai',
+      providerName: 'OpenAI',
+      hostOnline: true,
+      models: [
+        makeModel({
+          modelId: 'm_own_gpt',
+          modelKey: 'gpt-5.4',
+          displayName: 'GPT-5.4',
+          agents: { codex: { wireModelId: 'gpt-5.4' } },
+        }),
+      ],
+    });
+    const ownRemoteAcp = makeSource({
+      sourceId: 'mhs_own_acp',
+      bindMode: 'own_device',
+      membershipState: 'self_account',
+      hostDeviceId: 'dev-oregon',
+      hostDeviceName: 'Oregon',
+      cindyShareId: null,
+      deviceKey: 'dev-oregon',
+      localProviderId: 'acp-plugin:antigravity:agy',
+      providerName: 'Antigravity',
+      providerKind: 'plugin',
+      hostOnline: true,
+      models: [
+        makeModel({
+          modelId: 'm_own_ag',
+          modelKey: 'gemini-3-pro',
+          displayName: 'Gemini 3 Pro',
+          agents: { acp: { wireModelId: 'gemini-3-pro' } },
+        }),
+      ],
+    });
+    const ownSelfSource = makeSource({
+      sourceId: 'mhs_own_self',
+      bindMode: 'own_device',
+      membershipState: 'self_account',
+      hostDeviceId: 'dev-self',
+      hostDeviceName: 'This PC',
+      cindyShareId: null,
+      deviceKey: 'dev-self',
+      localProviderId: 'anthropic',
+      providerName: 'Anthropic',
+      hostOnline: true,
+      models: [
+        makeModel({
+          modelId: 'm_self_claude',
+          modelKey: 'claude-sonnet-4-5',
+          displayName: 'Claude Sonnet 4.5',
+          agents: { 'claude-code': { wireModelId: 'claude-sonnet-4-5' } },
+        }),
+      ],
+    });
+    const peerShareSource = makeSource({
+      sourceId: 'mhs_peer_share',
+      bindMode: 'share',
+      membershipState: 'synced',
+      hostDeviceId: 'dev-peer',
+      hostDeviceName: 'Peer Mac',
+      cindyShareId: 'sh-peer',
+      deviceKey: 'share:sh-peer',
+      localProviderId: 'openai',
+      providerName: 'OpenAI',
+      hostOnline: true,
+      models: [
+        makeModel({
+          modelId: 'm_share_gpt',
+          modelKey: 'gpt-5.4',
+          displayName: 'GPT-5.4',
+          agents: { codex: { wireModelId: 'gpt-5.4' } },
+        }),
+      ],
+    });
+
+    const stoppedDeviceLink = buildMekaHubDeviceLinkContext({
+      linkStatus: 'stopped',
+      selectableDevices: [],
+      selectableDevicesLoaded: true,
+      selfDeviceId: 'dev-self',
+    });
+    expect(evaluateMekaHubSharedSourceState(ownRemoteBuiltin, { deviceLink: stoppedDeviceLink })).toEqual({
+      kind: 'device_link_stopped',
+      selectable: false,
+      deviceId: 'dev-oregon',
+    });
+    expect(mekaHubBlockReasonI18nKey('device_link_stopped')).toBe(
+      'newChat.modelSelector.mekaHub.statusDeviceLinkStopped',
+    );
+    expect(evaluateMekaHubSharedSourceState(ownSelfSource, { deviceLink: stoppedDeviceLink })).toEqual({
+      kind: 'ready',
+      selectable: true,
+      deviceId: 'dev-self',
+    });
+    expect(evaluateMekaHubSharedSourceState(peerShareSource, { deviceLink: stoppedDeviceLink })).toEqual({
+      kind: 'ready',
+      selectable: true,
+      deviceId: 'share:sh-peer',
+    });
+
+    const unreachableDeviceLink = buildMekaHubDeviceLinkContext({
+      linkStatus: 'online',
+      selectableDevices: [{ deviceId: 'dev-other', online: true }],
+      selectableDevicesLoaded: true,
+      selfDeviceId: 'dev-self',
+    });
+    expect(evaluateMekaHubSharedSourceState(ownRemoteBuiltin, { deviceLink: unreachableDeviceLink })).toEqual({
+      kind: 'device_unreachable',
+      selectable: false,
+      deviceId: 'dev-oregon',
+    });
+    expect(mekaHubBlockReasonI18nKey('device_unreachable')).toBe(
+      'newChat.modelSelector.mekaHub.statusDeviceUnreachable',
+    );
+
+    const offlineDeviceLink = buildMekaHubDeviceLinkContext({
+      linkStatus: 'online',
+      selectableDevices: [{ deviceId: 'dev-oregon', online: false }],
+      selectableDevicesLoaded: true,
+      selfDeviceId: 'dev-self',
+    });
+    expect(evaluateMekaHubSharedSourceState(ownRemoteBuiltin, { deviceLink: offlineDeviceLink })).toEqual({
+      kind: 'offline',
+      selectable: false,
+      deviceId: 'dev-oregon',
+    });
+
+    const onlineDeviceLink = buildMekaHubDeviceLinkContext({
+      linkStatus: 'online',
+      selectableDevices: [{ deviceId: 'dev-oregon', online: true }],
+      selectableDevicesLoaded: true,
+      selfDeviceId: 'dev-self',
+    });
+    expect(evaluateMekaHubSharedSourceState(ownRemoteBuiltin, { deviceLink: onlineDeviceLink })).toEqual({
+      kind: 'ready',
+      selectable: true,
+      deviceId: 'dev-oregon',
+    });
+
+    const catalog = makeCatalog({
+      sharedSources: [ownRemoteBuiltin, ownRemoteAcp, ownSelfSource, peerShareSource],
+      managedShareIds: ['sh-peer'],
+    });
+    expect(buildHydratedHubPluginEngineChoices(catalog, { deviceLink: stoppedDeviceLink })).toEqual([]);
+    expect(buildHydratedHubPluginEngineChoices(catalog, { deviceLink: onlineDeviceLink })).toHaveLength(1);
+    expect(
+      hasSelectableMekaHubCatalogModel(catalog, {
+        deviceId: 'dev-oregon',
+        providerId: 'openai',
+        modelId: 'gpt-5.4',
+        agent: 'codex',
+        deviceLink: stoppedDeviceLink,
+      }),
+    ).toBe(false);
+    expect(
+      hasSelectableMekaHubCatalogModel(catalog, {
+        deviceId: 'dev-oregon',
+        providerId: 'openai',
+        modelId: 'gpt-5.4',
+        agent: 'codex',
+        deviceLink: onlineDeviceLink,
+      }),
+    ).toBe(true);
+
+    const projectedWhenStopped = projectMekaHubRows({
+      catalog,
+      localProviders: [],
+      deviceLink: stoppedDeviceLink,
+      scope: 'draft',
+      currentAgent: 'codex',
+      activeDeviceId: null,
+      canSwitchBuiltinAgent: true,
+      canRelocateSharedDevice: true,
+      canSelectPluginEngine: true,
+    });
+    const byKey = new Map(projectedWhenStopped.map((row) => [row.rowKey, row]));
+    expect(byKey.get('mhs_own_remote::gpt-5.4')?.selectable).toBe(false);
+    expect(byKey.get('mhs_own_remote::gpt-5.4')?.reasonKind).toBe('device_link_stopped');
+    expect(byKey.get('mhs_own_acp::gemini-3-pro::acp')?.selectable).toBe(false);
+    expect(byKey.get('mhs_own_acp::gemini-3-pro::acp')?.reasonKind).toBe('device_link_stopped');
+    expect(byKey.get('mhs_own_self::claude-sonnet-4-5')?.selectable).toBe(true);
+    expect(byKey.get('mhs_peer_share::gpt-5.4')?.selectable).toBe(true);
   });
 });

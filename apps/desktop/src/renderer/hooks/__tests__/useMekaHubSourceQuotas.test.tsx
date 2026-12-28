@@ -7,8 +7,11 @@ import {
   type MekaProviderHubCatalogSnapshot,
   type MekaProviderHubSharedSource,
 } from '../../../shared/mekaProviderHub';
+import { RESET_PENDING_MAX_MS } from '@/components/status/quotaResetRollup';
 import {
+  normalizePluginUsageToQuotaSummary,
   normalizeShareInsightsToQuotaSummary,
+  normalizeSubscriptionPoolToQuotaSummary,
   resetMekaHubSourceQuotasCacheForTest,
   resolveMekaHubModelQuota,
   summarizeMekaHubQuotas,
@@ -798,5 +801,376 @@ describe('useMekaHubSourceQuotas', () => {
       { wireModelId: 'gpt-5.4', nowMs },
     );
     expect(legacyFallbackResolved?.remainingPercent).toBe(75);
+  });
+
+  it('skips quota IPC fetches for own_device sources blocked by DeviceLink status or reachability', async () => {
+    const catalog = makeCatalog([
+      makeSource({
+        sourceId: 'src_own_stopped',
+        bindMode: 'own_device',
+        membershipState: 'self_account',
+        hostDeviceId: 'dev-oregon',
+        cindyShareId: null,
+        deviceKey: 'dev-oregon',
+        localProviderId: 'openai',
+        providerName: 'OpenAI',
+        providerKind: 'subscription',
+        hostOnline: true,
+      }),
+    ]);
+
+    const { result } = renderHook(() =>
+      useMekaHubSourceQuotas({
+        catalog,
+        enabled: true,
+        deviceLink: {
+          linkStatus: 'stopped',
+          selectableDevicesLoaded: true,
+          selectableDeviceIds: new Set<string>(),
+          onlineDeviceIds: new Set<string>(),
+          selfDeviceId: 'dev-self',
+        },
+      }),
+    );
+
+    await waitFor(() => {
+      expect(result.current.quotaBySourceId.size).toBe(0);
+    });
+    expect(deviceLinkInvoke).not.toHaveBeenCalled();
+  });
+
+  it('merges 2-account Gemini pool windows with differing models into 4 unique rows and unions models accurately', () => {
+    const nowMs = Date.now();
+    const reset5hEarly = nowMs + 2 * 60 * 60 * 1000;
+    const reset5hLate = nowMs + 4 * 60 * 60 * 1000;
+    const resetWeekEarly = nowMs + 2 * 24 * 60 * 60 * 1000;
+    const resetWeekLate = nowMs + 5 * 24 * 60 * 60 * 1000;
+
+    const summary = normalizeSubscriptionPoolToQuotaSummary(
+      {
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        configured: true,
+        strategy: 'balanced',
+        accounts: [
+          {
+            id: 'gem-1',
+            paused: false,
+            limit: 0,
+            weight: 1,
+            directory: '/g1',
+            status: 'ready',
+            running: 0,
+            usage: {
+              plugin: {
+                updatedAt: nowMs - 2_000,
+                windows: [
+                  {
+                    label: 'Gemini Models · weekly',
+                    remainingPercent: 90,
+                    resetsAt: resetWeekLate,
+                    windowMinutes: 10080,
+                    models: ['gemini-3.5-pro'],
+                  },
+                  {
+                    label: 'Gemini Models · 5h',
+                    remainingPercent: 100,
+                    resetsAt: reset5hLate,
+                    windowMinutes: 300,
+                    models: [],
+                  },
+                  {
+                    label: 'Claude and GPT models · weekly',
+                    remainingPercent: 50,
+                    resetsAt: resetWeekLate,
+                    windowMinutes: 10080,
+                    models: ['claude-opus-4-6'],
+                  },
+                  {
+                    label: 'Claude and GPT models · 5h',
+                    remainingPercent: 20,
+                    resetsAt: reset5hLate,
+                    windowMinutes: 300,
+                    models: ['claude-opus-4-6'],
+                  },
+                ],
+              },
+            },
+          },
+          {
+            id: 'gem-2',
+            paused: false,
+            limit: 0,
+            weight: 1,
+            directory: '/g2',
+            status: 'ready',
+            running: 0,
+            usage: {
+              plugin: {
+                updatedAt: nowMs,
+                windows: [
+                  {
+                    label: ' gemini models · weekly ',
+                    remainingPercent: 70,
+                    resetsAt: resetWeekEarly,
+                    windowMinutes: 10080,
+                    models: ['gemini-3.5-pro', 'gemini-3.5-flash'],
+                  },
+                  {
+                    label: 'Gemini Models · 5h',
+                    remainingPercent: 60,
+                    resetsAt: reset5hEarly,
+                    windowMinutes: 300,
+                    models: ['gemini-3.5-flash'],
+                  },
+                  {
+                    label: 'Claude and GPT models · weekly',
+                    remainingPercent: 30,
+                    resetsAt: resetWeekEarly,
+                    windowMinutes: 10080,
+                    models: ['gpt-5.4'],
+                  },
+                  {
+                    label: 'Claude and GPT models · 5h',
+                    remainingPercent: 80,
+                    resetsAt: reset5hEarly,
+                    windowMinutes: 300,
+                    models: ['gpt-5.4'],
+                  },
+                ],
+              },
+            },
+          },
+        ],
+      } as never,
+      true,
+      nowMs,
+    );
+
+    expect(summary).toEqual({
+      state: 'available',
+      updatedAt: nowMs,
+      accountCount: 2,
+      windows: [
+        {
+          kind: 'pool',
+          label: 'Gemini Models · weekly',
+          remainingPercent: 80,
+          resetsAt: new Date(resetWeekEarly).toISOString(),
+          windowMinutes: 10080,
+          models: ['gemini-3.5-pro', 'gemini-3.5-flash'],
+        },
+        {
+          kind: 'pool',
+          label: 'Gemini Models · 5h',
+          remainingPercent: 80,
+          resetsAt: new Date(reset5hEarly).toISOString(),
+          windowMinutes: 300,
+          models: ['gemini-3.5-flash'],
+        },
+        {
+          kind: 'pool',
+          label: 'Claude and GPT models · weekly',
+          remainingPercent: 40,
+          resetsAt: new Date(resetWeekEarly).toISOString(),
+          windowMinutes: 10080,
+          models: ['claude-opus-4-6', 'gpt-5.4'],
+        },
+        {
+          kind: 'pool',
+          label: 'Claude and GPT models · 5h',
+          remainingPercent: 50,
+          resetsAt: new Date(reset5hEarly).toISOString(),
+          windowMinutes: 300,
+          models: ['claude-opus-4-6', 'gpt-5.4'],
+        },
+      ],
+    });
+  });
+
+  it('keeps unlabeled windows with different model lists in separate buckets and deduplicates stale PSB fallback summaries', async () => {
+    const nowMs = Date.now();
+    const resetIsoA = new Date(nowMs + 2 * 60 * 60 * 1000).toISOString();
+    const resetIsoB = new Date(nowMs + 4 * 60 * 60 * 1000).toISOString();
+
+    const unlabeled = normalizeShareInsightsToQuotaSummary(
+      {
+        version: 1,
+        capabilities: { quota: true, usage: false },
+        status: { quota: 'ready', usage: 'not-requested' },
+        quota: {
+          group: true,
+          partial: false,
+          accounts: [
+            {
+              state: 'ready',
+              updatedAt: nowMs,
+              windows: [
+                {
+                  kind: 'scoped',
+                  label: null,
+                  remainingPercent: 80,
+                  resetsAt: nowMs + 2 * 60 * 60 * 1000,
+                  windowMinutes: 300,
+                  models: ['gemini-3.5-pro'],
+                },
+                {
+                  kind: 'scoped',
+                  label: null,
+                  remainingPercent: 20,
+                  resetsAt: nowMs + 4 * 60 * 60 * 1000,
+                  windowMinutes: 300,
+                  models: ['claude-opus-4-6'],
+                },
+              ],
+              balance: null,
+            },
+          ],
+        },
+        usage: null,
+      },
+      nowMs,
+    );
+    expect(unlabeled?.windows).toHaveLength(2);
+    expect(unlabeled?.windows.map((w) => w.models)).toEqual([['gemini-3.5-pro'], ['claude-opus-4-6']]);
+
+    const staleFallbackCatalog = makeCatalog([
+      makeSource({
+        sourceId: 'src_stale_gemini',
+        providerKind: 'plugin',
+        providerName: 'Google Gemini',
+        quotaSummary: {
+          state: 'available',
+          updatedAt: nowMs,
+          accountCount: 2,
+          windows: [
+            { kind: 'pool', label: 'Gemini Models · weekly', remainingPercent: 100, resetsAt: resetIsoB, windowMinutes: 10080, models: ['gemini-3.5-pro'] },
+            { kind: 'pool', label: 'Gemini Models · weekly', remainingPercent: 60, resetsAt: resetIsoA, windowMinutes: 10080, models: ['gemini-3.5-flash'] },
+          ],
+        },
+      }),
+    ]);
+
+    const { result } = renderHook(() =>
+      useMekaHubSourceQuotas({ catalog: staleFallbackCatalog, enabled: false }),
+    );
+    const deduped = result.current.quotaBySourceId.get('src_stale_gemini');
+    expect(deduped?.windows).toEqual([
+      {
+        kind: 'pool',
+        label: 'Gemini Models · weekly',
+        remainingPercent: 80,
+        resetsAt: resetIsoA,
+        windowMinutes: 10080,
+        models: ['gemini-3.5-pro', 'gemini-3.5-flash'],
+      },
+    ]);
+  });
+
+  it('preserves past resetsAt across PSB fallback and plugin single/multi-account windows for resetPending and RESET_PENDING_MAX_MS eviction', () => {
+    const nowMs = Date.now();
+    const justExpiredMs = nowMs - 60_000;
+    const staleExpiredMs = nowMs - RESET_PENDING_MAX_MS - 60_000;
+    const justExpiredIso = new Date(justExpiredMs).toISOString();
+    const staleExpiredIso = new Date(staleExpiredMs).toISOString();
+
+    const pluginJustExpired = normalizePluginUsageToQuotaSummary(
+      {
+        updatedAt: nowMs - 10_000,
+        windows: [
+          {
+            label: 'Gemini Models · 5h',
+            remainingPercent: 0,
+            resetsAt: justExpiredMs,
+            windowMinutes: 300,
+            models: ['gemini-3.5-pro'],
+          },
+        ],
+      },
+      nowMs,
+    );
+    expect(pluginJustExpired?.windows[0]?.resetsAt).toBe(justExpiredIso);
+    const resolvedJustExpired = resolveMekaHubModelQuota(pluginJustExpired, {
+      wireModelId: 'gemini-3.5-pro',
+      isAcp: true,
+      nowMs,
+    });
+    expect(resolvedJustExpired?.resetPending).toBe(true);
+    expect(resolvedJustExpired?.isExhausted).toBe(false);
+
+    const pluginStaleExpired = normalizePluginUsageToQuotaSummary(
+      {
+        updatedAt: nowMs - 10_000,
+        windows: [
+          {
+            label: 'Gemini Models · 5h',
+            remainingPercent: 0,
+            resetsAt: staleExpiredMs,
+            windowMinutes: 300,
+            models: ['gemini-3.5-pro'],
+          },
+        ],
+      },
+      nowMs,
+    );
+    expect(pluginStaleExpired?.windows[0]?.resetsAt).toBe(staleExpiredIso);
+    expect(
+      resolveMekaHubModelQuota(pluginStaleExpired, {
+        wireModelId: 'gemini-3.5-pro',
+        isAcp: true,
+        nowMs,
+      }),
+    ).toBeNull();
+
+    const psbFallbackCatalog = makeCatalog([
+      makeSource({
+        sourceId: 'src_psb_just_expired',
+        providerKind: 'plugin',
+        providerName: 'Google Gemini',
+        quotaSummary: {
+          state: 'available',
+          updatedAt: nowMs - 5_000,
+          accountCount: 2,
+          windows: [
+            { kind: 'pool', label: 'Gemini Models · 5h', remainingPercent: 0, resetsAt: staleExpiredIso, windowMinutes: 300, models: ['gemini-3.5-pro'] },
+            { kind: 'pool', label: 'Gemini Models · 5h', remainingPercent: 0, resetsAt: justExpiredIso, windowMinutes: 300, models: ['gemini-3.5-flash'] },
+          ],
+        },
+      }),
+      makeSource({
+        sourceId: 'src_psb_stale_expired',
+        providerKind: 'plugin',
+        providerName: 'Google Gemini',
+        quotaSummary: {
+          state: 'available',
+          updatedAt: nowMs - 5_000,
+          windows: [
+            { kind: 'pool', label: 'Gemini Models · 5h', remainingPercent: 0, resetsAt: staleExpiredIso, windowMinutes: 300, models: ['gemini-3.5-pro'] },
+          ],
+        },
+      }),
+    ]);
+
+    const { result } = renderHook(() =>
+      useMekaHubSourceQuotas({ catalog: psbFallbackCatalog, enabled: false }),
+    );
+    const mixedSummary = result.current.quotaBySourceId.get('src_psb_just_expired');
+    expect(mixedSummary?.windows[0]?.resetsAt).toBe(justExpiredIso);
+    const mixedResolved = resolveMekaHubModelQuota(mixedSummary, {
+      wireModelId: 'gemini-3.5-pro',
+      isAcp: true,
+      nowMs,
+    });
+    expect(mixedResolved?.resetPending).toBe(true);
+    expect(mixedResolved?.isExhausted).toBe(false);
+
+    const staleSummary = result.current.quotaBySourceId.get('src_psb_stale_expired');
+    expect(staleSummary?.windows[0]?.resetsAt).toBe(staleExpiredIso);
+    expect(
+      resolveMekaHubModelQuota(staleSummary, {
+        wireModelId: 'gemini-3.5-pro',
+        isAcp: true,
+        nowMs,
+      }),
+    ).toBeNull();
   });
 });

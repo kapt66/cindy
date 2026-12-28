@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { isSharedTaskPeer } from '@cindy/device-link';
 
-import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
+import {
+  useDeviceLinkConnectionStatus,
+  useDeviceLinkDeviceList,
+} from '@/features/device-link/useDeviceLinkDeviceList';
 import { useControlledModelLocations } from '@/hooks/useControlledModelLocations';
 import { useSelectableDevices } from '@/hooks/useControllableDevices';
 import {
@@ -27,6 +30,7 @@ import { useProviderShareAgentDevices } from '@/features/provider-share/useProvi
 import { useMekaProviderHubCatalog } from '@/hooks/useMekaProviderHubCatalog';
 import {
   buildHydratedHubPluginEngineChoices,
+  buildMekaHubDeviceLinkContext,
   evaluateMekaHubSharedSourceState,
   managedMekaHubShareDeviceIds,
   mergeHydratedHubPluginEngineChoices,
@@ -61,13 +65,25 @@ export function usePickerPluginEngines(
   const enabled = options.enabled !== false;
   const remoteEnabled = enabled && options.allowRemote !== false;
   const allDevices = useDeviceLinkDeviceList();
+  const deviceLinkStatus = useDeviceLinkConnectionStatus();
   const authDeviceId = useCurrentAuthDeviceId();
-  const selfDeviceId = authDeviceId || allDevices?.find((device) => device.isSelf)?.deviceId || null;
+  const selfDeviceId = authDeviceId || deviceLinkStatus.selfDeviceId || allDevices?.find((device) => device.isSelf)?.deviceId || null;
   const hostDeviceId = normalizePluginEngineDeviceId(options.hostDeviceId, null, selfDeviceId) ?? undefined;
   const activeHostDeviceId = enabled ? hostDeviceId : undefined;
   const localDeviceId = hostDeviceId ?? selfDeviceId;
   const activeDeviceId = normalizePluginEngineDeviceId(options.activeDeviceId, localDeviceId);
   const { devices: selectableDevices, loaded: selectableDevicesLoaded } = useSelectableDevices();
+  const mekaHubDeviceLink = useMemo(
+    () =>
+      buildMekaHubDeviceLinkContext({
+        linkStatus: deviceLinkStatus.linkStatus,
+        selectableDevices,
+        selectableDevicesLoaded,
+        allDevices,
+        selfDeviceId,
+      }),
+    [allDevices, deviceLinkStatus.linkStatus, selectableDevices, selectableDevicesLoaded, selfDeviceId],
+  );
 
   const rememberedKey = JSON.stringify(
     Array.from(
@@ -111,9 +127,11 @@ export function usePickerPluginEngines(
   );
   const hydratedHubPluginEngines = useMemo<readonly PluginEngineChoice[]>(() => {
     if (!enabled || hostDeviceId) return [];
-    const choices = buildHydratedHubPluginEngineChoices(mekaHubCatalog);
+    const choices = buildHydratedHubPluginEngineChoices(mekaHubCatalog, {
+      deviceLink: mekaHubDeviceLink,
+    });
     return remoteEnabled ? choices : choices.filter((choice) => !choice.deviceId);
-  }, [enabled, hostDeviceId, mekaHubCatalog, remoteEnabled]);
+  }, [enabled, hostDeviceId, mekaHubCatalog, mekaHubDeviceLink, remoteEnabled]);
 
   const remoteSources = useMemo<readonly PluginEngineSource[]>(() => {
     if (!remoteEnabled) return [];
@@ -136,7 +154,10 @@ export function usePickerPluginEngines(
       const groupStatus = mekaHubCatalog.assignedGroup?.status ?? null;
       for (const source of mekaHubCatalog.sharedSources) {
         if (source.bindMode === 'local_self' || source.providerKind !== 'plugin') continue;
-        const state = evaluateMekaHubSharedSourceState(source, { groupStatus });
+        const state = evaluateMekaHubSharedSourceState(source, {
+          groupStatus,
+          deviceLink: mekaHubDeviceLink,
+        });
         if (!state.selectable || !state.deviceId || byId.has(state.deviceId)) continue;
         byId.set(state.deviceId, {
           deviceId: state.deviceId,
@@ -155,7 +176,7 @@ export function usePickerPluginEngines(
       byId.set(deviceId, { deviceId, name, catalogueKey: hostDeviceId ? modelCatalogKey(deviceId, hostDeviceId) : undefined });
     }
     return [...byId.values()];
-  }, [allDevices, hostDeviceId, hostLocations, isReceivedProviderShare, mekaHubCatalog, providerShareDeviceName, rememberedIds, remoteEnabled,
+  }, [allDevices, hostDeviceId, hostLocations, isReceivedProviderShare, mekaHubCatalog, mekaHubDeviceLink, providerShareDeviceName, rememberedIds, remoteEnabled,
     selectableDevices, selfDeviceId, sharedPluginEngineDevices]);
   const remoteSourceCatalogueKeys = useMemo(
     () => remoteSources.map((source) => source.catalogueKey ?? source.deviceId),

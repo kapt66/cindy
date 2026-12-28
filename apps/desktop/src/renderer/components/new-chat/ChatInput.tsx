@@ -22,6 +22,12 @@ import { isScopedPeer, isSharedTaskPeer } from '@cindy/device-link';
 import { isProviderShareAgentDeviceId } from '../../../shared/providerShare';
 import { useMekaProviderHubCatalog } from '@/hooks/useMekaProviderHubCatalog';
 import {
+  useDeviceLinkConnectionStatus,
+  useDeviceLinkDeviceList,
+} from '@/features/device-link/useDeviceLinkDeviceList';
+import { useSelectableDevices } from '@/hooks/useControllableDevices';
+import {
+  buildMekaHubDeviceLinkContext,
   hasSelectableMekaHubCatalogModel,
   isManagedByMekaHub,
 } from '@/lib/mekaProviderHubModel';
@@ -1945,6 +1951,27 @@ export function ChatInput({
     (activeProviderId ?? null) === (runtimeEffective ? runtimeEffective.providerId ?? null : initialProviderId ?? null) &&
     (!activeProviderId || activeProviderId === 'openai');
   const { catalog: mekaHubCatalog } = useMekaProviderHubCatalog();
+  const deviceLinkStatus = useDeviceLinkConnectionStatus();
+  const deviceDirectory = useDeviceLinkDeviceList();
+  const { devices: selectableDevices, loaded: selectableDevicesLoaded } = useSelectableDevices();
+  const mekaHubDeviceLink = useMemo(
+    () =>
+      buildMekaHubDeviceLinkContext({
+        linkStatus: deviceLinkStatus.linkStatus,
+        allDevices: deviceDirectory,
+        selectableDevices,
+        selectableDevicesLoaded,
+        selfDeviceId: selfDeviceId ?? deviceLinkStatus.selfDeviceId,
+      }),
+    [
+      deviceLinkStatus.linkStatus,
+      deviceLinkStatus.selfDeviceId,
+      deviceDirectory,
+      selectableDevices,
+      selectableDevicesLoaded,
+      selfDeviceId,
+    ],
+  );
   const mekaHubCatalogBackedDraft =
     !sessionId &&
     !isSshRemoteHost &&
@@ -1958,6 +1985,7 @@ export function ChatInput({
       providerId: activeProviderId,
       modelId: activeModel,
       agent: currentModelAgentKind,
+      deviceLink: mekaHubDeviceLink,
     });
   const enforceConnectedSourceGate = (!sessionId || !catalogDeviceId) && !preserveSshCodexRoute;
   const sendRoutesOwnModel = (!sessionId && (!!modelGroups?.active || !!pluginModels?.active)) || pluginEngineActive || !!pluginEngineSwitchIntent;
@@ -7113,8 +7141,9 @@ export function ChatInput({
           (providerId === null || registeredIntent.providerId === providerId) &&
           (registeredIntent.agentDeviceId === relocateTo ||
             (registeredIntentRev !== intentRevAtSend &&
-              registeredIntent.agentDeviceId === null && relocateTo === undefined &&
-              agentDeviceId === null && !deviceLinkDeviceId && !remoteHostId));
+              relocateTo === undefined &&
+              registeredIntent.agentDeviceId === agentDeviceId &&
+              (agentDeviceId !== null || (!deviceLinkDeviceId && !remoteHostId))));
         const ackAction = resolveAgentSwitchAckAction({
           deferred: result.deferred === true,
           switched: result.switched,

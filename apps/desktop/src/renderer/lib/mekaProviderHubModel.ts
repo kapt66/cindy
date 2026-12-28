@@ -86,9 +86,43 @@ export type MekaHubSourceStatusKind =
   | 'pairing'
   | 'paused'
   | 'offline'
+  | 'device_link_stopped'
+  | 'device_unreachable'
   | 'manual_conflict'
   | 'local_workspace_only'
   | 'closed';
+
+export interface MekaHubDeviceLinkContext {
+  readonly linkStatus?: 'stopped' | 'connecting' | 'online' | null;
+  readonly selectableDevicesLoaded?: boolean;
+  readonly selectableDeviceIds?: ReadonlySet<string>;
+  readonly onlineDeviceIds?: ReadonlySet<string>;
+  readonly selfDeviceId?: string | null;
+}
+
+export function buildMekaHubDeviceLinkContext(args: {
+  readonly linkStatus?: 'stopped' | 'connecting' | 'online' | null;
+  readonly selectableDevices: readonly { deviceId: string; online: boolean }[];
+  readonly selectableDevicesLoaded: boolean;
+  readonly allDevices?: readonly { deviceId: string; online: boolean; isSelf?: boolean }[] | null;
+  readonly selfDeviceId?: string | null;
+}): MekaHubDeviceLinkContext {
+  const resolvedSelfDeviceId =
+    args.selfDeviceId ?? args.allDevices?.find((device) => device.isSelf)?.deviceId ?? null;
+  const selectableDeviceIds = new Set(args.selectableDevices.map((device) => device.deviceId));
+  const onlineDeviceIds = new Set<string>();
+  const onlineSource = args.allDevices ?? args.selectableDevices;
+  for (const device of onlineSource) {
+    if (device.online) onlineDeviceIds.add(device.deviceId);
+  }
+  return {
+    linkStatus: args.linkStatus ?? null,
+    selectableDevicesLoaded: args.selectableDevicesLoaded,
+    selectableDeviceIds,
+    onlineDeviceIds,
+    selfDeviceId: resolvedSelfDeviceId,
+  };
+}
 
 export type MekaHubModelBlockReason =
   | MekaHubSourceStatusKind
@@ -217,6 +251,7 @@ export function evaluateMekaHubSharedSourceState(
     isRemoteWorkspace?: boolean;
     targetContext?: MekaHubTargetContext;
     groupStatus?: MekaHubAccessStatus | null;
+    deviceLink?: MekaHubDeviceLinkContext;
   },
 ): MekaHubSharedSourceEvaluation {
   const deviceId = resolveMekaHubSourceDeviceId(source);
@@ -247,10 +282,34 @@ export function evaluateMekaHubSharedSourceState(
     return { kind: 'ready', selectable: true, deviceId: null };
   }
   if (source.bindMode === 'own_device') {
+    if (!deviceId) {
+      return { kind: 'pairing', selectable: false, deviceId };
+    }
+    const deviceLink = options?.deviceLink;
+    const isSelfDevice = Boolean(deviceLink?.selfDeviceId && deviceId === deviceLink.selfDeviceId);
+    if (!isSelfDevice && deviceLink) {
+      if (deviceLink.linkStatus === 'stopped') {
+        return { kind: 'device_link_stopped', selectable: false, deviceId };
+      }
+      if (
+        deviceLink.selectableDevicesLoaded === true &&
+        deviceLink.selectableDeviceIds &&
+        !deviceLink.selectableDeviceIds.has(deviceId)
+      ) {
+        return { kind: 'device_unreachable', selectable: false, deviceId };
+      }
+      if (
+        deviceLink.selectableDevicesLoaded === true &&
+        deviceLink.onlineDeviceIds &&
+        !deviceLink.onlineDeviceIds.has(deviceId)
+      ) {
+        return { kind: 'offline', selectable: false, deviceId };
+      }
+    }
     if (!source.hostOnline) {
       return { kind: 'offline', selectable: false, deviceId };
     }
-    return { kind: deviceId ? 'ready' : 'pairing', selectable: Boolean(deviceId), deviceId };
+    return { kind: 'ready', selectable: true, deviceId };
   }
   if (source.membershipState === 'paused') {
     return { kind: 'paused', selectable: false, deviceId };
@@ -274,6 +333,7 @@ export function evaluateMekaHubModelSelectable(
     isRemoteWorkspace?: boolean;
     targetContext?: MekaHubTargetContext;
     groupStatus?: MekaHubAccessStatus | null;
+    deviceLink?: MekaHubDeviceLinkContext;
   },
 ): MekaHubSharedModelEvaluation {
   if (model.effectiveStatus === 'closed') {
@@ -567,8 +627,9 @@ export function selectWarmCapabilityKeys(args: {
 export function buildHydratedHubProviderView(
   source: MekaProviderHubSharedSource,
   groupStatus?: MekaHubAccessStatus | null,
+  deviceLink?: MekaHubDeviceLinkContext,
 ): ProviderView {
-  const state = evaluateMekaHubSharedSourceState(source, { groupStatus });
+  const state = evaluateMekaHubSharedSourceState(source, { groupStatus, deviceLink });
   const models: Partial<Record<AgentKind, CatalogModel[]>> = {};
   const routing: ProviderView['routing'] = {};
   const agents = new Set<AgentKind>();
@@ -617,6 +678,7 @@ export function buildHydratedHubProviderView(
 export function buildHydratedHubGroup(
   source: MekaProviderHubSharedSource,
   groupStatus?: MekaHubAccessStatus | null,
+  deviceLink?: MekaHubDeviceLinkContext,
 ): {
   deviceId: string;
   providers: ProviderView[];
@@ -625,7 +687,7 @@ export function buildHydratedHubGroup(
 } | null {
   const deviceId = resolveMekaHubSourceDeviceId(source);
   if (!deviceId) return null;
-  const provider = buildHydratedHubProviderView(source, groupStatus);
+  const provider = buildHydratedHubProviderView(source, groupStatus, deviceLink);
   const entries = unifiedModelEntries({
     providers: [provider],
     includePaymentRequired: true,
@@ -653,11 +715,17 @@ function parsePluginEngineKeyParts(key: string): { ghostId: string; harnessId: s
 
 export function buildHydratedHubPluginEngineChoices(
   catalog: MekaProviderHubCatalogSnapshot,
+  options?: {
+    deviceLink?: MekaHubDeviceLinkContext;
+  },
 ): PluginEngineChoice[] {
   const choices: PluginEngineChoice[] = [];
   const groupStatus = catalog.assignedGroup?.status ?? null;
   for (const source of catalog.sharedSources) {
-    const state = evaluateMekaHubSharedSourceState(source, { groupStatus });
+    const state = evaluateMekaHubSharedSourceState(source, {
+      groupStatus,
+      deviceLink: options?.deviceLink,
+    });
     if (!state.selectable) continue;
     const models: PluginEngineModel[] = [];
     for (const model of source.models) {
@@ -721,6 +789,7 @@ export function hasSelectableMekaHubCatalogModel(
     providerId: string | null | undefined;
     modelId: string | null | undefined;
     agent: MekaHubAgent | null | undefined;
+    deviceLink?: MekaHubDeviceLinkContext;
   },
 ): boolean {
   if (!args.deviceId || !args.modelId || !args.agent) return false;
@@ -729,7 +798,10 @@ export function hasSelectableMekaHubCatalogModel(
     const sourceDeviceId = resolveMekaHubSourceDeviceId(source);
     if (sourceDeviceId !== args.deviceId) continue;
     if (args.providerId && source.localProviderId !== args.providerId) continue;
-    const sourceState = evaluateMekaHubSharedSourceState(source, { groupStatus });
+    const sourceState = evaluateMekaHubSharedSourceState(source, {
+      groupStatus,
+      deviceLink: args.deviceLink,
+    });
     if (!sourceState.selectable) continue;
     for (const model of source.models) {
       if (model.effectiveStatus !== 'open') continue;
@@ -1221,6 +1293,7 @@ export function projectMekaHubRows(args: {
   allowedBuiltinAgents?: readonly AgentKind[];
   isRemoteWorkspace?: boolean;
   targetContext?: MekaHubTargetContext;
+  deviceLink?: MekaHubDeviceLinkContext;
   receivedShares?: readonly {
     shareId: string;
     status: string;
@@ -1272,6 +1345,7 @@ export function projectMekaHubRows(args: {
     const sourceState = evaluateMekaHubSharedSourceState(source, {
       targetContext: target,
       groupStatus,
+      deviceLink: args.deviceLink,
     });
     if (sourceState.kind === 'closed') continue;
     const sourceDeviceId = sourceState.deviceId;
@@ -1419,6 +1493,7 @@ export function projectMekaHubRows(args: {
     const baseEval = evaluateMekaHubModelSelectable(item.source, item.model, {
       targetContext: target,
       groupStatus,
+      deviceLink: args.deviceLink,
     });
     let selectable = baseEval.selectable;
     let reasonKind: MekaHubFlatRowBlockReason = baseEval.reasonKind;
@@ -1745,6 +1820,8 @@ const MEKA_HUB_SOURCE_STATUS_I18N_KEY: Record<MekaHubSourceStatusKind, string> =
   pairing: 'newChat.modelSelector.mekaHub.statusPairing',
   paused: 'newChat.modelSelector.mekaHub.statusPaused',
   offline: 'newChat.modelSelector.mekaHub.statusOffline',
+  device_link_stopped: 'newChat.modelSelector.mekaHub.statusDeviceLinkStopped',
+  device_unreachable: 'newChat.modelSelector.mekaHub.statusDeviceUnreachable',
   manual_conflict: 'newChat.modelSelector.mekaHub.statusManualConflict',
   local_workspace_only: 'newChat.modelSelector.mekaHub.statusLocalOnly',
   closed: 'newChat.modelSelector.mekaHub.statusClosed',

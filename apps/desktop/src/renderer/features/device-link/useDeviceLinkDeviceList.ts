@@ -7,17 +7,54 @@ import {
 } from '@/contexts/dataOwnerGeneration';
 import { isDeviceLinkPermissionDeniedError } from './deviceLinkDirectoryGuard';
 
+export type DeviceLinkConnectionLinkStatus = 'stopped' | 'connecting' | 'online' | null;
+export interface DeviceLinkConnectionStatusSnapshot {
+  readonly linkStatus: DeviceLinkConnectionLinkStatus;
+  readonly connectionIssue: DeviceLinkConnectionIssuePayload | null;
+  readonly selfDeviceId: string | null;
+}
+
 let devices: DeviceLinkDeviceView[] | null = null;
 let devicesUpdatedAt = 0;
 let cachedForApi: object | null = null;
 let cachedOwner: DataOwnerGeneration | null = null;
 let onOwnerGenerationChanged: (() => void) | null = null;
 let ownerRefreshPending = false;
+let connectionLinkStatus: DeviceLinkConnectionLinkStatus = null;
+let connectionIssue: DeviceLinkConnectionIssuePayload | null = null;
+let knownSelfDeviceId: string | null = null;
+let connectionStatusSnapshot: DeviceLinkConnectionStatusSnapshot = {
+  linkStatus: null,
+  connectionIssue: null,
+  selfDeviceId: null,
+};
+
+function syncConnectionStatusSnapshot(): boolean {
+  const nextSelfDeviceId = devices?.find((entry) => entry.isSelf)?.deviceId ?? knownSelfDeviceId;
+  if (
+    connectionStatusSnapshot.linkStatus === connectionLinkStatus &&
+    connectionStatusSnapshot.connectionIssue === connectionIssue &&
+    connectionStatusSnapshot.selfDeviceId === nextSelfDeviceId
+  ) {
+    return false;
+  }
+  connectionStatusSnapshot = {
+    linkStatus: connectionLinkStatus,
+    connectionIssue,
+    selfDeviceId: nextSelfDeviceId,
+  };
+  return true;
+}
+
 subscribeDataOwnerGeneration(() => {
   cachedOwner = null;
   cachedForApi = null;
   devicesUpdatedAt = 0;
+  connectionLinkStatus = null;
+  connectionIssue = null;
+  knownSelfDeviceId = null;
   onOwnerGenerationChanged?.();
+  if (syncConnectionStatusSnapshot()) subs.forEach((fn) => fn());
 });
 let registeredDeviceIds: ReadonlySet<string> | null = null;
 const subs = new Set<() => void>();
@@ -194,7 +231,11 @@ function setDevices(
     cachedOwner = resolvedOwner;
     devicesUpdatedAt = Date.now();
   }
-  if (!devicesChanged && !membershipChanged && !settledChanged && !requestChanged && !authorityChanged) return true;
+  const selfInSorted = sorted.find((entry) => entry.isSelf)?.deviceId ?? null;
+  if (selfInSorted) knownSelfDeviceId = selfInSorted;
+  if (devicesChanged) devices = sorted;
+  const connectionChanged = syncConnectionStatusSnapshot();
+  if (!devicesChanged && !membershipChanged && !settledChanged && !requestChanged && !authorityChanged && !connectionChanged) return true;
   devices = sorted;
   initialRequestSettled = true;
   subs.forEach((fn) => fn());
@@ -216,6 +257,7 @@ function clearDevices(): void {
   cachedForApi = null;
   cachedOwner = null;
   initialRequestSettled = true;
+  syncConnectionStatusSnapshot();
   subs.forEach((fn) => fn());
 }
 
@@ -431,6 +473,9 @@ function ensureStarted(): void {
           return;
         }
         linkStatus = state.linkStatus;
+        connectionLinkStatus = state.linkStatus;
+        connectionIssue = state.connectionIssue ?? null;
+        if (syncConnectionStatusSnapshot()) subs.forEach((fn) => fn());
         if (linkStatus !== 'stopped') permissionDenied = false;
       } catch (error) {
         if (gen !== loadGeneration || statusRevisionAtStart !== linkStatusRevision || !isDataOwnerGenerationCurrent(ownerAtStart)) {
@@ -542,13 +587,23 @@ function ensureStarted(): void {
   window.electronAPI.deviceLink.onStatusChanged?.((p) => {
     linkStatusRevision += 1;
     linkStatus = p.status;
+    connectionLinkStatus = p.status;
+    if (p.status === 'online') {
+      connectionIssue = null;
+    }
     if (p.status === 'stopped') {
       clearPendingRetryState();
       clearDevices();
+      if (syncConnectionStatusSnapshot()) subs.forEach((fn) => fn());
       return;
     }
+    if (syncConnectionStatusSnapshot()) subs.forEach((fn) => fn());
     permissionDenied = false;
     refresh();
+  });
+  window.electronAPI.deviceLink.onConnectionIssue?.((p) => {
+    connectionIssue = p?.issue ?? null;
+    if (syncConnectionStatusSnapshot()) subs.forEach((fn) => fn());
   });
   window.electronAPI.deviceLink.onDeviceDirectoryInvalidated?.(() => {
     clearPendingRetryState();
@@ -689,6 +744,14 @@ export function useDeviceLinkDeviceListAuthoritative(): boolean {
 
 export function useDeviceLinkDeviceListRequestState(): DeviceLinkDeviceListRequestState {
   return useSyncExternalStore(subscribe, getRequestStateSnapshot);
+}
+
+function getConnectionStatusSnapshot(): DeviceLinkConnectionStatusSnapshot {
+  return connectionStatusSnapshot;
+}
+
+export function useDeviceLinkConnectionStatus(): DeviceLinkConnectionStatusSnapshot {
+  return useSyncExternalStore(subscribe, getConnectionStatusSnapshot);
 }
 
 export function retryDeviceLinkDeviceList(): void {

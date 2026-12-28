@@ -162,6 +162,11 @@ import {
 import { useApiKey } from '@/hooks/useApiKey';
 import { useSelectableDevices } from '@/hooks/useControllableDevices';
 import {
+  useDeviceLinkConnectionStatus,
+  useDeviceLinkDeviceList,
+} from '@/features/device-link/useDeviceLinkDeviceList';
+import { useCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
+import {
   evaluatePsbAutoReviewCandidate,
   evaluatePsbAutoReviewProviderShareAvailability,
   isPsbAutoReviewProviderAllowed,
@@ -200,6 +205,7 @@ import {
 } from '@/hooks/useMekaProviderHubCatalog';
 import {
   buildHydratedHubGroup,
+  buildMekaHubDeviceLinkContext,
   evaluateMekaHubSharedSourceState,
   findMekaHubCatalogModelDisplayName,
   findMekaHubSource,
@@ -1162,7 +1168,29 @@ function ModelSelectorContentView({
 }) {
   const psbAutoReview = executionTarget === 'psb-auto-review';
   const remoteAgent = requestedRemoteAgent;
-  const { devices: selectableDevices } = useSelectableDevices();
+  const { devices: selectableDevices, loaded: selectableDevicesLoaded } = useSelectableDevices();
+  const deviceDirectory = useDeviceLinkDeviceList();
+  const deviceLinkStatus = useDeviceLinkConnectionStatus();
+  const authSelfDeviceId = useCurrentAuthDeviceId();
+  const mekaHubDeviceLink = useMemo(
+    () =>
+      buildMekaHubDeviceLinkContext({
+        linkStatus: deviceLinkStatus.linkStatus,
+        allDevices: deviceDirectory,
+        selectableDevices,
+        selectableDevicesLoaded,
+        selfDeviceId: remoteAgent?.selfDeviceId ?? authSelfDeviceId ?? deviceLinkStatus.selfDeviceId,
+      }),
+    [
+      deviceLinkStatus.linkStatus,
+      deviceLinkStatus.selfDeviceId,
+      deviceDirectory,
+      selectableDevices,
+      selectableDevicesLoaded,
+      remoteAgent?.selfDeviceId,
+      authSelfDeviceId,
+    ],
+  );
   const { received: receivedShares } = useProviderShareReceived();
   const { catalog: mekaHubCatalog } = useMekaProviderHubCatalog();
   const psbAutoReviewDeviceStatus = useCallback(
@@ -1186,6 +1214,7 @@ function ModelSelectorContentView({
         if (hubSource) {
           const hubState = evaluateMekaHubSharedSourceState(hubSource, {
             groupStatus: mekaHubCatalog.assignedGroup?.status ?? null,
+            deviceLink: mekaHubDeviceLink,
           });
           const shareAvailability: 'online' | 'offline' | 'unavailable' = hubState.selectable
             ? 'online'
@@ -1203,12 +1232,14 @@ function ModelSelectorContentView({
         };
       }
       return {
-        deviceOnline: selectableDevices.some(
-          (device) => device.deviceId === targetDeviceId && device.online,
-        ),
+        deviceOnline:
+          deviceLinkStatus.linkStatus !== 'stopped' &&
+          selectableDevices.some(
+            (device) => device.deviceId === targetDeviceId && device.online,
+          ),
       };
     },
-    [receivedShares, mekaHubCatalog, selectableDevices],
+    [receivedShares, mekaHubCatalog, mekaHubDeviceLink, deviceLinkStatus.linkStatus, selectableDevices],
   );
   const pluginEngines = useMemo(() => {
     if (!psbAutoReview || !requestedPluginEngines) return requestedPluginEngines;
@@ -1901,7 +1932,7 @@ function ModelSelectorContentView({
           (source) => resolveMekaHubSourceDeviceId(source) === device.deviceId,
         );
         const hydrated = hubSource
-          ? buildHydratedHubGroup(hubSource, mekaHubCatalog.assignedGroup?.status ?? null)
+          ? buildHydratedHubGroup(hubSource, mekaHubCatalog.assignedGroup?.status ?? null, mekaHubDeviceLink)
           : null;
         if (hydrated) return [hydrated];
         return [{ deviceId: device.deviceId, providers: [], providerIds: [shareProviderIdOf(device.deviceId)], entries: [] }];
@@ -1933,7 +1964,7 @@ function ModelSelectorContentView({
       return [];
     });
   }, [remoteAgentDevices, remoteDeviceCatalogs, remoteProviderGroups, runLocationFold, remoteDisable, remoteAgentDeviceId, currentProviderIdProp,
-    receivedShares, homeSourceRoutes, mekaHubCatalog]);
+    receivedShares, homeSourceRoutes, mekaHubCatalog, mekaHubDeviceLink]);
   useEffect(() => {
     if (!remoteAgent || !remoteBrowse || remoteBrowseTouched) return;
     if (!remoteAgentDevices?.some((device) => device.deviceId === remoteBrowse.deviceId)) return;
@@ -3829,6 +3860,7 @@ function ModelSelectorContentView({
           isRemoteWorkspace: isMekaRemoteWorkspace,
           targetContext: mekaTargetContext,
           receivedShares,
+          deviceLink: mekaHubDeviceLink,
           localOnly: mekaHubLocalOnly,
           originScopeKey: mekaOriginScopeKey,
           currentAgent: effectivePluginEngines?.active

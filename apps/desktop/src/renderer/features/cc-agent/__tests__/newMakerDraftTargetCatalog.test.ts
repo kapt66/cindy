@@ -677,12 +677,16 @@ it.each([
 
 describe('Agent location chosen on a controlled new-task draft', () => {
   function runLocationFallback(catalogHostDeviceId: string | undefined) {
-    const clearUnavailableRemoteAgentDevice = vi.fn();
+    const clearUnavailableRemoteAgentDevice = vi.fn(() => true);
     effect('selected agent computer is no longer selectable', {
       effectiveAgentDeviceId: 'controller-device',
+      deviceLinkStatus: { linkStatus: 'online' },
       selectableDevices: [{ deviceId: 'task-device' }],
       selectableDevicesLoaded: true,
       controlledModelRoute: { catalogHostDeviceId },
+      lastFallbackToastKeyRef: { current: null },
+      toast: { info: vi.fn() },
+      t: (key: string) => key,
       isProviderShareAgentDeviceId, clearUnavailableRemoteAgentDevice, localAlternate: null, log: { warn: vi.fn() },
     })();
     return clearUnavailableRemoteAgentDevice;
@@ -705,13 +709,18 @@ describe('Agent location chosen on a controlled new-task draft', () => {
   ])('invalidates a temporary Agent only after authoritative device removal: %o', ({ loaded, listed, clears, deviceId, catalogHostDeviceId }) => {
     const setAlternateModel = vi.fn();
     const setDlSel = vi.fn();
-    const clearUnavailableRemoteAgentDevice = vi.fn();
+    const clearUnavailableRemoteAgentDevice = vi.fn(() => true);
+    const toastInfo = vi.fn();
     effect('selected agent computer is no longer selectable', {
       effectiveAgentDeviceId: deviceId,
+      deviceLinkStatus: { linkStatus: 'online' },
       localAlternate: { agentDevice: { deviceId } },
       selectableDevices: listed ? [{ deviceId, online: false }] : [],
       selectableDevicesLoaded: loaded,
       controlledModelRoute: { catalogHostDeviceId },
+      lastFallbackToastKeyRef: { current: null },
+      toast: { info: toastInfo },
+      t: (key: string) => key,
       isProviderShareAgentDeviceId, clearUnavailableRemoteAgentDevice, setAlternateModel, setDlSel, forgetRemoteAlternateDraftModel: vi.fn(),
       log: { warn: vi.fn() },
     })();
@@ -719,9 +728,11 @@ describe('Agent location chosen on a controlled new-task draft', () => {
       expect(setAlternateModel).toHaveBeenCalledWith(null);
       expect(setDlSel).toHaveBeenCalledWith(null);
       expect(clearUnavailableRemoteAgentDevice).not.toHaveBeenCalled();
+      expect(toastInfo).toHaveBeenCalledWith('ccAgent.draft.remoteAgentFallbackToLocal');
     } else {
       expect(setAlternateModel).not.toHaveBeenCalled();
       expect(setDlSel).not.toHaveBeenCalled();
+      expect(toastInfo).not.toHaveBeenCalled();
     }
   });
 
@@ -2304,9 +2315,13 @@ it('clears a same-account remote ACP default via production cleanup effect on un
     const runAcpCleanup = (selectableDevices: Array<{ deviceId: string }>, loaded = true) => {
       effect('selected plugin engine computer is no longer selectable', {
         draft: draftStore.getDraft(),
+        deviceLinkStatus: { linkStatus: 'online' },
         selectableDevices,
         selectableDevicesLoaded: loaded,
         controlledModelRoute: { catalogHostDeviceId: undefined },
+        lastFallbackToastKeyRef: { current: null },
+        toast: { info: vi.fn() },
+        t: (key: string) => key,
         isProviderShareAgentDeviceId,
         clearUnavailableRemotePluginEngine: draftStore.clearUnavailableRemotePluginEngine,
         log: { warn: vi.fn() },
@@ -2447,9 +2462,13 @@ it('preserves a newer remote ACP selection saved in another window when a stale 
 
     effect('selected plugin engine computer is no longer selectable', {
       draft: staleDraftInWindowA,
+      deviceLinkStatus: { linkStatus: 'online' },
       selectableDevices: [{ deviceId: 'peer-c' }],
       selectableDevicesLoaded: true,
       controlledModelRoute: { catalogHostDeviceId: undefined },
+      lastFallbackToastKeyRef: { current: null },
+      toast: { info: vi.fn() },
+      t: (key: string) => key,
       isProviderShareAgentDeviceId,
       clearUnavailableRemotePluginEngine: windowA.clearUnavailableRemotePluginEngine,
       log: { warn: vi.fn() },
@@ -2537,9 +2556,13 @@ it('preserves a newer remote built-in selection saved in another window when a s
 
     effect('selected agent computer is no longer selectable', {
       effectiveAgentDeviceId: staleAgentDeviceInWindow1,
+      deviceLinkStatus: { linkStatus: 'online' },
       selectableDevices: [{ deviceId: 'computer-b' }],
       selectableDevicesLoaded: true,
       controlledModelRoute: { catalogHostDeviceId: undefined },
+      lastFallbackToastKeyRef: { current: null },
+      toast: { info: vi.fn() },
+      t: (key: string) => key,
       isProviderShareAgentDeviceId,
       localAlternate: null,
       clearUnavailableRemoteAgentDevice: window1.clearUnavailableRemoteAgentDevice,
@@ -2560,4 +2583,120 @@ it('preserves a newer remote built-in selection saved in another window when a s
   } finally {
     vi.unstubAllGlobals();
   }
+});
+
+describe('DeviceLink disconnect guard and deduplicated fallback toast on new-maker draft', () => {
+  it.each(['stopped', 'connecting', null] as const)(
+    'does not clear workspace, agent, or plugin-engine draft while linkStatus is %s',
+    (linkStatus) => {
+      const applyDraftTarget = vi.fn();
+      const clearUnavailableRemoteAgentDevice = vi.fn(() => true);
+      const clearUnavailableRemotePluginEngine = vi.fn(() => true);
+      const toastInfo = vi.fn();
+      const lastFallbackToastKeyRef = { current: null as string | null };
+
+      effect('selected device is no longer selectable', {
+        effectiveDeviceLinkDeviceId: 'dev-oregon',
+        deviceLinkStatus: { linkStatus },
+        selectableDevices: [],
+        selectableDevicesLoaded: true,
+        applyDraftTarget,
+        lastFallbackToastKeyRef,
+        toast: { info: toastInfo },
+        t: (key: string) => key,
+        log: { warn: vi.fn() },
+      })();
+
+      effect('selected agent computer is no longer selectable', {
+        effectiveAgentDeviceId: 'dev-oregon',
+        deviceLinkStatus: { linkStatus },
+        selectableDevices: [],
+        selectableDevicesLoaded: true,
+        controlledModelRoute: { catalogHostDeviceId: undefined },
+        isProviderShareAgentDeviceId,
+        localAlternate: null,
+        clearUnavailableRemoteAgentDevice,
+        lastFallbackToastKeyRef,
+        toast: { info: toastInfo },
+        t: (key: string) => key,
+        log: { warn: vi.fn() },
+      })();
+
+      effect('selected plugin engine computer is no longer selectable', {
+        draft: {
+          pluginEngine: {
+            deviceId: 'dev-oregon',
+            providerId: 'acp-plugin:antigravity:agy',
+            modelId: 'gemini-3-pro',
+          },
+        },
+        deviceLinkStatus: { linkStatus },
+        selectableDevices: [],
+        selectableDevicesLoaded: true,
+        controlledModelRoute: { catalogHostDeviceId: undefined },
+        isProviderShareAgentDeviceId,
+        clearUnavailableRemotePluginEngine,
+        lastFallbackToastKeyRef,
+        toast: { info: toastInfo },
+        t: (key: string) => key,
+        log: { warn: vi.fn() },
+      })();
+
+      expect(applyDraftTarget).not.toHaveBeenCalled();
+      expect(clearUnavailableRemoteAgentDevice).not.toHaveBeenCalled();
+      expect(clearUnavailableRemotePluginEngine).not.toHaveBeenCalled();
+      expect(toastInfo).not.toHaveBeenCalled();
+    },
+  );
+
+  it('deduplicates fallback toast per device and suppresses toast when clear returns false', () => {
+    const clearUnavailableRemoteAgentDevice = vi.fn(() => true);
+    const toastInfo = vi.fn();
+    const lastFallbackToastKeyRef = { current: null as string | null };
+
+    const runAgentEffect = (selectableDevices: Array<{ deviceId: string }>) =>
+      effect('selected agent computer is no longer selectable', {
+        effectiveAgentDeviceId: 'dev-oregon',
+        deviceLinkStatus: { linkStatus: 'online' },
+        selectableDevices,
+        selectableDevicesLoaded: true,
+        controlledModelRoute: { catalogHostDeviceId: undefined },
+        isProviderShareAgentDeviceId,
+        localAlternate: null,
+        clearUnavailableRemoteAgentDevice,
+        lastFallbackToastKeyRef,
+        toast: { info: toastInfo },
+        t: (key: string) => key,
+        log: { warn: vi.fn() },
+      })();
+
+    runAgentEffect([]);
+    runAgentEffect([]);
+    expect(toastInfo).toHaveBeenCalledTimes(1);
+    expect(toastInfo).toHaveBeenCalledWith('ccAgent.draft.remoteAgentFallbackToLocal');
+
+    runAgentEffect([{ deviceId: 'dev-oregon' }]);
+    expect(lastFallbackToastKeyRef.current).toBeNull();
+
+    clearUnavailableRemoteAgentDevice.mockReturnValueOnce(false);
+    runAgentEffect([]);
+    expect(toastInfo).toHaveBeenCalledTimes(1);
+
+    clearUnavailableRemoteAgentDevice.mockReturnValueOnce(true);
+    runAgentEffect([]);
+    expect(toastInfo).toHaveBeenCalledTimes(2);
+
+    effect('selected device is no longer selectable', {
+      effectiveDeviceLinkDeviceId: 'dev-oregon',
+      deviceLinkStatus: { linkStatus: 'online' },
+      selectableDevices: [],
+      selectableDevicesLoaded: true,
+      applyDraftTarget: vi.fn(),
+      lastFallbackToastKeyRef,
+      toast: { info: toastInfo },
+      t: (key: string) => key,
+      log: { warn: vi.fn() },
+    })();
+    expect(toastInfo).toHaveBeenCalledTimes(2);
+  });
 });

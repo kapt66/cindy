@@ -1,12 +1,16 @@
 import { ErrorNotice } from '@/components/ui/error-notice';
 
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Bot, FolderOpen, X } from 'lucide-react';
 
 import type { PluginTaskPreferences } from '@cindy/device-link';
 import { getModel, remoteProviderDisableKey } from '@cindy/model-providers';
 import { Button } from '@/components/ui/button';
+import {
+  useDeviceLinkConnectionStatus,
+  useDeviceLinkDeviceList,
+} from '@/features/device-link/useDeviceLinkDeviceList';
 import { useModelPickerAgents } from '@/hooks/useAvailableAgents';
 import { useApiKey } from '@/hooks/useApiKey';
 import { useSelectableDevices } from '@/hooks/useControllableDevices';
@@ -43,6 +47,7 @@ import { useProviderShareReceived } from '@/features/provider-share/providerShar
 import { useMekaProviderHubCatalog } from '@/hooks/useMekaProviderHubCatalog';
 import { useRemoteCodexExecServerSupport } from '@/hooks/useRemoteCodexExecServerSupport';
 import {
+  buildMekaHubDeviceLinkContext,
   evaluateMekaHubSharedSourceState,
   findMekaHubSource,
 } from '@/lib/mekaProviderHubModel';
@@ -111,7 +116,28 @@ export function PluginTaskPrefs({
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const { providers, disabledProviders } = useProviders();
-  const { devices: selectableDevices } = useSelectableDevices();
+  const { devices: selectableDevices, loaded: selectableDevicesLoaded } = useSelectableDevices();
+  const deviceDirectory = useDeviceLinkDeviceList();
+  const deviceLinkStatus = useDeviceLinkConnectionStatus();
+  const selfDeviceId = useCurrentAuthDeviceId();
+  const mekaHubDeviceLink = useMemo(
+    () =>
+      buildMekaHubDeviceLinkContext({
+        linkStatus: deviceLinkStatus.linkStatus,
+        allDevices: deviceDirectory,
+        selectableDevices,
+        selectableDevicesLoaded,
+        selfDeviceId: selfDeviceId ?? deviceLinkStatus.selfDeviceId,
+      }),
+    [
+      deviceLinkStatus.linkStatus,
+      deviceLinkStatus.selfDeviceId,
+      deviceDirectory,
+      selectableDevices,
+      selectableDevicesLoaded,
+      selfDeviceId,
+    ],
+  );
   const { received: receivedShares } = useProviderShareReceived();
   const { catalog: mekaHubCatalog } = useMekaProviderHubCatalog();
   const autoReviewCodexExecServerSupported = useRemoteCodexExecServerSupport({
@@ -212,6 +238,7 @@ export function PluginTaskPrefs({
     if (!hubSource) return 'unavailable' as const;
     const state = evaluateMekaHubSharedSourceState(hubSource, {
       groupStatus: mekaHubCatalog.assignedGroup?.status ?? null,
+      deviceLink: mekaHubDeviceLink,
     });
     if (state.selectable) return 'online' as const;
     return state.kind === 'offline' ? ('offline' as const) : ('unavailable' as const);
@@ -230,7 +257,8 @@ export function PluginTaskPrefs({
         ? undefined
         : isProviderShareAgentDeviceId(agentDeviceId)
           ? shareAvailability === 'online'
-          : selectableDevices.some((device) => device.deviceId === agentDeviceId && device.online);
+          : deviceLinkStatus.linkStatus !== 'stopped' &&
+            selectableDevices.some((device) => device.deviceId === agentDeviceId && device.online);
       const localProvider = !agentDeviceId
         ? providers.find((provider) => provider.id === providerId)
         : undefined;
@@ -244,6 +272,7 @@ export function PluginTaskPrefs({
             source: 'user' as const,
             connected: evaluateMekaHubSharedSourceState(hubSource, {
               groupStatus: mekaHubCatalog.assignedGroup?.status ?? null,
+              deviceLink: mekaHubDeviceLink,
             }).selectable,
             auth: { method: 'none' as const },
             agents: [normalizedAgent],
@@ -342,7 +371,6 @@ export function PluginTaskPrefs({
   const isAcpVendor = vendor === 'acp';
   const builtinVendor = isAcpVendor ? undefined : vendor;
   const agentDeviceId = config.agentDeviceId ?? null;
-  const selfDeviceId = useCurrentAuthDeviceId();
   const effectiveAgentDeviceId = normalizePluginEngineDeviceId(agentDeviceId, remote?.deviceId, selfDeviceId);
   const builtinAgentDeviceId = isAcpVendor ? null : effectiveAgentDeviceId;
   const remoteRoutesSupported = taskModel && (!remote || remote.value.remoteRoutes === true);
@@ -417,6 +445,7 @@ export function PluginTaskPrefs({
     activeHubAcpSource &&
       evaluateMekaHubSharedSourceState(activeHubAcpSource, {
         groupStatus: mekaHubCatalog.assignedGroup?.status ?? null,
+        deviceLink: mekaHubDeviceLink,
       }).kind === 'pairing',
   );
   const savedPluginEngineUnavailable = isAcpVendor && pluginEngines && !pluginEngines.catalogueLoading

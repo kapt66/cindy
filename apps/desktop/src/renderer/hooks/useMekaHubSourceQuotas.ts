@@ -24,12 +24,16 @@ import {
   formatCompactTimeUntilReset,
   WEEKLY_WINDOW_MINUTES,
 } from '@/lib/compactQuotaCountdown';
-import { evaluateMekaHubSharedSourceState } from '@/lib/mekaProviderHubModel';
+import {
+  evaluateMekaHubSharedSourceState,
+  type MekaHubDeviceLinkContext,
+} from '@/lib/mekaProviderHubModel';
 import {
   claudeModelFamily,
   type ClaudeSubscriptionUsageSnapshot,
 } from '../../shared/claudeSubscriptionUsage';
 import {
+  mergeMekaHubQuotaWindows,
   normalizeMekaHubQuotaSummary,
   type MekaHubQuotaSummary,
   type MekaHubQuotaWindow,
@@ -58,7 +62,6 @@ import {
 
 const QUOTA_CACHE_TTL_MS = 30_000;
 const MAX_CONCURRENT_QUOTA_FETCHES = 4;
-const MAX_QUOTA_WINDOWS = 32;
 
 interface CachedSourceQuota {
   owner: DataOwnerGeneration;
@@ -150,19 +153,6 @@ function normalizeShareAccountWindows(
   return windows;
 }
 
-function pickEarliestResetIso(resets: readonly (string | null)[], nowMs: number): string | null {
-  let earliestMs: number | null = null;
-  for (const iso of resets) {
-    if (!iso) continue;
-    const ms = Date.parse(iso);
-    if (!Number.isFinite(ms) || ms <= nowMs) continue;
-    if (earliestMs === null || ms < earliestMs) {
-      earliestMs = ms;
-    }
-  }
-  return earliestMs !== null ? new Date(earliestMs).toISOString() : null;
-}
-
 function aggregateQuotaSummaries(
   summaries: readonly MekaHubQuotaSummary[],
   nowMs: number,
@@ -182,53 +172,11 @@ function aggregateQuotaSummaries(
   }
   const updatedAt = latestUpdatedAt > 0 ? latestUpdatedAt : nowMs;
 
-  if (available.length === 1 && accountCount <= 1) {
-    return {
-      state: 'available',
-      updatedAt,
-      windows: available[0]!.windows,
-    };
-  }
-
-  const grouped = new Map<
-    string,
-    {
-      template: MekaHubQuotaWindow;
-      percents: number[];
-      resets: (string | null)[];
-    }
-  >();
+  const allWindows: MekaHubQuotaWindow[] = [];
   for (const summary of available) {
-    for (const window of summary.windows) {
-      const key = `${window.kind}|${window.label ?? ''}|${window.windowMinutes ?? ''}|${[...window.models].sort().join(',')}`;
-      const existing = grouped.get(key);
-      if (existing) {
-        if (window.remainingPercent !== null) existing.percents.push(window.remainingPercent);
-        existing.resets.push(window.resetsAt);
-      } else if (grouped.size < MAX_QUOTA_WINDOWS) {
-        grouped.set(key, {
-          template: window,
-          percents: window.remainingPercent !== null ? [window.remainingPercent] : [],
-          resets: [window.resetsAt],
-        });
-      }
-    }
+    allWindows.push(...summary.windows);
   }
-  const aggregated: MekaHubQuotaWindow[] = [];
-  for (const entry of grouped.values()) {
-    const remainingPercent =
-      entry.percents.length > 0
-        ? clampPercent(entry.percents.reduce((sum, val) => sum + val, 0) / entry.percents.length)
-        : null;
-    aggregated.push({
-      kind: entry.template.kind,
-      label: entry.template.label,
-      remainingPercent,
-      resetsAt: pickEarliestResetIso(entry.resets, nowMs),
-      windowMinutes: entry.template.windowMinutes,
-      models: entry.template.models,
-    });
-  }
+  const aggregated = mergeMekaHubQuotaWindows(allWindows, nowMs, { fallbackToPastReset: true });
   if (aggregated.length === 0) return null;
   return {
     state: 'available',
@@ -300,11 +248,12 @@ export function normalizePluginUsageToQuotaSummary(
       models,
     });
   }
-  if (windows.length === 0) return null;
+  const merged = mergeMekaHubQuotaWindows(windows, nowMs, { fallbackToPastReset: true });
+  if (merged.length === 0) return null;
   return {
     state: 'available',
     updatedAt: typeof usage.updatedAt === 'number' && Number.isFinite(usage.updatedAt) ? usage.updatedAt : nowMs,
-    windows,
+    windows: merged,
   };
 }
 
@@ -723,6 +672,7 @@ async function fetchSourceQuota(
 function readEffectiveQuotaSummary(
   source: MekaProviderHubSharedSource,
   liveSummary: MekaHubQuotaSummary | null | undefined,
+  nowMs: number,
 ): MekaHubQuotaSummary | null {
   const fallback = source.quotaSummary ? normalizeMekaHubQuotaSummary(source.quotaSummary) : null;
   if (liveSummary?.state === 'disabled' || fallback?.state === 'disabled') {
@@ -736,7 +686,10 @@ function readEffectiveQuotaSummary(
     return liveSummary;
   }
   if (fallback?.state === 'available' && fallback.windows.length > 0) {
-    return fallback;
+    return {
+      ...fallback,
+      windows: mergeMekaHubQuotaWindows(fallback.windows, nowMs, { fallbackToPastReset: true }),
+    };
   }
   return liveSummary ?? fallback;
 }
@@ -746,6 +699,7 @@ export interface UseMekaHubSourceQuotasArgs {
   enabled: boolean;
   localProviders?: readonly ProviderView[];
   remoteGroups?: readonly { deviceId: string; providers: readonly ProviderView[] }[];
+  deviceLink?: MekaHubDeviceLinkContext;
 }
 
 export interface UseMekaHubSourceQuotasResult {
@@ -758,6 +712,7 @@ export function useMekaHubSourceQuotas({
   enabled,
   localProviders,
   remoteGroups,
+  deviceLink,
 }: UseMekaHubSourceQuotasArgs): UseMekaHubSourceQuotasResult {
   const [liveMap, setLiveMap] = useState<ReadonlyMap<string, MekaHubQuotaSummary | null>>(() => new Map());
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
@@ -772,13 +727,14 @@ export function useMekaHubSourceQuotas({
       const state = evaluateMekaHubSharedSourceState(source, {
         isRemoteWorkspace: false,
         groupStatus,
+        deviceLink,
       });
       if (state.kind === 'ready') {
         deduped.push(source);
       }
     }
     return deduped;
-  }, [catalog.sharedSources, groupStatus]);
+  }, [catalog.sharedSources, deviceLink, groupStatus]);
 
   useEffect(() => {
     if (!enabled || activeSources.length === 0) return;
@@ -869,13 +825,13 @@ export function useMekaHubSourceQuotas({
     const result = new Map<string, MekaHubQuotaSummary>();
     for (const source of catalog.sharedSources) {
       if (result.has(source.sourceId)) continue;
-      const effective = readEffectiveQuotaSummary(source, liveMap.get(source.sourceId));
+      const effective = readEffectiveQuotaSummary(source, liveMap.get(source.sourceId), nowMs);
       if (effective) {
         result.set(source.sourceId, effective);
       }
     }
     return result;
-  }, [catalog.sharedSources, liveMap]);
+  }, [catalog.sharedSources, liveMap, nowMs]);
 
   return { quotaBySourceId, nowMs };
 }
@@ -1110,6 +1066,7 @@ export function summarizeMekaHubQuotas(
   quotaBySourceId: ReadonlyMap<string, MekaHubQuotaSummary>,
   nowMs: number,
   groupStatus: 'open' | 'paused' | null = null,
+  deviceLink?: MekaHubDeviceLinkContext,
 ): MekaHubQuotasRollup {
   const items: MekaHubSourceQuotaSummaryItem[] = [];
   const seen = new Set<string>();
@@ -1120,6 +1077,7 @@ export function summarizeMekaHubQuotas(
     const state = evaluateMekaHubSharedSourceState(source, {
       isRemoteWorkspace: false,
       groupStatus,
+      deviceLink,
     });
     if (state.kind !== 'ready') continue;
     const summary = quotaBySourceId.get(source.sourceId);

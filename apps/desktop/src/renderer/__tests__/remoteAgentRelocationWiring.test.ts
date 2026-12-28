@@ -62,8 +62,9 @@ describe('ChatInput:换位置进切换事务', () => {
     const match = chatInputSource.match(/const registeredIntentMatchesCurrent =[^;]+;/)?.[0];
     expect(match?.replace(/\s+/g, ' ')).toContain(
       '&& (registeredIntent.agentDeviceId === relocateTo || ' +
-      '(registeredIntentRev !== intentRevAtSend && registeredIntent.agentDeviceId === null && ' +
-      'relocateTo === undefined && agentDeviceId === null && !deviceLinkDeviceId && !remoteHostId));',
+      '(registeredIntentRev !== intentRevAtSend && relocateTo === undefined && ' +
+      'registeredIntent.agentDeviceId === agentDeviceId && ' +
+      '(agentDeviceId !== null || (!deviceLinkDeviceId && !remoteHostId))));',
     );
     expect(chatInputSource).toContain(
       '...(relocateTo !== undefined ? { agentDeviceId: relocateTo } : {}),',

@@ -21,7 +21,8 @@ visit(source);
 
 function setup(options: { agent?: string; role?: string; used?: number; current?: number;
   target?: number; remote?: boolean; hostGuard?: boolean; displayedAgent?: string;
-  agentLocationAware?: boolean; ownerRebuild?: boolean; agentDeviceId?: string } = {}) {
+  agentLocationAware?: boolean; ownerRebuild?: boolean; agentDeviceId?: string;
+  remoteHostId?: string | null } = {}) {
   const agent = options.agent ?? 'codex';
   let writeSeq = 0;
   const switchSessionAgent = vi.fn(async () => ({ deferred: true, switched: false }));
@@ -33,7 +34,7 @@ function setup(options: { agent?: string; role?: string; used?: number; current?
     sessionId: 's1', sessionOrcaRole: options.role ?? 'worker', settingsLocked: false,
     runtimeAgentKind: agent, currentModelAgentKind: options.displayedAgent ?? agent,
     activeModel: 'old-model', effectiveSourceId: 'old-provider', activeEffort: 'high',
-    deviceLinkDeviceId: options.remote ? 'remote' : undefined, remoteHostId: null,
+    deviceLinkDeviceId: options.remote ? 'remote' : undefined, remoteHostId: options.remoteHostId ?? null,
     currentSessionIdRef: { current: 's1' },
     agentLocationAware: options.agentLocationAware ?? false, agentDeviceId: options.agentDeviceId ?? null,
     effectiveAgentDeviceId: options.agentDeviceId ?? null,
@@ -63,8 +64,10 @@ function setup(options: { agent?: string; role?: string; used?: number; current?
 }
 
 describe('Agent switch push and deferred acknowledgement ordering', () => {
-  function setupSwitch(agentDeviceId?: string, remote = false) {
-    const { pick, switchSessionAgent, bindings } = setup({ role: '', agentLocationAware: true, agentDeviceId, remote });
+  function setupSwitch(agentDeviceId?: string, remote = false, remoteHostId: string | null = null) {
+    const { pick, switchSessionAgent, bindings } = setup({
+      role: '', agentLocationAware: true, agentDeviceId, remote, remoteHostId,
+    });
     let revision = 0;
     bindings.makerChatStore.getAgentSwitchIntentRev = () => revision;
     function echo(model: string, device: string | null | undefined, effort = 'high') {
@@ -132,6 +135,8 @@ describe('Agent switch push and deferred acknowledgement ordering', () => {
 
   it.each([
     ['remote', undefined, null, false],
+    ['remote', undefined, 'remote', true],
+    ['remote', 'remote', 'remote', true],
     ['remote', null, undefined, false],
     ['remote', null, null, true],
     [undefined, 'remote', null, false],
@@ -147,6 +152,20 @@ describe('Agent switch push and deferred acknowledgement ordering', () => {
     const { pick, echo } = setupSwitch(undefined, true);
     echo('next', null);
     expect(await pick('pi', 'next', 'provider')).toBe(false);
+  });
+
+  it('does not treat an SSH or remoteHostId session without agentDeviceId as local', async () => {
+    const { pick, echo } = setupSwitch(undefined, false, 'ssh-host-1');
+    echo('next', null);
+    expect(await pick('pi', 'next', 'provider')).toBe(false);
+  });
+
+  it('accepts a same-device shared echo on a remote workspace session when agentDeviceId matches', async () => {
+    const { pick, echo, bindings } = setupSwitch('remote', false, 'psb:ws-1');
+    echo('next', 'remote');
+    expect(await pick('pi', 'next', 'provider')).toBe(true);
+    expect(bindings.makerChatStore.noteAgentSwitchIntent).not.toHaveBeenCalled();
+    expect(bindings.syncSessionDraftModelPrefs).toHaveBeenCalledOnce();
   });
 
   it('rejects a local echo with mismatched effort', async () => {

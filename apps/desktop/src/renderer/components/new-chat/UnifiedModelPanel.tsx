@@ -104,6 +104,7 @@ import {
   mekaHubBlockReasonI18nKey,
   projectMekaHubRows,
   type MekaHubCollectionSelection,
+  type MekaHubDeviceLinkContext,
   type MekaHubProjectedRow,
   type MekaHubTargetContext,
 } from '@/lib/mekaProviderHubModel';
@@ -460,6 +461,7 @@ export interface UnifiedModelPanelProps {
     managedShareIds: ReadonlySet<string>;
     isRemoteWorkspace?: boolean;
     targetContext?: MekaHubTargetContext;
+    deviceLink?: MekaHubDeviceLinkContext;
     receivedShares?: readonly {
       shareId: string;
       status: string;
@@ -799,6 +801,7 @@ function UnifiedModelPanelContent({
     enabled: Boolean(mekaHub?.showCollectionTab && (mekaHub.quotaEnabled ?? true)),
     localProviders: remoteSources?.localProviders ?? providers,
     remoteGroups: remoteSources?.groups,
+    deviceLink: mekaHub?.deviceLink,
   });
   const mekaHubQuotaRollup = useMemo(
     () =>
@@ -808,11 +811,13 @@ function UnifiedModelPanelContent({
             mekaHubQuotas.quotaBySourceId,
             mekaHubQuotas.nowMs,
             mekaHub.catalog.assignedGroup?.status ?? null,
+            mekaHub.deviceLink,
           )
         : null,
     [
       mekaHub?.catalog.assignedGroup?.status,
       mekaHub?.catalog.sharedSources,
+      mekaHub?.deviceLink,
       mekaHub?.showCollectionTab,
       mekaHubQuotas.nowMs,
       mekaHubQuotas.quotaBySourceId,
@@ -954,6 +959,7 @@ function UnifiedModelPanelContent({
       isRemoteWorkspace: mekaHub.isRemoteWorkspace,
       targetContext: mekaHub.targetContext,
       receivedShares: mekaHub.receivedShares,
+      deviceLink: mekaHub.deviceLink,
       scope,
       currentAgent: mekaHub.currentAgent,
       activeDeviceId: mekaHub.activeSelection.deviceId,
@@ -969,6 +975,7 @@ function UnifiedModelPanelContent({
     mekaHub?.isRemoteWorkspace,
     mekaHub?.targetContext,
     mekaHub?.receivedShares,
+    mekaHub?.deviceLink,
     mekaHub?.currentAgent,
     mekaHub?.activeSelection.deviceId,
     mekaHub?.canSwitchBuiltinAgent,

@@ -130,7 +130,10 @@ import {
 } from '@/components/new-chat/AddRemoteProjectDialog';
 import { useHasAnyRemoteTarget } from '@/hooks/useHasAnyReadyRemoteHost';
 import { useSelectableDevices, deviceLinkDisplayName } from '@/hooks/useControllableDevices';
-import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
+import {
+  useDeviceLinkConnectionStatus,
+  useDeviceLinkDeviceList,
+} from '@/features/device-link/useDeviceLinkDeviceList';
 import { useModelRouteDevices } from '@/hooks/useModelRouteDevices';
 import { modelCatalogKey } from '../../../shared/controlledModelCatalog';
 import { useProviderShareAgentDevices } from '@/features/provider-share/useProviderShareAgentDevices';
@@ -478,6 +481,7 @@ import {
 } from './newMakerDraftExecutionDevice';
 import {
   buildHydratedHubPluginEngineChoices,
+  buildMekaHubDeviceLinkContext,
   isManagedByMekaHub,
   managedMekaHubShareDeviceIds,
   mergeHydratedHubPluginEngineChoices,
@@ -1091,7 +1095,7 @@ export function NewMakerDraftRoute() {
 function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: string }) {
   const { t, i18n } = useTranslation();
   const christmasActive = useActiveLimitedAppearance() === 'christmas';
-  const { dataOwnerId, dataOwnerGeneration } = useAuth();
+  const { dataOwnerId, dataOwnerGeneration, deviceId: authSelfDeviceId } = useAuth();
   const { confirmBeforeNewMekaSession } = useMekaPluginUpdatePrompt();
   const { savedDraft, visibleWorkingDir } = useNewMakerWorkspaceVisibility(NEW_MAKER_DRAFT_KEY);
   const [
@@ -1320,6 +1324,25 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const hasAnyRemoteTarget = useHasAnyRemoteTarget();
   const { devices: selectableDevices, loaded: selectableDevicesLoaded } = useSelectableDevices();
   const deviceDirectory = useDeviceLinkDeviceList();
+  const deviceLinkStatus = useDeviceLinkConnectionStatus();
+  const mekaHubDeviceLink = useMemo(
+    () =>
+      buildMekaHubDeviceLinkContext({
+        linkStatus: deviceLinkStatus.linkStatus,
+        allDevices: deviceDirectory,
+        selectableDevices,
+        selectableDevicesLoaded,
+        selfDeviceId: authSelfDeviceId ?? deviceLinkStatus.selfDeviceId,
+      }),
+    [
+      deviceLinkStatus.linkStatus,
+      deviceLinkStatus.selfDeviceId,
+      deviceDirectory,
+      selectableDevices,
+      selectableDevicesLoaded,
+      authSelfDeviceId,
+    ],
+  );
   const [addRemoteProjectOpen, setAddRemoteProjectOpen] = useState(false);
   const [addRemoteProjectDeviceId, setAddRemoteProjectDeviceId] = useState<string | null>(null);
   const outletContext = useOutletContext<{
@@ -1852,8 +1875,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   } = useDevicesPluginEngines(pluginEngineDeviceIds);
   const remoteDisable = useRemoteProviderDisable();
   const hydratedHubPluginEngines = useMemo(
-    () => (controlledPluginEnginesAllowed ? [] : buildHydratedHubPluginEngineChoices(mekaHubCatalog)),
-    [controlledPluginEnginesAllowed, mekaHubCatalog],
+    () =>
+      controlledPluginEnginesAllowed
+        ? []
+        : buildHydratedHubPluginEngineChoices(mekaHubCatalog, { deviceLink: mekaHubDeviceLink }),
+    [controlledPluginEnginesAllowed, mekaHubCatalog, mekaHubDeviceLink],
   );
   const managedHubShareDeviceIds = useMemo(
     () => managedMekaHubShareDeviceIds(mekaHubCatalog),
@@ -6006,29 +6032,53 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     },
     [],
   );
+  const lastFallbackToastKeyRef = useRef<string | null>(null);
   useEffect(() => {
     if (!effectiveDeviceLinkDeviceId) return;
-    if (!selectableDevicesLoaded) return;
-    if (selectableDevices.some((d) => d.deviceId === effectiveDeviceLinkDeviceId)) return;
+    if (deviceLinkStatus.linkStatus !== 'online' || !selectableDevicesLoaded) return;
+    const toastKey = effectiveDeviceLinkDeviceId;
+    if (selectableDevices.some((d) => d.deviceId === effectiveDeviceLinkDeviceId)) {
+      if (lastFallbackToastKeyRef.current === toastKey) {
+        lastFallbackToastKeyRef.current = null;
+      }
+      return;
+    }
     log.warn('[new-maker] selected device is no longer selectable, falling back to local');
     applyDraftTarget({ deviceId: null, deviceName: null, workingDir: null });
-  }, [effectiveDeviceLinkDeviceId, selectableDevices, selectableDevicesLoaded, applyDraftTarget]);
+    if (lastFallbackToastKeyRef.current !== toastKey) {
+      lastFallbackToastKeyRef.current = toastKey;
+      toast.info(t('ccAgent.draft.remoteAgentFallbackToLocal'));
+    }
+  }, [effectiveDeviceLinkDeviceId, deviceLinkStatus.linkStatus, selectableDevices, selectableDevicesLoaded, applyDraftTarget, t]);
 
   useEffect(() => {
     if (!effectiveAgentDeviceId) return;
     if (isProviderShareAgentDeviceId(effectiveAgentDeviceId)) return;
     if (controlledModelRoute.catalogHostDeviceId) return;
-    if (!selectableDevicesLoaded) return;
-    if (selectableDevices.some((d) => d.deviceId === effectiveAgentDeviceId)) return;
+    if (deviceLinkStatus.linkStatus !== 'online' || !selectableDevicesLoaded) return;
+    const toastKey = effectiveAgentDeviceId;
+    if (selectableDevices.some((d) => d.deviceId === effectiveAgentDeviceId)) {
+      if (lastFallbackToastKeyRef.current === toastKey) {
+        lastFallbackToastKeyRef.current = null;
+      }
+      return;
+    }
     log.warn('[new-maker] selected agent computer is no longer selectable, running the agent here');
     if (localAlternate) {
       setAlternateModel(null);
       forgetRemoteAlternateDraftModel();
       setDlSel(null);
+      if (lastFallbackToastKeyRef.current !== toastKey) {
+        lastFallbackToastKeyRef.current = toastKey;
+        toast.info(t('ccAgent.draft.remoteAgentFallbackToLocal'));
+      }
       return;
     }
-    clearUnavailableRemoteAgentDevice(effectiveAgentDeviceId);
-  }, [effectiveAgentDeviceId, controlledModelRoute.catalogHostDeviceId, selectableDevices, selectableDevicesLoaded, localAlternate, setAlternateModel, forgetRemoteAlternateDraftModel, setDlSel]);
+    if (clearUnavailableRemoteAgentDevice(effectiveAgentDeviceId) && lastFallbackToastKeyRef.current !== toastKey) {
+      lastFallbackToastKeyRef.current = toastKey;
+      toast.info(t('ccAgent.draft.remoteAgentFallbackToLocal'));
+    }
+  }, [effectiveAgentDeviceId, controlledModelRoute.catalogHostDeviceId, deviceLinkStatus.linkStatus, selectableDevices, selectableDevicesLoaded, localAlternate, setAlternateModel, forgetRemoteAlternateDraftModel, setDlSel, t]);
 
   useEffect(() => {
     const remotePluginEngine = draft.pluginEngine;
@@ -6036,21 +6086,33 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     if (!remotePluginEngine || !remotePluginDeviceId) return;
     if (isProviderShareAgentDeviceId(remotePluginDeviceId)) return;
     if (controlledModelRoute.catalogHostDeviceId) return;
-    if (!selectableDevicesLoaded) return;
-    if (selectableDevices.some((d) => d.deviceId === remotePluginDeviceId)) return;
+    if (deviceLinkStatus.linkStatus !== 'online' || !selectableDevicesLoaded) return;
+    const toastKey = remotePluginDeviceId;
+    if (selectableDevices.some((d) => d.deviceId === remotePluginDeviceId)) {
+      if (lastFallbackToastKeyRef.current === toastKey) {
+        lastFallbackToastKeyRef.current = null;
+      }
+      return;
+    }
     log.warn('[new-maker] selected plugin engine computer is no longer selectable, falling back to local');
-    clearUnavailableRemotePluginEngine({
+    const cleared = clearUnavailableRemotePluginEngine({
       deviceId: remotePluginDeviceId,
       providerId: remotePluginEngine.providerId,
       modelId: remotePluginEngine.modelId,
     });
+    if (cleared && lastFallbackToastKeyRef.current !== toastKey) {
+      lastFallbackToastKeyRef.current = toastKey;
+      toast.info(t('ccAgent.draft.remoteAgentFallbackToLocal'));
+    }
   }, [
     draft.pluginEngine?.deviceId,
     draft.pluginEngine?.providerId,
     draft.pluginEngine?.modelId,
     controlledModelRoute.catalogHostDeviceId,
+    deviceLinkStatus.linkStatus,
     selectableDevices,
     selectableDevicesLoaded,
+    t,
   ]);
 
   const sendInFlightRef = useRef(false);
