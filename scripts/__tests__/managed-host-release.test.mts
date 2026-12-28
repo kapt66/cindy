@@ -389,7 +389,7 @@ test('late Windows signature sweep preserves only the top-level Host and the dae
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, 'fixture');
   }
-  signPackagedWindowsBinaries(path.dirname(f.resources), {
+  await signPackagedWindowsBinaries(path.dirname(f.resources), {
     hostPlatform: 'win32', platform: 'win32', executableName: 'Cindy', signCmd: 'fixture',
     signFile(file) {
       signed.push(path.relative(f.resources, file).split(path.sep).join('/'));
