@@ -14,6 +14,7 @@ import {
   buildBuildInfo,
   createWindowsHotfixZip,
   debianArch,
+  forgeCommandForPlatform,
   hostCanExecArch,
   pageManualBuildInfo,
   parsePackageArgs,
@@ -623,6 +624,12 @@ test('createWindowsHotfixZip 在 Windows 上用系统 tar.exe 生成无 ./ 前�
     'resources/app.json',
     'resources/meka/skills/通用/platform/meka-submit-flow/SKILL.md',
   ]);
+});
+
+test('forgeCommandForPlatform: darwin 走 package 跳过废弃 MakerZIP，其余平台走 make', () => {
+  assert.equal(forgeCommandForPlatform('darwin'), 'package');
+  assert.equal(forgeCommandForPlatform('win32'), 'make');
+  assert.equal(forgeCommandForPlatform('linux'), 'make');
 });
 
 test('debianArch: deb 架构名与 maker-deb 一致', () => {

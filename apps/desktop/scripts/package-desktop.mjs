@@ -47,6 +47,7 @@ import {
   buildBuildInfo,
   packagedDesktopLayout,
   debianArch,
+  forgeCommandForPlatform,
   pageManualBuildInfo,
   assertPageManualCommitted,
   buildWindowsAuthenticodeAuditCommand,
@@ -320,7 +321,8 @@ function runForgeMake({
   console.log('==> Building remote bundles...');
   execSync('node scripts/build-remote-bundles.mjs', { cwd: DESKTOP_ROOT, stdio: 'inherit' });
 
-  console.log(`==> Running electron-forge make (${platform}-${arch}, region=${region})...`);
+  const forgeCommand = forgeCommandForPlatform(platform);
+  console.log(`==> Running electron-forge ${forgeCommand} (${platform}-${arch}, region=${region})...`);
   const clientBuildEnv = desktopClientBuildEnv({ allowEnvOverride: false, authRegion: region });
   const mekaReleaseCdnBaseUrl = process.env.XDT_CDN_BASE_URL?.trim().replace(/\/+$/, '');
   if (region === 'cn' && !versionless && !mekaReleaseCdnBaseUrl) {
@@ -368,7 +370,7 @@ function runForgeMake({
   for (let attempt = 1; ; attempt += 1) {
     try {
       execFileSync(process.execPath, [
-        path.join(__dirname, 'forge-cli.mjs'), 'make', '--platform', platform, '--arch', arch,
+        path.join(__dirname, 'forge-cli.mjs'), forgeCommand, '--platform', platform, '--arch', arch,
       ], {
         cwd: DESKTOP_ROOT,
         stdio: 'inherit',
@@ -378,7 +380,7 @@ function runForgeMake({
     } catch (error) {
       const message = `${error?.message ?? ''} ${error?.stderr ?? ''} ${error?.stdout ?? ''}`;
       if (attempt >= 3 || !transientCopyError.test(message)) throw error;
-      console.warn(`==> electron-forge make failed with a transient file lock (attempt ${attempt}/3); retrying...`);
+      console.warn(`==> electron-forge ${forgeCommand} failed with a transient file lock (attempt ${attempt}/3); retrying...`);
     }
   }
 }

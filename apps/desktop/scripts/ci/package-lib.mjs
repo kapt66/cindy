@@ -37,6 +37,10 @@ export function hostCanExecArch(arch, isPhysicalArm64Host) {
   return arch === 'arm64' ? isPhysicalArm64Host : !isPhysicalArm64Host;
 }
 
+export function forgeCommandForPlatform(platform) {
+  return platform === 'darwin' ? 'package' : 'make';
+}
+
 export function debianArch(nodeArch) {
   switch (nodeArch) {
     case 'x64':
