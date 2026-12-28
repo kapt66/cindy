@@ -1,6 +1,8 @@
 import {
   DEFAULT_CUSTOM_CONTEXT_WINDOW,
   getModel,
+  isLocalOnlyProviderForAgent,
+  isSubscriptionDirectModel,
   unifiedModelEntries,
   unifiedModelKeyId,
   type AgentKind,
@@ -31,6 +33,17 @@ import {
   type MekaProviderHubSharedModel,
   type MekaProviderHubSharedSource,
 } from '../../shared/mekaProviderHub';
+import {
+  canCombineAgentDeviceWithRemoteHost,
+  parseMcprRemoteHostId,
+} from '../../shared/meka-router';
+import { parsePsbRemoteHostId } from '../../shared/psb-remote-workspace';
+import {
+  evaluatePsbAutoReviewCandidate,
+  evaluatePsbAutoReviewProviderShareAvailability,
+  type PsbAutoReviewDeviceAvailability,
+} from '../../shared/mekaAutoReviewRoutePolicy';
+import { remoteCodexProviderAvailability } from '../../shared/remoteCodexAvailability';
 import { modelCatalogKey } from '../../shared/controlledModelCatalog';
 import {
   isPluginEngineEffort,
@@ -117,16 +130,112 @@ export function resolveSub2ApiPolicyStatus(
   return { status: matched.effectiveStatus, reason: matched.reason ?? null };
 }
 
+export type MekaHubTargetTransport = 'local' | 'psb' | 'mcpr' | 'ssh';
+
+export interface MekaHubTargetContext {
+  transport: MekaHubTargetTransport;
+  remoteHostId?: string | null;
+  psbAutoReview?: boolean;
+  remoteCodexOauthEgress?: boolean;
+  remoteCodexExecServerSupported?: boolean;
+  localOnlyReason?: string | null;
+  allowedRemoteBuiltinAgents?: readonly AgentKind[];
+  allowRemoteAcp?: boolean;
+  hasGatewayKey?: boolean;
+}
+
+export function resolveMekaHubTargetContext(input?: {
+  remoteHostId?: string | null;
+  remoteCodexTransport?: 'ssh' | 'mcpr' | 'psb';
+  psbAutoReview?: boolean;
+  remoteCodexOauthEgress?: boolean;
+  remoteCodexExecServerSupported?: boolean;
+  localOnlyReason?: string | null;
+  isRemoteWorkspace?: boolean;
+  hasGatewayKey?: boolean;
+}): MekaHubTargetContext {
+  if (!input) return { transport: 'local' };
+  const psbAutoReview = input.psbAutoReview === true;
+  const transport: MekaHubTargetTransport = psbAutoReview
+    ? 'psb'
+    : input.remoteHostId
+      ? parsePsbRemoteHostId(input.remoteHostId) !== null
+        ? 'psb'
+        : parseMcprRemoteHostId(input.remoteHostId) !== null
+          ? 'mcpr'
+          : 'ssh'
+      : input.remoteCodexTransport
+        ? input.remoteCodexTransport
+        : input.isRemoteWorkspace
+          ? 'ssh'
+          : 'local';
+  if (transport === 'local') {
+    return {
+      transport: 'local',
+      ...(input.localOnlyReason ? { localOnlyReason: input.localOnlyReason } : {}),
+      ...(input.hasGatewayKey !== undefined ? { hasGatewayKey: input.hasGatewayKey } : {}),
+    };
+  }
+  const probeRemoteHostId = psbAutoReview
+    ? 'psb:auto-review'
+    : input.remoteHostId || `${transport}:workspace`;
+  const codexExecServerSupported = input.remoteCodexExecServerSupported === true;
+  const rawAllowedRemoteBuiltinAgents = BUILTIN_MEKA_HUB_AGENTS.filter((agent) =>
+    canCombineAgentDeviceWithRemoteHost(agent, probeRemoteHostId),
+  );
+  const allowedRemoteBuiltinAgents = codexExecServerSupported
+    ? rawAllowedRemoteBuiltinAgents
+    : rawAllowedRemoteBuiltinAgents.filter((agent) => agent !== 'codex');
+  const allowRemoteAcp = canCombineAgentDeviceWithRemoteHost('acp', probeRemoteHostId);
+  return {
+    transport,
+    ...(input.remoteHostId ? { remoteHostId: input.remoteHostId } : {}),
+    ...(psbAutoReview ? { psbAutoReview: true } : {}),
+    ...(input.remoteCodexOauthEgress ? { remoteCodexOauthEgress: true } : {}),
+    ...(input.remoteCodexExecServerSupported !== undefined
+      ? { remoteCodexExecServerSupported: codexExecServerSupported }
+      : {}),
+    ...(input.localOnlyReason ? { localOnlyReason: input.localOnlyReason } : {}),
+    allowedRemoteBuiltinAgents,
+    allowRemoteAcp,
+    ...(input.hasGatewayKey !== undefined ? { hasGatewayKey: input.hasGatewayKey } : {}),
+  };
+}
+
+function resolveEffectiveTargetContext(options?: {
+  isRemoteWorkspace?: boolean;
+  targetContext?: MekaHubTargetContext;
+}): MekaHubTargetContext {
+  if (options?.targetContext) return options.targetContext;
+  if (options?.isRemoteWorkspace) return resolveMekaHubTargetContext({ isRemoteWorkspace: true });
+  return { transport: 'local' };
+}
+
 export function evaluateMekaHubSharedSourceState(
   source: MekaProviderHubSharedSource,
-  options?: { isRemoteWorkspace?: boolean; groupStatus?: MekaHubAccessStatus | null },
+  options?: {
+    isRemoteWorkspace?: boolean;
+    targetContext?: MekaHubTargetContext;
+    groupStatus?: MekaHubAccessStatus | null;
+  },
 ): MekaHubSharedSourceEvaluation {
   const deviceId = resolveMekaHubSourceDeviceId(source);
   if (source.sourceStatus === 'closed') {
     return { kind: 'closed', selectable: false, deviceId };
   }
-  if (options?.isRemoteWorkspace) {
-    return { kind: 'local_workspace_only', selectable: false, deviceId };
+  const target = resolveEffectiveTargetContext(options);
+  if (target.transport !== 'local') {
+    if (source.bindMode === 'local_self') {
+      if (source.providerKind === 'plugin' && target.allowRemoteAcp !== true) {
+        return { kind: 'local_workspace_only', selectable: false, deviceId: null };
+      }
+    } else if (source.providerKind === 'plugin') {
+      if (target.allowRemoteAcp !== true) {
+        return { kind: 'local_workspace_only', selectable: false, deviceId };
+      }
+    } else if ((target.allowedRemoteBuiltinAgents?.length ?? 0) === 0) {
+      return { kind: 'local_workspace_only', selectable: false, deviceId };
+    }
   }
   if (options?.groupStatus === 'paused' || source.sourceStatus === 'paused') {
     return { kind: 'paused', selectable: false, deviceId };
@@ -161,13 +270,17 @@ export function evaluateMekaHubSharedSourceState(
 export function evaluateMekaHubModelSelectable(
   source: MekaProviderHubSharedSource,
   model: MekaProviderHubSharedModel,
-  options?: { isRemoteWorkspace?: boolean; groupStatus?: MekaHubAccessStatus | null },
+  options?: {
+    isRemoteWorkspace?: boolean;
+    targetContext?: MekaHubTargetContext;
+    groupStatus?: MekaHubAccessStatus | null;
+  },
 ): MekaHubSharedModelEvaluation {
   if (model.effectiveStatus === 'closed') {
     return { selectable: false, reasonKind: 'model_closed' };
   }
   const sourceState = evaluateMekaHubSharedSourceState(source, options);
-  if (options?.isRemoteWorkspace) {
+  if (sourceState.kind === 'local_workspace_only') {
     return { selectable: false, reasonKind: 'local_workspace_only' };
   }
   if (sourceState.kind === 'closed') {
@@ -582,6 +695,7 @@ export function buildHydratedHubPluginEngineChoices(
         ? {
             deviceId,
             deviceName: `${source.ownerName} · ${source.hostDeviceName}`,
+            remoteUse: { supported: true, enabled: true },
           }
         : {}),
     });
@@ -785,7 +899,11 @@ export function catalogContainsMekaHubSource(
   return findMekaHubSource(catalog, target) !== undefined;
 }
 
-export type MekaHubFlatRowBlockReason = MekaHubModelBlockReason | 'cannot_switch_engine';
+export type MekaHubFlatRowBlockReason =
+  | MekaHubModelBlockReason
+  | 'cannot_switch_engine'
+  | 'remote_codex_unsupported'
+  | 'remote_engine_unsupported';
 
 const FLAT_BUILTIN_AGENT_PRIORITY: readonly AgentKind[] = ['codex', 'claude-code', 'pi'];
 
@@ -1005,9 +1123,94 @@ function buildProjectedPluginChoice(args: {
       ? {
           deviceId,
           deviceName: liveEngine?.deviceName || `${source.ownerName} · ${source.hostDeviceName}`,
+          remoteUse: liveEngine?.remoteUse ?? { supported: true, enabled: true },
         }
-      : {}),
+      : liveEngine?.remoteUse
+        ? { remoteUse: liveEngine.remoteUse }
+        : {}),
   };
+}
+
+function buildPsbAutoReviewRemoteProviderStub(
+  source: MekaProviderHubSharedSource,
+  sourceState: MekaHubSharedSourceEvaluation,
+  model: MekaProviderHubSharedModel,
+  agents: readonly AgentKind[],
+): ProviderView {
+  const routing: ProviderView['routing'] = {};
+  const models: ProviderView['models'] = {};
+  for (const agent of agents) {
+    const info = model.agents[agent];
+    if (!info) continue;
+    routing[agent] = { upstream: '', authStrategy: 'none' };
+    models[agent] = [
+      {
+        id: info.wireModelId,
+        name: model.displayName,
+        contextWindow: info.contextWindow ?? DEFAULT_CUSTOM_CONTEXT_WINDOW,
+        efforts: [],
+        defaultEffort: null,
+        mode: 'chat',
+        defaultEnabled: true,
+      },
+    ];
+  }
+  return {
+    id: source.localProviderId,
+    name: source.providerName,
+    source: 'user',
+    connected: sourceState.selectable,
+    auth: { method: 'none' },
+    agents: [...agents],
+    models,
+    routing,
+  };
+}
+
+function isLocalSelfAgentAllowedOnRemote(args: {
+  source: MekaProviderHubSharedSource;
+  liveProvider: ProviderView | undefined;
+  agent: AgentKind;
+  wireModelId: string;
+  target: MekaHubTargetContext;
+}): boolean {
+  const { source, liveProvider, agent, wireModelId, target } = args;
+  if (target.transport === 'local') return true;
+  if (target.psbAutoReview) {
+    return evaluatePsbAutoReviewCandidate({
+      agentKind: agent,
+      provider: liveProvider,
+      providerId: source.localProviderId,
+      model: wireModelId,
+      agentDeviceId: null,
+      hasGatewayKey: target.hasGatewayKey,
+    }).ok;
+  }
+  if (!liveProvider) return true;
+  if (isLocalOnlyProviderForAgent(liveProvider, agent)) return false;
+  if (agent === 'codex') {
+    return remoteCodexProviderAvailability({
+      providerId: source.localProviderId,
+      provider: liveProvider,
+      model: wireModelId,
+      transport: target.transport,
+      oauthEgress: target.remoteCodexOauthEgress ? 'supported' : 'unsupported',
+    }).ok;
+  }
+  const routing = liveProvider.routing[agent];
+  const isOauth =
+    liveProvider.auth.method === 'oauth' ||
+    routing?.authStrategy === 'oauth-token' ||
+    routing?.authStrategy === 'oauth-passthrough' ||
+    routing?.authStrategy === 'provider-oauth-header' ||
+    isSubscriptionDirectModel(wireModelId);
+  if (isOauth) return false;
+  return (
+    liveProvider.connected !== false &&
+    !liveProvider.suspended &&
+    !liveProvider.removed &&
+    !routing?.disabled
+  );
 }
 
 export function projectMekaHubRows(args: {
@@ -1016,7 +1219,15 @@ export function projectMekaHubRows(args: {
   remoteGroups?: readonly { deviceId: string; providers: readonly ProviderView[] }[];
   livePluginEngines?: readonly PluginEngineChoice[];
   allowedBuiltinAgents?: readonly AgentKind[];
-  isRemoteWorkspace: boolean;
+  isRemoteWorkspace?: boolean;
+  targetContext?: MekaHubTargetContext;
+  receivedShares?: readonly {
+    shareId: string;
+    status: string;
+    hostOnline?: boolean;
+    hostDeviceOnline?: boolean;
+    hostCapable?: boolean;
+  }[];
   scope: 'draft' | 'session';
   currentAgent: MekaHubAgent;
   activeDeviceId: string | null;
@@ -1025,6 +1236,11 @@ export function projectMekaHubRows(args: {
   canSelectPluginEngine: boolean;
   localOnly?: boolean;
 }): MekaHubProjectedRow[] {
+  const target = resolveEffectiveTargetContext({
+    isRemoteWorkspace: args.isRemoteWorkspace,
+    targetContext: args.targetContext,
+  });
+  const effectiveLocalOnly = Boolean(args.localOnly) || Boolean(target.localOnlyReason);
   const allowedBuiltinSet = args.allowedBuiltinAgents?.length
     ? new Set<AgentKind>(args.allowedBuiltinAgents)
     : null;
@@ -1039,6 +1255,7 @@ export function projectMekaHubRows(args: {
     sourceState: MekaHubSharedSourceEvaluation;
     model: MekaProviderHubSharedModel;
     builtinAgents: AgentKind[];
+    remoteBlockedReason?: MekaHubFlatRowBlockReason;
     liveProvider?: ProviderView;
     liveEntries?: readonly UnifiedModelEntry[];
     liveEngine?: PluginEngineChoice;
@@ -1051,9 +1268,9 @@ export function projectMekaHubRows(args: {
 
   for (const source of args.catalog.sharedSources) {
     if (source.sourceStatus === 'closed') continue;
-    if (args.localOnly && source.bindMode !== 'local_self') continue;
+    if (effectiveLocalOnly && source.bindMode !== 'local_self') continue;
     const sourceState = evaluateMekaHubSharedSourceState(source, {
-      isRemoteWorkspace: args.isRemoteWorkspace,
+      targetContext: target,
       groupStatus,
     });
     if (sourceState.kind === 'closed') continue;
@@ -1082,10 +1299,88 @@ export function projectMekaHubRows(args: {
 
     for (const model of source.models) {
       if (model.effectiveStatus === 'closed') continue;
-      const builtinAgents = allowedBuiltinOrder.filter((agent) => Boolean(model.agents[agent]));
+      const catalogBuiltinAgents = allowedBuiltinOrder.filter((agent) => Boolean(model.agents[agent]));
       const hasAcp = Boolean(model.agents.acp);
-      const isAcpRow = hasAcp && (source.providerKind === 'plugin' || builtinAgents.length === 0);
-      if (!isAcpRow && builtinAgents.length === 0) continue;
+      const isAcpRow = hasAcp && (source.providerKind === 'plugin' || catalogBuiltinAgents.length === 0);
+      if (!isAcpRow && catalogBuiltinAgents.length === 0) continue;
+
+      let builtinAgents = catalogBuiltinAgents;
+      let remoteBlockedReason: MekaHubFlatRowBlockReason | undefined;
+
+      if (!isAcpRow && target.transport !== 'local') {
+        if (source.bindMode === 'local_self') {
+          const allowedLocal = catalogBuiltinAgents.filter((agent) =>
+            isLocalSelfAgentAllowedOnRemote({
+              source,
+              liveProvider,
+              agent,
+              wireModelId: model.agents[agent]!.wireModelId,
+              target,
+            }),
+          );
+          if (allowedLocal.length > 0) {
+            builtinAgents = allowedLocal;
+          } else {
+            remoteBlockedReason = 'local_workspace_only';
+          }
+        } else {
+          const remoteAllowedList = target.allowedRemoteBuiltinAgents
+            ? target.remoteCodexExecServerSupported === false
+              ? target.allowedRemoteBuiltinAgents.filter((agent) => agent !== 'codex')
+              : target.allowedRemoteBuiltinAgents
+            : undefined;
+          const afterTransport = remoteAllowedList
+            ? catalogBuiltinAgents.filter((agent) => remoteAllowedList.includes(agent))
+            : catalogBuiltinAgents;
+          if (afterTransport.length === 0) {
+            remoteBlockedReason =
+              (remoteAllowedList?.length ?? 0) === 0
+                ? 'local_workspace_only'
+                : catalogBuiltinAgents.every((agent) => agent === 'codex')
+                  ? 'remote_codex_unsupported'
+                  : 'remote_engine_unsupported';
+          } else if (target.psbAutoReview) {
+            const shareRecord =
+              source.bindMode === 'share' && source.cindyShareId
+                ? args.receivedShares?.find((item) => item.shareId === source.cindyShareId)
+                : undefined;
+            const shareAvailability: PsbAutoReviewDeviceAvailability | undefined =
+              source.bindMode === 'share'
+                ? shareRecord
+                  ? evaluatePsbAutoReviewProviderShareAvailability(shareRecord)
+                  : sourceState.selectable
+                    ? 'online'
+                    : sourceState.kind === 'offline'
+                      ? 'offline'
+                      : 'unavailable'
+                : undefined;
+            const evalProvider =
+              liveProvider ??
+              buildPsbAutoReviewRemoteProviderStub(source, sourceState, model, afterTransport);
+            const allowedReview = afterTransport.filter((agent) =>
+              evaluatePsbAutoReviewCandidate({
+                agentKind: agent,
+                provider: evalProvider,
+                providerId: source.localProviderId,
+                model: model.agents[agent]!.wireModelId,
+                agentDeviceId: sourceDeviceId,
+                deviceOnline: sourceState.selectable,
+                ...(shareAvailability ? { shareAvailability } : {}),
+                hasGatewayKey: target.hasGatewayKey,
+              }).ok,
+            );
+            if (allowedReview.length > 0) {
+              builtinAgents = allowedReview;
+            } else {
+              remoteBlockedReason = afterTransport.every((agent) => agent === 'codex')
+                ? 'remote_codex_unsupported'
+                : 'remote_engine_unsupported';
+            }
+          } else {
+            builtinAgents = afterTransport;
+          }
+        }
+      }
 
       if (isAcpRow && !projectedChoice) {
         projectedChoice = buildProjectedPluginChoice({
@@ -1105,6 +1400,7 @@ export function projectMekaHubRows(args: {
         sourceState,
         model,
         builtinAgents,
+        ...(remoteBlockedReason ? { remoteBlockedReason } : {}),
         liveProvider,
         liveEntries,
         liveEngine,
@@ -1121,11 +1417,15 @@ export function projectMekaHubRows(args: {
       ? `Cindy Meka · ${item.source.ownerName} · ${item.source.providerName}`
       : `Cindy Meka · ${item.source.providerName}`;
     const baseEval = evaluateMekaHubModelSelectable(item.source, item.model, {
-      isRemoteWorkspace: args.isRemoteWorkspace,
+      targetContext: target,
       groupStatus,
     });
     let selectable = baseEval.selectable;
     let reasonKind: MekaHubFlatRowBlockReason = baseEval.reasonKind;
+    if (selectable && item.remoteBlockedReason) {
+      selectable = false;
+      reasonKind = item.remoteBlockedReason;
+    }
 
     if (item.kind === 'acp') {
       const acpInfo = item.model.agents.acp!;
@@ -1136,6 +1436,28 @@ export function projectMekaHubRows(args: {
         choiceModel?.defaultEffort && efforts.includes(choiceModel.defaultEffort)
           ? choiceModel.defaultEffort
           : efforts[0];
+      if (selectable && target.transport !== 'local') {
+        if (target.allowRemoteAcp !== true) {
+          selectable = false;
+          reasonKind = 'local_workspace_only';
+        } else if (target.psbAutoReview) {
+          const acpDecision = evaluatePsbAutoReviewCandidate({
+            agentKind: 'acp',
+            providerId: item.source.localProviderId,
+            model: acpInfo.wireModelId,
+            agentDeviceId: item.sourceDeviceId,
+            deviceOnline: item.sourceDeviceId ? item.sourceState.selectable : undefined,
+            pluginEngine: engine,
+          });
+          if (!acpDecision.ok) {
+            selectable = false;
+            reasonKind =
+              acpDecision.reason === 'device-offline'
+                ? 'offline'
+                : 'remote_engine_unsupported';
+          }
+        }
+      }
       const acpNeedsRelocate =
         args.scope === 'session' &&
         item.sourceDeviceId !== args.activeDeviceId &&
@@ -1434,6 +1756,12 @@ export function mekaHubBlockReasonI18nKey(reason: MekaHubFlatRowBlockReason): st
   }
   if (reason === 'cannot_switch_engine') {
     return 'newChat.modelSelector.mekaHub.cannotSwitchEngineHint';
+  }
+  if (reason === 'remote_codex_unsupported') {
+    return 'newChat.modelSelector.mekaHub.statusRemoteCodexUnsupported';
+  }
+  if (reason === 'remote_engine_unsupported') {
+    return 'newChat.modelSelector.mekaHub.statusRemoteEngineUnsupported';
   }
   if (reason === 'model_paused') return 'newChat.modelSelector.mekaHub.statusPaused';
   if (reason === 'model_closed') return 'newChat.modelSelector.mekaHub.statusClosed';

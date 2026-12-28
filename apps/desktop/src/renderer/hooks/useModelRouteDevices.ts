@@ -25,17 +25,19 @@ export function useModelRouteDevices(input: {
   leadAgentDeviceId: string | null | undefined;
   pendingAgentDeviceId?: string | null;
   sshRemote?: boolean;
+  allowRemote?: boolean;
 }): ModelRouteDevices {
-  const { controlledDeviceId, sshRemote } = input;
+  const { controlledDeviceId, sshRemote, allowRemote = true } = input;
+  const remoteBlocked = Boolean(sshRemote) || allowRemote === false;
   const lead = input.leadAgentDeviceId ?? null;
   const pending = input.pendingAgentDeviceId ?? null;
   const selfDeviceId = useCurrentAuthDeviceId();
   const { devices: selectableDevices } = useSelectableDevices();
   const { devices: shareDevices, isReceived } = useProviderShareAgentDevices([lead, pending], controlledDeviceId);
   const notes = useReceivedShareNotes();
-  const hostLocations = useControlledModelLocations(sshRemote ? undefined : controlledDeviceId, selfDeviceId);
+  const hostLocations = useControlledModelLocations(remoteBlocked ? undefined : controlledDeviceId, selfDeviceId);
   return useMemo(() => {
-    if (controlledDeviceId === undefined || sshRemote) return { leadAgentDeviceId: lead, devices: undefined };
+    if (controlledDeviceId === undefined || remoteBlocked) return { leadAgentDeviceId: lead, devices: undefined };
     if (controlledDeviceId) {
       if (hostLocations !== undefined) {
         const devices = hostLocations.map(({ agentDeviceId, name, favoriteSource }) => {
@@ -81,5 +83,5 @@ export function useModelRouteDevices(input: {
         ...shareDevices,
       ],
     };
-  }, [controlledDeviceId, hostLocations, notes, isReceived, lead, pending, selectableDevices, selfDeviceId, shareDevices, sshRemote]);
+  }, [controlledDeviceId, hostLocations, notes, isReceived, lead, pending, selectableDevices, selfDeviceId, shareDevices, remoteBlocked]);
 }

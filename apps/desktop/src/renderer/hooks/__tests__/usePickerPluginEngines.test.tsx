@@ -438,4 +438,23 @@ describe('usePickerPluginEngines', () => {
       result.current.engines.some((engine) => engine.providerId === 'acp-plugin:local-hub:agent'),
     ).toBe(false);
   });
+
+  it('sets remoteUse on hydrated Cindy Meka shared ACP engines and marks them settled for remote workspaces', () => {
+    mekaHubTesting.setSnapshot(buildMekaHubAcpCatalog());
+    const { result } = renderHook(() =>
+      usePickerPluginEngines({
+        enabled: true,
+        allowRemote: true,
+        activeDeviceId: 'share:s-hub-acp',
+      }),
+    );
+
+    const hydratedShare = result.current.engines.find(
+      (engine) => engine.providerId === 'acp-plugin:antigravity:agy' && engine.deviceId === 'share:s-hub-acp',
+    );
+    expect(hydratedShare?.remoteUse).toEqual({ supported: true, enabled: true });
+    expect(result.current.isDeviceSettled?.('share:s-hub-acp')).toBe(true);
+    expect(result.current.catalogueLoading).toBe(false);
+    expect(mocks.deviceCatalogueKeys).toContain('share:s-hub-acp');
+  });
 });

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { AgentKind, CatalogModel, ProviderView } from '@cindy/model-providers';
-import type { PluginEngineView } from '../../../shared/pluginEngines';
+import { isPluginEngineOfferedRemotely, type PluginEngineView } from '../../../shared/pluginEngines';
 import { PLUGIN_ENGINE_FALLBACK_PERMISSION_MODES, type PluginEngineChoice } from '../pluginEngineSelection';
 import {
   buildHydratedHubGroup,
@@ -18,9 +18,11 @@ import {
   isMekaHubProjectedRowSelected,
   matchesMekaHubProjectedRowQuery,
   matchStoredCopyToMekaHubRow,
+  mekaHubBlockReasonI18nKey,
   mergeHydratedHubPluginEngineChoices,
   projectMekaHubRows,
   resolveMekaHubModelBrand,
+  resolveMekaHubTargetContext,
   resolveSub2ApiPolicyStatus,
   selectEagerRemoteCatalogKeys,
   selectEagerRemotePluginEngineCatalogueKeys,
@@ -972,5 +974,408 @@ describe('mekaProviderHubModel', () => {
     expect(
       matchesMekaHubProjectedRowQuery(sameDeviceRow!, 'gpt-5.4', ((key: string) => key) as never),
     ).toBe(true);
+  });
+
+  it('hydrates remoteUse on ACP choices and evaluates psb, mcpr, psb-auto-review, ssh, and localOnlyReason accurately', () => {
+    const multiCodexPi = makeModel({
+      modelId: 'm_multi_pi',
+      modelKey: 'gpt-5.4',
+      displayName: 'GPT-5.4',
+      agents: {
+        codex: { wireModelId: 'gpt-5.4' },
+        pi: { wireModelId: 'openai/gpt-5.4' },
+      },
+    });
+    const codexOnly = makeModel({
+      modelId: 'm_codex_only',
+      modelKey: 'gpt-5.3-codex',
+      displayName: 'GPT-5.3 Codex',
+      agents: {
+        codex: { wireModelId: 'gpt-5.3-codex' },
+      },
+    });
+    const acpModel = makeModel({
+      modelId: 'm_acp_ag',
+      modelKey: 'gemini-3-pro',
+      displayName: 'Gemini 3 Pro',
+      agents: {
+        acp: { wireModelId: 'gemini-3-pro', efforts: ['high'], defaultEffort: 'high' },
+      },
+    });
+    const localApiModel = makeModel({
+      modelId: 'm_local_api',
+      modelKey: 'claude-sonnet-4-5',
+      displayName: 'Claude Sonnet 4.5',
+      agents: {
+        'claude-code': { wireModelId: 'claude-sonnet-4-5' },
+      },
+    });
+    const localOauthModel = makeModel({
+      modelId: 'm_local_oauth',
+      modelKey: 'gpt-5.2',
+      displayName: 'GPT-5.2',
+      agents: {
+        codex: { wireModelId: 'gpt-5.2' },
+      },
+    });
+
+    const liveLocalApi: ProviderView = {
+      id: 'anthropic-api',
+      name: 'Anthropic API',
+      source: 'user',
+      connected: true,
+      auth: { method: 'apiKey' },
+      agents: ['claude-code'],
+      routing: {
+        'claude-code': {
+          upstream: 'https://api.anthropic.com',
+          authStrategy: 'api-key-header',
+          wireProtocol: 'anthropic-messages',
+        },
+      },
+      models: {
+        'claude-code': [
+          {
+            id: 'claude-sonnet-4-5',
+            name: 'Claude Sonnet 4.5',
+            contextWindow: 200_000,
+            efforts: [],
+            defaultEffort: null,
+            mode: 'chat',
+            defaultEnabled: true,
+          },
+        ],
+      },
+    };
+    const liveLocalOauth: ProviderView = {
+      id: 'openai',
+      name: 'OpenAI Subscription',
+      source: 'builtin',
+      connected: true,
+      auth: { method: 'oauth' },
+      agents: ['codex'],
+      routing: {
+        codex: {
+          upstream: 'https://chatgpt.com/backend-api/codex',
+          authStrategy: 'oauth-passthrough',
+          wireProtocol: 'openai-responses',
+        },
+      },
+      models: {
+        codex: [
+          {
+            id: 'gpt-5.2',
+            name: 'GPT-5.2',
+            contextWindow: 200_000,
+            efforts: [],
+            defaultEffort: null,
+            mode: 'chat',
+            defaultEnabled: true,
+          },
+        ],
+      },
+    };
+
+    const catalog = makeCatalog({
+      sharedSources: [
+        makeSource({
+          sourceId: 'mhs_share_openai',
+          bindMode: 'share',
+          cindyShareId: 'sh-openai',
+          deviceKey: 'share:sh-openai',
+          localProviderId: 'openai',
+          providerName: 'OpenAI',
+          models: [multiCodexPi, codexOnly],
+        }),
+        makeSource({
+          sourceId: 'mhs_share_acp',
+          bindMode: 'share',
+          cindyShareId: 'sh-acp',
+          deviceKey: 'share:sh-acp',
+          localProviderId: 'acp-plugin:antigravity:agy',
+          providerName: 'Antigravity',
+          providerKind: 'plugin',
+          models: [acpModel],
+        }),
+        makeSource({
+          sourceId: 'mhs_share_acp_offline',
+          bindMode: 'share',
+          cindyShareId: 'sh-acp-off',
+          deviceKey: 'share:sh-acp-off',
+          localProviderId: 'acp-plugin:antigravity:agy',
+          providerName: 'Antigravity Offline',
+          providerKind: 'plugin',
+          hostOnline: false,
+          models: [acpModel],
+        }),
+        makeSource({
+          sourceId: 'mhs_local_api',
+          bindMode: 'local_self',
+          cindyShareId: null,
+          deviceKey: null,
+          localProviderId: 'anthropic-api',
+          providerName: 'Anthropic API',
+          models: [localApiModel],
+        }),
+        makeSource({
+          sourceId: 'mhs_local_oauth',
+          bindMode: 'local_self',
+          cindyShareId: null,
+          deviceKey: null,
+          localProviderId: 'openai',
+          providerName: 'OpenAI Subscription',
+          models: [localOauthModel],
+        }),
+      ],
+      managedShareIds: ['sh-openai', 'sh-acp', 'sh-acp-off'],
+    });
+
+    const hydrated = buildHydratedHubPluginEngineChoices(catalog);
+    expect(hydrated).toHaveLength(1);
+    expect(hydrated[0]?.remoteUse).toEqual({ supported: true, enabled: true });
+    expect(isPluginEngineOfferedRemotely(hydrated[0])).toBe(true);
+
+    const psbTarget = resolveMekaHubTargetContext({ remoteHostId: 'psb:ws-1' });
+    expect(psbTarget.transport).toBe('psb');
+    expect(psbTarget.allowedRemoteBuiltinAgents).toEqual(['claude-code', 'pi']);
+    expect(psbTarget.allowRemoteAcp).toBe(true);
+
+    const psbRows = projectMekaHubRows({
+      catalog,
+      localProviders: [liveLocalApi, liveLocalOauth],
+      targetContext: psbTarget,
+      scope: 'draft',
+      currentAgent: 'claude-code',
+      activeDeviceId: null,
+      canSwitchBuiltinAgent: true,
+      canRelocateSharedDevice: true,
+      canSelectPluginEngine: true,
+    });
+    const byKey = new Map(psbRows.map((row) => [row.rowKey, row]));
+    const multiRow = byKey.get('mhs_share_openai::gpt-5.4');
+    expect(multiRow?.selectable).toBe(true);
+    expect(multiRow?.entry.candidates).toEqual(['pi']);
+    expect(multiRow?.entry.recommended).toBe('pi');
+
+    const codexOnlyRow = byKey.get('mhs_share_openai::gpt-5.3-codex');
+    expect(codexOnlyRow).toBeDefined();
+    expect(codexOnlyRow?.selectable).toBe(false);
+    expect(codexOnlyRow?.reasonKind).toBe('remote_codex_unsupported');
+    expect(mekaHubBlockReasonI18nKey('remote_codex_unsupported')).toBe(
+      'newChat.modelSelector.mekaHub.statusRemoteCodexUnsupported',
+    );
+
+    expect(byKey.get('mhs_share_acp::gemini-3-pro::acp')?.selectable).toBe(true);
+    expect(byKey.get('mhs_share_acp_offline::gemini-3-pro::acp')?.selectable).toBe(false);
+    expect(byKey.get('mhs_share_acp_offline::gemini-3-pro::acp')?.reasonKind).toBe('offline');
+    expect(byKey.get('mhs_local_api::claude-sonnet-4-5')?.selectable).toBe(true);
+    expect(byKey.get('mhs_local_oauth::gpt-5.2')?.selectable).toBe(false);
+    expect(byKey.get('mhs_local_oauth::gpt-5.2')?.reasonKind).toBe('local_workspace_only');
+
+    const autoReviewRows = projectMekaHubRows({
+      catalog,
+      localProviders: [liveLocalApi, liveLocalOauth],
+      targetContext: resolveMekaHubTargetContext({ psbAutoReview: true }),
+      scope: 'draft',
+      currentAgent: 'claude-code',
+      activeDeviceId: null,
+      canSwitchBuiltinAgent: true,
+      canRelocateSharedDevice: true,
+      canSelectPluginEngine: true,
+    });
+    const reviewByKey = new Map(autoReviewRows.map((row) => [row.rowKey, row]));
+    expect(reviewByKey.get('mhs_share_acp::gemini-3-pro::acp')?.selectable).toBe(true);
+    expect(reviewByKey.get('mhs_share_openai::gpt-5.4')?.selectable).toBe(true);
+    expect(reviewByKey.get('mhs_share_openai::gpt-5.4')?.entry.recommended).toBe('pi');
+    expect(reviewByKey.get('mhs_share_openai::gpt-5.3-codex')?.selectable).toBe(false);
+    expect(reviewByKey.get('mhs_share_openai::gpt-5.3-codex')?.reasonKind).toBe('remote_codex_unsupported');
+    expect(reviewByKey.get('mhs_local_api::claude-sonnet-4-5')?.selectable).toBe(true);
+
+    const mcprEgressRows = projectMekaHubRows({
+      catalog,
+      localProviders: [liveLocalApi, liveLocalOauth],
+      targetContext: resolveMekaHubTargetContext({
+        remoteHostId: 'mcpr:inst-1',
+        remoteCodexOauthEgress: true,
+      }),
+      scope: 'draft',
+      currentAgent: 'codex',
+      activeDeviceId: null,
+      canSwitchBuiltinAgent: true,
+      canRelocateSharedDevice: true,
+      canSelectPluginEngine: true,
+    });
+    expect(mcprEgressRows.find((r) => r.rowKey === 'mhs_local_oauth::gpt-5.2')?.selectable).toBe(true);
+
+    const sshRows = projectMekaHubRows({
+      catalog,
+      localProviders: [liveLocalApi, liveLocalOauth],
+      targetContext: resolveMekaHubTargetContext({ remoteHostId: 'ssh:host-1' }),
+      scope: 'draft',
+      currentAgent: 'claude-code',
+      activeDeviceId: null,
+      canSwitchBuiltinAgent: true,
+      canRelocateSharedDevice: false,
+      canSelectPluginEngine: false,
+    });
+    expect(sshRows.find((r) => r.rowKey === 'mhs_local_api::claude-sonnet-4-5')?.selectable).toBe(true);
+    expect(sshRows.find((r) => r.rowKey === 'mhs_share_openai::gpt-5.4')?.reasonKind).toBe('local_workspace_only');
+    expect(sshRows.find((r) => r.rowKey === 'mhs_share_acp::gemini-3-pro::acp')?.reasonKind).toBe('local_workspace_only');
+
+    const localOnlyRows = projectMekaHubRows({
+      catalog,
+      localProviders: [liveLocalApi, liveLocalOauth],
+      targetContext: resolveMekaHubTargetContext({ localOnlyReason: 'subagent-in-parent-task' }),
+      scope: 'draft',
+      currentAgent: 'claude-code',
+      activeDeviceId: null,
+      canSwitchBuiltinAgent: true,
+      canRelocateSharedDevice: false,
+      canSelectPluginEngine: false,
+    });
+    expect(localOnlyRows.map((r) => r.source.bindMode)).toEqual(['local_self', 'local_self']);
+    expect(localOnlyRows.every((r) => r.selectable)).toBe(true);
+  });
+
+  it('sets default remoteUse only on remote ACP sources (P1-5) and gates remote Codex via remoteCodexExecServerSupported', () => {
+    const localAcpSource = makeSource({
+      sourceId: 'mhs_local_acp',
+      bindMode: 'local_self',
+      cindyShareId: null,
+      deviceKey: null,
+      localProviderId: 'acp-plugin:local-ag:agy',
+      providerName: 'Local Antigravity',
+      providerKind: 'plugin',
+      models: [
+        makeModel({
+          modelId: 'm_local_acp',
+          modelKey: 'gemini-3-pro',
+          displayName: 'Gemini 3 Pro',
+          agents: { acp: { wireModelId: 'gemini-3-pro' } },
+        }),
+      ],
+    });
+    const remoteAcpSource = makeSource({
+      sourceId: 'mhs_share_acp',
+      bindMode: 'share',
+      cindyShareId: 'sh-acp',
+      deviceKey: 'share:sh-acp',
+      localProviderId: 'acp-plugin:antigravity:agy',
+      providerName: 'Shared Antigravity',
+      providerKind: 'plugin',
+      models: [
+        makeModel({
+          modelId: 'm_share_acp',
+          modelKey: 'gemini-3-pro',
+          displayName: 'Gemini 3 Pro',
+          agents: { acp: { wireModelId: 'gemini-3-pro' } },
+        }),
+      ],
+    });
+    const shareOpenAiSource = makeSource({
+      sourceId: 'mhs_share_openai',
+      bindMode: 'share',
+      cindyShareId: 'sh-openai',
+      deviceKey: 'share:sh-openai',
+      localProviderId: 'openai',
+      providerName: 'OpenAI',
+      models: [
+        makeModel({
+          modelId: 'm_multi',
+          modelKey: 'gpt-5.4',
+          displayName: 'GPT-5.4',
+          agents: {
+            codex: { wireModelId: 'gpt-5.4' },
+            pi: { wireModelId: 'openai/gpt-5.4' },
+          },
+        }),
+        makeModel({
+          modelId: 'm_codex_only',
+          modelKey: 'gpt-5.3-codex',
+          displayName: 'GPT-5.3 Codex',
+          agents: {
+            codex: { wireModelId: 'gpt-5.3-codex' },
+          },
+        }),
+      ],
+    });
+
+    const catalog = makeCatalog({
+      sharedSources: [localAcpSource, remoteAcpSource, shareOpenAiSource],
+      managedShareIds: ['sh-acp', 'sh-openai'],
+    });
+
+    const hydrated = buildHydratedHubPluginEngineChoices(catalog);
+    const localHydrated = hydrated.find((item) => !item.deviceId);
+    const remoteHydrated = hydrated.find((item) => item.deviceId === 'share:sh-acp');
+    expect(localHydrated?.remoteUse).toBeUndefined();
+    expect(remoteHydrated?.remoteUse).toEqual({ supported: true, enabled: true });
+
+    const localProjected = projectMekaHubRows({
+      catalog,
+      localProviders: [],
+      isRemoteWorkspace: false,
+      scope: 'draft',
+      currentAgent: 'claude-code',
+      activeDeviceId: null,
+      canSwitchBuiltinAgent: true,
+      canRelocateSharedDevice: true,
+      canSelectPluginEngine: true,
+    });
+    const localProjectedAcp = localProjected.find((r) => r.source.sourceId === 'mhs_local_acp');
+    const remoteProjectedAcp = localProjected.find((r) => r.source.sourceId === 'mhs_share_acp');
+    expect(localProjectedAcp?.kind === 'acp' ? localProjectedAcp.engine.remoteUse : 'wrong').toBeUndefined();
+    expect(remoteProjectedAcp?.kind === 'acp' ? remoteProjectedAcp.engine.remoteUse : 'wrong').toEqual({
+      supported: true,
+      enabled: true,
+    });
+
+    const codexEnabledRows = projectMekaHubRows({
+      catalog,
+      localProviders: [],
+      targetContext: {
+        transport: 'psb',
+        remoteCodexExecServerSupported: true,
+        allowedRemoteBuiltinAgents: ['claude-code', 'codex', 'pi'],
+        allowRemoteAcp: true,
+      },
+      scope: 'draft',
+      currentAgent: 'codex',
+      activeDeviceId: null,
+      canSwitchBuiltinAgent: true,
+      canRelocateSharedDevice: true,
+      canSelectPluginEngine: true,
+    });
+    const multiEnabled = codexEnabledRows.find((r) => r.rowKey === 'mhs_share_openai::gpt-5.4');
+    const codexOnlyEnabled = codexEnabledRows.find((r) => r.rowKey === 'mhs_share_openai::gpt-5.3-codex');
+    expect(multiEnabled?.selectable).toBe(true);
+    expect(multiEnabled?.entry.candidates).toEqual(['codex', 'pi']);
+    expect(multiEnabled?.entry.recommended).toBe('codex');
+    expect(codexOnlyEnabled?.selectable).toBe(true);
+    expect(codexOnlyEnabled?.entry.recommended).toBe('codex');
+
+    const codexDisabledRows = projectMekaHubRows({
+      catalog,
+      localProviders: [],
+      targetContext: {
+        transport: 'psb',
+        remoteCodexExecServerSupported: false,
+        allowedRemoteBuiltinAgents: ['claude-code', 'codex', 'pi'],
+        allowRemoteAcp: true,
+      },
+      scope: 'draft',
+      currentAgent: 'codex',
+      activeDeviceId: null,
+      canSwitchBuiltinAgent: true,
+      canRelocateSharedDevice: true,
+      canSelectPluginEngine: true,
+    });
+    const multiFallback = codexDisabledRows.find((r) => r.rowKey === 'mhs_share_openai::gpt-5.4');
+    const codexOnlyBlocked = codexDisabledRows.find((r) => r.rowKey === 'mhs_share_openai::gpt-5.3-codex');
+    expect(multiFallback?.selectable).toBe(true);
+    expect(multiFallback?.entry.candidates).toEqual(['pi']);
+    expect(multiFallback?.entry.recommended).toBe('pi');
+    expect(codexOnlyBlocked?.selectable).toBe(false);
+    expect(codexOnlyBlocked?.reasonKind).toBe('remote_codex_unsupported');
   });
 });

@@ -27,6 +27,7 @@ import { useProviderShareAgentDevices } from '@/features/provider-share/useProvi
 import { useMekaProviderHubCatalog } from '@/hooks/useMekaProviderHubCatalog';
 import {
   buildHydratedHubPluginEngineChoices,
+  evaluateMekaHubSharedSourceState,
   managedMekaHubShareDeviceIds,
   mergeHydratedHubPluginEngineChoices,
   selectEagerRemotePluginEngineCatalogueKeys,
@@ -102,6 +103,18 @@ export function usePickerPluginEngines(
     activeHostDeviceId ? 'once' : false,
   );
 
+  const remoteDisable = useRemoteProviderDisable();
+  const { catalog: mekaHubCatalog } = useMekaProviderHubCatalog();
+  const managedHubShareDeviceIds = useMemo(
+    () => managedMekaHubShareDeviceIds(mekaHubCatalog),
+    [mekaHubCatalog],
+  );
+  const hydratedHubPluginEngines = useMemo<readonly PluginEngineChoice[]>(() => {
+    if (!enabled || hostDeviceId) return [];
+    const choices = buildHydratedHubPluginEngineChoices(mekaHubCatalog);
+    return remoteEnabled ? choices : choices.filter((choice) => !choice.deviceId);
+  }, [enabled, hostDeviceId, mekaHubCatalog, remoteEnabled]);
+
   const remoteSources = useMemo<readonly PluginEngineSource[]>(() => {
     if (!remoteEnabled) return [];
     const sources: PluginEngineSource[] = hostDeviceId
@@ -119,6 +132,19 @@ export function usePickerPluginEngines(
         ];
     const byId = new Map(sources.map(({ deviceId, name, catalogueKey }) =>
       [deviceId, { deviceId, name, catalogueKey }] as const));
+    if (!hostDeviceId) {
+      const groupStatus = mekaHubCatalog.assignedGroup?.status ?? null;
+      for (const source of mekaHubCatalog.sharedSources) {
+        if (source.bindMode === 'local_self' || source.providerKind !== 'plugin') continue;
+        const state = evaluateMekaHubSharedSourceState(source, { groupStatus });
+        if (!state.selectable || !state.deviceId || byId.has(state.deviceId)) continue;
+        byId.set(state.deviceId, {
+          deviceId: state.deviceId,
+          name: `${source.ownerName} · ${source.hostDeviceName}`,
+          catalogueKey: undefined,
+        });
+      }
+    }
     for (const deviceId of rememberedIds) {
       if (byId.has(deviceId)) continue;
       const name = (isProviderShareAgentDeviceId(deviceId) && (!hostDeviceId || isReceivedProviderShare?.(deviceId))
@@ -129,7 +155,7 @@ export function usePickerPluginEngines(
       byId.set(deviceId, { deviceId, name, catalogueKey: hostDeviceId ? modelCatalogKey(deviceId, hostDeviceId) : undefined });
     }
     return [...byId.values()];
-  }, [allDevices, hostDeviceId, hostLocations, isReceivedProviderShare, providerShareDeviceName, rememberedIds, remoteEnabled,
+  }, [allDevices, hostDeviceId, hostLocations, isReceivedProviderShare, mekaHubCatalog, providerShareDeviceName, rememberedIds, remoteEnabled,
     selectableDevices, selfDeviceId, sharedPluginEngineDevices]);
   const remoteSourceCatalogueKeys = useMemo(
     () => remoteSources.map((source) => source.catalogueKey ?? source.deviceId),
@@ -154,17 +180,6 @@ export function usePickerPluginEngines(
     for (const key of rememberedRemoteCatalogueKey.split('\n')) readRemoteCatalogues(key);
   }, [enabled, rememberedRemoteCatalogueKey, readRemoteCatalogues]);
 
-  const remoteDisable = useRemoteProviderDisable();
-  const { catalog: mekaHubCatalog } = useMekaProviderHubCatalog();
-  const managedHubShareDeviceIds = useMemo(
-    () => managedMekaHubShareDeviceIds(mekaHubCatalog),
-    [mekaHubCatalog],
-  );
-  const hydratedHubPluginEngines = useMemo<readonly PluginEngineChoice[]>(() => {
-    if (!enabled || hostDeviceId) return [];
-    const choices = buildHydratedHubPluginEngineChoices(mekaHubCatalog);
-    return remoteEnabled ? choices : choices.filter((choice) => !choice.deviceId);
-  }, [enabled, hostDeviceId, mekaHubCatalog, remoteEnabled]);
   const eagerRemoteCatalogueKeys = useMemo(
     () =>
       selectEagerRemotePluginEngineCatalogueKeys({
@@ -231,12 +246,15 @@ export function usePickerPluginEngines(
       if (!target) {
         return hostDeviceId ? (remoteHostSettled ?? remoteHostEngines !== null) : localSettled;
       }
+      if (!hostDeviceId && hydratedHubPluginEngines.some((engine) => engine.deviceId === target)) {
+        return true;
+      }
       const source = remoteSources.find((item) => item.deviceId === target);
       if (!source) return !remoteEnabled || (hostDeviceId ? hostLocations !== undefined : selectableDevicesLoaded) || isSharedTaskPeer(target);
       const key = source.catalogueKey ?? source.deviceId;
       return remoteSettled?.get(key) ?? (remoteCatalogues.get(key) != null);
     },
-    [enabled, hostDeviceId, hostLocations, localDeviceId, localSettled, remoteCatalogues, remoteEnabled, remoteHostEngines, remoteHostSettled,
+    [enabled, hostDeviceId, hostLocations, hydratedHubPluginEngines, localDeviceId, localSettled, remoteCatalogues, remoteEnabled, remoteHostEngines, remoteHostSettled,
       remoteSettled, remoteSources, selectableDevicesLoaded],
   );
 
