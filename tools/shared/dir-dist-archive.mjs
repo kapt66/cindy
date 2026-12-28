@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { create as createTar } from 'tar';
+export const LAZY_TAR_ARCHIVE = true;
 
 const DIRECTORY_MODE = 0o755;
 const EXECUTABLE_FILE_MODE = 0o755;
@@ -67,6 +67,7 @@ export async function createDeterministicTarGz(sourceDir, outPath) {
   if (entries.length === 0) {
     throw new Error(`directory distribution is empty: ${sourceDir}`);
   }
+  const { create: createTar } = await import('tar');
   await createTar(
     {
       file: outPath,
