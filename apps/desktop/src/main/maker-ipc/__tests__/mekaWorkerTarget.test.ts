@@ -204,6 +204,26 @@ describe('Meka Worker target resolver', () => {
     expect(psb.createSession).not.toHaveBeenCalled();
   });
 
+  it('allocates a PSB workspace or project session for plugin engine (acp) Workers using claude-code wire agentKind', async () => {
+    const psb = psbPort();
+    const project = {
+      getProject: vi.fn(async () => ({ id: 'project-1', name: 'Project', state: 'ready' })),
+      createProjectAgentSession: vi.fn(async (_id: string, input: { agentKind: string }) => ({
+        session: { id: `worker-${input.agentKind}`, agentKind: input.agentKind },
+        project: { id: 'project-1' },
+      })),
+    };
+    const resolve = createResolver({ backend: 'psb', psb, project });
+    await expect(resolve({ lead: mekaLead, agent: 'acp', requestedRemoteHostId: 'psb-workspace:ws1' }))
+      .resolves.toEqual({ ok: true, remoteHostId: 'psb:worker-psb', workingDir: '/psb-remote/real-workdir' });
+    expect(psb.createSession).toHaveBeenCalledExactlyOnceWith({
+      workspaceId: 'ws1', agentKind: 'claude-code', title: 'Orca Worker', clientRequestId: expect.any(String),
+    });
+    await expect(resolve({ lead: mekaLead, agent: 'acp', requestedRemoteHostId: 'psb-project:project-1' }))
+      .resolves.toEqual({ ok: true, remoteHostId: 'psb:worker-claude-code', workingDir: '/psb-project/project-1' });
+    expect(project.createProjectAgentSession).toHaveBeenCalledExactlyOnceWith('project-1', expect.objectContaining({ agentKind: 'claude-code' }));
+  });
+
   it('keeps inherited MCPRouter targets after switching to PSB', async () => {
     const resolve = createResolver({ backend: 'psb' });
     await expect(resolve({ lead: remoteMcprLead, agent: 'pi' }))

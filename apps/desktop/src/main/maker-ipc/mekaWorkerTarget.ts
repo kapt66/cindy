@@ -208,8 +208,9 @@ export function createMekaWorkerTargetResolver(deps: {
 
   async function resolvePsbWorkerTarget(remoteHostId: string, agent: EngineKind, isCurrent: () => boolean, leadPsbId?: string): Promise<MekaWorkerTargetResult> {
     const psb = deps.psb;
-    if (!isPsbAgentKind(agent)) return {
-      ok: false, errorCode: 'INVALID_PARAMS', message: 'PSB Workers require a PSB connection and Claude Code, Codex or Pi',
+    const psbAgent = agent === 'acp' ? 'claude-code' : isPsbAgentKind(agent) ? agent : null;
+    if (!psbAgent) return {
+      ok: false, errorCode: 'INVALID_PARAMS', message: 'PSB Workers require a PSB connection and Claude Code, Codex, Pi or plugin engines',
     };
     const sessionId = isPsbSessionHeaderTransport(remoteHostId) ? parsePsbRemoteHostId(remoteHostId) : null;
     const projectId = parsePsbProjectHostId(remoteHostId);
@@ -220,11 +221,11 @@ export function createMekaWorkerTargetResolver(deps: {
         const item = await deps.project.getProject(id);
         if (!isCurrent()) return { ok: false, errorCode: 'INVALID_PARAMS', message: 'PSB_WORKER_SCOPE_CHANGED' };
         if (item.id !== id || item.state !== 'ready') return { ok: false, errorCode: 'INVALID_PARAMS', message: 'PROJECT_STATE_CONFLICT' };
-        const created = await deps.project.createProjectAgentSession(id, { agentKind: agent, title: 'Orca Worker', clientRequestId: randomUUID() });
+        const created = await deps.project.createProjectAgentSession(id, { agentKind: psbAgent, title: 'Orca Worker', clientRequestId: randomUUID() });
         if (!isCurrent()) return { ok: false, errorCode: 'INVALID_PARAMS', message: 'PSB_WORKER_SCOPE_CHANGED' };
         const workerSessionId = created.session.id;
         if (typeof workerSessionId !== 'string' || !workerSessionId) return { ok: false, errorCode: 'INVALID_PARAMS', message: 'PSB did not return a Worker session id' };
-        if (created.session.agentKind !== agent || !isPsbSessionHeaderTransport(buildPsbRemoteHostId(workerSessionId)) ||
+        if (created.session.agentKind !== psbAgent || !isPsbSessionHeaderTransport(buildPsbRemoteHostId(workerSessionId)) ||
             workerSessionId === leadPsbId || workerSessionId === sessionId) {
           return { ok: false, errorCode: 'INVALID_PARAMS', message: 'PSB_WORKER_TARGET_UNAVAILABLE' };
         }
@@ -259,12 +260,12 @@ export function createMekaWorkerTargetResolver(deps: {
       await psb.ensureWorkspaceLocked(workspaceId, { allowAutoOccupy: false });
       assertCurrent();
       const { session, workspace } = await psb.createSession({
-        workspaceId, agentKind: agent, title: 'Orca Worker', clientRequestId: randomUUID(),
+        workspaceId, agentKind: psbAgent, title: 'Orca Worker', clientRequestId: randomUUID(),
       });
       assertCurrent();
       const workerHost = buildPsbRemoteHostId(session.id);
       if (!isPsbSessionHeaderTransport(workerHost) || session.id === sessionId || session.id === leadPsbId ||
-          session.workspaceId !== workspaceId || workspace.id !== workspaceId || session.agentKind !== agent) {
+          session.workspaceId !== workspaceId || workspace.id !== workspaceId || session.agentKind !== psbAgent) {
         return { ok: false, errorCode: 'INVALID_PARAMS', message: 'PSB did not allocate an independent Worker session' };
       }
       return { ok: true, remoteHostId: workerHost,

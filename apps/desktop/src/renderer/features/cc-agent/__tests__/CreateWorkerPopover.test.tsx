@@ -56,6 +56,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 
 const workerPrefsOwnerScopeKey = dataOwnerStorageKey;
 
+import { __testing as remoteCodexExecServerTesting } from '@/hooks/useRemoteCodexExecServerSupport';
 import {
   __resetForTest as resetProviderModelMemoryForTest,
   getProviderModelChoice,
@@ -132,6 +133,7 @@ const mocks = vi.hoisted(() => ({
     name: string;
     connected: boolean;
     agents: string[];
+    auth?: { method: string; native?: string };
     routing?: Record<string, { wireProtocol?: string }>;
     models: Record<
       string,
@@ -151,6 +153,7 @@ const mocks = vi.hoisted(() => ({
     connected: boolean;
     remoteInvocationEnabled?: boolean;
     agents: string[];
+    auth?: { method: string; native?: string };
     models: Record<
       string,
       Array<{
@@ -584,6 +587,7 @@ describe('CreateWorkerPopover', () => {
     vi.unstubAllEnvs();
     window.localStorage.clear();
     resetProviderModelMemoryForTest();
+    remoteCodexExecServerTesting.reset();
     delete (window as unknown as { electronAPI?: unknown }).electronAPI;
   });
 
@@ -7594,6 +7598,449 @@ describe('CreateWorkerPopover', () => {
       ),
     );
     expect(onCreate.mock.calls[1]?.[0]).not.toHaveProperty('remoteHostId');
+  });
+
+  it.each(['mcpr', 'psb'] as const)(
+    'does not trigger REMOTE_NATIVE_OAUTH_UNAVAILABLE when switching from local Codex OAuth to shared ACP on %s target (single mode)',
+    async (backend) => {
+      mocks.modelsByAgent.codex = [model('gpt-5.5')];
+      mocks.capabilitiesByAgent.codex = { availableModels: [{ id: 'gpt-5.5' }] };
+      mocks.localProviders = [
+        {
+          id: 'openai',
+          name: 'OpenAI',
+          connected: true,
+          agents: ['codex'],
+          auth: { method: 'oauth', native: 'codex' },
+          models: { codex: [model('gpt-5.5')] },
+        },
+      ];
+      mocks.pluginEngines = [
+        {
+          key: '_root__cindy-antigravity-acp:agy',
+          providerId: 'acp-plugin:agy:agy',
+          ghostId: '_root__cindy-antigravity-acp',
+          harnessId: 'agy',
+          name: 'Antigravity',
+          deviceId: 'agent-pc',
+          availability: { state: 'available' },
+          models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' }],
+          permissionModes: [{ id: 'auto' }],
+          defaultPermissionMode: 'auto',
+        },
+      ];
+      const { mekaSettings } = window.electronAPI;
+      const p4 = await mekaSettings.getP4();
+      vi.mocked(mekaSettings.getP4).mockResolvedValue({ ...p4, remoteProjectBackend: backend });
+      if (backend === 'psb') {
+        Object.assign(window.electronAPI, {
+          psbRemote: {
+            listWorkspaces: vi.fn().mockResolvedValue({
+              workspaces: [
+                {
+                  id: 'workspace-1',
+                  title: 'PSB workspace',
+                  clientId: 'client-1',
+                  clientOnline: true,
+                  state: 'ready',
+                  usable: true,
+                  occupancy: { occupied: true, byMe: true },
+                },
+              ],
+            }),
+            listProjects: vi.fn().mockResolvedValue([
+              { id: 'project-a', name: 'Personal Git', clientId: 'client-1', state: 'ready' },
+            ]),
+            listClients: vi.fn().mockResolvedValue({ clients: [] }),
+          },
+        });
+      }
+      const leadSession = {
+        id: 'lead-1',
+        workspaceKind: 'meka',
+        mekaProjectId: 'project-1',
+        mekaRoleId: 'role-1',
+      } as Session;
+      const onCreate = vi.fn();
+      render(
+        <CreateWorkerPopover
+          open
+          pluginEnginesEnabled
+          remoteAgentDevices={[{ deviceId: 'agent-pc', name: 'Remote Mac' }]}
+          leadSession={leadSession}
+          onClose={vi.fn()}
+          onCreate={onCreate}
+        />,
+      );
+
+      const targetValue = backend === 'psb' ? 'psb-workspace:workspace-1' : 'mcpr:instance-1';
+      await waitFor(() => {
+        const option = screen.queryByRole('option', {
+          name: backend === 'psb' ? /PSB workspace/ : 'orca.createWorker.target.remote',
+        });
+        expect(option).toBeTruthy();
+      });
+      const select = screen.getByRole<HTMLSelectElement>('combobox');
+      fireEvent.change(select, { target: { value: targetValue } });
+      fireEvent.click(screen.getByTestId('pick-openai-row-bare'));
+
+      expect(await screen.findByText('chat.remoteError.REMOTE_NATIVE_OAUTH_UNAVAILABLE')).toBeTruthy();
+      const submit = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.createWorker.submit' });
+      expect(submit.disabled).toBe(true);
+
+      fireEvent.click(screen.getByTestId('pick-remote-plugin-engine'));
+      await waitFor(() => {
+        expect(screen.queryByText('chat.remoteError.REMOTE_NATIVE_OAUTH_UNAVAILABLE')).toBeNull();
+        expect(submit.disabled).toBe(false);
+      });
+      fireEvent.click(submit);
+      await waitFor(() =>
+        expect(onCreate).toHaveBeenCalledWith(
+          expect.objectContaining({
+            agent: 'acp',
+            providerId: 'acp-plugin:agy:agy',
+            model: 'gemini-4-neon',
+            agentDeviceId: 'agent-pc',
+            remoteHostId: targetValue,
+          }),
+        ),
+      );
+    },
+  );
+
+  it('allows shared ACP and gates shared Codex by codexExecServer without OAuth false positive in team mode', async () => {
+    mocks.modelsByAgent.codex = [model('codex/gpt-5.5'), model('gpt-5.5')];
+    mocks.capabilitiesByAgent.codex = { availableModels: [{ id: 'codex/gpt-5.5' }, { id: 'gpt-5.5' }] };
+    mocks.localProviders = [
+      {
+        id: 'openai',
+        name: 'OpenAI',
+        connected: true,
+        agents: ['codex'],
+        auth: { method: 'oauth', native: 'codex' },
+        models: { codex: [model('gpt-5.5'), model('codex/gpt-5.5')] },
+      },
+    ];
+    mocks.remoteProviders = [
+      {
+        id: 'openai',
+        name: 'OpenAI',
+        connected: true,
+        agents: ['codex'],
+        auth: { method: 'oauth', native: 'codex' },
+        models: { codex: [model('codex/gpt-5.5')] },
+      },
+    ];
+    mocks.pluginEngines = [
+      {
+        key: '_root__cindy-antigravity-acp:agy',
+        providerId: 'acp-plugin:agy:agy',
+        ghostId: '_root__cindy-antigravity-acp',
+        harnessId: 'agy',
+        name: 'Antigravity',
+        deviceId: 'agent-pc',
+        availability: { state: 'available' },
+        models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' }],
+        permissionModes: [{ id: 'auto' }],
+        defaultPermissionMode: 'auto',
+      },
+    ];
+    const api = window.electronAPI as unknown as {
+      mekaSettings: { router: { listInstances: ReturnType<typeof vi.fn> } };
+      localDb?: Record<string, unknown>;
+    };
+    api.localDb = {
+      ...(api.localDb ?? {}),
+      orcaWorkflows: {
+        getCollaborationSettings: vi.fn(async () => ({ workerHardLimit: 5, workerSoftLimit: 3 })),
+      },
+    };
+    api.mekaSettings.router.listInstances = vi.fn(async () => [
+      {
+        id: 'instance-supported',
+        instanceId: 'remote-supported',
+        projectId: 'template-1',
+        projectName: 'Remote supported',
+        agentType: 'claude',
+        agentMode: 'ask',
+        status: 'running',
+        workspaceRef: '/workspace/project',
+        supported: true,
+        available: true,
+        remoteHostId: 'mcpr:instance-supported',
+        workingDir: '/workspace/project',
+        capabilities: { codexExecServer: true },
+      },
+      {
+        id: 'instance-legacy',
+        instanceId: 'remote-legacy',
+        projectId: 'template-1',
+        projectName: 'Remote legacy',
+        agentType: 'claude',
+        agentMode: 'ask',
+        status: 'running',
+        workspaceRef: '/workspace/project',
+        supported: true,
+        available: true,
+        remoteHostId: 'mcpr:instance-legacy',
+        workingDir: '/workspace/project',
+        capabilities: { codexExecServer: false },
+      },
+    ]);
+    const onTeamSubmit = vi.fn(() => true);
+    const { rerender } = render(
+      <CreateWorkerPopover
+        open
+        forceInitialTeamMode
+        pluginEnginesEnabled
+        remoteHostId="mcpr:instance-supported"
+        remoteAgentDevices={[
+          { deviceId: 'agent-pc', name: 'Remote Mac' },
+          { deviceId: 'share:s1', name: 'Shared' },
+        ]}
+        teamEnable={{ leadName: 'Lead', newTask: {}, onSubmit: onTeamSubmit }}
+        onClose={vi.fn()}
+        onCreate={vi.fn()}
+      />,
+    );
+
+    const addButton = within(await screen.findByTestId('worker-team-local-device')).getByRole<HTMLButtonElement>(
+      'button',
+      { name: 'orca.teamView.addMember' },
+    );
+    await waitFor(() => expect(addButton.disabled).toBe(false));
+    fireEvent.click(addButton);
+    fireEvent.click(await screen.findByRole('radio', { name: 'orca.createWorker.templates.developer.name' }));
+    const teamSubmit = () => screen.getByRole<HTMLButtonElement>('button', { name: 'orca.newTaskTeam.writeToLead' });
+    fireEvent.click(await screen.findByTestId('pick-openai-row-bare'));
+    expect(await screen.findByRole('alert')).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toBe('chat.remoteError.REMOTE_NATIVE_OAUTH_UNAVAILABLE');
+    expect(teamSubmit().disabled).toBe(true);
+
+    fireEvent.click(screen.getByTestId('pick-remote-plugin-engine'));
+    await waitFor(() => {
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(teamSubmit().disabled).toBe(false);
+    });
+    fireEvent.click(teamSubmit());
+    await waitFor(() =>
+      expect(onTeamSubmit).toHaveBeenCalledWith(
+        [
+          expect.objectContaining({
+            form: expect.objectContaining({
+              agent: 'acp',
+              providerId: 'acp-plugin:agy:agy',
+              model: 'gemini-4-neon',
+              agentDeviceId: 'agent-pc',
+            }),
+          }),
+        ],
+        expect.anything(),
+        expect.anything(),
+      ),
+    );
+
+    fireEvent.click(screen.getByTestId('pick-shared-codex'));
+    await waitFor(() => {
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(teamSubmit().disabled).toBe(false);
+    });
+
+    rerender(
+      <CreateWorkerPopover
+        open
+        forceInitialTeamMode
+        pluginEnginesEnabled
+        remoteHostId="mcpr:instance-legacy"
+        remoteAgentDevices={[
+          { deviceId: 'agent-pc', name: 'Remote Mac' },
+          { deviceId: 'share:s1', name: 'Shared' },
+        ]}
+        teamEnable={{ leadName: 'Lead', newTask: {}, onSubmit: onTeamSubmit }}
+        onClose={vi.fn()}
+        onCreate={vi.fn()}
+      />,
+    );
+    await waitFor(() => {
+      expect(screen.getByRole('alert').textContent).toBe('newChat.modelSelector.mekaHub.statusRemoteCodexUnsupported');
+      expect(teamSubmit().disabled).toBe(true);
+    });
+    expect(screen.queryByText('chat.remoteError.REMOTE_NATIVE_OAUTH_UNAVAILABLE')).toBeNull();
+  });
+
+  it('gates shared Codex by codexExecServer capability on MCPR targets without reporting OAuth error (single mode)', async () => {
+    mocks.modelsByAgent.codex = [model('codex/gpt-5.5')];
+    mocks.capabilitiesByAgent.codex = { availableModels: [{ id: 'codex/gpt-5.5' }] };
+    mocks.localProviders = [
+      {
+        id: 'openai',
+        name: 'OpenAI',
+        connected: true,
+        agents: ['codex'],
+        auth: { method: 'oauth', native: 'codex' },
+        models: { codex: [model('codex/gpt-5.5')] },
+      },
+    ];
+    mocks.remoteProviders = [
+      {
+        id: 'openai',
+        name: 'OpenAI',
+        connected: true,
+        agents: ['codex'],
+        auth: { method: 'oauth', native: 'codex' },
+        models: { codex: [model('codex/gpt-5.5')] },
+      },
+    ];
+    const api = window.electronAPI as unknown as {
+      mekaSettings: {
+        router: {
+          getProjectBindings: ReturnType<typeof vi.fn>;
+          listInstances: ReturnType<typeof vi.fn>;
+        };
+      };
+    };
+    api.mekaSettings.router.getProjectBindings = vi.fn(async () => ['instance-supported', 'instance-legacy']);
+    api.mekaSettings.router.listInstances = vi.fn(async () => [
+      {
+        id: 'instance-supported',
+        instanceId: 'remote-supported',
+        projectId: 'template-1',
+        projectName: 'Remote supported',
+        agentType: 'claude',
+        agentMode: 'ask',
+        status: 'running',
+        workspaceRef: '/workspace/supported',
+        supported: true,
+        available: true,
+        remoteHostId: 'mcpr:instance-supported',
+        workingDir: '/workspace/supported',
+        capabilities: { codexExecServer: true },
+      },
+      {
+        id: 'instance-legacy',
+        instanceId: 'remote-legacy',
+        projectId: 'template-1',
+        projectName: 'Remote legacy',
+        agentType: 'claude',
+        agentMode: 'ask',
+        status: 'running',
+        workspaceRef: '/workspace/legacy',
+        supported: true,
+        available: true,
+        remoteHostId: 'mcpr:instance-legacy',
+        workingDir: '/workspace/legacy',
+        capabilities: { codexExecServer: false },
+      },
+    ]);
+    const leadSession = {
+      id: 'lead-1',
+      workspaceKind: 'meka',
+      mekaProjectId: 'project-1',
+      mekaRoleId: 'role-1',
+    } as Session;
+    const onCreate = vi.fn();
+    render(
+      <CreateWorkerPopover
+        open
+        remoteAgentDevices={[{ deviceId: 'share:s1', name: 'Shared' }]}
+        leadSession={leadSession}
+        onClose={vi.fn()}
+        onCreate={onCreate}
+      />,
+    );
+
+    const select = await screen.findByRole<HTMLSelectElement>('combobox');
+    await waitFor(() => {
+      expect(select.querySelector('option[value="mcpr:instance-supported"]')).toBeTruthy();
+      expect(select.querySelector('option[value="mcpr:instance-legacy"]')).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByTestId('pick-shared-codex'));
+    fireEvent.change(select, { target: { value: 'mcpr:instance-supported' } });
+
+    const submit = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.createWorker.submit' });
+    await waitFor(() => expect(submit.disabled).toBe(false));
+    expect(screen.queryByText('chat.remoteError.REMOTE_NATIVE_OAUTH_UNAVAILABLE')).toBeNull();
+    expect(screen.queryByText('newChat.modelSelector.mekaHub.statusRemoteCodexUnsupported')).toBeNull();
+
+    fireEvent.click(submit);
+    await waitFor(() =>
+      expect(onCreate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          agent: 'codex',
+          agentDeviceId: 'share:s1',
+          remoteHostId: 'mcpr:instance-supported',
+        }),
+      ),
+    );
+
+    fireEvent.change(select, { target: { value: 'mcpr:instance-legacy' } });
+    expect(await screen.findByText('newChat.modelSelector.mekaHub.statusRemoteCodexUnsupported')).toBeTruthy();
+    expect(screen.queryByText('chat.remoteError.REMOTE_NATIVE_OAUTH_UNAVAILABLE')).toBeNull();
+    expect(submit.disabled).toBe(true);
+  });
+
+  it('does not trigger REMOTE_NATIVE_OAUTH_UNAVAILABLE when selecting a custom model group on remote MCPR/PSB with residual codex agent', async () => {
+    mocks.modelsByAgent.codex = [model('gpt-5.5')];
+    mocks.capabilitiesByAgent.codex = { availableModels: [{ id: 'gpt-5.5' }] };
+    mocks.localProviders = [
+      {
+        id: 'openai',
+        name: 'OpenAI',
+        connected: true,
+        agents: ['codex'],
+        auth: { method: 'oauth', native: 'codex' },
+        models: { codex: [model('gpt-5.5')] },
+      },
+    ];
+    mocks.modelGroupsConfig = {
+      routes: [
+        {
+          id: 'route-aesthetic',
+          name: 'Aesthetic Group',
+          strategy: 'priority',
+          candidates: [{ agentKind: 'claude-code', providerId: 'anthropic', model: 'claude-sonnet-4-6' }],
+        },
+      ],
+      sourceRoutes: [],
+    };
+    const leadSession = {
+      id: 'lead-1',
+      workspaceKind: 'meka',
+      mekaProjectId: 'project-1',
+      mekaRoleId: 'role-1',
+    } as Session;
+    const onCreate = vi.fn();
+    render(
+      <CreateWorkerPopover
+        open
+        leadSession={leadSession}
+        onClose={vi.fn()}
+        onCreate={onCreate}
+      />,
+    );
+
+    const select = await screen.findByRole<HTMLSelectElement>('combobox');
+    await waitFor(() => expect(screen.getByRole('option', { name: 'orca.createWorker.target.remote' })).toBeTruthy());
+    fireEvent.change(select, { target: { value: 'mcpr:instance-1' } });
+    fireEvent.click(screen.getByTestId('pick-openai-row-bare'));
+    expect(await screen.findByText('chat.remoteError.REMOTE_NATIVE_OAUTH_UNAVAILABLE')).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId('pick-model-group'));
+    const submit = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.createWorker.submit' });
+    await waitFor(() => {
+      expect(screen.queryByText('chat.remoteError.REMOTE_NATIVE_OAUTH_UNAVAILABLE')).toBeNull();
+      expect(submit.disabled).toBe(false);
+    });
+    fireEvent.click(submit);
+    await waitFor(() =>
+      expect(onCreate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          modelGroup: 'route-aesthetic',
+          remoteHostId: 'mcpr:instance-1',
+        }),
+      ),
+    );
   });
 
   it.each(['removed', 'disabled', 'disconnected', 'default-source', 'empty'] as const)(

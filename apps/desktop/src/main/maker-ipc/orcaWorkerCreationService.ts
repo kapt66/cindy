@@ -1417,11 +1417,17 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
       }
     }
     const params: OrcaWorkerCreateInTeamParams = { ...workingParams, agent: resolvedAgent };
+    const locationGroupHostId =
+      groupHostId === PSB_REMOTE_HOST_PREFIX
+      || groupHostId?.startsWith(PSB_WORKSPACE_HOST_PREFIX)
+      || groupHostId?.startsWith(PSB_PROJECT_HOST_PREFIX)
+        ? `${PSB_REMOTE_HOST_PREFIX}pending`
+        : groupHostId;
     const locationLead = (psbGroupHostId || remoteTarget)
       ? {
           ...lead,
-          remoteHostId: groupHostId ?? null,
-          ...(canCombineAgentDeviceWithRemoteHost(params.agent, groupHostId)
+          remoteHostId: locationGroupHostId ?? null,
+          ...(canCombineAgentDeviceWithRemoteHost(params.agent, locationGroupHostId)
             ? {}
             : { agentDeviceId: null }),
         }
@@ -1451,19 +1457,33 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
       }
     }
     if (params.agent === 'acp') {
-      const acpRemoteHostId = remoteTarget?.remoteHostId
-        ?? (!remoteTarget ? (params.remoteHostId ?? lead.remoteHostId ?? undefined) : undefined);
-      const acpRemoteTransport = classifyRemoteSessionTransport(acpRemoteHostId);
-      if (acpRemoteHostId && acpRemoteTransport !== 'mcpr' && acpRemoteTransport !== 'psb') {
-        return { ok: false, errorCode: 'INVALID_PARAMS',
-          message: 'plugin engines are not supported for remote workspace Workers' };
-      }
       if (isDisallowedPluginEngineDeviceId(workerLocation.agentDeviceId)) {
         return { ok: false, errorCode: 'INVALID_PARAMS',
           message: 'this plugin engine location cannot be used for Workers' };
       }
       if (!deps.admitPluginEngineWorker) {
         return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'plugin engine Workers are not available here' };
+      }
+      const unmaterializedRemoteHostId = !remoteTarget
+        ? (params.remoteHostId ?? lead.remoteHostId ?? undefined)
+        : undefined;
+      if (!remoteTarget && !psbGroupHostId && unmaterializedRemoteHostId) {
+        const transport = classifyRemoteSessionTransport(unmaterializedRemoteHostId);
+        if (transport !== 'mcpr' && transport !== 'psb') {
+          return { ok: false, errorCode: 'INVALID_PARAMS',
+            message: 'plugin engines are not supported for remote workspace Workers' };
+        }
+      }
+      if (!remoteTarget && psbGroupHostId) await assertCurrent?.();
+      const acpTarget = !remoteTarget && psbGroupHostId
+        ? await resolveTarget('acp')
+        : remoteTarget;
+      if (acpTarget && !acpTarget.ok) return acpTarget;
+      const acpRemoteHostId = acpTarget?.remoteHostId ?? unmaterializedRemoteHostId;
+      const acpRemoteTransport = classifyRemoteSessionTransport(acpRemoteHostId);
+      if (acpRemoteHostId && acpRemoteTransport !== 'mcpr' && acpRemoteTransport !== 'psb') {
+        return { ok: false, errorCode: 'INVALID_PARAMS',
+          message: 'plugin engines are not supported for remote workspace Workers' };
       }
       const pluginProviderId =
         (typeof params.providerId === 'string' && params.providerId.trim())
@@ -1499,7 +1519,7 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
         if (revoked) return revoked;
         return { ok: false, errorCode: 'PROVIDER_ROUTE_UNAVAILABLE', message: err instanceof Error ? err.message : String(err) };
       }
-      let pluginWorkingDir = remoteTarget?.workingDir ?? (lead.workingDir ?? '');
+      let pluginWorkingDir = acpTarget?.workingDir ?? (lead.workingDir ?? '');
       if (!acpRemoteHostId && params.workingDir !== undefined) {
         const requested = typeof params.workingDir === 'string' ? params.workingDir : '';
         if (!requested || requested.length > 4096 || requested.includes('\0') || !path.isAbsolute(requested)) {
@@ -1528,11 +1548,11 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
         ...(pluginWorktreeSource ? { worktreeSource: pluginWorktreeSource, worktreeSourceSelection: pluginWorktreeSelection } : {}),
         workerAgentDeviceId: workerLocation.agentDeviceId,
         ...(acpRemoteHostId ? { remoteHostId: acpRemoteHostId } : {}),
-        ...(acpRemoteHostId && remoteTarget
+        ...(acpRemoteHostId && acpTarget
           ? {
               hostResolvedTarget: {
-                workingDir: remoteTarget.workingDir,
-                ...(remoteTarget.remoteHostId ? { remoteHostId: remoteTarget.remoteHostId } : {}),
+                workingDir: acpTarget.workingDir,
+                ...(acpTarget.remoteHostId ? { remoteHostId: acpTarget.remoteHostId } : {}),
               },
             }
           : {}),

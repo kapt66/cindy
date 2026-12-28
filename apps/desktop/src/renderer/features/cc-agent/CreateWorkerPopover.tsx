@@ -1497,10 +1497,20 @@ function CreateWorkerPopoverForm({
       ? workerTarget.slice('local:'.length)
       : undefined;
   const hasPsbTarget = Boolean(selectedPsbProject || selectedPsbWorkspace);
-  const workerRemoteCodexTransport = hasPsbTarget ? 'psb' : selectedRemoteInstance ? 'mcpr' : undefined;
-  const workerRemoteCodexOauthEgress = selectedRemoteInstance?.capabilities?.hostEgress === true;
   const effectiveWorkerRemoteHostId =
     selectedRemoteHostId ?? requestedRemoteHostId ?? leadSession?.remoteHostId ?? null;
+  const workerRemoteCodexTransport = hasPsbTarget
+    ? 'psb'
+    : selectedRemoteInstance
+      ? 'mcpr'
+      : !isMekaLead && effectiveWorkerRemoteHostId
+        ? parsePsbRemoteHostId(effectiveWorkerRemoteHostId) !== null
+          ? 'psb'
+          : parseMcprRemoteHostId(effectiveWorkerRemoteHostId) !== null
+            ? 'mcpr'
+            : undefined
+        : undefined;
+  const workerRemoteCodexOauthEgress = selectedRemoteInstance?.capabilities?.hostEgress === true;
   const workerRemoteCodexExecServerSupported = useRemoteCodexExecServerSupport({
     remoteHostId: effectiveWorkerRemoteHostId,
     psbClientId:
@@ -1520,11 +1530,29 @@ function CreateWorkerPopoverForm({
           requestedPsbClientId,
       ),
   });
+  const customModelGroup = modelGroup && !isExpandedModelGroupId(modelGroup) ? modelGroup : null;
+  const attachedSourceRoute = modelGroup && isExpandedModelGroupId(modelGroup) ? modelGroup : null;
   const workerRouteSourceId = resolveProviderForModel(providerSource, model)
     ?? effectiveSourceIdForModel(routableProviders, null, model, agent);
   const workerRouteProvider = routableProviders.find((provider) => provider.id === workerRouteSourceId) ?? null;
-  const workerRemoteCodexUnavailable = useMemo<RemoteCodexProviderUnavailableReason | null>(() => {
-    if (agent !== 'codex' || !workerRemoteCodexTransport || !workerRouteProvider) return null;
+  const workerRemoteCodexUnavailable = useMemo<
+    RemoteCodexProviderUnavailableReason | 'codex-exec-server-unsupported' | null
+  >(() => {
+    if (
+      pluginEngine ||
+      activePluginEngine ||
+      customModelGroup ||
+      agent !== 'codex' ||
+      !workerRemoteCodexTransport
+    ) {
+      return null;
+    }
+    if (agentDeviceId) {
+      return workerRemoteCodexExecServerSupported === false
+        ? 'codex-exec-server-unsupported'
+        : null;
+    }
+    if (!workerRouteProvider) return null;
     const availability = remoteCodexProviderAvailability({
       providerId: workerRouteProvider.id,
       provider: workerRouteProvider,
@@ -1534,7 +1562,27 @@ function CreateWorkerPopoverForm({
       oauthEgress: workerRemoteCodexOauthEgress ? 'supported' : 'unsupported',
     });
     return availability.ok ? null : availability.reason;
-  }, [agent, model, workerRemoteCodexOauthEgress, workerRemoteCodexTransport, workerRouteProvider]);
+  }, [
+    activePluginEngine,
+    agent,
+    agentDeviceId,
+    customModelGroup,
+    model,
+    pluginEngine,
+    workerRemoteCodexExecServerSupported,
+    workerRemoteCodexOauthEgress,
+    workerRemoteCodexTransport,
+    workerRouteProvider,
+  ]);
+  const workerRemoteCodexUnavailableMessage = workerRemoteCodexUnavailable
+    ? workerRemoteCodexUnavailable === 'codex-exec-server-unsupported'
+      ? t('newChat.modelSelector.mekaHub.statusRemoteCodexUnsupported')
+      : workerRemoteCodexUnavailable === 'subscription-oauth' || workerRemoteCodexUnavailable === 'oauth-token'
+        ? t('chat.remoteError.REMOTE_NATIVE_OAUTH_UNAVAILABLE')
+        : workerRemoteCodexUnavailable === 'loopback'
+          ? t('chat.remoteError.REMOTE_LOCAL_ONLY_PROVIDER')
+          : t('chat.remoteError.REMOTE_PROVIDER_UNSUPPORTED')
+    : null;
 
   useEffect(() => {
     if (
@@ -1545,8 +1593,6 @@ function CreateWorkerPopoverForm({
     }
   }, [selectedWorkerPermissionMode, supportsWorkerPermissionModeSelection]);
 
-  const customModelGroup = modelGroup && !isExpandedModelGroupId(modelGroup) ? modelGroup : null;
-  const attachedSourceRoute = modelGroup && isExpandedModelGroupId(modelGroup) ? modelGroup : null;
   const hostCapsPending = Boolean(leadDeviceId && taskHostCaps === null && !hostCaps.error);
   const modelGroupsLoaded = !executionDeviceUnavailable && !hostCapsPending && (
     !modelGroupsAllowed
@@ -2195,7 +2241,7 @@ function CreateWorkerPopoverForm({
   const newTaskHostDialogueSelected = newTaskHostDialogueSupported !== undefined && !executionDeviceId
     && draft.project.target && 'dialogue' in draft.project.target;
   const newTaskHostDialogueBlocked = newTaskHostDialogueSelected && !newTaskHostDialogueSupported;
-  const canCreate = (!isMekaLead || (!!leadSession?.mekaProjectId && !mekaTargetsLoading && (!!selectedWorkingDir || (hasPsbTarget && isPsbAgentKind(agent)))))
+  const canCreate = (!isMekaLead || (!!leadSession?.mekaProjectId && !mekaTargetsLoading && (!!selectedWorkingDir || (hasPsbTarget && (Boolean(activePluginEngine) || Boolean(customModelGroup) || isPsbAgentKind(agent))))))
     && !workerRemoteCodexUnavailable && !modelReselectionPending && !resettingPermission && !isSubmitting && !remoteEffortUnavailable && canCreateWorker(draft, {
     role: activeRole,
     companion: selectedCompanion,
@@ -2396,6 +2442,8 @@ function CreateWorkerPopoverForm({
   useLayoutEffect(() => {
     if (!preparedMemberId || !reportTeamMember) return;
     const warning = canCreate ? undefined
+      : workerRemoteCodexUnavailableMessage
+        ? workerRemoteCodexUnavailableMessage
       : projectCapabilityBlocked ? t('orca.workerProject.remoteUnsupported')
       : projectEnabled && project.explicitSelection && project.failed ? t('orca.workerProject.loadFailed')
         : projectEnabled && !project.dialogueSelected && project.context?.selected.exists === false ? t('orca.workerProject.missingDirectory')
@@ -2637,7 +2685,16 @@ function CreateWorkerPopoverForm({
       deviceId: catalogDeviceId,
       ...(pluginEnginePicker ? { pluginEngines: pluginEnginePicker } : {}),
       remoteAgent: remoteAgentOptions && !legacyModelPicker ? remoteAgentOptions : undefined,
-      agentDevice: agentDeviceId ? { deviceId: agentDeviceId, name: agentDeviceName } : undefined,
+      agentDevice: selectedAgentDeviceId
+        ? {
+            deviceId: selectedAgentDeviceId,
+            name: activePluginEngine
+              ? (activePluginEngine.engine.deviceName
+                ?? agentDevices?.find((device) => device.deviceId === selectedAgentDeviceId)?.name
+                ?? null)
+              : agentDeviceName,
+          }
+        : undefined,
       remoteHostId: effectiveWorkerRemoteHostId,
       remoteCodexExecServerSupported: workerRemoteCodexExecServerSupported,
       excludeSubscriptionDirect: sshRemote === true,
@@ -2706,6 +2763,11 @@ function CreateWorkerPopoverForm({
           role="status"
         >
           {t('newChat.collaboration.unsupportedRemoteHint')}
+        </p>
+      ) : null}
+      {teamMember && workerRemoteCodexUnavailableMessage ? (
+        <p className="-mt-2 mb-4 text-12 leading-snug text-[var(--error-fg)]" role="alert">
+          {workerRemoteCodexUnavailableMessage}
         </p>
       ) : null}
     </>;
@@ -2825,6 +2887,8 @@ function CreateWorkerPopoverForm({
     props: {
       leadSessionId, deviceId: leadDeviceId, executionDevicesEnabled, projectSelectionEnabled, leadAgentDeviceId, actualLeadAgentDeviceId,
       remoteAgentDevices, catalogHostDeviceId, pluginEnginesEnabled, leadPermissionMode, leadModel,
+      remoteHostId: effectiveWorkerRemoteHostId ?? undefined,
+      psbClientId: selectedPsbWorkspace?.clientId ?? selectedPsbProject?.clientId ?? requestedPsbClientId,
       requireWorkerPermissionModeSupport, companionLaunchContext, appendTeam,
     },
     devices: teamDevices.filter(device => device.online),
@@ -3028,13 +3092,9 @@ function CreateWorkerPopoverForm({
           </div>
         )}
 
-        {workerRemoteCodexUnavailable ? (
+        {workerRemoteCodexUnavailableMessage ? (
           <p className="mb-2 text-12 text-[var(--error-fg)]" role="alert">
-            {workerRemoteCodexUnavailable === 'subscription-oauth' || workerRemoteCodexUnavailable === 'oauth-token'
-              ? t('chat.remoteError.REMOTE_NATIVE_OAUTH_UNAVAILABLE')
-              : workerRemoteCodexUnavailable === 'loopback'
-                ? t('chat.remoteError.REMOTE_LOCAL_ONLY_PROVIDER')
-                : t('chat.remoteError.REMOTE_PROVIDER_UNSUPPORTED')}
+            {workerRemoteCodexUnavailableMessage}
           </p>
         ) : null}
 

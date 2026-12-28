@@ -782,7 +782,10 @@ it('uses the explicit route effort for a local Worker even with a fallback agent
 });
 
 describe('PSB Worker creation from a model group', () => {
-  async function createPsbDeps(leadHostId: string | null = null) {
+  async function createPsbDeps(
+    leadHostId: string | null = null,
+    extraDeps: Partial<OrcaWorkerCreationDeps> = {},
+  ) {
     const workspace = { id: 'ws-1', directoryName: 'repo' } as Awaited<ReturnType<PsbWorkerTargetPort['createSession']>>['workspace'];
     const psb: PsbWorkerTargetPort = {
       sessionStatus: vi.fn(async id => ({
@@ -812,7 +815,7 @@ describe('PSB Worker creation from a model group', () => {
       p4: { get: vi.fn(async () => ({ p4RootPath: null, extraDirs: [] })) },
       router: { listProjectBindings: vi.fn(async () => []), listInstances: vi.fn(async () => []) },
     }));
-    const { deps, service } = createDeps({ modelGroupStart: { prepare }, resolveWorkerTarget });
+    const { deps, service } = createDeps({ modelGroupStart: { prepare }, resolveWorkerTarget, ...extraDeps });
     const lead = (await deps.getLeadSessionRow('lead-1'))!;
     vi.mocked(deps.getLeadSessionRow).mockResolvedValue({
       ...lead,
@@ -837,13 +840,102 @@ describe('PSB Worker creation from a model group', () => {
 
   it.each([
     [null, 'PROVIDER_ROUTE_UNAVAILABLE'],
-    [{ token: 'acp-pick', route: { agentKind: 'acp', model: 'plugin', providerId: 'plugin', agentDeviceId: null } }, 'INVALID_PARAMS'],
+    [{ token: 'acp-pick', route: { agentKind: 'acp', model: 'plugin', providerId: 'plugin', agentDeviceId: null } }, 'UNSUPPORTED_CAPABILITY'],
   ] as const)('does not allocate a lightweight session on an invalid group route', async (selection, errorCode) => {
     const { service, prepare, createProjectAgentSession } = await createPsbDeps();
     prepare.mockResolvedValueOnce(selection);
     await expect(service.createWorker({ ...request, remoteHostId: 'psb-project:proj-1' }))
       .resolves.toMatchObject({ ok: false, errorCode });
     expect(createProjectAgentSession).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {
+      remoteHostId: 'psb-workspace:ws-1',
+      leadHostId: null,
+      expectedHostId: 'psb:worker-psb',
+      expectedWorkingDir: '/psb-remote/repo',
+      agentDeviceId: 'peer-mac',
+    },
+    {
+      remoteHostId: 'psb-project:proj-1',
+      leadHostId: null,
+      expectedHostId: 'psb:worker-project',
+      expectedWorkingDir: '/psb-project/proj-1',
+      agentDeviceId: null,
+    },
+    {
+      remoteHostId: undefined,
+      leadHostId: 'psb:lead-session',
+      expectedHostId: 'psb:worker-psb',
+      expectedWorkingDir: '/psb-remote/repo',
+      agentDeviceId: 'peer-mac',
+    },
+  ])('materializes PSB target ($remoteHostId / lead=$leadHostId) before validating ACP transport when a model group routes to acp', async ({
+    remoteHostId,
+    leadHostId,
+    expectedHostId,
+    expectedWorkingDir,
+    agentDeviceId,
+  }) => {
+    const admitPluginEngineWorker = vi.fn(async (input: {
+      providerId: string | null;
+      model: string;
+      effort?: unknown;
+      permissionMode: string;
+      agentDeviceId?: string;
+      remoteHostId?: string;
+    }) => ({
+      providerId: input.providerId ?? 'acp-plugin:agy:agy',
+      model: input.model,
+      effort: '',
+      permissionMode: input.permissionMode,
+      engineName: 'Antigravity',
+    }));
+    const { deps, service, psb, prepare, resolveWorkerTarget, createProjectAgentSession } = await createPsbDeps(leadHostId, {
+      admitPluginEngineWorker,
+    });
+    prepare.mockResolvedValueOnce({
+      token: 'acp-group-pick',
+      route: {
+        agentKind: 'acp',
+        providerId: 'acp-plugin:agy:agy',
+        model: 'gemini-4-neon',
+        agentDeviceId,
+      },
+    });
+
+    const result = await service.createWorker({ ...request, remoteHostId });
+    expect(result, result.ok ? undefined : result.message).toMatchObject({
+      ok: true,
+      resolved: {
+        agent: 'acp',
+        providerId: 'acp-plugin:agy:agy',
+        model: 'gemini-4-neon',
+        remoteHostId: expectedHostId,
+      },
+    });
+    expect(resolveWorkerTarget).toHaveBeenCalledWith(expect.objectContaining({
+      agent: 'acp',
+      requestedRemoteHostId: remoteHostId,
+    }));
+    expect(admitPluginEngineWorker).toHaveBeenCalledWith(expect.objectContaining({
+      providerId: 'acp-plugin:agy:agy',
+      model: 'gemini-4-neon',
+      remoteHostId: expectedHostId,
+      ...(agentDeviceId ? { agentDeviceId } : {}),
+    }));
+    expect(deps.bootstrapSession).toHaveBeenCalledWith(expect.objectContaining({
+      agentKind: 'acp',
+      remoteHostId: expectedHostId,
+      workingDir: expectedWorkingDir,
+      ...(agentDeviceId ? { agentDeviceId } : {}),
+    }));
+    if (remoteHostId === 'psb-project:proj-1') {
+      expect(createProjectAgentSession).toHaveBeenCalledExactlyOnceWith('proj-1', expect.objectContaining({ agentKind: 'claude-code' }));
+    } else {
+      expect(psb.createSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ workspaceId: 'ws-1', agentKind: 'claude-code' }));
+    }
   });
 
   it.each([
