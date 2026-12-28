@@ -20,7 +20,7 @@ concurrency:
 
 jobs:
   analyze:
-    if: vars.CODEQL_ADVANCED_SETUP == 'true'
+    if: vars.CODEQL_ADVANCED_SETUP == 'true' && (github.event_name == 'workflow_dispatch' || github.repository == 'makecindy/cindy')
     name: Analyze (${{ matrix.language }})
     runs-on: ubuntu-latest
     timeout-minutes: 360

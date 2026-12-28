@@ -54,6 +54,7 @@ concurrency:
 jobs:
   host-package-build:
     name: Build Host (${{ matrix.target }})
+    if: github.event_name != 'schedule' || github.repository == 'makecindy/cindy'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: ${{ matrix.timeout }}
     strategy:
@@ -96,7 +97,7 @@ jobs:
   host-package-smoke:
     name: Verify unpacked Host (${{ matrix.target }})
     needs: host-package-build
-    if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+    if: ${{ !cancelled() && needs.host-package-build.result == 'success' && github.event_name != 'pull_request' && (github.event_name != 'schedule' || github.repository == 'makecindy/cindy') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     strategy:

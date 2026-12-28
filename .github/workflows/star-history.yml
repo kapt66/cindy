@@ -26,6 +26,7 @@ concurrency:
 
 jobs:
   verify:
+    if: github.event_name != 'schedule' || github.repository == 'makecindy/cindy'
     runs-on: ubuntu-latest
     permissions:
       contents: read
