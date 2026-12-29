@@ -1,5 +1,6 @@
 import { requiresFullAccessConfirmation } from '@cindy/maker-shared/permission-mode';
 import { TriangleAlert } from 'lucide-react';
+import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ModelSelector } from '@/components/new-chat/ModelSelector';
 import { PermissionSelector } from '@/components/new-chat/PermissionSelector';
@@ -13,10 +14,13 @@ import { useRemoteCodexExecServerSupport } from '@/hooks/useRemoteCodexExecServe
 import { useModelGroups } from '@/features/model-groups/modelGroupsClient';
 import { useDeviceModelGroups } from '@/features/model-groups/remoteModelGroups';
 import { getPermissionModeLabel } from '@/lib/permissionModeCycle';
-import { extractIpcError, mapIpcErrorToI18nKey } from '@/utils/ipcError';
+import { extractIpcError, mapIpcErrorToI18nKey, mekaHarnessSwitchErrorI18nKey } from '@/utils/ipcError';
 import { modelCatalogKey } from '../../../shared/controlledModelCatalog';
+import { isPluginEngineRemoteHostId, parseMcprRemoteHostId } from '../../../shared/meka-router';
+import { parsePsbRemoteHostId } from '../../../shared/psb-remote-workspace';
 import { findModelGroupRoute, modelGroupRouteEffort } from '../../../shared/modelGroups';
-import { isPluginEngineSelectable } from '../../../shared/pluginEngines';
+import { isPluginEngineSelectable, pluginEngineHostProviderIdFromProviderId } from '../../../shared/pluginEngines';
+import { isProviderShareAgentDeviceId } from '../../../shared/providerShare';
 import { orcaTeamEngineName } from './OrcaTeamEngineMark';
 import {
   changeWorkerRouteTaskEffort, pendingWorkerSourceRoute, pickWorkerMergedRoute, sameWorkerModelGroup, selectWorkerModelGroup,
@@ -41,7 +45,7 @@ function Feedback({ value }: { value: ExistingWorkerRuntimeState['runtimeFeedbac
   const reason = cause instanceof WorkerRuntimeContextConfirmationRequired ? t(`${baseKey}.contextConfirmationRequired`)
     : cause instanceof WorkerRuntimeUnavailable ? t(`${baseKey}.${cause.reason}`)
     : cause instanceof Error && cause.message === '[CONFLICT]' ? t(`${baseKey}.identityConflict`)
-    : code ? t(mapIpcErrorToI18nKey(cause, { fallback: 'orca.editWorker.saveFailed' })) : null;
+    : code ? t(mekaHarnessSwitchErrorI18nKey(cause) ?? mapIpcErrorToI18nKey(cause, { fallback: 'orca.editWorker.saveFailed' })) : null;
   return <p role="alert" className="text-12 text-[var(--error-fg)]">
     {error instanceof WorkerRuntimePartial ? t(`${baseKey}.partial`) : reason ?? t('orca.editWorker.saveFailed')}
     {error instanceof WorkerRuntimePartial && reason ? ` · ${reason}` : null}
@@ -142,6 +146,43 @@ export function ExistingWorkerRuntimeFields({ member, editor, blocked, leadDevic
     modelEditable, modelLoading, permissionLoading, modelReadOnlyReason, readOnlyReason, displayAgent, vendorKey, permissionAgent,
   } = controls;
   const workerRemoteHostId = loaded?.read.session.remoteHostId ?? null;
+  const workerMcprInstanceId = workerRemoteHostId ? parseMcprRemoteHostId(workerRemoteHostId) : null;
+  const [egressState, setEgressState] = useState<{ instanceId: string; supported: boolean } | null>(null);
+  useEffect(() => {
+    if (!workerMcprInstanceId) {
+      setEgressState(null);
+      return;
+    }
+    const readInstances = window.electronAPI?.mekaSettings?.router?.listInstances;
+    if (!readInstances) {
+      setEgressState({ instanceId: workerMcprInstanceId, supported: false });
+      return;
+    }
+    let cancelled = false;
+    void readInstances()
+      .then((instances) => {
+        if (cancelled) return;
+        const supported = instances.find((instance) => instance.id === workerMcprInstanceId)
+          ?.capabilities?.hostEgress === true;
+        setEgressState({ instanceId: workerMcprInstanceId, supported });
+      })
+      .catch(() => {
+        if (!cancelled) setEgressState({ instanceId: workerMcprInstanceId, supported: false });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [workerMcprInstanceId]);
+  const remoteCodexOauthEgress = egressState !== null
+    && egressState.instanceId === workerMcprInstanceId
+    && egressState.supported;
+  const remoteCodexTransport = workerRemoteHostId
+    ? parsePsbRemoteHostId(workerRemoteHostId) !== null
+      ? 'psb'
+      : workerMcprInstanceId !== null
+        ? 'mcpr'
+        : 'ssh'
+    : undefined;
   const remoteCodexExecServerSupported = useRemoteCodexExecServerSupport({
     remoteHostId: workerRemoteHostId,
     enabled: Boolean(workerRemoteHostId),
@@ -187,6 +228,10 @@ export function ExistingWorkerRuntimeFields({ member, editor, blocked, leadDevic
             effort={shownEffort} fastMode={draft.fastMode}
             remoteHostId={workerRemoteHostId}
             remoteCodexExecServerSupported={remoteCodexExecServerSupported}
+            remoteCodexTransport={remoteCodexTransport}
+            remoteCodexOauthEgress={remoteCodexOauthEgress}
+            excludeChatBridgedCodex={Boolean(workerRemoteHostId)}
+            excludeSubscriptionDirect={Boolean(workerRemoteHostId) && !remoteCodexOauthEgress}
             agentDevice={draft.agentDeviceId ? {
               deviceId: draft.agentDeviceId,
               name: agentDevices.find(device => device.deviceId === draft.agentDeviceId)?.name ?? null,
@@ -230,8 +275,16 @@ export function ExistingWorkerRuntimeFields({ member, editor, blocked, leadDevic
               onDetach: () => { editor.changeRuntime({ ...draft, group: null, routeTaskEffort: null }); return Promise.resolve(true); },
             } : undefined}
             pluginEngines={features.engine ? {
-              engines: pluginPicker.engines.filter(engine => (!engine.deviceId || features.relocate
-                || engine.deviceId === worker?.agentDeviceId) && isPluginEngineSelectable(engine)),
+              engines: pluginPicker.engines.filter(engine => {
+                if (!(!engine.deviceId || features.relocate || engine.deviceId === worker?.agentDeviceId)) return false;
+                if (!isPluginEngineSelectable(engine)) return false;
+                if (!isPluginEngineRemoteHostId(workerRemoteHostId)) return true;
+                if (pluginEngineHostProviderIdFromProviderId(engine.providerId)) return false;
+                if (!engine.deviceId) return engine.remoteWorkspace === true;
+                if (engine.remoteWorkspace !== true && engine.remoteUse?.supported !== true) return false;
+                if (isProviderShareAgentDeviceId(engine.deviceId) && engine.remoteUse?.shareSupported === false) return false;
+                return true;
+              }),
               active: activePlugin && { providerId: draft.providerId!, modelId: draft.model,
                 ...(draft.agentDeviceId ? { deviceId: draft.agentDeviceId } : {}) },
               onSelect: selection => {

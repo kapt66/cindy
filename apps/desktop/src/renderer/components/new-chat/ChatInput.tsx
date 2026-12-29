@@ -462,7 +462,8 @@ import { useDeviceProviders } from '@/hooks/useDeviceProviders';
 import { chatEligibleSourcesForModel, effectiveSourceIdForModel } from '@cindy/model-providers';
 import type { MekaModelFilterSelection } from '../../../shared/meka-model-filter';
 import { parsePsbRemoteHostId } from '../../../shared/psb-remote-workspace';
-import { isPluginEngineRemoteHostId, parseMcprRemoteHostId } from '../../../shared/meka-router';
+import { parseMcprRemoteHostId } from '../../../shared/meka-router';
+import { asSshRemoteHostId } from '@/lib/remoteCodexModelHost';
 import { useRemoteCodexExecServerSupport } from '@/hooks/useRemoteCodexExecServerSupport';
 import { resolveDraftEffectiveProviderId } from '@/lib/draftModelCalibration';
 import { resolveTaskModelSwitchDraftWrite } from '@/lib/taskModelSwitchDraft';
@@ -1138,9 +1139,10 @@ export function ChatInput({
   const sharedGuest = isSharedTaskPeer(deviceLinkDeviceId ?? '');
   const settingsLocked = settingsLockedProp || sharedGuest;
   const selfDeviceId = useOptionalAuthDeviceId();
+  const isSshRemoteHost = asSshRemoteHostId(remoteHostId) !== null;
   const deviceLinkAgentLocation =
     !!deviceLinkDeviceId &&
-    !remoteHostId &&
+    !isSshRemoteHost &&
     !sharedGuest &&
     remoteAgentDevices !== undefined &&
     (!sessionId || !!catalogHostDeviceId ||
@@ -1153,7 +1155,7 @@ export function ChatInput({
   const agentLocationAware = !deviceLinkDeviceId || deviceLinkAgentLocation;
   const agentDeviceId = agentLocationAware ? (_agentDeviceId ?? null) : null;
   const intentAgentDeviceId =
-    sessionId && agentLocationAware && !remoteHostId
+    sessionId && agentLocationAware && !isSshRemoteHost
       ? makerChatStore.getAgentSwitchIntent(sessionId)?.agentDeviceId
       : undefined;
   const effectiveAgentDeviceId =
@@ -1589,7 +1591,7 @@ export function ChatInput({
     () => sessionId ? makerChatStore.getAgentSwitchIntent(sessionId) : null,
     () => null,
   );
-  const storedAgentSwitchIntent = !remoteHostId ||
+  const storedAgentSwitchIntent = !isSshRemoteHost ||
     (runtimeAgentKind && isSameEngineNonPiModelIntent(builtinAgentSwitchIntent(storedIntent), runtimeAgentKind))
     ? storedIntent : null;
   const agentSwitchIntent = builtinAgentSwitchIntent(storedAgentSwitchIntent);
@@ -1755,7 +1757,7 @@ export function ChatInput({
   }, [remoteConnStatus]);
 
   useEffect(() => {
-    if (!sessionId || remoteHostId || awaitingCreation) return;
+    if (!sessionId || isSshRemoteHost || awaitingCreation) return;
     let cancelled = false;
     const writeSeq = getAgentSwitchWriteSeq(sessionId);
     const intentRev = makerChatStore.getAgentSwitchIntentRev(sessionId);
@@ -1783,7 +1785,7 @@ export function ChatInput({
       cancelled = true;
       unsubscribe();
     };
-  }, [sessionId, deviceLinkDeviceId, remoteHostId, remoteReconnectEpoch, awaitingCreation]);
+  }, [sessionId, deviceLinkDeviceId, isSshRemoteHost, remoteReconnectEpoch, awaitingCreation]);
 
   const permissionCycleOptions = useMemo(
     () =>
@@ -1933,7 +1935,6 @@ export function ChatInput({
   const providersLoading = catalogDeviceId
     ? remoteModelListStatus === 'loading'
     : sshCodexHostId ? sshCodexProviders.status === 'loading' : localProvidersLoading;
-  const isSshRemoteHost = Boolean(remoteHostId) && !isPluginEngineRemoteHostId(remoteHostId);
   const hasRemoteAgentRail =
     agentLocationAware && !isSshRemoteHost && Boolean(remoteAgentDevices && remoteAgentDevices.length > 0);
   const unifiedModelPanelEnabled = !catalogDeviceId || !remoteProviders.unsupported || hasRemoteAgentRail;
@@ -6851,7 +6852,7 @@ export function ChatInput({
       ) {
         return false;
       }
-      if (remoteHostId && agentStatus.isRunning) return false;
+      if (isSshRemoteHost && agentStatus.isRunning) return false;
       if (
         !requireDestructiveConfirmation &&
         hasVerifiedWindows &&
@@ -6859,7 +6860,7 @@ export function ChatInput({
       ) {
         return acceptedWindow;
       }
-      if (remoteHostId && (!hasVerifiedWindows || !hasVerifiedUsage)) return false;
+      if (isSshRemoteHost && (!hasVerifiedWindows || !hasVerifiedUsage)) return false;
       if (!requireDestructiveConfirmation && (!trustedContextTokens || trustedContextTokens <= 0)) {
         return acceptedWindow;
       }
@@ -6880,7 +6881,7 @@ export function ChatInput({
         pct: verdict.projectedPct,
       };
       if (
-        (remoteHostId || remoteDeviceId) &&
+        (isSshRemoteHost || remoteDeviceId) &&
         (verdict.level === 'danger' || verdict.level === 'overflow')
       ) {
         if (!requireDestructiveConfirmation && hostSupportsRemoteModelWindowRebuild &&
@@ -6912,6 +6913,7 @@ export function ChatInput({
     [
       sessionId,
       remoteHostId,
+      isSshRemoteHost,
       t,
       providers,
       currentModelAgentKind,
@@ -7143,7 +7145,7 @@ export function ChatInput({
             (registeredIntentRev !== intentRevAtSend &&
               relocateTo === undefined &&
               registeredIntent.agentDeviceId === agentDeviceId &&
-              (agentDeviceId !== null || (!deviceLinkDeviceId && !remoteHostId))));
+              (agentDeviceId !== null || (!deviceLinkDeviceId && !isSshRemoteHost))));
         const ackAction = resolveAgentSwitchAckAction({
           deferred: result.deferred === true,
           switched: result.switched,
@@ -7287,6 +7289,7 @@ export function ChatInput({
       taskComputerModelMemory,
       deviceLinkDeviceId,
       remoteHostId,
+      isSshRemoteHost,
       agentLocationAware,
       agentDeviceId,
       effectiveAgentDeviceId,
@@ -7305,7 +7308,7 @@ export function ChatInput({
   const intentTargetAgent = agentSwitchIntent?.target ?? null;
   const sessionEngineFilter = useMemo(() => {
     if (!unifiedModelPanelEnabled) return undefined;
-    if (!sessionId || !vendorKey || remoteHostId || !sessionAgentSwitchSupported) return undefined;
+    if (!sessionId || !vendorKey || isSshRemoteHost || !sessionAgentSwitchSupported) return undefined;
     const currentAgent = runtimeAgentKind ?? vendorKeyToAgentKind(vendorKey);
     if (!currentAgent) return undefined;
     return {
@@ -7360,14 +7363,14 @@ export function ChatInput({
     sessionId,
     vendorKey,
     intentTargetAgent,
-    remoteHostId,
+    isSshRemoteHost,
     runtimeAgentKind,
     sessionAgentSwitchSupported,
     setSessionFavoriteAnchor,
   ]);
 
   const sessionRemoteAgentOptions = useMemo<RemoteAgentSelectorOptions | undefined>(() => {
-    if (!sessionId || !agentLocationAware || remoteHostId || !sessionEngineFilter ||
+    if (!sessionId || !agentLocationAware || isSshRemoteHost || !sessionEngineFilter ||
         sessionOrcaRole === undefined ||
         (sessionOrcaRole !== null && deviceLinkDeviceId && !hostSupportsOrcaAgentRelocation) ||
         (sessionOrcaRemoteWorker && deviceLinkDeviceId && !hostSupportsOrcaRemoteWorkerAgentRelocation)) return undefined;
@@ -7420,7 +7423,7 @@ export function ChatInput({
     deviceLinkDeviceName,
     selfDeviceId,
     taskComputerModelMemory,
-    remoteHostId,
+    isSshRemoteHost,
     sessionEngineFilter,
     sessionOrcaRole,
     sessionOrcaRemoteWorker,
@@ -7540,7 +7543,7 @@ export function ChatInput({
       onSwitchStaged?: (revision: number) => void,
     ) => {
       if (settingsLocked) return false;
-      if (sessionId && sessionAgentSwitchSupported && !remoteHostId && runtimeAgentKind &&
+      if (sessionId && sessionAgentSwitchSupported && !isSshRemoteHost && runtimeAgentKind &&
           expectedAgentSwitchRevision === undefined) {
         const intent = builtinAgentSwitchIntent(makerChatStore.getAgentSwitchIntent(sessionId));
         return onSwitchStaged
@@ -7814,7 +7817,7 @@ export function ChatInput({
       showModelSwitchFailure,
       settingsLocked,
       sessionAgentSwitchSupported,
-      remoteHostId,
+      isSshRemoteHost,
       runtimeAgentKind,
     ],
   );
@@ -7831,12 +7834,12 @@ export function ChatInput({
       const select = () => performModelChange(newModelId, expectedAgentSwitchRevision, onSwitchStaged);
       if (!sessionId) return select();
       if (!remoteDeviceId) return effortChangeCoordinatorRef.current.enqueue(sessionId, select);
-      if (sessionAgentSwitchSupported && !remoteHostId && runtimeAgentKind && expectedAgentSwitchRevision === undefined) {
+      if (sessionAgentSwitchSupported && !isSshRemoteHost && runtimeAgentKind && expectedAgentSwitchRevision === undefined) {
         return select();
       }
       return runRemoteModelSelection(sessionId, select);
     },
-    [deviceLinkDeviceId, performModelChange, sessionId, sessionAgentSwitchSupported, remoteHostId, runtimeAgentKind],
+    [deviceLinkDeviceId, performModelChange, sessionId, sessionAgentSwitchSupported, isSshRemoteHost, runtimeAgentKind],
   );
 
   const handleEffortChange = useCallback(
@@ -8091,7 +8094,7 @@ export function ChatInput({
       onSwitchStaged?: (revision: number) => void,
     ) => {
       if (settingsLocked) return false;
-      if (sessionId && sessionAgentSwitchSupported && !remoteHostId && runtimeAgentKind &&
+      if (sessionId && sessionAgentSwitchSupported && !isSshRemoteHost && runtimeAgentKind &&
           expectedAgentSwitchRevision === undefined) {
         const intent = builtinAgentSwitchIntent(makerChatStore.getAgentSwitchIntent(sessionId));
         return performAgentSwitch(intent?.target ?? runtimeAgentKind,
@@ -8430,7 +8433,7 @@ export function ChatInput({
       showModelSwitchFailure,
       settingsLocked,
       sessionAgentSwitchSupported,
-      remoteHostId,
+      isSshRemoteHost,
       runtimeAgentKind,
     ],
   );
@@ -8457,12 +8460,12 @@ export function ChatInput({
       );
       if (!sessionId) return select();
       if (!remoteDeviceId) return effortChangeCoordinatorRef.current.enqueue(sessionId, select);
-      if (sessionAgentSwitchSupported && !remoteHostId && runtimeAgentKind && expectedAgentSwitchRevision === undefined) {
+      if (sessionAgentSwitchSupported && !isSshRemoteHost && runtimeAgentKind && expectedAgentSwitchRevision === undefined) {
         return select();
       }
       return runRemoteModelSelection(sessionId, select);
     },
-    [deviceLinkDeviceId, performProviderChange, sessionId, sessionAgentSwitchSupported, remoteHostId, runtimeAgentKind],
+    [deviceLinkDeviceId, performProviderChange, sessionId, sessionAgentSwitchSupported, isSshRemoteHost, runtimeAgentKind],
   );
 
   sameEngineReselectRef.current = {
@@ -8477,7 +8480,7 @@ export function ChatInput({
       const targetLocation = targetAgentDeviceId === undefined ? effectiveAgentDeviceId : targetAgentDeviceId;
       const crossLocation = targetLocation !== effectiveAgentDeviceId;
       if (crossLocation || providerId === null) {
-        if (!sessionAgentSwitchSupported || remoteHostId) return false;
+        if (!sessionAgentSwitchSupported || isSshRemoteHost) return false;
         return performAgentSwitchRef.current(agent, modelId, providerId, {
           ...(effort ? { effort } : {}),
           ...(targetFastMode !== undefined ? { fastMode: targetFastMode } : {}),
@@ -9032,7 +9035,7 @@ export function ChatInput({
         !unifiedPanelActive &&
         sessionId &&
         vendorKey &&
-        !remoteHostId &&
+        !isSshRemoteHost &&
         sessionAgentSwitchSupported
           ? {
               currentVendor: vendorKey,

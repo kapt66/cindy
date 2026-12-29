@@ -276,7 +276,7 @@ describe('ChatInput model source switching wiring', () => {
     expect(guard.slice(legacyPiGuard, zeroUsagePass)).toContain('return false;');
     expect(sshHostGuard).toBeGreaterThan(-1);
     expect(sshHostGuard).toBeLessThan(catalogTargetResolution);
-    expect(guard).toContain('if (remoteHostId && (!hasVerifiedWindows || !hasVerifiedUsage)) return false;');
+    expect(guard).toContain('if (isSshRemoteHost && (!hasVerifiedWindows || !hasVerifiedUsage)) return false;');
     expect(remoteGuard).toBeLessThan(remoteBlock);
     const shrinkGate = guard.slice(remoteGuard, remoteBlock);
     expect(shrinkGate).toContain('targetContextWindow >= currentContextWindow');
@@ -295,8 +295,8 @@ describe('ChatInput model source switching wiring', () => {
     expect(remoteBlock).toBeLessThan(warningPath);
     expect(remoteBlock).toBeLessThan(confirmPath);
     const blocked = guard.slice(remoteBlock, warningPath);
-    expect(guard).toContain('(remoteHostId || remoteDeviceId)');
-    expect(guard.indexOf('(remoteHostId || remoteDeviceId)')).toBeLessThan(remoteBlock);
+    expect(guard).toContain('(isSshRemoteHost || remoteDeviceId)');
+    expect(guard.indexOf('(isSshRemoteHost || remoteDeviceId)')).toBeLessThan(remoteBlock);
     expect(blocked).toContain("verdict.level === 'danger' || verdict.level === 'overflow'");
     expect(blocked).toContain('overflowDescriptionRemote');
     expect(blocked).toContain('toast.error(');

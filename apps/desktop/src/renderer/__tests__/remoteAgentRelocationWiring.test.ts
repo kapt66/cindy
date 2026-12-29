@@ -64,7 +64,7 @@ describe('ChatInput:换位置进切换事务', () => {
       '&& (registeredIntent.agentDeviceId === relocateTo || ' +
       '(registeredIntentRev !== intentRevAtSend && relocateTo === undefined && ' +
       'registeredIntent.agentDeviceId === agentDeviceId && ' +
-      '(agentDeviceId !== null || (!deviceLinkDeviceId && !remoteHostId))));',
+      '(agentDeviceId !== null || (!deviceLinkDeviceId && !isSshRemoteHost))));',
     );
     expect(chatInputSource).toContain(
       '...(relocateTo !== undefined ? { agentDeviceId: relocateTo } : {}),',
@@ -83,7 +83,7 @@ describe('ChatInput:换位置进切换事务', () => {
 
   it('只对本机任务、或支持远程 Agent 的被控端任务开放,且要能走切换事务', () => {
     expect(chatInputSource).toContain(
-      'if (!sessionId || !agentLocationAware || remoteHostId || !sessionEngineFilter ||\n' +
+      'if (!sessionId || !agentLocationAware || isSshRemoteHost || !sessionEngineFilter ||\n' +
         '        sessionOrcaRole === undefined ||\n' +
         '        (sessionOrcaRole !== null && deviceLinkDeviceId && !hostSupportsOrcaAgentRelocation) ||\n' +
         '        (sessionOrcaRemoteWorker && deviceLinkDeviceId && !hostSupportsOrcaRemoteWorkerAgentRelocation)) return undefined;',
@@ -99,7 +99,7 @@ describe('被控电脑上的任务:换 Agent 所在电脑', () => {
     const block = chatInputSource.slice(start, chatInputSource.indexOf('}));\n', start));
     for (const guard of [
       '!!deviceLinkDeviceId',
-      '!remoteHostId',
+      '!isSshRemoteHost',
       '!sharedGuest',
       'remoteAgentDevices !== undefined',
       '(!sessionId ||',
@@ -151,7 +151,7 @@ describe('被控电脑上的任务:换 Agent 所在电脑', () => {
 
   it('老会话远程设备失权或目录不支持时：保留多设备 rail 且目录结算后回退浏览本机', () => {
     expect(chatInputSource).toContain(
-      'const hasRemoteAgentRail =\n    agentLocationAware && !remoteHostId && Boolean(remoteAgentDevices && remoteAgentDevices.length > 0);',
+      'const hasRemoteAgentRail =\n    agentLocationAware && !isSshRemoteHost && Boolean(remoteAgentDevices && remoteAgentDevices.length > 0);',
     );
     expect(chatInputSource).toContain(
       'const unifiedModelPanelEnabled = !catalogDeviceId || !remoteProviders.unsupported || hasRemoteAgentRail;',

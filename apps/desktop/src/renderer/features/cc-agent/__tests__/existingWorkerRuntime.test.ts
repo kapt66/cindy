@@ -233,7 +233,7 @@ describe('runtime writes', () => {
       decision: 'effective',
       selection: { model: 'routed-model', effort: 'low', group, routeTaskEffort: null },
     });
-    expect(api.resolve).toHaveBeenCalledWith({ selection: group, context: {}, existingSession: true });
+    expect(api.resolve).toHaveBeenCalledWith({ selection: group, context: {}, existingSession: true, sessionId: 'worker-task' });
     expect(api.local.setModel).toHaveBeenCalledWith('worker-task', 'routed-model', 'provider', undefined, {
       effort: 'low', fastMode: false,
     });
@@ -263,7 +263,7 @@ describe('runtime writes', () => {
       selection: { model: 'routed-model', effort: 'xhigh', routeTaskEffort: 'xhigh', group },
     });
     expect(api.resolve).toHaveBeenCalledWith({
-      selection: group, context: { effort: 'xhigh', taskEffort: true }, existingSession: true,
+      selection: group, context: { effort: 'xhigh', taskEffort: true }, existingSession: true, sessionId: 'worker-task',
     });
     expect(api.bindSession).toHaveBeenCalledWith({
       sessionId: 'worker-task', selection: group, route: { agentKind: 'codex', providerId: 'provider', model: 'routed-model' },
@@ -321,7 +321,7 @@ describe('runtime writes', () => {
       selection: { routeTaskEffort: 'high', fastMode: true },
     });
     expect(api.resolve).toHaveBeenCalledWith({
-      selection: group, context: { effort: 'high', taskEffort: true, fastMode: true }, existingSession: true,
+      selection: group, context: { effort: 'high', taskEffort: true, fastMode: true }, existingSession: true, sessionId: 'worker-task',
     });
     expect(api.bindSession).toHaveBeenCalledWith(expect.objectContaining({
       confirmBinding: true, taskEffort: true, taskEffortLevel: 'high',

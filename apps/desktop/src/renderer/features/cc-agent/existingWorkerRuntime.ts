@@ -1,4 +1,5 @@
 import { isScopedPeer } from '@cindy/device-link';
+import { asSshRemoteHostId } from '@/lib/remoteCodexModelHost';
 import { parseAgentCapabilities, type AgentCapabilities } from '@/hooks/useAgentCapabilities';
 import type { Session } from '@/lib/ccAgent.types';
 import { getSessionOnDevice, makerApiForDevice } from '@/lib/makerTransport';
@@ -100,7 +101,7 @@ export async function readWorkerRuntimeSession(target: WorkerRuntimeTarget, team
     throw error;
   }
   const remoteLead = session?.orcaRemoteLead;
-  if (!session || session.id !== target.sessionId || session.status !== 'active' || session.remoteHostId || session.source === 'shared'
+  if (!session || session.id !== target.sessionId || session.status !== 'active' || asSshRemoteHostId(session.remoteHostId) !== null || session.source === 'shared'
     || (session.deviceLinkDeviceId && session.deviceLinkDeviceId !== target.deviceId)
     || (target.crossDevice
       ? !remoteLead || remoteLead.releasedAt !== undefined || remoteLead.leadSessionId !== team.leadSessionId
@@ -393,7 +394,12 @@ export async function saveWorkerRuntime(
     const routeTaskEffort = normalized.routeTaskEffort ?? null;
     const context = { ...(routeTaskEffort ? { effort: routeTaskEffort, taskEffort: true as const } : {}),
       ...(normalized.fastMode ? { fastMode: normalized.fastMode } : {}) };
-    const options = { existingSession: true as const, throwOnError: true as const };
+    const options = {
+      existingSession: true as const,
+      throwOnError: true as const,
+      ...(read.session.remoteHostId ? { remoteHostId: read.session.remoteHostId } : {}),
+      sessionId: read.session.id,
+    };
     const result = deviceId
       ? await resolveDeviceModelGroup(deviceId, group, context, undefined, { ...options, remoteInvocableOnly: true })
       : await resolveModelGroup(group, context, undefined, options);

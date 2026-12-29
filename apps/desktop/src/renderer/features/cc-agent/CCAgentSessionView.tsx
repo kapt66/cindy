@@ -1,3 +1,4 @@
+import { asSshRemoteHostId } from '@/lib/remoteCodexModelHost';
 import { useSessionMessageNavigation } from './hooks/useSessionMessageNavigation';
 import { buildContextUsageCreateOpts } from './contextUsageCreateOpts';
 import { SessionHistorySearch } from './SessionHistorySearch';
@@ -2442,7 +2443,7 @@ function CCAgentSessionContent({
   const pluginEngineTask = isPluginEngineKind(session?.agentKind);
   const pluginEngineDeviceId = rightSidebarDeviceLinkDeviceId ?? undefined;
   const pluginEngineOnTaskComputer = !!session && !isSharedTaskPeer(pluginEngineDeviceId)
-    && !session.remoteHostId;
+    && asSshRemoteHostId(session.remoteHostId) === null;
   const scheduleSessionInfo = useAutomationScheduleSessionInfo(sessionId);
   const pluginEngineSwitchEligible = pluginEngineOnTaskComputer && !!sessionId && !readOnly
     && isPluginEngineSwitchSourceAllowed(session.source)
@@ -2676,6 +2677,16 @@ function CCAgentSessionContent({
     ],
   );
   const switchablePluginEngines = useMemo<readonly PluginEngineChoice[]>(() => {
+    const filterCombinable = (choices: readonly PluginEngineChoice[]) => {
+      if (!isCombinableRemoteHost) return choices;
+      return choices.filter((engine) => {
+        if (pluginEngineHostProviderIdFromProviderId(engine.providerId)) return false;
+        if (!engine.deviceId) return engine.remoteWorkspace === true;
+        if (engine.remoteWorkspace !== true && engine.remoteUse?.supported !== true) return false;
+        if (isProviderShareAgentDeviceId(engine.deviceId) && engine.remoteUse?.shareSupported === false) return false;
+        return true;
+      });
+    };
     const remote = remotePluginEngineChoices(
       switchPluginEngineDevices,
       devicePluginEngines,
@@ -2684,12 +2695,14 @@ function CCAgentSessionContent({
       pluginEngineDeviceId ? undefined : remoteDisable,
     );
     if (pluginEngineDeviceId && remote.length === 0) {
-      return pluginEngineAgentDeviceId
-        ? [
-            ...pluginEngines.filter((engine) => engine.providerId !== session?.providerId),
-            ...(pluginEngine ? [pluginEngine] : []),
-          ]
-        : pluginEngines;
+      return filterCombinable(
+        pluginEngineAgentDeviceId
+          ? [
+              ...pluginEngines.filter((engine) => engine.providerId !== session?.providerId),
+              ...(pluginEngine ? [pluginEngine] : []),
+            ]
+          : pluginEngines,
+      );
     }
     const combined: PluginEngineChoice[] = pluginEngineDeviceId
       ? [...pluginEngines, ...remote]
@@ -2712,12 +2725,13 @@ function CCAgentSessionContent({
         });
       }
     }
-    return hydratedHubPluginEngines.length > 0
+    const result = hydratedHubPluginEngines.length > 0
       ? mergeHydratedHubPluginEngineChoices(combined, hydratedHubPluginEngines)
       : combined;
+    return filterCombinable(result);
   }, [pluginEngineDeviceId, pluginEngineAgentDeviceId, pluginEngines, session?.providerId, pluginEngine,
     switchPluginEngineDevices, devicePluginEngines, localPluginEngines, pendingPluginEngineDeviceId, pluginEngineSwitchIntent?.providerId,
-    switchPluginEngineCatalogueKey, remoteDisable, hydratedHubPluginEngines]);
+    switchPluginEngineCatalogueKey, remoteDisable, hydratedHubPluginEngines, isCombinableRemoteHost]);
   const controlledShareIds = useMemo(
     () =>
       remoteDeviceId
@@ -2731,7 +2745,7 @@ function CCAgentSessionContent({
   );
   const controlledAgentLocation =
     !!remoteDeviceId &&
-    !session?.remoteHostId &&
+    (!session?.remoteHostId || isCombinableRemoteHost) &&
     !isSharedTaskPeer(remoteDeviceId) &&
     controlledTaskSupportsAgentLocation(session) &&
     (!!controlledModelRoute.catalogHostDeviceId || controlledTaskAgentLocationReadable({
