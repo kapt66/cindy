@@ -5867,7 +5867,23 @@
         "diagPairing": "L’appairage est toujours en cours. Actualisez dans un instant pour vérifier le dernier état.",
         "diagManualConflict": "Conflit avec un partage manuel existant. Supprimez d’abord le partage manuel puis réessayez.",
         "diagClosed": "Cette source partagée a été fermée par un administrateur.",
-        "diagErrorOnly": "Cette source a signalé une erreur de synchronisation."
+        "diagErrorOnly": "Cette source a signalé une erreur de synchronisation.",
+        "usageManage": {
+          "title": "Partage et utilisation",
+          "allTab": "Toutes les sources",
+          "tabSwitcherAria": "Sélectionner une source",
+          "refresh": "Actualiser",
+          "scopeSummary": "{{included}} sur {{total}} sources agrégées",
+          "notSharedCount": "{{count}} sans utilisation partagée",
+          "offlineCount": "{{count}} hors ligne ou indisponibles",
+          "failedCount": "{{count}} échecs de chargement",
+          "emptySources": "Aucune source partagée n’est disponible pour le moment.",
+          "emptySummary": "Aucune donnée d’utilisation n’est disponible pour le moment. Certaines sources sont peut-être hors ligne ou ne partagent pas leur utilisation.",
+          "sourceOfflineTitle": "{{source}} est actuellement hors ligne ou déconnecté",
+          "sourceOfflineDesc": "Vérifiez que la Liaison d’appareils est activée et que l’appareil cible est en ligne, puis réessayez.",
+          "shareUnavailableTitle": "L’utilisation partagée de {{source}} est indisponible",
+          "shareUnavailableDesc": "Ce partage n’est pas encore actif, est en pause ou l’appareil partageur doit être mis à jour."
+        }
       }
     },
     "experimental": {

@@ -5867,7 +5867,23 @@
         "diagPairing": "El emparejamiento sigue en curso. Actualiza en un momento para ver el estado más reciente.",
         "diagManualConflict": "Conflicto con una compartición manual existente. Elimina primero la compartición manual y vuelve a intentarlo.",
         "diagClosed": "Un administrador cerró esta fuente compartida.",
-        "diagErrorOnly": "Esta fuente informó de un error de sincronización."
+        "diagErrorOnly": "Esta fuente informó de un error de sincronización.",
+        "usageManage": {
+          "title": "Uso compartido y consumo",
+          "allTab": "Todas las fuentes",
+          "tabSwitcherAria": "Seleccionar fuente",
+          "refresh": "Actualizar",
+          "scopeSummary": "{{included}} de {{total}} fuentes agregadas",
+          "notSharedCount": "{{count}} sin consumo compartido",
+          "offlineCount": "{{count}} sin conexión o no disponibles",
+          "failedCount": "{{count}} con error de carga",
+          "emptySources": "No hay fuentes compartidas disponibles en este momento.",
+          "emptySummary": "No hay datos de consumo disponibles por ahora. Algunas fuentes pueden estar sin conexión o tener el consumo compartido desactivado.",
+          "sourceOfflineTitle": "{{source}} está sin conexión o desconectado",
+          "sourceOfflineDesc": "Asegúrate de que Enlace de dispositivo esté activado y el dispositivo de destino esté en línea, e inténtalo de nuevo.",
+          "shareUnavailableTitle": "El consumo compartido de {{source}} no está disponible",
+          "shareUnavailableDesc": "Esta compartición aún no está activa, está en pausa o el dispositivo que comparte necesita actualizarse."
+        }
       }
     },
     "experimental": {

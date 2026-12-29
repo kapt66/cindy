@@ -12,7 +12,7 @@ import { makerChatStore, type AgentSwitchIntentRecord } from '@/lib/makerChatSto
 import { worktreeCreationStore } from '@/lib/worktreeCreationStore';
 import type { ProviderView } from '@cindy/model-providers';
 import { modelGroupSourceKey, type ModelGroupSourceRoute } from '../../../shared/modelGroups';
-import { localProviderTaskIndex, rankProviderTasks, providerTaskSummary, attributeProviderTask, currentTaskRouteSelection, providerTaskKey, providerTaskPendingLocalRouteSelection, providerTaskModels, resolveProviderTaskNextTurn, type ProviderTaskAttribution, type ProviderTaskRow, type ProviderTaskRouteIndex, type ProviderTaskUsage } from './providerTaskRows';
+import { OTHER_ROUTE_TASK_SOURCE, localProviderTaskIndex, rankProviderTasks, providerTaskSummary, attributeProviderTask, currentTaskRouteSelection, providerTaskKey, providerTaskPendingLocalRouteSelection, providerTaskModels, resolveProviderTaskNextTurn, type ProviderTaskAttribution, type ProviderTaskRow, type ProviderTaskRouteIndex, type ProviderTaskUsage } from './providerTaskRows';
 
 interface ProviderTaskLocalDetails {
   pendingIssueConfirm: boolean;
@@ -40,11 +40,20 @@ export function useRouteProviderTasks(route: ModelGroupSourceRoute, index: Provi
   return { usages, total };
 }
 
+export function useMekaHubProviderTasks(
+  sourceKeys: ReadonlySet<string>,
+  index: ProviderTaskRouteIndex,
+): ProviderTaskUsage {
+  const { rows, truncated } = useProviderTaskUsages(index, null, index.local, undefined, sourceKeys);
+  return useMemo(() => ({ rows, summary: providerTaskSummary(rows, truncated) }), [rows, truncated]);
+}
+
 function useProviderTaskUsages(
   index: ProviderTaskRouteIndex | undefined,
   providerKey: string | null,
   providers: readonly ProviderView[],
   route?: ModelGroupSourceRoute,
+  explicitSourceKeys?: ReadonlySet<string>,
 ) {
   const { sessions } = useCCSessions({ includeArchived: 'active' });
   const selfDeviceId = useCurrentAuthDeviceId();
@@ -55,27 +64,35 @@ function useProviderTaskUsages(
   const shown = useWindowShown();
   const currentIndex = useMemo(() => index ? { ...index, selfDeviceId }
     : localProviderTaskIndex(providers, providerKey ?? '', selfDeviceId), [index, providers, providerKey, selfDeviceId]);
-  const routeSources = useMemo(() => route ? new Set(route.sources.map(modelGroupSourceKey)) : undefined, [route?.sources]);
+  const routeSources = useMemo(
+    () => (route ? new Set(route.sources.map(modelGroupSourceKey)) : explicitSourceKeys),
+    [route?.sources, explicitSourceKeys],
+  );
   const { candidates, attributions } = useMemo(() => {
     const attributions = new Map<string, ProviderTaskAttribution>();
     const candidates: typeof sessions = [];
     if (providerKey === '') return { candidates, attributions };
+    if (providerKey === null && !route && (!explicitSourceKeys || explicitSourceKeys.size === 0)) {
+      return { candidates, attributions };
+    }
     for (const session of sessions) {
-      if (providerKey === null) {
+      if (providerKey === null && route) {
         const binding = session.modelGroupBinding;
         const current = session.modelGroupCurrentBinding;
         const selection = currentTaskRouteSelection(session);
         if (!selection || (selection.deviceId && selection.deviceId !== selfDeviceId)) continue;
         const parentId = current ? current.parentId : binding?.pendingSwitch ? undefined : binding?.parentId;
-        if ((parentId ?? selection.id) !== route?.id) continue;
+        if ((parentId ?? selection.id) !== route.id) continue;
       }
       const attribution = attributeProviderTask(session, currentIndex, routeSources);
-      if (!attribution || (providerKey !== null && attribution.key !== providerKey)) continue;
+      if (!attribution) continue;
+      if (providerKey !== null && attribution.key !== providerKey) continue;
+      if (providerKey === null && !route && attribution.key === OTHER_ROUTE_TASK_SOURCE) continue;
       candidates.push(session);
       attributions.set(session.id, attribution);
     }
     return { candidates, attributions };
-  }, [sessions, providerKey, route?.id, routeSources, selfDeviceId, currentIndex]);
+  }, [sessions, providerKey, route, routeSources, explicitSourceKeys, selfDeviceId, currentIndex]);
   const watchRoutes = shown && candidates.some(session => providerTaskPendingLocalRouteSelection(session, selfDeviceId));
   const { config } = useModelGroups(watchRoutes, { includeHidden: true });
   const getLocalDetails = useMemo(() => {

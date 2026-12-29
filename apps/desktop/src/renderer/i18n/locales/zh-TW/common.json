@@ -5867,7 +5867,23 @@
         "diagPairing": "正在自動配對中，可稍後重新整理查看最新狀態。",
         "diagManualConflict": "與現有手動共享衝突，先移除手動共享後再重新整理重試。",
         "diagClosed": "此共享來源已被管理員關閉。",
-        "diagErrorOnly": "此來源回報了同步異常。"
+        "diagErrorOnly": "此來源回報了同步異常。",
+        "usageManage": {
+          "title": "共享與用量",
+          "allTab": "全部彙總",
+          "tabSwitcherAria": "選擇要檢視的來源",
+          "refresh": "重新整理彙總",
+          "scopeSummary": "已彙總 {{included}} / {{total}} 個來源",
+          "notSharedCount": "{{count}} 個未公開用量",
+          "offlineCount": "{{count}} 個離線或未就緒",
+          "failedCount": "{{count}} 個讀取失敗",
+          "emptySources": "目前暫無可管理的共享來源。",
+          "emptySummary": "目前沒有可彙總的用量資料，部分來源可能離線或未開啟用量公開。",
+          "sourceOfflineTitle": "{{source}} 目前離線或未連線",
+          "sourceOfflineDesc": "請確保裝置互聯已開啟且目標裝置在線後重試。",
+          "shareUnavailableTitle": "{{source}} 暫不可檢視共享用量",
+          "shareUnavailableDesc": "此共享連線尚未就緒、已暫停或分享方用戶端需要更新。"
+        }
       }
     },
     "experimental": {

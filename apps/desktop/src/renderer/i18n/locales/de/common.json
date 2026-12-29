@@ -5867,7 +5867,23 @@
         "diagPairing": "Die Kopplung läuft noch. Aktualisiere in einem Moment für den neuesten Status.",
         "diagManualConflict": "Konflikt mit einer bestehenden manuellen Freigabe. Entferne diese zuerst und versuche es erneut.",
         "diagClosed": "Diese geteilte Quelle wurde von der Administration geschlossen.",
-        "diagErrorOnly": "Diese Quelle hat einen Synchronisierungsfehler gemeldet."
+        "diagErrorOnly": "Diese Quelle hat einen Synchronisierungsfehler gemeldet.",
+        "usageManage": {
+          "title": "Freigabe & Nutzung",
+          "allTab": "Alle Quellen",
+          "tabSwitcherAria": "Quelle auswählen",
+          "refresh": "Aktualisieren",
+          "scopeSummary": "{{included}} von {{total}} Quellen zusammengefasst",
+          "notSharedCount": "{{count}} ohne geteilte Nutzung",
+          "offlineCount": "{{count}} offline oder nicht verfügbar",
+          "failedCount": "{{count}} nicht geladen",
+          "emptySources": "Derzeit sind keine geteilten Quellen verfügbar.",
+          "emptySummary": "Derzeit sind keine Nutzungsdaten verfügbar. Einige Quellen sind möglicherweise offline oder teilen ihre Nutzung nicht.",
+          "sourceOfflineTitle": "{{source}} ist derzeit offline oder getrennt",
+          "sourceOfflineDesc": "Stelle sicher, dass die Geräteverknüpfung aktiviert und das Zielgerät online ist, und versuche es erneut.",
+          "shareUnavailableTitle": "Geteilte Nutzung für {{source}} nicht verfügbar",
+          "shareUnavailableDesc": "Diese Freigabe ist noch nicht aktiv, pausiert oder das teilende Gerät benötigt ein Update."
+        }
       }
     },
     "experimental": {

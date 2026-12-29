@@ -5867,7 +5867,23 @@
         "diagPairing": "Pairing is still in progress. Refresh in a moment to check the latest status.",
         "diagManualConflict": "Conflicts with an existing manual share. Remove the manual share first, then retry.",
         "diagClosed": "This shared source has been closed by an administrator.",
-        "diagErrorOnly": "This source reported a sync error."
+        "diagErrorOnly": "This source reported a sync error.",
+        "usageManage": {
+          "title": "Sharing & Usage",
+          "allTab": "All Sources",
+          "tabSwitcherAria": "Select source",
+          "refresh": "Refresh",
+          "scopeSummary": "Aggregated {{included}} of {{total}} sources",
+          "notSharedCount": "{{count}} usage not shared",
+          "offlineCount": "{{count}} offline or unavailable",
+          "failedCount": "{{count}} failed to load",
+          "emptySources": "No shared sources are currently available.",
+          "emptySummary": "No usage data is currently available. Some sources may be offline or have usage sharing disabled.",
+          "sourceOfflineTitle": "{{source}} is currently offline or disconnected",
+          "sourceOfflineDesc": "Make sure Device Link is enabled and the target device is online, then try again.",
+          "shareUnavailableTitle": "Shared usage is unavailable for {{source}}",
+          "shareUnavailableDesc": "This share is not active yet, is paused, or the sharing device needs an update."
+        }
       }
     },
     "experimental": {

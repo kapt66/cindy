@@ -5867,7 +5867,23 @@
         "diagPairing": "O emparelhamento ainda está em curso. Atualize dentro de momentos para verificar o estado mais recente.",
         "diagManualConflict": "Conflito com uma partilha manual existente. Remova primeiro a partilha manual e tente novamente.",
         "diagClosed": "Esta fonte partilhada foi encerrada por um administrador.",
-        "diagErrorOnly": "Esta fonte comunicou um erro de sincronização."
+        "diagErrorOnly": "Esta fonte comunicou um erro de sincronização.",
+        "usageManage": {
+          "title": "Partilha e utilização",
+          "allTab": "Todas as fontes",
+          "tabSwitcherAria": "Selecionar fonte",
+          "refresh": "Atualizar",
+          "scopeSummary": "{{included}} de {{total}} fontes agregadas",
+          "notSharedCount": "{{count}} sem utilização partilhada",
+          "offlineCount": "{{count}} offline ou indisponíveis",
+          "failedCount": "{{count}} falharam ao carregar",
+          "emptySources": "Não existem fontes partilhadas disponíveis de momento.",
+          "emptySummary": "Não existem dados de utilização disponíveis de momento. Algumas fontes podem estar offline ou com a partilha de utilização desativada.",
+          "sourceOfflineTitle": "{{source}} está offline ou desligado",
+          "sourceOfflineDesc": "Certifique-se de que a Ligação de dispositivos está ativa e o dispositivo de destino está online e tente novamente.",
+          "shareUnavailableTitle": "Utilização partilhada indisponível para {{source}}",
+          "shareUnavailableDesc": "Esta partilha ainda não está ativa, está em pausa ou o dispositivo que partilha precisa de atualização."
+        }
       }
     },
     "experimental": {

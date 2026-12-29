@@ -515,4 +515,107 @@ describe('provider tasks in use', () => {
     expect(providerTaskSummary(rows.slice(3))).toMatchObject({ status: 'error', count: 1 });
     expect(providerTaskSummary(rows.slice(4))).toMatchObject({ status: 'idle', count: 1 });
   });
+
+  it('attributes PSB/MCPR shared Codex tasks, hidden shares, and own_device ACP engines via routeSourceKeys while still excluding SSH Codex', () => {
+    const shareOpenAiKey = modelGroupSourceKey({ providerId: 'openai', agentDeviceId: 'share:sh-hidden' });
+    const ownDeviceOpenAiKey = modelGroupSourceKey({ providerId: 'openai', agentDeviceId: 'dev-oregon' });
+    const ownDeviceAcpKey = modelGroupSourceKey({ providerId: 'acp-plugin:antigravity:agy', agentDeviceId: 'dev-oregon' });
+    const shareAcpKey = modelGroupSourceKey({ providerId: 'acp-plugin:antigravity:agy', agentDeviceId: 'share:sh-acp' });
+    const routeKeys = new Set([shareOpenAiKey, ownDeviceOpenAiKey, ownDeviceAcpKey, shareAcpKey]);
+
+    const index: ProviderTaskRouteIndex = {
+      selfDeviceId: 'dev-self',
+      local: providers,
+      remote: new Map([
+        ['dev-oregon', { providers: [provider('openai', { remoteInvocationEnabled: true })] }],
+      ]),
+      shares: [
+        { shareId: 'sh-hidden', providerId: 'openai' },
+        { shareId: 'sh-acp', providerId: 'acp-plugin:antigravity:agy' },
+      ],
+      engines: [],
+      engineIdentities: [
+        {
+          deviceId: 'dev-oregon',
+          engine: {
+            providerId: 'acp-plugin:antigravity:agy',
+            name: 'Antigravity',
+            models: [{ id: 'gemini-3-pro', displayName: 'Gemini 3 Pro' }],
+          },
+        },
+        {
+          deviceId: 'share:sh-acp',
+          engine: {
+            providerId: 'acp-plugin:antigravity:agy',
+            name: 'Shared Antigravity',
+            models: [{ id: 'gemini-3-pro', displayName: 'Gemini 3 Pro' }],
+          },
+        },
+      ],
+      visible: new Set(),
+      foldedInto: new Map(),
+      groupMembers: new Map(),
+    };
+
+    const psbShareCodex = task('psb-share-codex', {
+      remoteHostId: 'psb:ws-1',
+      agentKind: 'codex',
+      agentDeviceId: 'share:sh-hidden',
+      providerId: 'openai',
+    });
+    const mcprOwnCodex = task('mcpr-own-codex', {
+      remoteHostId: 'mcpr:inst-1',
+      agentKind: 'codex',
+      agentDeviceId: 'dev-oregon',
+      providerId: 'openai',
+    });
+    const ownAcp = task('own-acp', {
+      agentKind: 'acp' as Session['agentKind'],
+      agentDeviceId: 'dev-oregon',
+      providerId: 'acp-plugin:antigravity:agy',
+      model: 'gemini-3-pro',
+    });
+    const hiddenShareAcp = task('share-acp', {
+      agentKind: 'acp' as Session['agentKind'],
+      agentDeviceId: 'share:sh-acp',
+      providerId: 'acp-plugin:antigravity:agy',
+      model: 'gemini-3-pro',
+    });
+    const sshCodex = task('ssh-codex', {
+      remoteHostId: 'ssh:box-1',
+      agentKind: 'codex',
+      agentDeviceId: 'dev-oregon',
+      providerId: 'openai',
+    });
+    const psbLocalCodex = task('psb-local-codex', {
+      remoteHostId: 'psb:ws-1',
+      agentKind: 'codex',
+      agentDeviceId: null,
+      providerId: 'openai',
+    });
+    const psbSelfCodex = task('psb-self-codex', {
+      remoteHostId: 'psb:ws-1',
+      agentKind: 'codex',
+      agentDeviceId: 'dev-self',
+      providerId: 'openai',
+    });
+    const unrelatedLocal = task('unrelated-local', { providerId: 'xd' });
+
+    expect(attributeProviderTask(psbShareCodex, index, routeKeys)?.key).toBe(shareOpenAiKey);
+    expect(attributeProviderTask(mcprOwnCodex, index, routeKeys)?.key).toBe(ownDeviceOpenAiKey);
+    expect(attributeProviderTask(ownAcp, index, routeKeys)).toMatchObject({
+      key: ownDeviceAcpKey,
+      modelName: 'Gemini 3 Pro',
+      pluginEngine: { name: 'Antigravity' },
+    });
+    expect(attributeProviderTask(hiddenShareAcp, index, routeKeys)).toMatchObject({
+      key: shareAcpKey,
+      modelName: 'Gemini 3 Pro',
+      pluginEngine: { name: 'Shared Antigravity' },
+    });
+    expect(attributeProviderTask(sshCodex, index, routeKeys)).toBeNull();
+    expect(attributeProviderTask(psbLocalCodex, index, routeKeys)).toBeNull();
+    expect(attributeProviderTask(psbSelfCodex, index, routeKeys)).toBeNull();
+    expect(attributeProviderTask(unrelatedLocal, index, routeKeys)?.key).toBe(OTHER_ROUTE_TASK_SOURCE);
+  });
 });

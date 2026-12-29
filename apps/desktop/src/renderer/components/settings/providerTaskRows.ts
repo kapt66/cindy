@@ -1,5 +1,6 @@
 import { actualSourceIdForModel, effectiveSourceIdForModel, findCatalogModel, displayNameOfStoredModelId, unifiedModelKeyId, type ProviderView, type ListedSourceRef } from '@cindy/model-providers';
 import { dbToMakerAgentKind, isPluginEngineKind, normalizeDbEngineKind } from '../../../shared/agentKindConversion';
+import { isPluginEngineRemoteHostId } from '../../../shared/meka-router';
 import { providerShareIdOfAgentDeviceId } from '../../../shared/providerShare';
 import { pluginEngineHostProviderIdFromProviderId, pluginEngineKeyFromProviderId, type PluginEngineView } from '../../../shared/pluginEngines';
 import { resolvePluginPageListActivity } from '@cindy/maker-shared/session-list';
@@ -161,11 +162,17 @@ export const OTHER_ROUTE_TASK_SOURCE = 'other';
 export function attributeProviderTask(
   session: Session, index: ProviderTaskRouteIndex, routeSourceKeys?: ReadonlySet<string>,
 ): ProviderTaskAttribution | null {
-  if (session.status !== 'active' || session.hiddenAt || session.deviceLinkDeviceId
-    || (session.remoteHostId && session.agentKind === 'codex')) return null;
+  if (session.status !== 'active' || session.hiddenAt || session.deviceLinkDeviceId) return null;
+  const deviceId = currentTaskDeviceId(session, index);
+  if (
+    session.remoteHostId &&
+    session.agentKind === 'codex' &&
+    !(isPluginEngineRemoteHostId(session.remoteHostId) && deviceId !== null)
+  ) {
+    return null;
+  }
   const route = session.runtimeEffective ?? session;
   const explicit = route.providerId?.trim() || null;
-  const deviceId = currentTaskDeviceId(session, index);
   const shareId = providerShareIdOfAgentDeviceId(deviceId);
   const share = shareId ? index.shares.find(item => item.shareId === shareId) : undefined;
   if (shareId && !share && !routeSourceKeys) return null;

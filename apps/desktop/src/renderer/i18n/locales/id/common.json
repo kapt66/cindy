@@ -5857,7 +5857,23 @@
         "diagPairing": "Pemasangan masih berlangsung. Muat ulang sesaat lagi untuk melihat status terbaru.",
         "diagManualConflict": "Bentrok dengan berbagi manual yang sudah ada. Hapus berbagi manual terlebih dahulu lalu coba lagi.",
         "diagClosed": "Sumber bersama ini telah ditutup oleh administrator.",
-        "diagErrorOnly": "Sumber ini melaporkan galat sinkronisasi."
+        "diagErrorOnly": "Sumber ini melaporkan galat sinkronisasi.",
+        "usageManage": {
+          "title": "Berbagi & Penggunaan",
+          "allTab": "Semua Sumber",
+          "tabSwitcherAria": "Pilih sumber",
+          "refresh": "Muat ulang",
+          "scopeSummary": "Menggabungkan {{included}} dari {{total}} sumber",
+          "notSharedCount": "{{count}} tidak membagikan penggunaan",
+          "offlineCount": "{{count}} luring atau tidak tersedia",
+          "failedCount": "{{count}} gagal dimuat",
+          "emptySources": "Saat ini tidak ada sumber bersama yang tersedia.",
+          "emptySummary": "Belum ada data penggunaan yang tersedia. Sebagian sumber mungkin luring atau tidak mengaktifkan berbagi penggunaan.",
+          "sourceOfflineTitle": "{{source}} sedang luring atau terputus",
+          "sourceOfflineDesc": "Pastikan Tautan perangkat aktif dan perangkat tujuan daring, lalu coba lagi.",
+          "shareUnavailableTitle": "Penggunaan bersama untuk {{source}} tidak tersedia",
+          "shareUnavailableDesc": "Berbagi ini belum aktif, sedang dijeda, atau perangkat yang membagikan perlu diperbarui."
+        }
       }
     },
     "experimental": {

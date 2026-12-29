@@ -5867,7 +5867,23 @@
         "diagPairing": "正在自动配对中，可稍后刷新查看最新状态。",
         "diagManualConflict": "与已有手动共享冲突，先移除手动共享后再刷新重试。",
         "diagClosed": "该共享来源已被管理员关闭。",
-        "diagErrorOnly": "该来源上报了同步异常。"
+        "diagErrorOnly": "该来源上报了同步异常。",
+        "usageManage": {
+          "title": "共享与用量",
+          "allTab": "全部汇总",
+          "tabSwitcherAria": "选择要查看的来源",
+          "refresh": "刷新汇总",
+          "scopeSummary": "已汇总 {{included}} / {{total}} 个来源",
+          "notSharedCount": "{{count}} 个未公开用量",
+          "offlineCount": "{{count}} 个离线或未就绪",
+          "failedCount": "{{count}} 个读取失败",
+          "emptySources": "当前暂无可管理的共享来源。",
+          "emptySummary": "当前没有可汇总的用量数据，部分来源可能离线或未开启用量公开。",
+          "sourceOfflineTitle": "{{source}} 当前离线或未连接",
+          "sourceOfflineDesc": "请确保设备互联已开启且目标设备在线后重试。",
+          "shareUnavailableTitle": "{{source}} 暂不可查看共享用量",
+          "shareUnavailableDesc": "该共享连接尚未就绪、已暂停或分享方客户端需要更新。"
+        }
       }
     },
     "experimental": {

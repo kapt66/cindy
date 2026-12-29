@@ -76,7 +76,7 @@ export function ProviderTaskMenuItem({ summary, onClick, separator = true }: { s
 
 
 export function useProviderTaskHeader(usage?: ProviderTaskUsage, options?: {
-  providerName: string; routeScoped?: boolean; sourceGroups?: ReadonlyMap<string, string>;
+  providerName: string; routeScoped?: boolean; sourceGroups?: ReadonlyMap<string, string>; routeTotal?: boolean;
 }) {
   const { t } = useTranslation();
   const rootRef = useRef<HTMLDivElement>(null);
@@ -90,6 +90,7 @@ export function useProviderTaskHeader(usage?: ProviderTaskUsage, options?: {
     setOpen(false);
   };
   const hasTasks = !!usage?.summary.total;
+  const routeTotal = options?.routeTotal ?? Boolean(options?.sourceGroups);
   const menuItem = (collapsed: boolean) => collapsed && hasTasks && usage
     ? <ProviderTaskMenuItem summary={usage.summary} onClick={show}/> : null;
   const runningDot = (collapsed: boolean) => collapsed && !!usage?.summary.counts.running
@@ -97,7 +98,7 @@ export function useProviderTaskHeader(usage?: ProviderTaskUsage, options?: {
   const onCloseAutoFocus = (event: Event) => { if (open) event.preventDefault(); };
   return {
     rootRef,
-    usageStatus: hasTasks && usage ? <span data-provider-tasks-pill><ProviderTaskPill summary={usage.summary} onClick={show} routeTotal={!!options?.sourceGroups}/></span> : undefined,
+    usageStatus: hasTasks && usage ? <span data-provider-tasks-pill><ProviderTaskPill summary={usage.summary} onClick={show} routeTotal={routeTotal}/></span> : undefined,
     menuItem, runningDot, onCloseAutoFocus,
     overflowOnly: (collapsed: boolean) => collapsed && hasTasks ? <DropdownMenu>
       <DropdownMenuTrigger asChild><Tip text={t('settings.providers.detail.moreActionsAria')}>
@@ -108,7 +109,7 @@ export function useProviderTaskHeader(usage?: ProviderTaskUsage, options?: {
       </Tip></DropdownMenuTrigger>
       <DropdownMenuContent align="end" onCloseAutoFocus={onCloseAutoFocus}>{usage && <ProviderTaskMenuItem summary={usage.summary} onClick={show} separator={false}/>}</DropdownMenuContent>
     </DropdownMenu> : null,
-    dialog: open && usage && options ? <ProviderTasksDialog {...options} rows={usage.rows} summary={usage.summary} onClose={close} returnFocus={returnFocus}/> : null,
+    dialog: open && usage && options ? <ProviderTasksDialog {...options} routeTotal={routeTotal} rows={usage.rows} summary={usage.summary} onClose={close} returnFocus={returnFocus}/> : null,
   };
 }
 
@@ -230,9 +231,9 @@ export function ProviderTaskListPanel({ title, description, children, controls, 
   </Dialog.Root>;
 }
 
-export function ProviderTasksDialog({ providerName = '', rows, summary, onClose, returnFocus, routeScoped = false, sourceGroups }: {
+export function ProviderTasksDialog({ providerName = '', rows, summary, onClose, returnFocus, routeScoped = false, sourceGroups, routeTotal }: {
   providerName?: string; rows: readonly ProviderTaskRow[]; summary: Summary;
-  routeScoped?: boolean; sourceGroups?: ReadonlyMap<string, string>; onClose: () => void; returnFocus: RefObject<HTMLElement | null>;
+  routeScoped?: boolean; sourceGroups?: ReadonlyMap<string, string>; routeTotal?: boolean; onClose: () => void; returnFocus: RefObject<HTMLElement | null>;
 }) {
   const { t, i18n } = useTranslation();
   const shown = useWindowShown();
@@ -343,8 +344,10 @@ export function ProviderTasksDialog({ providerName = '', rows, summary, onClose,
     });
   }
 
+  const useRouteTotalTitle = routeTotal ?? Boolean(sourceGroups);
+
   return <ProviderTaskListPanel
-    title={t(sourceGroups ? `${key}.routeTotalTitle` : routeScoped ? `${key}.routeTitle` : `${key}.title`, { provider: providerName })}
+    title={t(useRouteTotalTitle ? `${key}.routeTotalTitle` : routeScoped ? `${key}.routeTitle` : `${key}.title`, { provider: providerName })}
     description={<span className="flex items-center gap-1 text-[var(--text-tertiary)]">
       {matchingSummary.status !== 'idle' && <><TaskStatusLabel summary={matchingSummary} /><span aria-hidden>·</span></>}
       <span className="tabular-nums">{selectedModel

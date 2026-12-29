@@ -152,6 +152,7 @@ import {
 } from '../../../shared/localModelRuntime';
 import { ProviderListEntry } from './ProviderListEntry';
 import { useProviderTaskHeader, type ProviderTaskUsage } from './ProviderTasksInUse';
+import { useMekaHubProviderTasks } from './useProviderTasksInUse';
 import { providerTaskKey, type ProviderTaskRouteIndex } from './providerTaskRows';
 import { ProviderAccountHeader, ConnectedPill, PROVIDER_PANE_HEADER_HEIGHT } from './ProviderAccountHeader';
 import { OAuthBrowserLink, OAuthDeviceCodeCard } from './OAuthDeviceCodeCard';
@@ -211,6 +212,12 @@ const AddProviderWizard = lazy(() => loadAddProviderWizard().then(module => ({ d
 const ProviderConnectionDialog = lazy(() => loadProviderConnectionDialog().then(module => ({ default: module.ProviderConnectionDialog })));
 const AddSpeechModelsDialog = lazy(() => loadAddSpeechModelsDialog().then(module => ({ default: module.AddSpeechModelsDialog })));
 const ProviderShareManagePage = lazy(() => loadProviderShareManagePage().then(module => ({ default: module.ProviderShareManagePage })));
+const MekaHubShareManagePage = lazy(() =>
+  import('@/features/provider-share/MekaHubShareManagePage').then((module) => ({
+    default: module.MekaHubShareManagePage,
+  })),
+);
+const EMPTY_MEKA_HUB_TASK_SOURCE_KEYS: ReadonlySet<string> = new Set();
 function preloadProviderDialogs(): void {
   for (const load of [loadModelGroupsSection, loadOtherModelSettings, loadAddProviderWizard, loadProviderConnectionDialog, loadAddSpeechModelsDialog, loadProviderShareManagePage]) {
     void load().catch(() => undefined);
@@ -985,11 +992,19 @@ function MekaHubDetailHeader({
   provider,
   catalog,
   supplyStatusKey = null,
+  taskUsage,
+  sourceGroups,
+  pendingShareRequests = 0,
+  onOpenShareManage,
   children,
 }: {
   provider?: ProviderView;
   catalog: MekaProviderHubCatalogSnapshot;
   supplyStatusKey?: string | null;
+  taskUsage?: ProviderTaskUsage;
+  sourceGroups?: ReadonlyMap<string, string>;
+  pendingShareRequests?: number;
+  onOpenShareManage?: () => void;
   children: ReactNode;
 }) {
   const { api: pageApi, can } = useProvidersPageSource();
@@ -1126,40 +1141,62 @@ function MekaHubDetailHeader({
     can('disable') &&
     provider?.geminiImageSettingsConnectionId === undefined;
   const hasMenu = showHide || showDisable;
+  const title = provider ? providerDisplayName(provider, t) : 'Cindy Meka';
   const subtitle = catalog.assignedGroup?.name?.trim()
     ? catalog.assignedGroup.name.trim()
     : t('settings.providers.mekaHub.sharedDesc');
+  const taskHeader = useProviderTaskHeader(taskUsage, {
+    providerName: title,
+    sourceGroups,
+    routeTotal: false,
+  });
+  const showShareEntry =
+    !provider?.suspended &&
+    Boolean(onOpenShareManage) &&
+    catalog.sharedSources.some((source) => source.sourceStatus !== 'closed');
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <div ref={taskHeader.rootRef} className="flex min-h-0 flex-1 flex-col">
       <ProviderAccountHeader
         icon={provider ? providerIcon(provider, 18) : <MekaProviderMark size={18} />}
-        title={provider ? providerDisplayName(provider, t) : 'Cindy Meka'}
+        title={title}
         titleMuted={Boolean(provider?.suspended)}
         subtitle={subtitle}
+        usageStatus={taskHeader.usageStatus}
         actions={
-          headerStatus ? (
-            <span
-              role="status"
-              data-testid="meka-provider-hub-header-status"
-              className="inline-flex shrink-0 items-center gap-1.5 text-12 text-[var(--text-secondary)]"
-            >
+          <>
+            {headerStatus ? (
               <span
-                aria-hidden="true"
-                className="h-1.5 w-1.5 shrink-0 rounded-full"
-                style={{ backgroundColor: headerStatus.dotColor }}
+                role="status"
+                data-testid="meka-provider-hub-header-status"
+                className="inline-flex shrink-0 items-center gap-1.5 text-12 text-[var(--text-secondary)]"
+              >
+                <span
+                  aria-hidden="true"
+                  className="h-1.5 w-1.5 shrink-0 rounded-full"
+                  style={{ backgroundColor: headerStatus.dotColor }}
+                />
+                {headerStatus.label}
+              </span>
+            ) : null}
+            {showShareEntry && onOpenShareManage ? (
+              <ProviderShareEntryButton
+                groupSize={null}
+                pendingCount={pendingShareRequests}
+                onOpen={onOpenShareManage}
               />
-              {headerStatus.label}
-            </span>
-          ) : null
+            ) : null}
+          </>
         }
+        overflowOnlyWhenCollapsed={!(provider && hasMenu)}
         overflowMenu={
           provider && hasMenu
-            ? () => (
+            ? (collapsed) => (
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
                     <Tip text={t('settings.providers.detail.moreActionsAria')}>
                       <button
+                        data-provider-tasks-overflow-trigger
                         type="button"
                         aria-label={t('settings.providers.detail.moreActionsAria')}
                         data-settings-search-action="Open the provider action menu"
@@ -1167,10 +1204,12 @@ function MekaHubDetailHeader({
                         style={{ color: 'var(--text-tertiary)' }}
                       >
                         <MoreHorizontal size={18} />
+                        {taskHeader.runningDot(collapsed)}
                       </button>
                     </Tip>
                   </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end">
+                  <DropdownMenuContent align="end" onCloseAutoFocus={taskHeader.onCloseAutoFocus}>
+                    {taskHeader.menuItem(collapsed)}
                     {showHide && (
                       <DropdownMenuItem
                         onClick={() =>
@@ -1210,7 +1249,7 @@ function MekaHubDetailHeader({
                   </DropdownMenuContent>
                 </DropdownMenu>
               )
-            : undefined
+            : taskHeader.overflowOnly
         }
       />
       <div
@@ -1219,6 +1258,7 @@ function MekaHubDetailHeader({
       >
         {children}
       </div>
+      {taskHeader.dialog}
     </div>
   );
 }
@@ -2906,6 +2946,13 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   const [shareManageProviderId, setShareManageProviderId] = useState<string | null>(null);
   const [shareManageRemote, setShareManageRemote] = useState<OwnRemoteProvider | null>(null);
   const [shareManageRemoteEngine, setShareManageRemoteEngine] = useState<OwnRemotePluginEngine | null>(null);
+  const [mekaHubShareManageOpen, setMekaHubShareManageOpen] = useState(false);
+  const openMekaHubShareManage = useCallback(() => {
+    setShareManageProviderId(null);
+    setShareManageRemote(null);
+    setShareManageRemoteEngine(null);
+    setMekaHubShareManageOpen(true);
+  }, []);
   const railId = useId();
   const [railOpen, setRailOpen] = useState(false);
   const { entry: searchEntry, activation: searchActivation } = useSettingsSearchNavigation();
@@ -2915,6 +2962,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
       setShareManageProviderId(null);
       setShareManageRemote(null);
       setShareManageRemoteEngine(null);
+      setMekaHubShareManageOpen(false);
     }
   }, [searchEntry, searchActivation]);
   const openaiReconnectRequired = codexAuth.state.kind === 'reconnect-required';
@@ -2960,7 +3008,10 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     }
     return merged.size === groupedShareIds.size ? groupedShareIds : merged;
   }, [groupedShareIds, target.kind, receivedShares, mekaHubCatalog]);
-  const offeredRemotePluginEngines = pageHooks.useOwnRemotePluginEngines(controllableDevices, can('otherDevices') && shareManageProviderId === null);
+  const offeredRemotePluginEngines = pageHooks.useOwnRemotePluginEngines(
+    controllableDevices,
+    can('otherDevices') && shareManageProviderId === null && !mekaHubShareManageOpen,
+  );
   const remoteDisable = pageHooks.useRemoteProviderDisable();
   const ownRemoteProviders = useMemo(
     () =>
@@ -3308,6 +3359,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   useEffect(() => {
     const target = searchParams.get(PROVIDER_SHARE_MANAGE_PARAM);
     if (!target) return;
+    setMekaHubShareManageOpen(false);
     setShareManageProviderId(target);
     setShareManageRemote(null);
     setShareManageRemoteEngine(null);
@@ -3440,6 +3492,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
       setShareManageProviderId(null);
       setShareManageRemote(null);
       setShareManageRemoteEngine(null);
+      setMekaHubShareManageOpen(false);
       setFocusedModel(null);
       selectShare(target);
     }
@@ -3464,6 +3517,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     pluginEngineWaitRef.current = null;
     if (!userMoved && pluginEngines.some((engine) => engine.key === target)) {
       setShareManageProviderId(null);
+      setMekaHubShareManageOpen(false);
       setFocusedModel(null);
       selectEngine(target);
     }
@@ -3486,6 +3540,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     setShareManageProviderId(null);
     setShareManageRemote(null);
     setShareManageRemoteEngine(null);
+    setMekaHubShareManageOpen(false);
     if (importId) {
       setProviderImportId(importId);
     } else if (connect) {
@@ -3928,6 +3983,10 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
           provider={p}
           catalog={mekaHubCatalog}
           supplyStatusKey={mekaSupplyStatusKey}
+          taskUsage={mekaHubTaskUsage}
+          sourceGroups={mekaHubSourceGroups}
+          pendingShareRequests={mekaHubPendingShareRequests}
+          onOpenShareManage={openMekaHubShareManage}
         >
           {children}
         </MekaHubDetailHeader>
@@ -3997,7 +4056,18 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     setShareManageRemote(null);
     setShareManageRemoteEngine(null);
   };
-  useSettingsSubpageBack(shareManageProviderId ? backFromSharing : routingReturnShown ? backToRouting : null);
+  const backFromMekaHubSharing = () => {
+    setMekaHubShareManageOpen(false);
+  };
+  useSettingsSubpageBack(
+    shareManageProviderId
+      ? backFromSharing
+      : mekaHubShareManageOpen
+        ? backFromMekaHubSharing
+        : routingReturnShown
+          ? backToRouting
+          : null,
+  );
   const shareManagePage = shareManageProviderId ? (
     <Suspense fallback={<div role="status" className="px-4 py-6 text-13 leading-[1.5] text-[var(--text-secondary)]">{t('ccAgent.common.loading')}</div>}>
     <ProviderShareManagePage
@@ -4029,6 +4099,16 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     />
     </Suspense>
   ) : null;
+  const mekaHubShareManagePage = !shareManagePage && mekaHubShareManageOpen ? (
+    <Suspense fallback={<div role="status" className="px-4 py-6 text-13 leading-[1.5] text-[var(--text-secondary)]">{t('ccAgent.common.loading')}</div>}>
+      <MekaHubShareManagePage
+        catalog={mekaHubCatalog}
+        receivedShares={receivedShares}
+        onBack={backFromMekaHubSharing}
+      />
+    </Suspense>
+  ) : null;
+  const activeSubpage = shareManagePage ?? mekaHubShareManagePage;
 
   const remoteHidden = (entry: OwnRemoteProvider) =>
     !entry.provider.suspended && remoteDisable.isHidden(entry.deviceId, entry.provider.id);
@@ -4134,9 +4214,95 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     : selectedRemote ? providerTaskKey(selectedRemote.deviceId, selectedRemote.provider.id)
     : selectedEngine ? providerTaskKey(null, selectedEngine.providerId)
     : selectedRemoteEngine ? providerTaskKey(selectedRemoteEngine.deviceId, selectedRemoteEngine.engine.providerId)
-    : mekaHubStandaloneActive ? ''
+    : mekaHubStandaloneActive || mekaManagedSelected ? ''
     : effectiveSelected ? providerTaskKey(null, localDuplicates.get(effectiveSelected.id) ?? effectiveSelected.id) : '';
   const selectedTaskUsage = pageHooks.useProviderTasksInUse(hideProviderSelection ? '' : selectedTaskKey, currentProviders, taskRouteIndex);
+  const selfDeviceId = useCurrentAuthDeviceId();
+  const { mekaHubTaskSourceKeys, mekaHubSourceGroups } = useMemo(() => {
+    const keys = new Set<string>();
+    const groups = new Map<string, string>();
+    for (const source of mekaHubCatalog.sharedSources) {
+      if (source.sourceStatus === 'closed') continue;
+      const isLocalOwn =
+        source.bindMode === 'local_self' ||
+        (source.bindMode === 'own_device' && Boolean(selfDeviceId) && source.hostDeviceId === selfDeviceId);
+      const resolvedDeviceId =
+        source.bindMode === 'share'
+          ? source.cindyShareId
+            ? PROVIDER_SHARE_AGENT_DEVICE_PREFIX + source.cindyShareId
+            : null
+          : isLocalOwn
+            ? null
+            : source.bindMode === 'own_device'
+              ? source.hostDeviceId || null
+              : null;
+      if (source.bindMode === 'share' && !resolvedDeviceId) continue;
+      if (source.bindMode === 'own_device' && !isLocalOwn && !resolvedDeviceId) continue;
+      const key = modelGroupSourceKey({
+        providerId: source.localProviderId,
+        agentDeviceId: resolvedDeviceId ?? undefined,
+      });
+      keys.add(key);
+      if (!groups.has(key)) {
+        const providerName = source.providerName?.trim() || '';
+        const deviceName = source.hostDeviceName?.trim() || '';
+        const ownerName = source.ownerName?.trim() || '';
+        const label =
+          source.bindMode === 'own_device' || source.bindMode === 'local_self'
+            ? [providerName, deviceName].filter(Boolean).join(' · ')
+            : [
+                providerName,
+                Boolean(ownerName) &&
+                (!deviceName || !deviceName.toLowerCase().includes(ownerName.toLowerCase()))
+                  ? ownerName
+                  : null,
+                deviceName,
+              ]
+                .filter(Boolean)
+                .join(' · ');
+        groups.set(key, label || source.providerName || source.localProviderId);
+      }
+    }
+    const legacyKey = modelGroupSourceKey({ providerId: MEKA_MANAGED_MODEL_PROVIDER_ID });
+    keys.add(legacyKey);
+    if (!groups.has(legacyKey)) groups.set(legacyKey, 'Cindy Meka');
+    return { mekaHubTaskSourceKeys: keys, mekaHubSourceGroups: groups };
+  }, [mekaHubCatalog.sharedSources, selfDeviceId]);
+  const mekaHubDetailVisible =
+    target.kind === 'local' &&
+    !hideProviderSelection &&
+    !otherDeviceSelected &&
+    (mekaHubStandaloneActive || mekaManagedSelected);
+  const mekaHubTaskUsage = useMekaHubProviderTasks(
+    mekaHubDetailVisible ? mekaHubTaskSourceKeys : EMPTY_MEKA_HUB_TASK_SOURCE_KEYS,
+    taskRouteIndex,
+  );
+  const mekaHubPendingShareRequests = useMemo(() => {
+    let total = 0;
+    const seenLocal = new Set<string>();
+    const seenRemote = new Set<string>();
+    for (const source of mekaHubCatalog.sharedSources) {
+      if (source.sourceStatus === 'closed') continue;
+      const isLocalOwn =
+        source.bindMode === 'local_self' ||
+        (source.bindMode === 'own_device' && Boolean(selfDeviceId) && source.hostDeviceId === selfDeviceId);
+      if (isLocalOwn) {
+        if (seenLocal.has(source.localProviderId)) continue;
+        seenLocal.add(source.localProviderId);
+        total += pendingShareCounts.get(source.localProviderId) ?? 0;
+      } else if (source.bindMode === 'own_device' && source.hostDeviceId) {
+        const remoteKey = `${source.hostDeviceId}\n${source.localProviderId}`;
+        if (seenRemote.has(remoteKey)) continue;
+        seenRemote.add(remoteKey);
+        total += pendingShareRequests.filter(
+          (item) =>
+            item.hostDeviceId === source.hostDeviceId &&
+            item.share.providerId === source.localProviderId,
+        ).length;
+      }
+    }
+    return total;
+  }, [mekaHubCatalog.sharedSources, pendingShareCounts, pendingShareRequests, selfDeviceId]);
   const selectedLocalId = !otherDeviceSelected && !cindySigninActive && !mekaHubStandaloneActive ? effectiveSelected?.id ?? null : null;
   const selectedEngineRailGroup = selectedEngine && !sharedEngines.some(engine => engine.key === selectedEngine.key)
     ? pluginEngineRailGroup(selectedEngine)
@@ -4268,8 +4434,8 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     <SubscriptionPoolViewCache.Provider value={subscriptionPoolViews}>
     <div className="flex h-full min-h-0 flex-col gap-6 [container-type:inline-size]" onPointerDownCapture={awaitingOpenRouting ? userActedOnOpen : undefined}
       onKeyDownCapture={awaitingOpenRouting ? userActedOnOpen : undefined}>
-      {shareManagePage}
-      <Activity mode={shareManagePage ? 'hidden' : 'visible'}>
+      {activeSubpage}
+      <Activity mode={activeSubpage ? 'hidden' : 'visible'}>
       <div className="shrink-0">
         <SettingsPageHeader
           title={t('settings.providers.title')}
@@ -4504,6 +4670,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                 pendingShareRequests={pendingShareRequests.filter((item) =>
                   item.hostDeviceId === selectedRemote.deviceId && item.share.providerId === selectedRemote.provider.id).length}
                 onManage={() => {
+                  setMekaHubShareManageOpen(false);
                   setShareManageRemoteEngine(null);
                   setShareManageRemote(selectedRemote);
                   setShareManageProviderId(selectedRemote.provider.id);
@@ -4516,6 +4683,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                 remoteControlEnabled={remoteControlEnabled}
                 pendingShareRequests={pendingShareCounts.get(selectedEngine.providerId) ?? 0}
                 onManageShare={() => {
+                  setMekaHubShareManageOpen(false);
                   setShareManageRemote(null);
                   setShareManageRemoteEngine(null);
                   setShareManageProviderId(selectedEngine.providerId);
@@ -4531,6 +4699,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                   selectedRemoteEngine.engine.remoteUse?.shareSupported === true
                     || ownedShares.get(selectedRemoteEngine.deviceId)?.has(selectedRemoteEngine.engine.providerId)
                     ? () => {
+                        setMekaHubShareManageOpen(false);
                         setShareManageRemote(null);
                         setShareManageRemoteEngine(selectedRemoteEngine);
                         setShareManageProviderId(selectedRemoteEngine.engine.providerId);
@@ -4539,7 +4708,13 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                 }
               />
             ) : mekaHubStandaloneActive ? (
-              <MekaHubDetailHeader catalog={mekaHubCatalog}>
+              <MekaHubDetailHeader
+                catalog={mekaHubCatalog}
+                taskUsage={mekaHubTaskUsage}
+                sourceGroups={mekaHubSourceGroups}
+                pendingShareRequests={mekaHubPendingShareRequests}
+                onOpenShareManage={openMekaHubShareManage}
+              >
                 <MekaProviderHubDetailSection
                   catalog={mekaHubCatalog}
                   refreshing={mekaHubRefreshing}
@@ -4728,6 +4903,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                         remoteControlEnabled={remoteControlEnabled}
                         pendingShareRequests={pendingShareCounts.get(effectiveSelected.id) ?? 0}
                         onManageShare={() => {
+                          setMekaHubShareManageOpen(false);
                           setFocusedModel(null);
                           setShareManageRemote(null);
                           setShareManageRemoteEngine(null);

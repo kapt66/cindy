@@ -5867,7 +5867,23 @@
         "diagPairing": "페어링이 진행 중입니다. 잠시 후 새로고침하여 최신 상태를 확인하세요.",
         "diagManualConflict": "기존 수동 공유와 충돌합니다. 수동 공유를 먼저 제거한 뒤 다시 시도하세요.",
         "diagClosed": "관리자가 이 공유 소스를 닫았습니다.",
-        "diagErrorOnly": "이 소스에서 동기화 오류가 보고되었습니다."
+        "diagErrorOnly": "이 소스에서 동기화 오류가 보고되었습니다.",
+        "usageManage": {
+          "title": "공유 및 사용량",
+          "allTab": "전체 합산",
+          "tabSwitcherAria": "소스 선택",
+          "refresh": "합산 새로고침",
+          "scopeSummary": "{{total}}개 중 {{included}}개 소스 합산됨",
+          "notSharedCount": "{{count}}개 사용량 비공개",
+          "offlineCount": "{{count}}개 오프라인 또는 준비 안 됨",
+          "failedCount": "{{count}}개 불러오기 실패",
+          "emptySources": "현재 관리할 수 있는 공유 소스가 없습니다.",
+          "emptySummary": "합산할 수 있는 사용량 데이터가 없습니다. 일부 소스가 오프라인이거나 사용량 공유가 꺼져 있을 수 있습니다.",
+          "sourceOfflineTitle": "{{source}}이(가) 현재 오프라인이거나 연결이 끊어졌습니다",
+          "sourceOfflineDesc": "기기 연동이 켜져 있고 대상 기기가 온라인인지 확인한 뒤 다시 시도하세요.",
+          "shareUnavailableTitle": "{{source}}의 공유 사용량을 볼 수 없습니다",
+          "shareUnavailableDesc": "이 공유가 아직 활성화되지 않았거나 일시 중지되었으며, 공유 기기의 업데이트가 필요할 수 있습니다."
+        }
       }
     },
     "experimental": {

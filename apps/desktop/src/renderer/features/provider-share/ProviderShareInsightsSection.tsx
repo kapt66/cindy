@@ -30,10 +30,12 @@ type InsightsVariant = 'page' | 'groupMember';
 export function ProviderShareInsightsSection({
   share,
   variant = 'page',
+  defaultUsageExpanded = false,
   onOpenUsage,
 }: {
   share: ProviderShareReceived;
   variant?: InsightsVariant;
+  defaultUsageExpanded?: boolean;
   onOpenUsage?: () => void;
 }) {
   useOptionalAuthUser();
@@ -41,6 +43,7 @@ export function ProviderShareInsightsSection({
   return (
     <InsightsView
       variant={variant}
+      defaultUsageExpanded={defaultUsageExpanded}
       onOpenUsage={onOpenUsage}
       key={JSON.stringify([
         owner,
@@ -57,10 +60,12 @@ export function ProviderShareInsightsSection({
 function InsightsView({
   share,
   variant,
+  defaultUsageExpanded,
   onOpenUsage,
 }: {
   share: ProviderShareReceived;
   variant: InsightsVariant;
+  defaultUsageExpanded: boolean;
   onOpenUsage?: () => void;
 }) {
   const { t, i18n } = useTranslation();
@@ -77,11 +82,11 @@ function InsightsView({
     view: ProviderShareInsights | null;
     error: string | null;
   } | null>(null);
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(Boolean(defaultUsageExpanded));
   const [usageFailed, setUsageFailed] = useState(false);
   const available = share.status === 'active' && share.hostCapable;
   const valid = useRef(available);
-  const expandedRef = useRef(false);
+  const expandedRef = useRef(Boolean(defaultUsageExpanded));
   const generation = useRef(0);
   const source = useProviderShareSource();
   const command = useRef(source?.command ?? window.electronAPI.providerShare.command);

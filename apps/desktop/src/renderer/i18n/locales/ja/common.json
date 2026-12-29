@@ -5867,7 +5867,23 @@
         "diagPairing": "ペアリング処理中です。しばらくしてから更新して最新状態を確認してください。",
         "diagManualConflict": "既存の手動共有と競合しています。手動共有を削除してから再試行してください。",
         "diagClosed": "この共有ソースは管理者によって閉じられました。",
-        "diagErrorOnly": "このソースで同期エラーが報告されました。"
+        "diagErrorOnly": "このソースで同期エラーが報告されました。",
+        "usageManage": {
+          "title": "共有と使用量",
+          "allTab": "すべて集計",
+          "tabSwitcherAria": "表示するソースを選択",
+          "refresh": "集計を更新",
+          "scopeSummary": "{{total}} 件中 {{included}} 件のソースを集計済み",
+          "notSharedCount": "{{count}} 件が使用量未公開",
+          "offlineCount": "{{count}} 件がオフラインまたは未接続",
+          "failedCount": "{{count}} 件の読み込みに失敗",
+          "emptySources": "現在管理できる共有ソースはありません。",
+          "emptySummary": "集計できる使用量データがありません。一部ソースがオフラインまたは使用量公開が無効の可能性があります。",
+          "sourceOfflineTitle": "{{source}} は現在オフラインまたは未接続です",
+          "sourceOfflineDesc": "デバイス連携が有効で対象デバイスがオンラインであることを確認して再試行してください。",
+          "shareUnavailableTitle": "{{source}} の共有使用量を表示できません",
+          "shareUnavailableDesc": "この共有はまだ有効でないか一時停止中、または共有元クライアントの更新が必要です。"
+        }
       }
     },
     "experimental": {

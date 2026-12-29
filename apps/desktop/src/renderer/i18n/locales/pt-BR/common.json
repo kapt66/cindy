@@ -5867,7 +5867,23 @@
         "diagPairing": "O pareamento ainda está em andamento. Atualize em instantes para conferir o status mais recente.",
         "diagManualConflict": "Conflito com um compartilhamento manual existente. Remova o compartilhamento manual primeiro e tente novamente.",
         "diagClosed": "Esta fonte compartilhada foi encerrada por um administrador.",
-        "diagErrorOnly": "Esta fonte relatou um erro de sincronização."
+        "diagErrorOnly": "Esta fonte relatou um erro de sincronização.",
+        "usageManage": {
+          "title": "Compartilhamento e uso",
+          "allTab": "Todas as fontes",
+          "tabSwitcherAria": "Selecionar fonte",
+          "refresh": "Atualizar",
+          "scopeSummary": "{{included}} de {{total}} fontes agregadas",
+          "notSharedCount": "{{count}} sem uso compartilhado",
+          "offlineCount": "{{count}} offline ou indisponíveis",
+          "failedCount": "{{count}} com falha ao carregar",
+          "emptySources": "Nenhuma fonte compartilhada disponível no momento.",
+          "emptySummary": "Nenhum dado de uso disponível no momento. Algumas fontes podem estar offline ou com o compartilhamento de uso desativado.",
+          "sourceOfflineTitle": "{{source}} está offline ou desconectado",
+          "sourceOfflineDesc": "Verifique se a Vinculação de dispositivos está ativada e o dispositivo de destino está online e tente novamente.",
+          "shareUnavailableTitle": "Uso compartilhado indisponível para {{source}}",
+          "shareUnavailableDesc": "Este compartilhamento ainda não está ativo, está pausado ou o dispositivo que compartilha precisa ser atualizado."
+        }
       }
     },
     "experimental": {

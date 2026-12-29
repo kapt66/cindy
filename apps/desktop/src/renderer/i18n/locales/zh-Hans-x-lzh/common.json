@@ -5867,7 +5867,23 @@
         "diagPairing": "方自配对，稍顷刷新以观近况。",
         "diagManualConflict": "与旧有手享相冲，先除手享再刷新重试。",
         "diagClosed": "此共享来源已为管事所闭。",
-        "diagErrorOnly": "此来源报同步有异。"
+        "diagErrorOnly": "此来源报同步有异。",
+        "usageManage": {
+          "title": "共享与用量",
+          "allTab": "总览合算",
+          "tabSwitcherAria": "择所欲观之源",
+          "refresh": "重刷合算",
+          "scopeSummary": "已合算 {{included}} / {{total}} 源",
+          "notSharedCount": "{{count}} 源未公开用量",
+          "offlineCount": "{{count}} 源离线或未备",
+          "failedCount": "{{count}} 源读取失利",
+          "emptySources": "今无所可理之共享源。",
+          "emptySummary": "今无可合算之用量，或有源离线抑或未开用量公开。",
+          "sourceOfflineTitle": "{{source}} 今离线或未通",
+          "sourceOfflineDesc": "请确诸器互联已启且彼器在线后再试。",
+          "shareUnavailableTitle": "{{source}} 暂不可观共享用量",
+          "shareUnavailableDesc": "此共享尚未通、已止或享方客户端待更新。"
+        }
       }
     },
     "experimental": {

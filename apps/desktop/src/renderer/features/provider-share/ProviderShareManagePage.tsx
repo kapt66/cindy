@@ -65,6 +65,7 @@ export function ProviderShareManagePage({
   deviceName,
   initialGroup,
   remoteProvider,
+  embedded = false,
   onBack,
 }: {
   providerId: string;
@@ -76,6 +77,7 @@ export function ProviderShareManagePage({
   deviceName?: string;
   initialGroup?: ProviderGroupConfig;
   remoteProvider?: ProviderView;
+  embedded?: boolean;
   onBack: () => void;
 }) {
   const { t } = useTranslation();
@@ -381,17 +383,22 @@ export function ProviderShareManagePage({
 
   return (
     <div
-      className="scrollbar-hide flex h-full min-h-0 flex-col overflow-y-auto overflow-x-hidden pb-8"
+      className={cn(
+        'flex flex-col overflow-x-hidden pb-8',
+        !embedded && 'scrollbar-hide h-full min-h-0 overflow-y-auto',
+      )}
       data-testid="provider-share-manage"
     >
-      <button
-        type="button"
-        onClick={onBack}
-        className="mb-4 inline-flex h-8 shrink-0 items-center gap-2 self-start whitespace-nowrap rounded-full px-2 text-13 font-medium text-[var(--settings-section-sublabel)] transition-colors hover:bg-sidebar-item-hover hover:text-[var(--settings-section-title)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] [&_svg]:shrink-0"
-      >
-        <ArrowLeft size={16} aria-hidden />
-        {backLabel ?? t('settings.providers.title')}
-      </button>
+      {!embedded && (
+        <button
+          type="button"
+          onClick={onBack}
+          className="mb-4 inline-flex h-8 shrink-0 items-center gap-2 self-start whitespace-nowrap rounded-full px-2 text-13 font-medium text-[var(--settings-section-sublabel)] transition-colors hover:bg-sidebar-item-hover hover:text-[var(--settings-section-title)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] [&_svg]:shrink-0"
+        >
+          <ArrowLeft size={16} aria-hidden />
+          {backLabel ?? t('settings.providers.title')}
+        </button>
+      )}
 
       <div className="flex shrink-0 flex-wrap items-center gap-3">
         <div
