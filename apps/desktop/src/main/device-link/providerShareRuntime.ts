@@ -101,6 +101,10 @@ import { getReferenceModelPricing, readModelPriceOverridesSnapshot } from '../us
 import { rememberIssuedClipboardText } from '../textClipboard.js';
 import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../appSessionState.js';
 import { providerShareMemberNotes, providerShareReceivedNotes } from './providerShareMemberNotes.js';
+import {
+  normalizeProviderShareMemberNote,
+  PROVIDER_SHARE_MEMBER_NOTE_MAX_LENGTH,
+} from '../../shared/providerShareMemberNote.js';
 import { exportProviderShareRoster } from './providerShareRosterExport.js';
 import { captureProviderManagementScope } from '../provider-group/managementScope.js';
 import { readProviderManagementShares } from '../provider-group/managementClient.js';
@@ -851,6 +855,23 @@ export async function setLocalProviderShareMember(
   assertCurrent();
   applyLocalMemberChange(memberId, res.status, res.authorityCommit);
   void refreshProviderShareHost('set-member');
+  emit(PROVIDER_SHARE_IPC.OWNED_CHANGED, null);
+}
+
+export function getLocalProviderShareMemberNotes(): Record<string, string> {
+  return providerShareMemberNotes.read();
+}
+
+export async function setLocalProviderShareMemberNote(
+  memberId: string,
+  note: string,
+  assertCurrent: () => void = () => undefined,
+): Promise<void> {
+  if (typeof note !== 'string' || note.length > PROVIDER_SHARE_MEMBER_NOTE_MAX_LENGTH) {
+    throwIpcError('INVALID_PARAMS', 'Invalid member note');
+  }
+  const normalized = normalizeProviderShareMemberNote(note);
+  await providerShareMemberNotes.set(memberId, normalized, assertCurrent);
   emit(PROVIDER_SHARE_IPC.OWNED_CHANGED, null);
 }
 

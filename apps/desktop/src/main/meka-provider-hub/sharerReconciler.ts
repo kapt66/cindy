@@ -17,6 +17,10 @@ import type {
   ProviderShareQuotaAccountResult,
 } from '../../shared/providerShareInsights.js';
 import type { RemoteModelSelection } from '../../shared/remoteModelAccess.js';
+import {
+  normalizeProviderShareMemberNote,
+  PROVIDER_SHARE_MEMBER_NOTE_MAX_LENGTH,
+} from '../../shared/providerShareMemberNote.js';
 import { isIpcError } from '../../shared/ipc-errors.js';
 import type { DeviceLinkDeviceView } from '../../shared/deviceLinkIpc.js';
 import {
@@ -106,11 +110,62 @@ export interface SharerReconcilerDeps {
     setMember(memberId: string, status: 'pause' | 'resume' | 'remove'): Promise<void>;
     setModelAccess(providerId: string, models: RemoteModelSelection, memberId?: string): Promise<void>;
     setQuotaVisibility?(providerId: string, quota: boolean): Promise<void>;
+    getMemberNotes?(): Record<string, string>;
+    setMemberNote?(memberId: string, note: string): void | Promise<void>;
     notifyMemberReady(providerId: string): void;
   };
   onAutoSyncRequested?(reason: string): void;
   now?(): number;
   warn?(message: string, meta?: Record<string, unknown>): void;
+}
+
+type RemoteOwnedShareMember = ProviderShareOwned['members'][number] & {
+  note?: string | null;
+};
+
+type RemoteOwnedShare = Omit<ProviderShareOwned, 'members'> & {
+  members: RemoteOwnedShareMember[];
+};
+
+function truncateMekaHubMemberNote(raw: string): string {
+  const normalized = normalizeProviderShareMemberNote(raw);
+  if (normalized.length <= PROVIDER_SHARE_MEMBER_NOTE_MAX_LENGTH) {
+    return normalized;
+  }
+  let end = PROVIDER_SHARE_MEMBER_NOTE_MAX_LENGTH;
+  const lastCodeUnit = normalized.charCodeAt(end - 1);
+  if (lastCodeUnit >= 0xd800 && lastCodeUnit <= 0xdbff) {
+    end -= 1;
+  }
+  return normalized.slice(0, end).trimEnd();
+}
+
+export function resolveMekaHubMemberNoteWrite(input: {
+  currentNote: string | null | undefined;
+  desiredPersonName: string | null | undefined;
+  displayName: string | null | undefined;
+}): string | null {
+  if (input.currentNote === undefined) {
+    return null;
+  }
+  const normalizedDisplayName = normalizeProviderShareMemberNote(input.displayName ?? '');
+  const desiredCandidate = truncateMekaHubMemberNote(input.desiredPersonName ?? '');
+
+  if (typeof input.currentNote === 'string' && input.currentNote.length > 0) {
+    if (!input.currentNote.startsWith('PSB:')) {
+      return null;
+    }
+    const cleaned = desiredCandidate || truncateMekaHubMemberNote(input.currentNote.slice(4));
+    if (!cleaned || cleaned === normalizedDisplayName) {
+      return '';
+    }
+    return cleaned;
+  }
+
+  if (!desiredCandidate || desiredCandidate === normalizedDisplayName) {
+    return null;
+  }
+  return desiredCandidate;
 }
 
 export interface MekaProviderHubSharerStateSnapshot {
@@ -239,9 +294,15 @@ export function summarizeProviderShareQuota(
   accounts: readonly ProviderShareQuotaAccount[],
   nowMs: number,
 ): MekaHubQuotaSummary {
-  const readyAccounts = accounts.filter((account) => account && account.state === 'ready');
+  const effectiveAccounts = accounts.filter((account) => Boolean(account) && account.state !== 'unsupported');
+  const readyAccounts = effectiveAccounts.filter((account) => account.state === 'ready');
   if (readyAccounts.length === 0) {
-    return { state: 'unavailable', updatedAt: nowMs, windows: [] };
+    return {
+      state: 'unavailable',
+      updatedAt: nowMs,
+      windows: [],
+      ...(effectiveAccounts.length > 1 ? { accountCount: effectiveAccounts.length } : {}),
+    };
   }
   let latestUpdatedAt = 0;
   for (const account of readyAccounts) {
@@ -259,7 +320,7 @@ export function summarizeProviderShareQuota(
     state: aggregated.length > 0 ? 'available' : 'unavailable',
     updatedAt,
     windows: aggregated,
-    ...(readyAccounts.length > 1 ? { accountCount: readyAccounts.length } : {}),
+    ...(effectiveAccounts.length > 1 ? { accountCount: effectiveAccounts.length } : {}),
   };
 }
 
@@ -716,8 +777,8 @@ export function resolveShareForCreatedInvite(
 
 function groupOwnedSharesByProvider(
   shares: readonly ProviderShareOwned[] | null | undefined,
-): Map<string, ProviderShareOwned[]> {
-  const grouped = new Map<string, ProviderShareOwned[]>();
+): Map<string, RemoteOwnedShare[]> {
+  const grouped = new Map<string, RemoteOwnedShare[]>();
   if (!shares) return grouped;
   for (const share of shares) {
     const existing = grouped.get(share.providerId) ?? [];
@@ -753,10 +814,10 @@ export function pickPrimaryShareForProvider(
   })[0];
 }
 
-function findShareForDesiredMembership(
-  shares: readonly ProviderShareOwned[] | null | undefined,
+function findShareForDesiredMembership<T extends ProviderShareOwned>(
+  shares: readonly T[] | null | undefined,
   desired: Pick<PsbHubDesiredMembership, 'cindyShareId' | 'cindyMemberId' | 'localProviderId'>,
-): ProviderShareOwned | undefined {
+): T | undefined {
   if (!shares || shares.length === 0) return undefined;
   const byShareId = desired.cindyShareId
     ? shares.find((item) => item.shareId === desired.cindyShareId)
@@ -1088,7 +1149,7 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
   }
 
   async function fetchRemoteOwnedSharesWithStatus(deviceId: string): Promise<{
-    shares: ProviderShareOwned[] | null;
+    shares: RemoteOwnedShare[] | null;
     timedOut: boolean;
     reason: string | null;
   }> {
@@ -1102,7 +1163,7 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
         ),
         probeTimeoutMs,
         '远端设备响应超时',
-      ) as { ready?: boolean; shares?: ProviderShareOwned[] } | null;
+      ) as { ready?: boolean; shares?: RemoteOwnedShare[] } | null;
       if (!result || !Array.isArray(result.shares)) {
         return { shares: null, timedOut: false, reason: '远端设备版本暂不支持远程共享管理，请升级 Cindy 后重试' };
       }
@@ -1120,7 +1181,7 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
     }
   }
 
-  async function fetchRemoteOwnedShares(deviceId: string): Promise<ProviderShareOwned[] | null> {
+  async function fetchRemoteOwnedShares(deviceId: string): Promise<RemoteOwnedShare[] | null> {
     const result = await fetchRemoteOwnedSharesWithStatus(deviceId);
     return result.shares;
   }
@@ -1233,7 +1294,7 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
     state: MekaProviderHubPersistedState,
     activeJobIdsFromPsb: ReadonlySet<string>,
     reports: PsbHubReconcileReportItem[],
-    remoteOwnedByDevice: Map<string, ProviderShareOwned[]>,
+    remoteOwnedByDevice: Map<string, RemoteOwnedShare[]>,
     gen: number,
   ): Promise<void> {
     if (!isCurrentGen(gen)) return;
@@ -1516,7 +1577,7 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
     state: MekaProviderHubPersistedState,
     remoteProvidersByDevice: ReadonlyMap<string, readonly ProviderView[]>,
     remotePluginEnginesByDevice: ReadonlyMap<string, readonly PluginEngineView[]>,
-    remoteOwnedByDevice: Map<string, ProviderShareOwned[]>,
+    remoteOwnedByDevice: Map<string, RemoteOwnedShare[]>,
     desiredForSource: readonly PsbHubDesiredMembership[],
     tightenedSources: Set<string> | undefined,
     gen: number,
@@ -1856,6 +1917,23 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
       if (member.status === 'paused') {
         await deps.localShare.setMember(member.memberId, 'resume');
       }
+      if (deps.localShare.getMemberNotes && deps.localShare.setMemberNote) {
+        try {
+          const notes = deps.localShare.getMemberNotes();
+          const currentNote = Object.prototype.hasOwnProperty.call(notes, member.memberId)
+            ? notes[member.memberId]
+            : null;
+          const noteToWrite = resolveMekaHubMemberNoteWrite({
+            currentNote,
+            desiredPersonName: desired.personName,
+            displayName: member.displayName,
+          });
+          if (noteToWrite !== null) {
+            await deps.localShare.setMemberNote(member.memberId, noteToWrite);
+          }
+        } catch {
+        }
+      }
       const preserveJobIds = await revokeUnusedPendingInvitesForMember({
         sourceId: desired.sourceId,
         share,
@@ -1967,7 +2045,7 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
     desired: PsbHubDesiredMembership,
     remoteProvidersByDevice: ReadonlyMap<string, readonly ProviderView[]>,
     remotePluginEnginesByDevice: ReadonlyMap<string, readonly PluginEngineView[]>,
-    remoteOwnedByDevice: Map<string, ProviderShareOwned[]>,
+    remoteOwnedByDevice: Map<string, RemoteOwnedShare[]>,
     desiredForSource: readonly PsbHubDesiredMembership[],
     tightenedSources: Set<string> | undefined,
     gen: number,
@@ -1977,7 +2055,7 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
     const pluginEngine = remotePluginEnginesByDevice
       .get(desired.hostDeviceId)
       ?.find((item) => item.providerId === desired.localProviderId);
-    let ownedShares: ProviderShareOwned[] | null =
+    let ownedShares: RemoteOwnedShare[] | null =
       remoteOwnedByDevice.get(desired.hostDeviceId) ?? (await fetchRemoteOwnedShares(desired.hostDeviceId));
     if (ownedShares !== null) {
       remoteOwnedByDevice.set(desired.hostDeviceId, ownedShares);
@@ -2055,15 +2133,22 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
           tightenedSources,
         );
       }
-      await runManagement(
-        deps.remoteInvoke,
-        desired.hostDeviceId,
-        {
-          action: 'manage-share',
-          command: { action: 'set-member-note', memberId: desired.cindyMemberId, note: `PSB:${desired.personName}` },
-        },
-        deps.remoteInvoke,
-      ).catch(() => undefined);
+      const noteToWrite = resolveMekaHubMemberNoteWrite({
+        currentNote: member.note,
+        desiredPersonName: desired.personName,
+        displayName: member.displayName,
+      });
+      if (noteToWrite !== null) {
+        await runManagement(
+          deps.remoteInvoke,
+          desired.hostDeviceId,
+          {
+            action: 'manage-share',
+            command: { action: 'set-member-note', memberId: desired.cindyMemberId, note: noteToWrite },
+          },
+          deps.remoteInvoke,
+        ).catch(() => undefined);
+      }
       const preserveJobIds = await revokeUnusedPendingInvitesForMember({
         sourceId: desired.sourceId,
         share,
@@ -2154,7 +2239,7 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
     localPluginEngines: readonly PluginEngineView[];
     remoteProvidersByDevice: Map<string, ProviderView[]>;
     remotePluginEnginesByDevice: Map<string, PluginEngineView[]>;
-    remoteOwnedByDevice: Map<string, ProviderShareOwned[]>;
+    remoteOwnedByDevice: Map<string, RemoteOwnedShare[]>;
   }> {
     const gen = options.gen;
     const state = deps.statePort.read();
@@ -2184,7 +2269,7 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
     const devices: MekaProviderHubPluginDeviceItem[] = [];
     const remoteProvidersByDevice = new Map<string, ProviderView[]>();
     const remotePluginEnginesByDevice = new Map<string, PluginEngineView[]>();
-    const remoteOwnedByDevice = new Map<string, ProviderShareOwned[]>();
+    const remoteOwnedByDevice = new Map<string, RemoteOwnedShare[]>();
 
     if (localDevice) {
       const localOwnedByProvider = groupOwnedSharesByProvider(localOwnedShares);

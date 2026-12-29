@@ -31,6 +31,7 @@ import {
   MEKA_HUB_AUTO_SYNC_DEFAULT_DEBOUNCE_MS,
   pickPrimaryShareForProvider,
   REMOTE_QUOTA_READ_TIMEOUT_MS,
+  resolveMekaHubMemberNoteWrite,
   resolveShareForCreatedInvite,
   summarizeProviderShareQuota,
   type MekaProviderHubSharerStateSnapshot,
@@ -2800,6 +2801,60 @@ describe('Meka Provider Hub shareQuotaEnabled and sanitized quota reporting', ()
     expect(unlabeled.windows.map((w) => w.models)).toEqual([['gemini-3.5-pro'], ['claude-opus-4-6']]);
   });
 
+  it('counts all non-unsupported pool accounts in accountCount without shrinking on unavailable/offline members and omits accountCount for single accounts', () => {
+    const nowMs = Date.parse('2026-12-28T10:00:00.000Z');
+    const resetAt = Date.parse('2026-12-28T14:00:00.000Z');
+
+    const mixedPool = summarizeProviderShareQuota(
+      [
+        {
+          state: 'ready',
+          updatedAt: nowMs - 1_000,
+          windows: [
+            { kind: 'session', label: '5h', remainingPercent: 84, resetsAt: resetAt, windowMinutes: 300, models: [] },
+          ],
+          balance: null,
+        },
+        { state: 'unavailable', updatedAt: null, windows: [], balance: null },
+        { state: 'offline', updatedAt: null, windows: [], balance: null },
+        { state: 'unsupported', updatedAt: null, windows: [], balance: null },
+      ],
+      nowMs,
+    );
+    expect(mixedPool.state).toBe('available');
+    expect(mixedPool.accountCount).toBe(3);
+    expect(mixedPool.windows).toHaveLength(1);
+    expect(mixedPool.windows[0]?.remainingPercent).toBe(84);
+
+    const allUnavailablePool = summarizeProviderShareQuota(
+      [
+        { state: 'unavailable', updatedAt: null, windows: [], balance: null },
+        { state: 'offline', updatedAt: null, windows: [], balance: null },
+        { state: 'unsupported', updatedAt: null, windows: [], balance: null },
+      ],
+      nowMs,
+    );
+    expect(allUnavailablePool.state).toBe('unavailable');
+    expect(allUnavailablePool.accountCount).toBe(2);
+
+    const singleWithUnsupported = summarizeProviderShareQuota(
+      [
+        {
+          state: 'ready',
+          updatedAt: nowMs - 500,
+          windows: [
+            { kind: 'session', label: '5h', remainingPercent: 60, resetsAt: resetAt, windowMinutes: 300, models: [] },
+          ],
+          balance: null,
+        },
+        { state: 'unsupported', updatedAt: null, windows: [], balance: null },
+      ],
+      nowMs,
+    );
+    expect(singleWithUnsupported.state).toBe('available');
+    expect(singleWithUnsupported.accountCount).toBeUndefined();
+  });
+
   it('syncs visibility.quota only (never usage), throttles quota reports, survives 404 downgrade, and immediately reports disabled on toggle off', async () => {
     const { port } = createMemoryPort({
       ...createDefaultMekaProviderHubState(),
@@ -5456,5 +5511,350 @@ describe('Meka Provider Hub high-concurrency resilience fixes', () => {
 
     reconciler.clear();
     expect(reconciler.getHubState(null).pendingInviteCount).toBe(0);
+  });
+});
+
+describe('Meka Provider Hub member note cleaning and prefix removal', () => {
+  it('resolves member note writes with strict tri-state protection, UTF-16 safe truncation, and duplicate-name clearing', () => {
+    expect(
+      resolveMekaHubMemberNoteWrite({
+        currentNote: null,
+        desiredPersonName: '顾超',
+        displayName: 'GuChao',
+      }),
+    ).toBe('顾超');
+    expect(
+      resolveMekaHubMemberNoteWrite({
+        currentNote: null,
+        desiredPersonName: '顾超',
+        displayName: '顾超',
+      }),
+    ).toBeNull();
+    expect(
+      resolveMekaHubMemberNoteWrite({
+        currentNote: '',
+        desiredPersonName: '顾超',
+        displayName: 'GuChao',
+      }),
+    ).toBe('顾超');
+
+    const withSurrogateAtBoundary = `${'a'.repeat(79)}😀tail`;
+    const truncated = resolveMekaHubMemberNoteWrite({
+      currentNote: null,
+      desiredPersonName: withSurrogateAtBoundary,
+      displayName: 'Someone',
+    });
+    expect(truncated).toBe('a'.repeat(79));
+    expect(truncated?.length).toBeLessThanOrEqual(80);
+    expect(truncated && truncated.charCodeAt(truncated.length - 1)).not.toBeGreaterThanOrEqual(0xd800);
+
+    const withSurrogateInsideBoundary = `${'a'.repeat(78)}😀tail`;
+    const keptEmoji = resolveMekaHubMemberNoteWrite({
+      currentNote: null,
+      desiredPersonName: withSurrogateInsideBoundary,
+      displayName: 'Someone',
+    });
+    expect(keptEmoji).toBe(`${'a'.repeat(78)}😀`);
+    expect(keptEmoji?.length).toBe(80);
+
+    expect(
+      resolveMekaHubMemberNoteWrite({
+        currentNote: 'PSB:顾超',
+        desiredPersonName: '顾超',
+        displayName: 'GuChao',
+      }),
+    ).toBe('顾超');
+    expect(
+      resolveMekaHubMemberNoteWrite({
+        currentNote: 'PSB:顾超',
+        desiredPersonName: '顾超',
+        displayName: '顾超',
+      }),
+    ).toBe('');
+    expect(
+      resolveMekaHubMemberNoteWrite({
+        currentNote: 'PSB:',
+        desiredPersonName: '',
+        displayName: 'GuChao',
+      }),
+    ).toBe('');
+    expect(
+      resolveMekaHubMemberNoteWrite({
+        currentNote: 'PSB:旧姓名',
+        desiredPersonName: '',
+        displayName: 'GuChao',
+      }),
+    ).toBe('旧姓名');
+
+    expect(
+      resolveMekaHubMemberNoteWrite({
+        currentNote: '顾超',
+        desiredPersonName: '顾超',
+        displayName: 'GuChao',
+      }),
+    ).toBeNull();
+    expect(
+      resolveMekaHubMemberNoteWrite({
+        currentNote: '顾超（客户端）',
+        desiredPersonName: '顾超',
+        displayName: 'GuChao',
+      }),
+    ).toBeNull();
+    expect(
+      resolveMekaHubMemberNoteWrite({
+        currentNote: undefined,
+        desiredPersonName: '顾超',
+        displayName: 'GuChao',
+      }),
+    ).toBeNull();
+  });
+
+  it('writes pure personName, cleans legacy PSB: notes, and skips clean/manual/undefined notes on remote shares', async () => {
+    const initial = createDefaultMekaProviderHubState();
+    initial.hubEnabled = true;
+    const { port } = createMemoryPort(initial);
+    const fence = createPendingJoinFenceEngine(port);
+    const setNoteCalls: Array<{ memberId: string; note: string }> = [];
+    const emojiOverflowName = `${'b'.repeat(79)}🚀extra`;
+
+    const remoteOwnedShares = [
+      {
+        shareId: 'sh-remote',
+        providerId: 'anthropic',
+        providerLabel: 'Anthropic',
+        hostDeviceId: 'dev-remote',
+        createdAt: '2026-12-28T00:00:00.000Z',
+        members: [
+          { memberId: 'm-new', displayName: 'GuChao', avatarUrl: null, region: 'cn' as const, status: 'active' as const, joinedAt: '2026-12-28T00:00:01.000Z', note: null },
+          { memberId: 'm-long', displayName: 'LongUser', avatarUrl: null, region: 'cn' as const, status: 'active' as const, joinedAt: '2026-12-28T00:00:02.000Z', note: null },
+          { memberId: 'm-legacy', displayName: 'OldNick', avatarUrl: null, region: 'cn' as const, status: 'active' as const, joinedAt: '2026-12-28T00:00:03.000Z', note: 'PSB:顾超' },
+          { memberId: 'm-legacy-same', displayName: '顾超', avatarUrl: null, region: 'cn' as const, status: 'active' as const, joinedAt: '2026-12-28T00:00:04.000Z', note: 'PSB:顾超' },
+          { memberId: 'm-legacy-empty', displayName: 'BarePrefix', avatarUrl: null, region: 'cn' as const, status: 'active' as const, joinedAt: '2026-12-28T00:00:05.000Z', note: 'PSB:' },
+          { memberId: 'm-clean', displayName: 'CleanNick', avatarUrl: null, region: 'cn' as const, status: 'active' as const, joinedAt: '2026-12-28T00:00:06.000Z', note: '顾超' },
+          { memberId: 'm-manual', displayName: 'ManualNick', avatarUrl: null, region: 'cn' as const, status: 'active' as const, joinedAt: '2026-12-28T00:00:07.000Z', note: '顾超（客户端）' },
+          { memberId: 'm-legacy-host', displayName: 'LegacyHostNick', avatarUrl: null, region: 'cn' as const, status: 'active' as const, joinedAt: '2026-12-28T00:00:08.000Z' },
+        ],
+        requests: [],
+        links: [],
+      },
+    ];
+
+    const makeDesired = (personId: number, cindyMemberId: string, personName: string) => ({
+      sourceId: 'src-remote',
+      hostDeviceId: 'dev-remote',
+      localProviderId: 'anthropic',
+      cindyShareId: 'sh-remote',
+      personId,
+      personName,
+      cindyMemberId,
+      memberJoinedAt: 1_700_000_000_000,
+      state: 'synced' as const,
+      desiredAction: 'keep' as const,
+      openModelKeys: ['claude-sonnet-4'],
+      openWireModels: { 'claude-code': ['claude-sonnet-4'] },
+      pendingPairingJobId: null,
+    });
+
+    const psb: MekaProviderHubPsbClient = {
+      getCatalog: vi.fn(),
+      getMySources: vi.fn(async () => ({ ok: true as const, sources: [] })),
+      syncSources: vi.fn(async () => ({
+        ok: true as const,
+        syncedAt: Date.now(),
+        sources: [],
+        desiredMemberships: [
+          makeDesired(1, 'm-new', '顾超'),
+          makeDesired(2, 'm-long', emojiOverflowName),
+          makeDesired(3, 'm-legacy', '顾超'),
+          makeDesired(4, 'm-legacy-same', '顾超'),
+          makeDesired(5, 'm-legacy-empty', ''),
+          makeDesired(6, 'm-clean', '顾超'),
+          makeDesired(7, 'm-manual', '顾超'),
+          makeDesired(8, 'm-legacy-host', '顾超'),
+        ],
+        pendingInviteJobs: [],
+      })),
+      submitPairingInvite: vi.fn(),
+      reportMembershipReconcile: vi.fn(async () => ({ ok: true as const, updated: 8 })),
+      deleteSource: vi.fn(),
+    } as unknown as MekaProviderHubPsbClient;
+
+    const reconciler = createSharerReconciler({
+      statePort: port,
+      fence,
+      psb,
+      getAuthScope: () => ({ dataOwnerId: 'owner-1', authRealm: 'cn' }),
+      getLocalDevice: () => ({ deviceId: 'dev-local', deviceName: 'Local', remoteControlReady: true }),
+      listLocalProviders: async () => [],
+      listRemoteDevices: async () => [
+        { deviceId: 'dev-remote', name: 'Remote', online: true, isCurrent: false, platform: 'linux', remoteControlEnabled: true } as never,
+      ],
+      remoteInvoke: vi.fn(async (_deviceId, channel) => {
+        if (channel === 'maker:provider:list') {
+          return { ok: true, result: { providers: [makeProvider()] } };
+        }
+        return { ok: true };
+      }),
+      invokeManagement: vi.fn(async (_invoke, _deviceId, request) => {
+        if (request.action === 'manage-share') {
+          if (request.command.action === 'owned') {
+            return { ready: true, shares: remoteOwnedShares };
+          }
+          if (request.command.action === 'set-member-note') {
+            setNoteCalls.push({ memberId: request.command.memberId, note: request.command.note });
+            const member = remoteOwnedShares[0]?.members.find(
+              (item) => item.memberId === request.command.memberId,
+            );
+            if (member && 'note' in member) {
+              member.note = request.command.note || null;
+            }
+            return { ok: true };
+          }
+          if (request.command.action === 'set-model-access') {
+            return { ok: true };
+          }
+          if (request.command.action === 'get-model-access') {
+            return { models: ['claude-sonnet-4'], providerModels: ['claude-sonnet-4'] };
+          }
+        }
+        return { ok: true };
+      }),
+      localShare: {
+        getOwnedSnapshot: () => [],
+        refreshHost: async () => undefined,
+        createSilentLink: vi.fn(),
+        revokeLink: vi.fn(),
+        setMember: vi.fn(),
+        setModelAccess: vi.fn(),
+        notifyMemberReady: vi.fn(),
+      },
+    });
+
+    await reconciler.syncNow();
+
+    expect(setNoteCalls).toEqual([
+      { memberId: 'm-new', note: '顾超' },
+      { memberId: 'm-long', note: 'b'.repeat(79) },
+      { memberId: 'm-legacy', note: '顾超' },
+      { memberId: 'm-legacy-same', note: '' },
+      { memberId: 'm-legacy-empty', note: '' },
+    ]);
+
+    setNoteCalls.length = 0;
+    await reconciler.syncNow();
+    expect(setNoteCalls).toEqual([]);
+  });
+
+  it('cleans legacy PSB: notes and preserves manual notes in reconcileLocalDesiredMembership', async () => {
+    const initial = createDefaultMekaProviderHubState();
+    initial.hubEnabled = true;
+    const { port } = createMemoryPort(initial);
+    const fence = createPendingJoinFenceEngine(port);
+    const localNotes: Record<string, string> = {
+      'lm-legacy': 'PSB:顾超',
+      'lm-legacy-same': 'PSB:同名用户',
+      'lm-clean': '顾超',
+      'lm-manual': '顾超（客户端）',
+    };
+    const setMemberNote = vi.fn(async (memberId: string, note: string) => {
+      if (note) localNotes[memberId] = note;
+      else delete localNotes[memberId];
+    });
+
+    const localOwnedShares: ProviderShareOwned[] = [
+      {
+        shareId: 'sh-local',
+        providerId: 'anthropic',
+        providerLabel: 'Anthropic',
+        hostDeviceId: 'dev-local',
+        createdAt: '2026-12-28T00:00:00.000Z',
+        members: [
+          { memberId: 'lm-new', displayName: 'NewNick', avatarUrl: null, region: 'cn', status: 'active', joinedAt: '2026-12-28T00:00:01.000Z' },
+          { memberId: 'lm-legacy', displayName: 'OldNick', avatarUrl: null, region: 'cn', status: 'active', joinedAt: '2026-12-28T00:00:02.000Z' },
+          { memberId: 'lm-legacy-same', displayName: '同名用户', avatarUrl: null, region: 'cn', status: 'active', joinedAt: '2026-12-28T00:00:03.000Z' },
+          { memberId: 'lm-clean', displayName: 'CleanNick', avatarUrl: null, region: 'cn', status: 'active', joinedAt: '2026-12-28T00:00:04.000Z' },
+          { memberId: 'lm-manual', displayName: 'ManualNick', avatarUrl: null, region: 'cn', status: 'active', joinedAt: '2026-12-28T00:00:05.000Z' },
+        ],
+        requests: [],
+        links: [],
+      },
+    ];
+
+    const makeDesired = (personId: number, cindyMemberId: string, personName: string) => ({
+      sourceId: 'src-local',
+      hostDeviceId: 'dev-local',
+      localProviderId: 'anthropic',
+      cindyShareId: 'sh-local',
+      personId,
+      personName,
+      cindyMemberId,
+      memberJoinedAt: 1_700_000_000_000,
+      state: 'synced' as const,
+      desiredAction: 'keep' as const,
+      openModelKeys: ['claude-sonnet-4'],
+      openWireModels: { 'claude-code': ['claude-sonnet-4'] },
+      pendingPairingJobId: null,
+    });
+
+    const psb: MekaProviderHubPsbClient = {
+      getCatalog: vi.fn(),
+      getMySources: vi.fn(async () => ({ ok: true as const, sources: [] })),
+      syncSources: vi.fn(async () => ({
+        ok: true as const,
+        syncedAt: Date.now(),
+        sources: [],
+        desiredMemberships: [
+          makeDesired(11, 'lm-new', '新人'),
+          makeDesired(12, 'lm-legacy', '顾超'),
+          makeDesired(13, 'lm-legacy-same', '同名用户'),
+          makeDesired(14, 'lm-clean', '顾超'),
+          makeDesired(15, 'lm-manual', '顾超'),
+        ],
+        pendingInviteJobs: [],
+      })),
+      submitPairingInvite: vi.fn(),
+      reportMembershipReconcile: vi.fn(async () => ({ ok: true as const, updated: 5 })),
+      deleteSource: vi.fn(),
+    } as unknown as MekaProviderHubPsbClient;
+
+    const reconciler = createSharerReconciler({
+      statePort: port,
+      fence,
+      psb,
+      getAuthScope: () => ({ dataOwnerId: 'owner-1', authRealm: 'cn' }),
+      getLocalDevice: () => ({ deviceId: 'dev-local', deviceName: 'Local', remoteControlReady: true }),
+      listLocalProviders: async () => [makeProvider()],
+      listRemoteDevices: async () => [],
+      remoteInvoke: vi.fn(),
+      localShare: {
+        getOwnedSnapshot: () => localOwnedShares,
+        refreshHost: async () => undefined,
+        createSilentLink: vi.fn(),
+        revokeLink: vi.fn(),
+        setMember: vi.fn(),
+        setModelAccess: vi.fn(async () => undefined),
+        getMemberNotes: () => ({ ...localNotes }),
+        setMemberNote,
+        notifyMemberReady: vi.fn(),
+      },
+    });
+
+    await reconciler.syncNow();
+
+    expect(setMemberNote.mock.calls).toEqual([
+      ['lm-new', '新人'],
+      ['lm-legacy', '顾超'],
+      ['lm-legacy-same', ''],
+    ]);
+    expect(localNotes).toEqual({
+      'lm-new': '新人',
+      'lm-legacy': '顾超',
+      'lm-clean': '顾超',
+      'lm-manual': '顾超（客户端）',
+    });
+
+    setMemberNote.mockClear();
+    await reconciler.syncNow();
+    expect(setMemberNote).not.toHaveBeenCalled();
   });
 });
