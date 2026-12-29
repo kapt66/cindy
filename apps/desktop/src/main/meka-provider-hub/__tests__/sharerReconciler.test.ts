@@ -5857,4 +5857,296 @@ describe('Meka Provider Hub member note cleaning and prefix removal', () => {
     await reconciler.syncNow();
     expect(setMemberNote).not.toHaveBeenCalled();
   });
+
+  it('sweeps legacy PSB: notes across paused, exited, and dual-share members on both local and remote without duplicate writes and runs 0 RPC in steady state', async () => {
+    const initial = createDefaultMekaProviderHubState();
+    initial.hubEnabled = true;
+    const { port } = createMemoryPort(initial);
+    const fence = createPendingJoinFenceEngine(port);
+
+    const localNotes: Record<string, string> = {
+      'lm-main': 'PSB:主循环本地',
+      'lm-paused': 'PSB:本地暂停',
+      'lm-second': 'PSB:第二张本机',
+      'lm-same': 'PSB:LocalSame',
+      'lm-manual': '本机手写备注',
+    };
+    const localSetNote = vi.fn(async (memberId: string, note: string) => {
+      if (note) localNotes[memberId] = note;
+      else delete localNotes[memberId];
+    });
+    const localOwnedShares: ProviderShareOwned[] = [
+      {
+        shareId: 'sh-local-1',
+        providerId: 'anthropic',
+        providerLabel: 'Anthropic',
+        hostDeviceId: 'dev-local',
+        createdAt: '2026-12-28T00:00:00.000Z',
+        members: [
+          { memberId: 'lm-main', displayName: 'MainLocal', avatarUrl: null, region: 'cn', status: 'active', joinedAt: '2026-12-28T00:00:01.000Z' },
+          { memberId: 'lm-paused', displayName: 'PausedLocal', avatarUrl: null, region: 'cn', status: 'paused', joinedAt: '2026-12-28T00:00:02.000Z' },
+        ],
+        requests: [],
+        links: [],
+      },
+      {
+        shareId: 'sh-local-2',
+        providerId: 'anthropic',
+        providerLabel: 'Anthropic',
+        hostDeviceId: 'dev-local',
+        createdAt: '2026-12-28T00:10:00.000Z',
+        members: [
+          { memberId: 'lm-second', displayName: 'SecondLocal', avatarUrl: null, region: 'cn', status: 'active', joinedAt: '2026-12-28T00:10:01.000Z' },
+          { memberId: 'lm-same', displayName: 'LocalSame', avatarUrl: null, region: 'cn', status: 'active', joinedAt: '2026-12-28T00:10:02.000Z' },
+          { memberId: 'lm-manual', displayName: 'ManualLocal', avatarUrl: null, region: 'cn', status: 'active', joinedAt: '2026-12-28T00:10:03.000Z' },
+        ],
+        requests: [],
+        links: [],
+      },
+    ];
+
+    const remoteSetNoteCalls: Array<{ memberId: string; note: string }> = [];
+    const remoteOwnedShares = [
+      {
+        shareId: 'sh-remote-1',
+        providerId: 'anthropic',
+        providerLabel: 'Anthropic',
+        hostDeviceId: 'dev-remote',
+        createdAt: '2026-12-28T00:00:00.000Z',
+        members: [
+          { memberId: 'rm-main', displayName: 'MainRemote', avatarUrl: null, region: 'cn' as const, status: 'active' as const, joinedAt: '2026-12-28T00:00:01.000Z', note: 'PSB:主循环远端' as string | null },
+          { memberId: 'rm-paused', displayName: 'PausedRemote', avatarUrl: null, region: 'cn' as const, status: 'paused' as const, joinedAt: '2026-12-28T00:00:02.000Z', note: 'PSB:远端暂停' as string | null },
+        ],
+        requests: [],
+        links: [],
+      },
+      {
+        shareId: 'sh-remote-2',
+        providerId: 'anthropic',
+        providerLabel: 'Anthropic',
+        hostDeviceId: 'dev-remote',
+        createdAt: '2026-12-28T00:10:00.000Z',
+        members: [
+          { memberId: 'rm-second', displayName: 'SecondRemote', avatarUrl: null, region: 'cn' as const, status: 'active' as const, joinedAt: '2026-12-28T00:10:01.000Z', note: 'PSB:第二张远端' as string | null },
+          { memberId: 'rm-same', displayName: 'RemoteSame', avatarUrl: null, region: 'cn' as const, status: 'active' as const, joinedAt: '2026-12-28T00:10:02.000Z', note: 'PSB:RemoteSame' as string | null },
+          { memberId: 'rm-manual', displayName: 'ManualRemote', avatarUrl: null, region: 'cn' as const, status: 'active' as const, joinedAt: '2026-12-28T00:10:03.000Z', note: '远端手写备注' as string | null },
+          { memberId: 'rm-legacy-host', displayName: 'OldHost', avatarUrl: null, region: 'cn' as const, status: 'active' as const, joinedAt: '2026-12-28T00:10:04.000Z' },
+        ],
+        requests: [],
+        links: [],
+      },
+    ];
+
+    const psb = {
+      getCatalog: vi.fn(),
+      getMySources: vi.fn(async () => ({ ok: true as const, sources: [] })),
+      syncSources: vi.fn(async () => ({
+        ok: true as const,
+        syncedAt: Date.now(),
+        sources: [],
+        desiredMemberships: [
+          {
+            sourceId: 'src-local',
+            hostDeviceId: 'dev-local',
+            localProviderId: 'anthropic',
+            cindyShareId: 'sh-local-1',
+            personId: 1,
+            personName: '主循环本地',
+            cindyMemberId: 'lm-main',
+            memberJoinedAt: 1_700_000_000_000,
+            state: 'synced' as const,
+            desiredAction: 'keep' as const,
+            openModelKeys: ['claude-sonnet-4'],
+            openWireModels: { 'claude-code': ['claude-sonnet-4'] },
+            pendingPairingJobId: null,
+          },
+          {
+            sourceId: 'src-remote',
+            hostDeviceId: 'dev-remote',
+            localProviderId: 'anthropic',
+            cindyShareId: 'sh-remote-1',
+            personId: 2,
+            personName: '主循环远端',
+            cindyMemberId: 'rm-main',
+            memberJoinedAt: 1_700_000_000_000,
+            state: 'synced' as const,
+            desiredAction: 'keep' as const,
+            openModelKeys: ['claude-sonnet-4'],
+            openWireModels: { 'claude-code': ['claude-sonnet-4'] },
+            pendingPairingJobId: null,
+          },
+        ],
+        pendingInviteJobs: [],
+      })),
+      submitPairingInvite: vi.fn(),
+      reportMembershipReconcile: vi.fn(async () => ({ ok: true as const, updated: 2 })),
+      deleteSource: vi.fn(),
+    } as unknown as MekaProviderHubPsbClient;
+
+    const reconciler = createSharerReconciler({
+      statePort: port,
+      fence,
+      psb,
+      getAuthScope: () => ({ dataOwnerId: 'owner-1', authRealm: 'cn' }),
+      getLocalDevice: () => ({ deviceId: 'dev-local', deviceName: 'Local', remoteControlReady: true }),
+      listLocalProviders: async () => [makeProvider()],
+      listRemoteDevices: async () => [
+        { deviceId: 'dev-remote', name: 'Remote', online: true, isCurrent: false, platform: 'linux', remoteControlEnabled: true } as never,
+      ],
+      remoteInvoke: vi.fn(async (_deviceId, channel) => {
+        if (channel === 'maker:provider:list') {
+          return { ok: true, result: { providers: [makeProvider()] } };
+        }
+        return { ok: true };
+      }),
+      invokeManagement: vi.fn(async (_invoke, _deviceId, request) => {
+        if (request.action === 'manage-share') {
+          if (request.command.action === 'owned') {
+            return { ready: true, shares: remoteOwnedShares };
+          }
+          if (request.command.action === 'set-member-note') {
+            remoteSetNoteCalls.push({ memberId: request.command.memberId, note: request.command.note });
+            for (const share of remoteOwnedShares) {
+              const member = share.members.find((item) => item.memberId === request.command.memberId);
+              if (member && 'note' in member) {
+                member.note = request.command.note || null;
+              }
+            }
+            return { ok: true };
+          }
+          if (request.command.action === 'get-model-access') {
+            return { models: ['claude-sonnet-4'], providerModels: ['claude-sonnet-4'] };
+          }
+        }
+        return { ok: true };
+      }),
+      localShare: {
+        getOwnedSnapshot: () => localOwnedShares,
+        refreshHost: async () => undefined,
+        createSilentLink: vi.fn(),
+        revokeLink: vi.fn(),
+        setMember: vi.fn(),
+        setModelAccess: vi.fn(async () => undefined),
+        getMemberNotes: () => ({ ...localNotes }),
+        setMemberNote: localSetNote,
+        notifyMemberReady: vi.fn(),
+      },
+    });
+
+    await reconciler.syncNow();
+
+    expect(localSetNote.mock.calls).toEqual([
+      ['lm-main', '主循环本地'],
+      ['lm-paused', '本地暂停'],
+      ['lm-second', '第二张本机'],
+      ['lm-same', ''],
+    ]);
+    expect(remoteSetNoteCalls).toEqual([
+      { memberId: 'rm-main', note: '主循环远端' },
+      { memberId: 'rm-paused', note: '远端暂停' },
+      { memberId: 'rm-second', note: '第二张远端' },
+      { memberId: 'rm-same', note: '' },
+    ]);
+
+    localSetNote.mockClear();
+    remoteSetNoteCalls.length = 0;
+    await reconciler.syncNow();
+    expect(localSetNote).not.toHaveBeenCalled();
+    expect(remoteSetNoteCalls).toEqual([]);
+  });
+
+  it('logs warnings and throttles sweep failures to 3 detailed warnings plus a summary per sync pass', async () => {
+    const initial = createDefaultMekaProviderHubState();
+    initial.hubEnabled = true;
+    const { port } = createMemoryPort(initial);
+    const fence = createPendingJoinFenceEngine(port);
+    const warn = vi.fn();
+
+    const remoteOwnedShares = [
+      {
+        shareId: 'sh-remote-fail',
+        providerId: 'anthropic',
+        providerLabel: 'Anthropic',
+        hostDeviceId: 'dev-remote',
+        createdAt: '2026-12-28T00:00:00.000Z',
+        members: [1, 2, 3, 4, 5].map((idx) => ({
+          memberId: `rm-fail-${idx}`,
+          displayName: `User${idx}`,
+          avatarUrl: null,
+          region: 'cn' as const,
+          status: 'paused' as const,
+          joinedAt: '2026-12-28T00:00:01.000Z',
+          note: `PSB:姓名${idx}`,
+        })),
+        requests: [],
+        links: [],
+      },
+    ];
+
+    const psb = {
+      getCatalog: vi.fn(),
+      getMySources: vi.fn(async () => ({ ok: true as const, sources: [] })),
+      syncSources: vi.fn(async () => ({
+        ok: true as const,
+        syncedAt: Date.now(),
+        sources: [],
+        desiredMemberships: [],
+        pendingInviteJobs: [],
+      })),
+      submitPairingInvite: vi.fn(),
+      reportMembershipReconcile: vi.fn(async () => ({ ok: true as const, updated: 0 })),
+      deleteSource: vi.fn(),
+    } as unknown as MekaProviderHubPsbClient;
+
+    const reconciler = createSharerReconciler({
+      statePort: port,
+      fence,
+      psb,
+      getAuthScope: () => ({ dataOwnerId: 'owner-1', authRealm: 'cn' }),
+      getLocalDevice: () => ({ deviceId: 'dev-local', deviceName: 'Local', remoteControlReady: true }),
+      listLocalProviders: async () => [],
+      listRemoteDevices: async () => [
+        { deviceId: 'dev-remote', name: 'Remote', online: true, isCurrent: false, platform: 'linux', remoteControlEnabled: true } as never,
+      ],
+      remoteInvoke: vi.fn(async (_deviceId, channel) => {
+        if (channel === 'maker:provider:list') {
+          return { ok: true, result: { providers: [makeProvider()] } };
+        }
+        return { ok: true };
+      }),
+      invokeManagement: vi.fn(async (_invoke, _deviceId, request) => {
+        if (request.action === 'manage-share') {
+          if (request.command.action === 'owned') {
+            return { ready: true, shares: remoteOwnedShares };
+          }
+          if (request.command.action === 'set-member-note') {
+            throw new Error('remote note write failed');
+          }
+        }
+        return { ok: true };
+      }),
+      localShare: {
+        getOwnedSnapshot: () => [],
+        refreshHost: async () => undefined,
+        createSilentLink: vi.fn(),
+        revokeLink: vi.fn(),
+        setMember: vi.fn(),
+        setModelAccess: vi.fn(),
+        notifyMemberReady: vi.fn(),
+      },
+      warn,
+    });
+
+    await reconciler.syncNow();
+
+    const sweepDetailWarns = warn.mock.calls.filter(
+      ([msg]) => msg === 'Failed to sweep legacy PSB provider share member note',
+    );
+    const sweepSummaryWarns = warn.mock.calls.filter(
+      ([msg]) => msg === 'Additional legacy PSB member note sweep failures suppressed in this sync pass',
+    );
+    expect(sweepDetailWarns).toHaveLength(3);
+    expect(sweepSummaryWarns).toHaveLength(1);
+    expect(sweepSummaryWarns[0]?.[1]).toEqual({ totalFailed: 5, suppressedCount: 2 });
+  });
 });

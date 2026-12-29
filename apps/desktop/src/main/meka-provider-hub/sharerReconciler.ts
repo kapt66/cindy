@@ -140,6 +140,12 @@ function truncateMekaHubMemberNote(raw: string): string {
   return normalized.slice(0, end).trimEnd();
 }
 
+const MAX_SWEEP_NOTE_WARN_PER_PASS = 3;
+
+function memberNoteSweepKey(hostKey: string, memberId: string): string {
+  return `${hostKey}\n${memberId}`;
+}
+
 export function resolveMekaHubMemberNoteWrite(input: {
   currentNote: string | null | undefined;
   desiredPersonName: string | null | undefined;
@@ -1879,6 +1885,7 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
     localProviders: readonly ProviderView[],
     localPluginEngines: readonly PluginEngineView[],
     gen: number,
+    cleanedMemberKeys?: Set<string>,
   ): Promise<PsbHubReconcileReportItem | null> {
     if (!desired.cindyMemberId) return null;
     const provider = localProviders.find((item) => item.id === desired.localProviderId);
@@ -1929,9 +1936,18 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
             displayName: member.displayName,
           });
           if (noteToWrite !== null) {
+            if (!isCurrentGen(gen)) return null;
             await deps.localShare.setMemberNote(member.memberId, noteToWrite);
+            if (!isCurrentGen(gen)) return null;
+            cleanedMemberKeys?.add(memberNoteSweepKey('local', member.memberId));
           }
-        } catch {
+        } catch (error) {
+          if (!isCurrentGen(gen)) return null;
+          deps.warn?.('Failed to sync local provider share member note', {
+            sourceId: desired.sourceId,
+            memberId: member.memberId,
+            error: error instanceof Error ? error.message : String(error),
+          });
         }
       }
       const preserveJobIds = await revokeUnusedPendingInvitesForMember({
@@ -2049,6 +2065,7 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
     desiredForSource: readonly PsbHubDesiredMembership[],
     tightenedSources: Set<string> | undefined,
     gen: number,
+    cleanedMemberKeys?: Set<string>,
   ): Promise<PsbHubReconcileReportItem | null> {
     if (!desired.cindyMemberId) return null;
     const provider = remoteProvidersByDevice.get(desired.hostDeviceId)?.find((item) => item.id === desired.localProviderId);
@@ -2139,15 +2156,28 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
         displayName: member.displayName,
       });
       if (noteToWrite !== null) {
-        await runManagement(
-          deps.remoteInvoke,
-          desired.hostDeviceId,
-          {
-            action: 'manage-share',
-            command: { action: 'set-member-note', memberId: desired.cindyMemberId, note: noteToWrite },
-          },
-          deps.remoteInvoke,
-        ).catch(() => undefined);
+        if (!isCurrentGen(gen)) return null;
+        try {
+          await runManagement(
+            deps.remoteInvoke,
+            desired.hostDeviceId,
+            {
+              action: 'manage-share',
+              command: { action: 'set-member-note', memberId: desired.cindyMemberId, note: noteToWrite },
+            },
+            deps.remoteInvoke,
+          );
+          if (!isCurrentGen(gen)) return null;
+          cleanedMemberKeys?.add(memberNoteSweepKey(desired.hostDeviceId, desired.cindyMemberId));
+        } catch (error) {
+          if (!isCurrentGen(gen)) return null;
+          deps.warn?.('Failed to sync remote provider share member note', {
+            sourceId: desired.sourceId,
+            hostDeviceId: desired.hostDeviceId,
+            memberId: desired.cindyMemberId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
       }
       const preserveJobIds = await revokeUnusedPendingInvitesForMember({
         sourceId: desired.sourceId,
@@ -2231,6 +2261,114 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
       };
     }
     return null;
+  }
+
+  async function sweepLegacyPsbMemberNotes(
+    remoteOwnedByDevice: ReadonlyMap<string, readonly RemoteOwnedShare[]>,
+    cleanedMemberKeys: Set<string>,
+    gen: number,
+  ): Promise<void> {
+    let failedCount = 0;
+    const warnFailure = (meta: Record<string, unknown>) => {
+      failedCount += 1;
+      if (failedCount <= MAX_SWEEP_NOTE_WARN_PER_PASS) {
+        deps.warn?.('Failed to sweep legacy PSB provider share member note', meta);
+      }
+    };
+
+    if (deps.localShare.getMemberNotes && deps.localShare.setMemberNote) {
+      let localNotes: Record<string, string> | null = null;
+      try {
+        localNotes = deps.localShare.getMemberNotes();
+      } catch (error) {
+        if (!isCurrentGen(gen)) return;
+        warnFailure({
+          scope: 'local',
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+      if (localNotes) {
+        for (const share of deps.localShare.getOwnedSnapshot()) {
+          for (const member of share.members) {
+            if (!isCurrentGen(gen)) return;
+            const key = memberNoteSweepKey('local', member.memberId);
+            if (cleanedMemberKeys.has(key)) continue;
+            const currentNote = Object.prototype.hasOwnProperty.call(localNotes, member.memberId)
+              ? localNotes[member.memberId]
+              : null;
+            if (typeof currentNote !== 'string' || !currentNote.startsWith('PSB:')) continue;
+            const noteToWrite = resolveMekaHubMemberNoteWrite({
+              currentNote,
+              desiredPersonName: null,
+              displayName: member.displayName,
+            });
+            if (noteToWrite === null) continue;
+            if (!isCurrentGen(gen)) return;
+            try {
+              await deps.localShare.setMemberNote(member.memberId, noteToWrite);
+              if (!isCurrentGen(gen)) return;
+              cleanedMemberKeys.add(key);
+            } catch (error) {
+              if (!isCurrentGen(gen)) return;
+              warnFailure({
+                scope: 'local',
+                shareId: share.shareId,
+                memberId: member.memberId,
+                error: error instanceof Error ? error.message : String(error),
+              });
+            }
+          }
+        }
+      }
+    }
+
+    for (const [hostDeviceId, shares] of remoteOwnedByDevice.entries()) {
+      for (const share of shares) {
+        for (const member of share.members) {
+          if (!isCurrentGen(gen)) return;
+          const key = memberNoteSweepKey(hostDeviceId, member.memberId);
+          if (cleanedMemberKeys.has(key)) continue;
+          const currentNote = member.note;
+          if (typeof currentNote !== 'string' || !currentNote.startsWith('PSB:')) continue;
+          const noteToWrite = resolveMekaHubMemberNoteWrite({
+            currentNote,
+            desiredPersonName: null,
+            displayName: member.displayName,
+          });
+          if (noteToWrite === null) continue;
+          if (!isCurrentGen(gen)) return;
+          try {
+            await runManagement(
+              deps.remoteInvoke,
+              hostDeviceId,
+              {
+                action: 'manage-share',
+                command: { action: 'set-member-note', memberId: member.memberId, note: noteToWrite },
+              },
+              deps.remoteInvoke,
+            );
+            if (!isCurrentGen(gen)) return;
+            cleanedMemberKeys.add(key);
+          } catch (error) {
+            if (!isCurrentGen(gen)) return;
+            warnFailure({
+              scope: 'remote',
+              hostDeviceId,
+              shareId: share.shareId,
+              memberId: member.memberId,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          }
+        }
+      }
+    }
+
+    if (failedCount > MAX_SWEEP_NOTE_WARN_PER_PASS && isCurrentGen(gen)) {
+      deps.warn?.('Additional legacy PSB member note sweep failures suppressed in this sync pass', {
+        totalFailed: failedCount,
+        suppressedCount: failedCount - MAX_SWEEP_NOTE_WARN_PER_PASS,
+      });
+    }
   }
 
   async function buildDevicesAndProviders(options: { refreshMySources?: boolean; gen?: number } = {}): Promise<{
@@ -2733,6 +2871,7 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
     lastActiveJobIdsFromPsb = new Set(activeJobIds);
     const reports: PsbHubReconcileReportItem[] = [];
     const tightenedRemoteSources = new Set<string>();
+    const cleanedMemberKeys = new Set<string>();
 
     const desiredBySource = new Map<string, PsbHubDesiredMembership[]>();
     for (const item of syncResult.desiredMemberships) {
@@ -2746,7 +2885,7 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
       try {
         const isLocalTarget = desired.hostDeviceId === localDevice.deviceId;
         const report = isLocalTarget
-          ? await reconcileLocalDesiredMembership(desired, localProviders, localPluginEngines, gen)
+          ? await reconcileLocalDesiredMembership(desired, localProviders, localPluginEngines, gen, cleanedMemberKeys)
           : await reconcileRemoteDesiredMembership(
             desired,
             remoteProvidersByDevice,
@@ -2755,6 +2894,7 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
             desiredBySource.get(desired.sourceId) ?? [],
             tightenedRemoteSources,
             gen,
+            cleanedMemberKeys,
           );
         if (!isCurrentGen(gen)) return view;
         if (report) reports.push(report);
@@ -2772,6 +2912,8 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
       }
     }
 
+    if (!isCurrentGen(gen)) return view;
+    await sweepLegacyPsbMemberNotes(remoteOwnedByDevice, cleanedMemberKeys, gen);
     if (!isCurrentGen(gen)) return view;
     const freshStateForCleanup = deps.statePort.read() ?? state;
     await cleanupExpiredInvites(freshStateForCleanup, activeJobIds, reports, remoteOwnedByDevice, gen);

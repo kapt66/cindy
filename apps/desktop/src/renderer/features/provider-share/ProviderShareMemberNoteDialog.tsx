@@ -17,6 +17,7 @@ import type { ProviderShareMemberView } from '../../../shared/providerShare';
 import {
   normalizeProviderShareMemberNote,
   PROVIDER_SHARE_MEMBER_NOTE_MAX_LENGTH,
+  sanitizeDisplayProviderShareMemberNote,
 } from '../../../shared/providerShareMemberNote';
 import {
   ProviderShareDialog,
@@ -40,7 +41,7 @@ export function ProviderShareMemberNoteDialog({
   const { t } = useTranslation();
   return (
     <ProviderShareNoteDialog
-      initialNote={member.note ?? ''}
+      initialNote={sanitizeDisplayProviderShareMemberNote(member.note, member.displayName) ?? ''}
       title={t('providerShare.manage.memberNote.title')}
       description={t('providerShare.manage.memberNote.username', { name: member.displayName })}
       returnFocusTo={returnFocusTo}

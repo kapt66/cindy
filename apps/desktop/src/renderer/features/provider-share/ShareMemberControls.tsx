@@ -8,7 +8,10 @@ import { Tip } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
 
 import type { ProviderShareMemberView, ProviderShareReshareView } from '../../../shared/providerShare';
-import { providerShareMemberName } from '../../../shared/providerShareMemberNote';
+import {
+  providerShareMemberName,
+  sanitizeDisplayProviderShareMemberNote,
+} from '../../../shared/providerShareMemberNote';
 import { ShareAvatar } from './ShareAvatar';
 
 export interface ProviderShareMemberActions {
@@ -93,7 +96,7 @@ export function ShareMemberMenu({
         </DropdownMenuItem>}
         <DropdownMenuItem disabled={disabled} onClick={() => onEditNote(triggerRef.current)}>
           <Pencil size={18} className="mr-2.5" />
-          {t(member.note ? 'providerShare.manage.memberNote.edit' : 'providerShare.manage.memberNote.add')}
+          {t(sanitizeDisplayProviderShareMemberNote(member.note, member.displayName) ? 'providerShare.manage.memberNote.edit' : 'providerShare.manage.memberNote.add')}
         </DropdownMenuItem>
         <DropdownMenuItem disabled={disabled} onClick={onTogglePause}>
           <PauseIcon size={18} className="mr-2.5" />

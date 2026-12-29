@@ -31,7 +31,10 @@ import type {
   ProviderUsageHistoryView,
 } from '../../../shared/providerShare';
 import { DEFAULT_USAGE_CURRENCY, type RegionalMoney } from '../../../shared/regionalMoney';
-import { providerShareMemberName } from '../../../shared/providerShareMemberNote';
+import {
+  providerShareMemberName,
+  sanitizeDisplayProviderShareMemberNote,
+} from '../../../shared/providerShareMemberNote';
 import { formatShareMoney, formatShareTokens, formatShareUnitPrice } from './providerShareFormat';
 import { providerShareComputerName, useProviderShareOwnerNameOf } from './providerShareNames';
 import { deviceIdOfMemberKey, shareAgentDeviceIdOfMemberKey } from './providerUsageBreakdown';
@@ -690,7 +693,7 @@ function PartyTable({
                             <span className="text-12 text-[var(--text-secondary)]">{party.tag}</span>
                             {member && <ShareMemberStatus member={member} />}
                           </div>
-                          {member?.note && (
+                          {member && sanitizeDisplayProviderShareMemberNote(member.note, member.displayName) && (
                             <span className="truncate text-12 leading-[1.5] text-[var(--text-secondary)]" title={member.displayName}>
                               {t('providerShare.manage.memberNote.username', { name: member.displayName })}
                             </span>

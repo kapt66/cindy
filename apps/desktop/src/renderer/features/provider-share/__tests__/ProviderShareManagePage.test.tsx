@@ -508,6 +508,68 @@ describe('ProviderShareManagePage', () => {
     expect(command.mock.calls.filter(([cmd]) => cmd.action === 'set-member-note')).toHaveLength(1);
   });
 
+  it('strips legacy PSB: prefix in member display, hides duplicate username row, and sanitizes note dialog initial value', async () => {
+    const defaultCommand = command.getMockImplementation()!;
+    command.mockImplementation(async (cmd) => {
+      if (cmd.action === 'owned') {
+        const base = (await defaultCommand(cmd)) as {
+          ready: boolean;
+          shares: Array<{
+            shareId: string;
+            providerId: string;
+            providerLabel: string;
+            createdAt: string;
+            members: Array<Record<string, unknown>>;
+            requests: unknown[];
+          }>;
+        };
+        const template = base.shares[0]!.members[0]!;
+        return {
+          ...base,
+          shares: [
+            {
+              ...base.shares[0]!,
+              members: [
+                { ...template, memberId: 'mem-psb', displayName: 'Lizi', note: 'PSB:顾超' },
+                { ...template, memberId: 'mem-same', displayName: 'Alice', note: 'PSB:Alice' },
+                { ...template, memberId: 'mem-manual', displayName: 'Bob', note: 'Bob（研发）' },
+              ],
+            },
+          ],
+        };
+      }
+      return defaultCommand(cmd);
+    });
+
+    renderPage();
+    await waitFor(() => expect(screen.getAllByTestId('provider-usage-row')).toHaveLength(4));
+    const rows = screen.getAllByTestId('provider-usage-row').slice(1);
+    const psbRow = rows.find((row) => within(row).queryByRole('button', { name: '顾超' }))!;
+    const sameRow = rows.find((row) => within(row).queryByRole('button', { name: 'Alice' }))!;
+    const manualRow = rows.find((row) => within(row).queryByRole('button', { name: 'Bob（研发）' }))!;
+
+    expect(psbRow.textContent).not.toContain('PSB:');
+    expect(psbRow.textContent).toContain('providerShare.manage.memberNote.username:{"name":"Lizi"}');
+    expect(within(psbRow).getByText('providerShare.manage.memberNote.edit')).toBeTruthy();
+
+    expect(sameRow.textContent).not.toContain('PSB:');
+    expect(sameRow.textContent).not.toContain('providerShare.manage.memberNote.username');
+    expect(within(sameRow).getByText('providerShare.manage.memberNote.add')).toBeTruthy();
+
+    expect(manualRow.textContent).toContain('providerShare.manage.memberNote.username:{"name":"Bob"}');
+    expect(within(manualRow).getByText('providerShare.manage.memberNote.edit')).toBeTruthy();
+
+    fireEvent.click(within(psbRow).getByText('providerShare.manage.memberNote.edit'));
+    const psbInput = await screen.findByLabelText('providerShare.manage.memberNote.label');
+    expect((psbInput as HTMLInputElement).value).toBe('顾超');
+    fireEvent.click(screen.getByText('settings.providers.button.cancel'));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+    fireEvent.click(within(sameRow).getByText('providerShare.manage.memberNote.add'));
+    const sameInput = await screen.findByLabelText('providerShare.manage.memberNote.label');
+    expect((sameInput as HTMLInputElement).value).toBe('');
+  });
+
   it('lists pending requests and members for this provider only, and publishes pending requests', async () => {
     renderPage();
     await findMemberRow();
