@@ -10,7 +10,10 @@ import type {
   ProviderShareUsageDay,
   ProviderShareUsageDetails,
 } from '../../../shared/providerShareInsights';
-import { providerShareMemberName } from '../../../shared/providerShareMemberNote';
+import {
+  normalizeProviderShareMemberNote,
+  providerShareMemberName,
+} from '../../../shared/providerShareMemberNote';
 
 export const MEKA_HUB_SELF_PARTY_KEY = 'meka:self';
 
@@ -166,6 +169,8 @@ export function mergeMekaHubUsageSources(
     maxTodayKey ?? (isIsoDay(options.fallbackTodayKey) ? options.fallbackTodayKey : localTodayIsoDate());
 
   const partiesByKey = new Map<string, MergedParty>();
+  const personSlotKeysByBucket = new Map<string, string[]>();
+  const partyHasNoteByKey = new Map<string, boolean>();
 
   const upsertParty = (next: {
     key: string;
@@ -176,11 +181,19 @@ export function mergeMekaHubUsageSources(
     isRelay: boolean;
     lastUsedAt: number | null;
     days: readonly ProviderShareUsageDay[];
+    hasNote?: boolean;
   }) => {
     const existing = partiesByKey.get(next.key);
     if (existing) {
-      if (!existing.displayName && next.displayName) {
+      const existingHasNote = partyHasNoteByKey.get(next.key) === true;
+      if (next.hasNote && !existingHasNote && next.displayName) {
         existing.displayName = next.displayName;
+        partyHasNoteByKey.set(next.key, true);
+      } else if (!existing.displayName && next.displayName) {
+        existing.displayName = next.displayName;
+        if (next.hasNote) {
+          partyHasNoteByKey.set(next.key, true);
+        }
       }
       if (!existing.avatarUrl && next.avatarUrl) {
         existing.avatarUrl = next.avatarUrl;
@@ -193,6 +206,9 @@ export function mergeMekaHubUsageSources(
       }
       return;
     }
+    if (next.hasNote) {
+      partyHasNoteByKey.set(next.key, true);
+    }
     partiesByKey.set(next.key, {
       key: next.key,
       displayName: next.displayName,
@@ -202,6 +218,106 @@ export function mergeMekaHubUsageSources(
       isRelay: next.isRelay,
       lastUsedAt: next.lastUsedAt,
       days: [...next.days],
+    });
+  };
+
+  const upsertOwnedMember = (
+    source: MekaProviderHubSharedSource,
+    memberId: string,
+    meta: ProviderShareMemberView | undefined,
+    lastUsedAt: number | null,
+    days: readonly ProviderShareUsageDay[],
+  ) => {
+    const normalizedLogin = meta
+      ? normalizeProviderShareMemberNote(meta.displayName).toLowerCase()
+      : '';
+    if (meta && normalizedLogin) {
+      const normalizedAvatar = meta.avatarUrl?.trim() || null;
+      const bucketKey = `person:${meta.region}:${normalizedLogin}`;
+      let slotKeys = personSlotKeysByBucket.get(bucketKey);
+      if (!slotKeys) {
+        slotKeys = [];
+        personSlotKeysByBucket.set(bucketKey, slotKeys);
+      }
+      let targetKey: string | null = null;
+      if (normalizedAvatar) {
+        for (const candidateKey of slotKeys) {
+          const existing = partiesByKey.get(candidateKey);
+          if (existing?.avatarUrl === normalizedAvatar) {
+            targetKey = candidateKey;
+            break;
+          }
+        }
+      }
+      if (!targetKey) {
+        for (const candidateKey of slotKeys) {
+          const existing = partiesByKey.get(candidateKey);
+          if (
+            existing &&
+            (!existing.avatarUrl || !normalizedAvatar || existing.avatarUrl === normalizedAvatar)
+          ) {
+            targetKey = candidateKey;
+            break;
+          }
+        }
+      }
+      if (!targetKey) {
+        targetKey = slotKeys.length === 0 ? bucketKey : `${bucketKey}#${slotKeys.length}`;
+        slotKeys.push(targetKey);
+      }
+      const resolvedName =
+        providerShareMemberName(meta).trim() || meta.displayName.trim() || memberId;
+      const normalizedResolved = normalizeProviderShareMemberNote(resolvedName);
+      const normalizedRawDisplay = normalizeProviderShareMemberNote(meta.displayName);
+      const hasNote = Boolean(normalizedResolved) && normalizedResolved !== normalizedRawDisplay;
+      upsertParty({
+        key: targetKey,
+        displayName: resolvedName,
+        avatarUrl: normalizedAvatar,
+        isYou: false,
+        isOwner: false,
+        isRelay: false,
+        lastUsedAt,
+        days,
+        hasNote,
+      });
+      return;
+    }
+
+    const fallbackName = meta ? providerShareMemberName(meta).trim() || memberId : memberId;
+    upsertParty({
+      key: `${source.sourceId}:member:${memberId}`,
+      displayName: fallbackName,
+      avatarUrl: meta?.avatarUrl?.trim() || null,
+      isYou: false,
+      isOwner: false,
+      isRelay: false,
+      lastUsedAt,
+      days,
+    });
+  };
+
+  const upsertOwnedRelay = (
+    deviceId: string,
+    deviceName: string | null | undefined,
+    lastUsedAt: number | null,
+    days: readonly ProviderShareUsageDay[],
+  ) => {
+    const trimmedName = deviceName?.trim() || '';
+    const key = `relay:${deviceId}`;
+    const existing = partiesByKey.get(key);
+    if (existing && existing.displayName === deviceId && trimmedName) {
+      existing.displayName = trimmedName;
+    }
+    upsertParty({
+      key,
+      displayName: trimmedName || deviceId,
+      avatarUrl: null,
+      isYou: false,
+      isOwner: false,
+      isRelay: true,
+      lastUsedAt,
+      days,
     });
   };
 
@@ -251,29 +367,21 @@ export function mergeMekaHubUsageSources(
       for (const member of history.members) {
         const meta = memberById.get(member.memberId);
         if (hasAuthoritativeMembers && !meta) continue;
-        const baseName = meta ? providerShareMemberName(meta) : member.memberId;
-        upsertParty({
-          key: `${source.sourceId}:member:${member.memberId}`,
-          displayName: formatPartyLabel(baseName, source, multiSource, false),
-          avatarUrl: meta?.avatarUrl ?? null,
-          isYou: false,
-          isOwner: false,
-          isRelay: false,
-          lastUsedAt: member.lastUsedAt,
-          days: member.days.map(stripUsageDay),
-        });
+        upsertOwnedMember(
+          source,
+          member.memberId,
+          meta,
+          member.lastUsedAt,
+          member.days.map(stripUsageDay),
+        );
       }
       for (const relay of history.relays) {
-        upsertParty({
-          key: `${source.sourceId}:relay:${relay.deviceId}`,
-          displayName: relay.deviceName?.trim() || relay.deviceId,
-          avatarUrl: null,
-          isYou: false,
-          isOwner: false,
-          isRelay: true,
-          lastUsedAt: relay.lastUsedAt,
-          days: relay.days.map(stripUsageDay),
-        });
+        upsertOwnedRelay(
+          relay.deviceId,
+          relay.deviceName,
+          relay.lastUsedAt,
+          relay.days.map(stripUsageDay),
+        );
       }
       continue;
     }
@@ -306,31 +414,13 @@ export function mergeMekaHubUsageSources(
       for (const member of input.members ?? []) {
         const days = legacyModelsToDays(member.models, effectiveTodayKey);
         if (days.length === 0 && member.lastUsedAt === null) continue;
-        upsertParty({
-          key: `${source.sourceId}:member:${member.memberId}`,
-          displayName: formatPartyLabel(providerShareMemberName(member), source, multiSource, false),
-          avatarUrl: member.avatarUrl ?? null,
-          isYou: false,
-          isOwner: false,
-          isRelay: false,
-          lastUsedAt: member.lastUsedAt,
-          days,
-        });
+        upsertOwnedMember(source, member.memberId, member, member.lastUsedAt, days);
       }
       for (const relay of legacyOwn.relays ?? []) {
         if (!relay.deviceId) continue;
         const days = legacyModelsToDays(relay.models, effectiveTodayKey);
         if (days.length === 0 && relay.lastUsedAt === null) continue;
-        upsertParty({
-          key: `${source.sourceId}:relay:${relay.deviceId}`,
-          displayName: relay.deviceName?.trim() || relay.deviceId,
-          avatarUrl: null,
-          isYou: false,
-          isOwner: false,
-          isRelay: true,
-          lastUsedAt: relay.lastUsedAt,
-          days,
-        });
+        upsertOwnedRelay(relay.deviceId, relay.deviceName, relay.lastUsedAt, days);
       }
       continue;
     }
