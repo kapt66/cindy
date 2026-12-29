@@ -25,7 +25,12 @@ import {
   refreshReceivedShares,
   sendProviderShareRequest,
 } from '../device-link/providerShareGuest.js';
-import { getProviderShareHostSnapshot, onProviderShareHostChanged, refreshProviderShareHost } from '../device-link/providerShareHost.js';
+import {
+  getProviderShareHostCompleteSnapshot,
+  getProviderShareHostSnapshot,
+  onProviderShareHostChanged,
+  refreshProviderShareHost,
+} from '../device-link/providerShareHost.js';
 import { setProviderShareMemberReadyFence } from '../device-link/providerShareMemberReady.js';
 import {
   createSilentProviderShareLink,
@@ -232,6 +237,7 @@ function createDesktopService(): MekaProviderHubDesktopService {
     readLocalProviderQuota: (providerId) => readProviderShareQuota(providerId),
     localShare: {
       getOwnedSnapshot: () => getProviderShareHostSnapshot(),
+      getCompleteOwnedSnapshot: () => getProviderShareHostCompleteSnapshot(),
       refreshHost: (reason) => refreshProviderShareHost(reason),
       createSilentLink: (providerId) => createSilentProviderShareLink(providerId, captureProviderManagementScope()),
       revokeLink: (linkId) => revokeLocalProviderShareLink(linkId, captureProviderManagementScope()),

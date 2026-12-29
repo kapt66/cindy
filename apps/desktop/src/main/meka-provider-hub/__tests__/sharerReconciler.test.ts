@@ -6149,4 +6149,1991 @@ describe('Meka Provider Hub member note cleaning and prefix removal', () => {
     expect(sweepSummaryWarns).toHaveLength(1);
     expect(sweepSummaryWarns[0]?.[1]).toEqual({ totalFailed: 5, suppressedCount: 2 });
   });
+
+  it('preserves shareEnabled and skips owned retry storm when remote provider list succeeds but owned probe times out', async () => {
+    const { port } = createMemoryPort({
+      ...createDefaultMekaProviderHubState(),
+      hubEnabled: true,
+      selectedSources: {},
+    });
+    const fence = createPendingJoinFenceEngine(port);
+    const syncedPayloads: Parameters<MekaProviderHubPsbClient['syncSources']>[0][] = [];
+    const warn = vi.fn();
+    let ownedAttempts = 0;
+    let ownedAttemptsBeforeReconcile = 0;
+    let ownedAttemptsAfterReconcile = 0;
+    let getMySourcesCalls = 0;
+
+    const psb: MekaProviderHubPsbClient = {
+      getCatalog: vi.fn(),
+      getPendingPairings: vi.fn(),
+      claimPairingJob: vi.fn(),
+      adoptMembership: vi.fn(),
+      retryMembershipConflict: vi.fn(),
+      resetCooldowns: vi.fn(),
+      getMySources: vi.fn(async () => {
+        getMySourcesCalls += 1;
+        if (getMySourcesCalls === 2) {
+          ownedAttemptsAfterReconcile = ownedAttempts;
+        }
+        return {
+          ok: true as const,
+          sources: [
+            {
+              sourceId: 'mhs_remote_openai',
+              hostDeviceId: 'dev-intlubtu',
+              hostDeviceName: 'intlubtu',
+              isRemoteUpstream: true,
+              controllerDeviceId: 'dev-local',
+              localProviderId: 'openai',
+              providerName: 'OpenAI',
+              providerKind: 'subscription' as const,
+              cindyShareId: 'sh-openai',
+              shareEnabled: true,
+              adminStatus: 'open' as const,
+              hostOnline: true,
+              remoteControlReady: true,
+              lastSeenAt: 1_700_000_000_000,
+              revision: 1,
+              models: [
+                {
+                  modelId: 'm-1',
+                  modelKey: 'gpt-6.3-astra',
+                  displayName: 'GPT 6.3 Astra',
+                  agents: { codex: { wireModelId: 'gpt-6.3-astra' } },
+                  sourcePresent: true,
+                },
+              ],
+              memberCount: 2,
+              syncedMemberCount: 2,
+            },
+          ],
+        };
+      }),
+      syncSources: vi.fn(async (payload) => {
+        ownedAttemptsBeforeReconcile = ownedAttempts;
+        syncedPayloads.push(payload);
+        return {
+          ok: true as const,
+          syncedAt: 1_700_000_010_000,
+          sources: [],
+          desiredMemberships: [
+            {
+              sourceId: 'mhs_remote_openai',
+              hostDeviceId: 'dev-intlubtu',
+              localProviderId: 'openai',
+              cindyShareId: 'sh-openai',
+              personId: 11,
+              personName: 'Member A',
+              cindyMemberId: 'mem-a',
+              memberJoinedAt: 1_700_000_000_000,
+              state: 'synced' as const,
+              desiredAction: 'keep' as const,
+              openModelKeys: ['gpt-6.3-astra'],
+              openWireModels: { codex: ['gpt-6.3-astra'] },
+              pendingPairingJobId: null,
+            },
+            {
+              sourceId: 'mhs_remote_openai',
+              hostDeviceId: 'dev-intlubtu',
+              localProviderId: 'openai',
+              cindyShareId: 'sh-openai',
+              personId: 12,
+              personName: 'Member B',
+              cindyMemberId: 'mem-b',
+              memberJoinedAt: 1_700_000_000_000,
+              state: 'synced' as const,
+              desiredAction: 'keep' as const,
+              openModelKeys: ['gpt-6.3-astra'],
+              openWireModels: { codex: ['gpt-6.3-astra'] },
+              pendingPairingJobId: null,
+            },
+          ],
+          pendingInviteJobs: [],
+        };
+      }),
+      toggleSourceShare: vi.fn(),
+      deleteSource: vi.fn(),
+      reportMembershipReconcile: vi.fn(async () => ({ ok: true as const, updated: 0 })),
+      reportSharerQuota: vi.fn(async () => ({ supported: true as const, updated: 0 })),
+      submitPairingInvite: vi.fn(),
+      revokePairingJob: vi.fn(),
+    };
+
+    const invokeManagement = vi.fn(async (_invoke: unknown, _deviceId: string, request: unknown) => {
+      const cmd = (request as { command?: { action?: string } }).command;
+      if (cmd?.action === 'owned') {
+        ownedAttempts += 1;
+        return await new Promise<never>(() => undefined);
+      }
+      return { ok: true };
+    });
+
+    const reconciler = createSharerReconciler({
+      statePort: port,
+      fence,
+      psb,
+      remoteProbeTimeoutMs: 25,
+      getAuthScope: () => ({ dataOwnerId: 'owner-1', authRealm: 'cn' }),
+      getLocalDevice: () => ({ deviceId: 'dev-local', deviceName: 'Local', remoteControlReady: true }),
+      listLocalProviders: async () => [],
+      listRemoteDevices: async () => [
+        {
+          deviceId: 'dev-intlubtu',
+          name: 'intlubtu',
+          online: true,
+          platform: 'linux',
+          isSelf: false,
+          remoteControlEnabled: true,
+          controlEnabled: true,
+        } as never,
+      ],
+      remoteInvoke: vi.fn(async (_deviceId: string, channel: string) => {
+        if (channel === 'maker:provider:list') {
+          return {
+            ok: true as const,
+            result: {
+              providers: [
+                makeProvider({
+                  id: 'openai',
+                  name: 'OpenAI',
+                  remoteInvocationEnabled: true,
+                  agents: ['codex'],
+                  models: {
+                    codex: [
+                      {
+                        id: 'gpt-6.3-astra',
+                        name: 'GPT 6.3 Astra',
+                        contextWindow: 128_000,
+                        efforts: [],
+                        defaultEffort: null,
+                      },
+                    ],
+                  },
+                }),
+              ],
+            },
+          };
+        }
+        return { ok: true as const, result: [] };
+      }),
+      invokeManagement: invokeManagement as never,
+      localShare: {
+        getOwnedSnapshot: () => [],
+        refreshHost: async () => undefined,
+        createSilentLink: vi.fn(),
+        revokeLink: vi.fn(),
+        setMember: vi.fn(),
+        setModelAccess: vi.fn(),
+        notifyMemberReady: vi.fn(),
+      },
+      warn,
+    });
+
+    const view = await reconciler.syncNow();
+    expect(syncedPayloads).toHaveLength(1);
+    const reported = syncedPayloads[0]!.sources.find(
+      (source) => source.hostDeviceId === 'dev-intlubtu' && source.localProviderId === 'openai',
+    );
+    expect(reported).toMatchObject({
+      hostDeviceId: 'dev-intlubtu',
+      localProviderId: 'openai',
+      shareEnabled: true,
+      hostOnline: true,
+      remoteControlReady: false,
+      cindyShareId: 'sh-openai',
+    });
+    expect(reported?.models.map((model) => model.modelKey)).toEqual(['gpt-6.3-astra']);
+    expect(ownedAttemptsBeforeReconcile).toBe(1);
+    expect(ownedAttemptsAfterReconcile).toBe(1);
+    expect(ownedAttempts).toBe(2);
+    expect(psb.reportMembershipReconcile).not.toHaveBeenCalled();
+
+    const remoteProviderView = view.devices
+      .find((device) => device.deviceId === 'dev-intlubtu')
+      ?.providers.find((provider) => provider.localProviderId === 'openai');
+    expect(remoteProviderView).toMatchObject({
+      shareable: false,
+      shareEnabled: true,
+      unshareableReason: '远端设备响应超时，请稍后重试或检查该设备连接',
+    });
+    expect(warn).toHaveBeenCalledWith(
+      'Preserving Meka Hub shareEnabled during degraded or transiently unavailable provider probe',
+      expect.objectContaining({
+        hostDeviceId: 'dev-intlubtu',
+        localProviderId: 'openai',
+        sourceId: 'mhs_remote_openai',
+      }),
+    );
+
+    await expect(
+      reconciler.setProviderShare({ hostDeviceId: 'dev-intlubtu', localProviderId: 'openai', enabled: true }),
+    ).rejects.toMatchObject({ code: 'PROVIDER_NOT_SHAREABLE' });
+  });
+
+  it('preserves cached remote plugin engine on partial probe timeout and distinguishes transient owned errors from unsupported versions', async () => {
+    const { port } = createMemoryPort({
+      ...createDefaultMekaProviderHubState(),
+      hubEnabled: true,
+      selectedSources: {},
+    });
+    const fence = createPendingJoinFenceEngine(port);
+    const syncedPayloads: Parameters<MekaProviderHubPsbClient['syncSources']>[0][] = [];
+
+    const psb: MekaProviderHubPsbClient = {
+      getCatalog: vi.fn(),
+      getPendingPairings: vi.fn(),
+      claimPairingJob: vi.fn(),
+      adoptMembership: vi.fn(),
+      retryMembershipConflict: vi.fn(),
+      resetCooldowns: vi.fn(),
+      getMySources: vi.fn(async () => ({
+        ok: true as const,
+        sources: [
+          {
+            sourceId: 'mhs_remote_agy',
+            hostDeviceId: 'dev-remote-mix',
+            hostDeviceName: 'Remote Mix',
+            isRemoteUpstream: true,
+            controllerDeviceId: 'dev-local',
+            localProviderId: 'acp-plugin:antigravity:agy',
+            providerName: 'Antigravity',
+            providerKind: 'plugin' as const,
+            cindyShareId: 'sh-agy',
+            shareEnabled: true,
+            adminStatus: 'open' as const,
+            hostOnline: true,
+            remoteControlReady: true,
+            lastSeenAt: 1_700_000_000_000,
+            revision: 1,
+            models: [
+              {
+                modelId: 'm-agy',
+                modelKey: 'gemini-2.5-pro',
+                displayName: 'Gemini 2.5 Pro',
+                agents: { acp: { wireModelId: 'gemini-2.5-pro' } },
+                sourcePresent: true,
+              },
+            ],
+            memberCount: 1,
+            syncedMemberCount: 1,
+          },
+          {
+            sourceId: 'mhs_remote_anthropic',
+            hostDeviceId: 'dev-remote-err',
+            hostDeviceName: 'Remote Err',
+            isRemoteUpstream: true,
+            controllerDeviceId: 'dev-local',
+            localProviderId: 'anthropic',
+            providerName: 'Anthropic',
+            providerKind: 'api' as const,
+            cindyShareId: 'sh-anth',
+            shareEnabled: true,
+            adminStatus: 'open' as const,
+            hostOnline: true,
+            remoteControlReady: true,
+            lastSeenAt: 1_700_000_000_000,
+            revision: 1,
+            models: [],
+            memberCount: 1,
+            syncedMemberCount: 1,
+          },
+        ],
+      })),
+      syncSources: vi.fn(async (payload) => {
+        syncedPayloads.push(payload);
+        return {
+          ok: true as const,
+          syncedAt: 1_700_000_010_000,
+          sources: [],
+          desiredMemberships: [],
+          pendingInviteJobs: [],
+        };
+      }),
+      toggleSourceShare: vi.fn(),
+      deleteSource: vi.fn(),
+      reportMembershipReconcile: vi.fn(async () => ({ ok: true as const, updated: 0 })),
+      reportSharerQuota: vi.fn(async () => ({ supported: true as const, updated: 0 })),
+      submitPairingInvite: vi.fn(),
+      revokePairingJob: vi.fn(),
+    };
+
+    const reconciler = createSharerReconciler({
+      statePort: port,
+      fence,
+      psb,
+      remoteProbeTimeoutMs: 25,
+      getAuthScope: () => ({ dataOwnerId: 'owner-1', authRealm: 'cn' }),
+      getLocalDevice: () => ({ deviceId: 'dev-local', deviceName: 'Local', remoteControlReady: true }),
+      listLocalProviders: async () => [],
+      listRemoteDevices: async () => [
+        {
+          deviceId: 'dev-remote-mix',
+          name: 'Remote Mix',
+          online: true,
+          platform: 'linux',
+          isSelf: false,
+          remoteControlEnabled: true,
+          controlEnabled: true,
+        } as never,
+        {
+          deviceId: 'dev-remote-err',
+          name: 'Remote Err',
+          online: true,
+          platform: 'linux',
+          isSelf: false,
+          remoteControlEnabled: true,
+          controlEnabled: true,
+        } as never,
+      ],
+      remoteInvoke: vi.fn(async (deviceId: string, channel: string) => {
+        if (channel === 'maker:provider:list') {
+          return {
+            ok: true as const,
+            result: {
+              providers: [makeProvider({ id: 'anthropic', name: 'Anthropic', remoteInvocationEnabled: true })],
+            },
+          };
+        }
+        if (deviceId === 'dev-remote-mix' && channel === 'maker:list-plugin-engines') {
+          return await new Promise<never>(() => undefined);
+        }
+        return { ok: true as const, result: [] };
+      }),
+      invokeManagement: vi.fn(async (_invoke: unknown, deviceId: string, request: unknown) => {
+        const cmd = (request as { command?: { action?: string } }).command;
+        if (cmd?.action === 'owned') {
+          if (deviceId === 'dev-remote-err') {
+            throw new Error('[DEVICE_OFFLINE] target device offline');
+          }
+          return { ready: true, shares: [] };
+        }
+        return { ok: true };
+      }) as never,
+      localShare: {
+        getOwnedSnapshot: () => [],
+        refreshHost: async () => undefined,
+        createSilentLink: vi.fn(),
+        revokeLink: vi.fn(),
+        setMember: vi.fn(),
+        setModelAccess: vi.fn(),
+        notifyMemberReady: vi.fn(),
+      },
+    });
+
+    const view = await reconciler.syncNow();
+    expect(syncedPayloads).toHaveLength(1);
+    const agyReported = syncedPayloads[0]!.sources.find(
+      (source) => source.hostDeviceId === 'dev-remote-mix' && source.localProviderId === 'acp-plugin:antigravity:agy',
+    );
+    expect(agyReported).toMatchObject({
+      shareEnabled: true,
+      remoteControlReady: false,
+      cindyShareId: 'sh-agy',
+    });
+    expect(agyReported?.models.map((model) => model.modelKey)).toEqual(['gemini-2.5-pro']);
+
+    const errReported = syncedPayloads[0]!.sources.find(
+      (source) => source.hostDeviceId === 'dev-remote-err' && source.localProviderId === 'anthropic',
+    );
+    expect(errReported).toMatchObject({
+      shareEnabled: true,
+      remoteControlReady: false,
+    });
+    const errProviderView = view.devices
+      .find((device) => device.deviceId === 'dev-remote-err')
+      ?.providers.find((provider) => provider.localProviderId === 'anthropic');
+    expect(errProviderView).toMatchObject({
+      shareable: false,
+      unshareableReason: '远端设备共享管理暂不可达，请稍后重试或检查该设备连接',
+    });
+  });
+
+  it('preserves shareEnabled and cached models on transient runtime unavailability while still disabling policy-blocked sources', async () => {
+    const { port } = createMemoryPort({
+      ...createDefaultMekaProviderHubState(),
+      hubEnabled: true,
+      selectedSources: {
+        [sourceSelectionKey('dev-local', 'anthropic')]: true,
+        [sourceSelectionKey('dev-local', 'acp-plugin:antigravity:agy')]: true,
+        [sourceSelectionKey('dev-local', 'meka')]: true,
+      },
+    });
+    const fence = createPendingJoinFenceEngine(port);
+    const syncedPayloads: Parameters<MekaProviderHubPsbClient['syncSources']>[0][] = [];
+
+    const psb: MekaProviderHubPsbClient = {
+      getCatalog: vi.fn(),
+      getPendingPairings: vi.fn(),
+      claimPairingJob: vi.fn(),
+      adoptMembership: vi.fn(),
+      retryMembershipConflict: vi.fn(),
+      resetCooldowns: vi.fn(),
+      getMySources: vi.fn(async () => ({
+        ok: true as const,
+        sources: [
+          {
+            sourceId: 'mhs_local_anth',
+            hostDeviceId: 'dev-local',
+            hostDeviceName: 'Local',
+            isRemoteUpstream: false,
+            controllerDeviceId: 'dev-local',
+            localProviderId: 'anthropic',
+            providerName: 'Anthropic',
+            providerKind: 'subscription' as const,
+            cindyShareId: 'sh-local-anth',
+            shareEnabled: true,
+            adminStatus: 'open' as const,
+            hostOnline: true,
+            remoteControlReady: true,
+            lastSeenAt: 1_700_000_000_000,
+            revision: 1,
+            models: [
+              {
+                modelId: 'm-anth',
+                modelKey: 'claude-sonnet-4',
+                displayName: 'Claude Sonnet 4',
+                agents: { 'claude-code': { wireModelId: 'claude-sonnet-4' } },
+                sourcePresent: true,
+              },
+            ],
+            memberCount: 2,
+            syncedMemberCount: 2,
+          },
+          {
+            sourceId: 'mhs_local_agy',
+            hostDeviceId: 'dev-local',
+            hostDeviceName: 'Local',
+            isRemoteUpstream: false,
+            controllerDeviceId: 'dev-local',
+            localProviderId: 'acp-plugin:antigravity:agy',
+            providerName: 'Antigravity',
+            providerKind: 'plugin' as const,
+            cindyShareId: 'sh-local-agy',
+            shareEnabled: true,
+            adminStatus: 'open' as const,
+            hostOnline: true,
+            remoteControlReady: true,
+            lastSeenAt: 1_700_000_000_000,
+            revision: 1,
+            models: [
+              {
+                modelId: 'm-agy',
+                modelKey: 'gemini-2.5-pro',
+                displayName: 'Gemini 2.5 Pro',
+                agents: { acp: { wireModelId: 'gemini-2.5-pro' } },
+                sourcePresent: true,
+              },
+            ],
+            memberCount: 1,
+            syncedMemberCount: 1,
+          },
+          {
+            sourceId: 'mhs_legacy_meka',
+            hostDeviceId: 'dev-local',
+            hostDeviceName: 'Local',
+            isRemoteUpstream: false,
+            controllerDeviceId: 'dev-local',
+            localProviderId: 'meka',
+            providerName: 'Cindy Meka',
+            providerKind: 'managed' as const,
+            cindyShareId: 'sh-meka',
+            shareEnabled: true,
+            adminStatus: 'open' as const,
+            hostOnline: true,
+            remoteControlReady: false,
+            lastSeenAt: 1_700_000_000_000,
+            revision: 1,
+            models: [],
+            memberCount: 0,
+            syncedMemberCount: 0,
+          },
+        ],
+      })),
+      syncSources: vi.fn(async (payload) => {
+        syncedPayloads.push(payload);
+        return {
+          ok: true as const,
+          syncedAt: 1_700_000_010_000,
+          sources: [],
+          desiredMemberships: [],
+          pendingInviteJobs: [],
+        };
+      }),
+      toggleSourceShare: vi.fn(),
+      deleteSource: vi.fn(),
+      reportMembershipReconcile: vi.fn(async () => ({ ok: true as const, updated: 0 })),
+      reportSharerQuota: vi.fn(async () => ({ supported: true as const, updated: 0 })),
+      submitPairingInvite: vi.fn(),
+      revokePairingJob: vi.fn(),
+    };
+
+    const reconciler = createSharerReconciler({
+      statePort: port,
+      fence,
+      psb,
+      getAuthScope: () => ({ dataOwnerId: 'owner-1', authRealm: 'cn' }),
+      getLocalDevice: () => ({ deviceId: 'dev-local', deviceName: 'Local', remoteControlReady: true }),
+      listLocalProviders: async () => [
+        makeProvider({ id: 'anthropic', name: 'Anthropic', connected: false, agents: [], models: {} }),
+        makeProvider({ id: 'meka', name: 'Cindy Meka', connected: true }),
+      ],
+      listLocalPluginEngines: async () => [
+        makePluginEngine({
+          availability: { state: 'unavailable', reason: 'restarting' },
+          models: [],
+        }),
+      ],
+      listRemoteDevices: async () => [],
+      remoteInvoke: vi.fn(),
+      localShare: {
+        getOwnedSnapshot: () => [],
+        refreshHost: async () => undefined,
+        createSilentLink: vi.fn(),
+        revokeLink: vi.fn(),
+        setMember: vi.fn(),
+        setModelAccess: vi.fn(),
+        notifyMemberReady: vi.fn(),
+      },
+    });
+
+    await reconciler.syncNow();
+    expect(syncedPayloads).toHaveLength(1);
+    const anth = syncedPayloads[0]!.sources.find((source) => source.localProviderId === 'anthropic');
+    expect(anth).toMatchObject({
+      shareEnabled: true,
+      remoteControlReady: false,
+    });
+    expect(anth?.models.map((model) => model.modelKey)).toEqual(['claude-sonnet-4']);
+
+    const agy = syncedPayloads[0]!.sources.find((source) => source.localProviderId === 'acp-plugin:antigravity:agy');
+    expect(agy).toMatchObject({
+      shareEnabled: true,
+      remoteControlReady: false,
+    });
+    expect(agy?.models.map((model) => model.modelKey)).toEqual(['gemini-2.5-pro']);
+
+    const meka = syncedPayloads[0]!.sources.find((source) => source.localProviderId === 'meka');
+    expect(meka).toMatchObject({
+      shareEnabled: false,
+      remoteControlReady: false,
+    });
+  });
+
+  it('preserves shareEnabled when remote provider temporarily reports remoteInvocationEnabled false', async () => {
+    const { port } = createMemoryPort({
+      ...createDefaultMekaProviderHubState(),
+      hubEnabled: true,
+      selectedSources: {},
+    });
+    const fence = createPendingJoinFenceEngine(port);
+    const syncedPayloads: Parameters<MekaProviderHubPsbClient['syncSources']>[0][] = [];
+
+    const psb: MekaProviderHubPsbClient = {
+      getCatalog: vi.fn(),
+      getPendingPairings: vi.fn(),
+      claimPairingJob: vi.fn(),
+      adoptMembership: vi.fn(),
+      retryMembershipConflict: vi.fn(),
+      resetCooldowns: vi.fn(),
+      getMySources: vi.fn(async () => ({
+        ok: true as const,
+        sources: [
+          {
+            sourceId: 'mhs_remote_openai',
+            hostDeviceId: 'dev-remote',
+            hostDeviceName: 'Remote',
+            isRemoteUpstream: true,
+            controllerDeviceId: 'dev-local',
+            localProviderId: 'openai',
+            providerName: 'OpenAI',
+            providerKind: 'subscription' as const,
+            cindyShareId: 'sh-openai',
+            shareEnabled: true,
+            adminStatus: 'open' as const,
+            hostOnline: true,
+            remoteControlReady: true,
+            lastSeenAt: 1_700_000_000_000,
+            revision: 1,
+            models: [],
+            memberCount: 3,
+            syncedMemberCount: 3,
+          },
+        ],
+      })),
+      syncSources: vi.fn(async (payload) => {
+        syncedPayloads.push(payload);
+        return {
+          ok: true as const,
+          syncedAt: 1_700_000_010_000,
+          sources: [],
+          desiredMemberships: [],
+          pendingInviteJobs: [],
+        };
+      }),
+      toggleSourceShare: vi.fn(),
+      deleteSource: vi.fn(),
+      reportMembershipReconcile: vi.fn(async () => ({ ok: true as const, updated: 0 })),
+      reportSharerQuota: vi.fn(async () => ({ supported: true as const, updated: 0 })),
+      submitPairingInvite: vi.fn(),
+      revokePairingJob: vi.fn(),
+    };
+
+    const reconciler = createSharerReconciler({
+      statePort: port,
+      fence,
+      psb,
+      getAuthScope: () => ({ dataOwnerId: 'owner-1', authRealm: 'cn' }),
+      getLocalDevice: () => ({ deviceId: 'dev-local', deviceName: 'Local', remoteControlReady: true }),
+      listLocalProviders: async () => [],
+      listRemoteDevices: async () => [
+        {
+          deviceId: 'dev-remote',
+          name: 'Remote',
+          online: true,
+          platform: 'linux',
+          isSelf: false,
+          remoteControlEnabled: true,
+          controlEnabled: true,
+        } as never,
+      ],
+      remoteInvoke: vi.fn(async (_deviceId: string, channel: string) => {
+        if (channel === 'maker:provider:list') {
+          return {
+            ok: true as const,
+            result: {
+              providers: [makeProvider({ id: 'openai', name: 'OpenAI', remoteInvocationEnabled: false })],
+            },
+          };
+        }
+        return { ok: true as const, result: [] };
+      }),
+      invokeManagement: vi.fn(async (_invoke: unknown, _deviceId: string, request: unknown) => {
+        const cmd = (request as { command?: { action?: string } }).command;
+        if (cmd?.action === 'owned') {
+          return { ready: true, shares: [] };
+        }
+        return { ok: true };
+      }) as never,
+      localShare: {
+        getOwnedSnapshot: () => [],
+        refreshHost: async () => undefined,
+        createSilentLink: vi.fn(),
+        revokeLink: vi.fn(),
+        setMember: vi.fn(),
+        setModelAccess: vi.fn(),
+        notifyMemberReady: vi.fn(),
+      },
+    });
+
+    await reconciler.syncNow();
+    expect(syncedPayloads).toHaveLength(1);
+    const reported = syncedPayloads[0]!.sources.find(
+      (source) => source.hostDeviceId === 'dev-remote' && source.localProviderId === 'openai',
+    );
+    expect(reported).toMatchObject({
+      shareEnabled: true,
+      remoteControlReady: false,
+    });
+  });
+
+  it('skips ACL writes and tightening on degraded live snapshots while preserving cached models even when connected with empty models', async () => {
+    const { port } = createMemoryPort({
+      ...createDefaultMekaProviderHubState(),
+      hubEnabled: true,
+      selectedSources: {},
+    });
+    const fence = createPendingJoinFenceEngine(port);
+    const syncedPayloads: Parameters<MekaProviderHubPsbClient['syncSources']>[0][] = [];
+    const reconcileReports: Parameters<MekaProviderHubPsbClient['reportMembershipReconcile']>[0][] = [];
+    const localSetModelAccess = vi.fn(async () => undefined);
+    const remoteSetModelAccessCalls: unknown[] = [];
+
+    const psb: MekaProviderHubPsbClient = {
+      getCatalog: vi.fn(),
+      getPendingPairings: vi.fn(),
+      claimPairingJob: vi.fn(),
+      adoptMembership: vi.fn(),
+      retryMembershipConflict: vi.fn(),
+      resetCooldowns: vi.fn(),
+      getMySources: vi.fn(async () => ({
+        ok: true as const,
+        sources: [
+          {
+            sourceId: 'mhs_local_empty',
+            hostDeviceId: 'dev-local',
+            hostDeviceName: 'Local',
+            isRemoteUpstream: false,
+            controllerDeviceId: 'dev-local',
+            localProviderId: 'anthropic',
+            providerName: 'Anthropic',
+            providerKind: 'subscription' as const,
+            cindyShareId: 'sh-local',
+            shareEnabled: true,
+            adminStatus: 'open' as const,
+            hostOnline: true,
+            remoteControlReady: true,
+            lastSeenAt: 1_700_000_000_000,
+            revision: 1,
+            models: [
+              {
+                modelId: 'm-local-1',
+                modelKey: 'claude-sonnet-4',
+                displayName: 'Claude Sonnet 4',
+                agents: { 'claude-code': { wireModelId: 'claude-sonnet-4' } },
+                adminStatus: 'open' as const,
+                sourcePresent: true,
+              },
+            ],
+            memberCount: 1,
+            syncedMemberCount: 1,
+          },
+          {
+            sourceId: 'mhs_remote_degraded',
+            hostDeviceId: 'dev-remote',
+            hostDeviceName: 'Remote',
+            isRemoteUpstream: true,
+            controllerDeviceId: 'dev-local',
+            localProviderId: 'openai',
+            providerName: 'OpenAI',
+            providerKind: 'subscription' as const,
+            cindyShareId: 'sh-remote',
+            shareEnabled: true,
+            adminStatus: 'open' as const,
+            hostOnline: true,
+            remoteControlReady: true,
+            lastSeenAt: 1_700_000_000_000,
+            revision: 1,
+            models: [
+              {
+                modelId: 'm-remote-1',
+                modelKey: 'gpt-5',
+                displayName: 'GPT-5',
+                agents: { codex: { wireModelId: 'gpt-5' } },
+                adminStatus: 'open' as const,
+                sourcePresent: true,
+              },
+            ],
+            memberCount: 1,
+            syncedMemberCount: 1,
+          },
+          {
+            sourceId: 'mhs_local_plugin_degraded',
+            hostDeviceId: 'dev-local',
+            hostDeviceName: 'Local',
+            isRemoteUpstream: false,
+            controllerDeviceId: 'dev-local',
+            localProviderId: 'acp-plugin:antigravity:agy',
+            providerName: 'Antigravity',
+            providerKind: 'plugin' as const,
+            cindyShareId: 'sh-plugin',
+            shareEnabled: true,
+            adminStatus: 'open' as const,
+            hostOnline: true,
+            remoteControlReady: true,
+            lastSeenAt: 1_700_000_000_000,
+            revision: 1,
+            models: [
+              {
+                modelId: 'm-plug-1',
+                modelKey: 'gemini-2.5-pro',
+                displayName: 'Gemini 2.5 Pro',
+                agents: { acp: { wireModelId: 'gemini-2.5-pro' } },
+                adminStatus: 'open' as const,
+                sourcePresent: true,
+              },
+            ],
+            memberCount: 1,
+            syncedMemberCount: 1,
+          },
+        ],
+      })),
+      syncSources: vi.fn(async (payload) => {
+        syncedPayloads.push(payload);
+        return {
+          ok: true as const,
+          syncedAt: 1_700_000_010_000,
+          sources: [],
+          desiredMemberships: [
+            {
+              sourceId: 'mhs_local_empty',
+              hostDeviceId: 'dev-local',
+              localProviderId: 'anthropic',
+              cindyShareId: 'sh-local',
+              personId: 11,
+              personName: 'Alice',
+              guestDeviceId: 'dev-alice',
+              cindyMemberId: 'mem-local',
+              memberJoinedAt: null,
+              state: 'synced' as const,
+              desiredAction: 'keep' as const,
+              openModelKeys: ['claude-sonnet-4'],
+              openWireModels: {},
+              pendingPairingJobId: null,
+            },
+            {
+              sourceId: 'mhs_remote_degraded',
+              hostDeviceId: 'dev-remote',
+              localProviderId: 'openai',
+              cindyShareId: 'sh-remote',
+              personId: 12,
+              personName: 'Bob',
+              guestDeviceId: 'dev-bob',
+              cindyMemberId: 'mem-remote',
+              memberJoinedAt: null,
+              state: 'synced' as const,
+              desiredAction: 'keep' as const,
+              openModelKeys: ['gpt-5'],
+              openWireModels: {},
+              pendingPairingJobId: null,
+            },
+            {
+              sourceId: 'mhs_local_plugin_degraded',
+              hostDeviceId: 'dev-local',
+              localProviderId: 'acp-plugin:antigravity:agy',
+              cindyShareId: 'sh-plugin',
+              personId: 13,
+              personName: 'Carol',
+              guestDeviceId: 'dev-carol',
+              cindyMemberId: 'mem-plugin',
+              memberJoinedAt: null,
+              state: 'synced' as const,
+              desiredAction: 'keep' as const,
+              openModelKeys: ['gemini-2.5-pro'],
+              openWireModels: {},
+              pendingPairingJobId: null,
+            },
+          ],
+          pendingInviteJobs: [
+            {
+              jobId: 'mhp_remote_degraded_invite',
+              sourceId: 'mhs_remote_degraded',
+              hostDeviceId: 'dev-remote',
+              localProviderId: 'openai',
+              targetPersonId: 19,
+              targetPersonName: 'Dan',
+              expiresAt: 1_700_000_500_000,
+            },
+          ],
+        };
+      }),
+      toggleSourceShare: vi.fn(),
+      deleteSource: vi.fn(),
+      reportMembershipReconcile: vi.fn(async (report) => {
+        reconcileReports.push(report);
+        return { ok: true as const, updated: 0 };
+      }),
+      reportSharerQuota: vi.fn(async () => ({ supported: true as const, updated: 0 })),
+      submitPairingInvite: vi.fn(),
+      revokePairingJob: vi.fn(),
+    };
+
+    const reconciler = createSharerReconciler({
+      statePort: port,
+      fence,
+      psb,
+      getAuthScope: () => ({ dataOwnerId: 'owner-1', authRealm: 'cn' }),
+      getLocalDevice: () => ({ deviceId: 'dev-local', deviceName: 'Local', remoteControlReady: true }),
+      listLocalProviders: async () => [
+        makeProvider({ id: 'anthropic', name: 'Anthropic', connected: true, agents: ['claude-code'], models: {} }),
+      ],
+      listLocalPluginEngines: async () => [
+        makePluginEngine({
+          availability: { state: 'unavailable', reason: 'booting' },
+          models: [],
+        }),
+      ],
+      listRemoteDevices: async () => [
+        {
+          deviceId: 'dev-remote',
+          name: 'Remote',
+          online: true,
+          platform: 'linux',
+          isSelf: false,
+          remoteControlEnabled: true,
+          controlEnabled: true,
+        } as never,
+      ],
+      remoteInvoke: vi.fn(async (_deviceId: string, channel: string, payload?: unknown) => {
+        if (channel === 'maker:provider:list') {
+          return {
+            ok: true as const,
+            result: {
+              providers: [makeProvider({ id: 'openai', name: 'OpenAI', connected: false, agents: [], models: {} })],
+            },
+          };
+        }
+        if (channel === 'maker:list-plugin-engines') {
+          return { ok: true as const, result: [] };
+        }
+        if (channel === 'maker:provider:set-remote-model-access') {
+          remoteSetModelAccessCalls.push(payload);
+          return { ok: true as const, result: {} };
+        }
+        return { ok: true as const, result: {} };
+      }),
+      invokeManagement: vi.fn(async (_invoke: unknown, _deviceId: string, request: unknown) => {
+        const cmd = (request as { command?: { action?: string } }).command;
+        if (cmd?.action === 'set-model-access') {
+          remoteSetModelAccessCalls.push(cmd);
+          return { ok: true };
+        }
+        if (cmd?.action === 'create-link') {
+          return {
+            shareId: 'sh-remote',
+            link: 'https://cindy.test/invite/degraded',
+            linkId: '9'.repeat(64),
+            expiresAt: '2026-02-02T00:00:00.000Z',
+          };
+        }
+        if (cmd?.action === 'owned') {
+          return {
+            ready: true,
+            shares: [
+              {
+                shareId: 'sh-remote',
+                providerId: 'openai',
+                providerLabel: 'OpenAI',
+                status: 'active',
+                members: [
+                  { memberId: 'mem-remote', guestDeviceId: 'dev-bob', status: 'active', note: 'Bob' },
+                ],
+                links: [],
+              },
+            ],
+          };
+        }
+        return { ok: true };
+      }) as never,
+      localShare: {
+        getOwnedSnapshot: () => [
+          {
+            shareId: 'sh-local',
+            providerId: 'anthropic',
+            providerLabel: 'Anthropic',
+            status: 'active',
+            members: [{ memberId: 'mem-local', guestDeviceId: 'dev-alice', status: 'active', note: 'Alice' }],
+            links: [],
+          } as never,
+          {
+            shareId: 'sh-plugin',
+            providerId: 'acp-plugin:antigravity:agy',
+            providerLabel: 'Antigravity',
+            status: 'active',
+            members: [{ memberId: 'mem-plugin', guestDeviceId: 'dev-carol', status: 'active', note: 'Carol' }],
+            links: [],
+          } as never,
+        ],
+        refreshHost: async () => undefined,
+        createSilentLink: vi.fn(),
+        revokeLink: vi.fn(),
+        setMember: vi.fn(),
+        setModelAccess: localSetModelAccess,
+        notifyMemberReady: vi.fn(),
+      },
+    });
+
+    await reconciler.syncNow();
+    expect(syncedPayloads).toHaveLength(1);
+    const localAnth = syncedPayloads[0]!.sources.find((s) => s.localProviderId === 'anthropic');
+    expect(localAnth?.shareEnabled).toBe(true);
+    expect(localAnth?.models.map((m) => m.modelKey)).toEqual(['claude-sonnet-4']);
+
+    expect(localSetModelAccess).not.toHaveBeenCalled();
+    expect(remoteSetModelAccessCalls).toHaveLength(0);
+    expect(reconcileReports).toHaveLength(0);
+  });
+
+  it('fails closed in processRemotePendingInvite when owned snapshot fails before or after create-link', async () => {
+    const { port, getState } = createMemoryPort({
+      ...createDefaultMekaProviderHubState(),
+      hubEnabled: true,
+      selectedSources: {},
+    });
+    const fence = createPendingJoinFenceEngine(port);
+    const submitPairingInvite = vi.fn();
+    const revokeLinkCalls: string[] = [];
+    const setModelAccessCalls: unknown[] = [];
+    let ownedCallCount = 0;
+    let createLinkCalls = 0;
+
+    const psb: MekaProviderHubPsbClient = {
+      getCatalog: vi.fn(),
+      getPendingPairings: vi.fn(),
+      claimPairingJob: vi.fn(),
+      adoptMembership: vi.fn(),
+      retryMembershipConflict: vi.fn(),
+      resetCooldowns: vi.fn(),
+      getMySources: vi.fn(async () => ({ ok: true as const, sources: [] })),
+      syncSources: vi.fn(async () => ({
+        ok: true as const,
+        syncedAt: 1_700_000_010_000,
+        sources: [],
+        desiredMemberships: [
+          {
+            sourceId: 'mhs_cold_existing',
+            hostDeviceId: 'dev-cold-existing',
+            localProviderId: 'openai',
+            cindyShareId: 'sh-existing',
+            personId: 100,
+            personName: 'Existing Member',
+            guestDeviceId: 'dev-existing',
+            cindyMemberId: 'mem-existing',
+            memberJoinedAt: null,
+            state: 'synced' as const,
+            desiredAction: 'keep' as const,
+            openModelKeys: ['gpt-5'],
+            openWireModels: {},
+            pendingPairingJobId: null,
+          },
+        ],
+        pendingInviteJobs: [
+          {
+            jobId: 'mhp_fail_before',
+            sourceId: 'mhs_fail_before',
+            hostDeviceId: 'dev-fail-before',
+            localProviderId: 'openai',
+            targetPersonId: 101,
+            targetPersonName: 'User A',
+            expiresAt: 1_700_000_500_000,
+          },
+          {
+            jobId: 'mhp_fail_after',
+            sourceId: 'mhs_fail_after',
+            hostDeviceId: 'dev-fail-after',
+            localProviderId: 'openai',
+            targetPersonId: 102,
+            targetPersonName: 'User B',
+            expiresAt: 1_700_000_500_000,
+          },
+          {
+            jobId: 'mhp_cold_existing',
+            sourceId: 'mhs_cold_existing',
+            hostDeviceId: 'dev-cold-existing',
+            localProviderId: 'openai',
+            targetPersonId: 103,
+            targetPersonName: 'User C',
+            expiresAt: 1_700_000_500_000,
+          },
+        ],
+      })),
+      toggleSourceShare: vi.fn(),
+      deleteSource: vi.fn(),
+      reportMembershipReconcile: vi.fn(async () => ({ ok: true as const, updated: 0 })),
+      reportSharerQuota: vi.fn(async () => ({ supported: true as const, updated: 0 })),
+      submitPairingInvite,
+      revokePairingJob: vi.fn(),
+    };
+
+    const reconciler = createSharerReconciler({
+      statePort: port,
+      fence,
+      psb,
+      getAuthScope: () => ({ dataOwnerId: 'owner-1', authRealm: 'cn' }),
+      getLocalDevice: () => ({ deviceId: 'dev-local', deviceName: 'Local', remoteControlReady: true }),
+      listLocalProviders: async () => [],
+      listRemoteDevices: async () => [
+        {
+          deviceId: 'dev-fail-before',
+          name: 'Remote Fail Before',
+          online: true,
+          platform: 'linux',
+          isSelf: false,
+          remoteControlEnabled: true,
+          controlEnabled: true,
+        } as never,
+        {
+          deviceId: 'dev-fail-after',
+          name: 'Remote Fail After',
+          online: true,
+          platform: 'linux',
+          isSelf: false,
+          remoteControlEnabled: true,
+          controlEnabled: true,
+        } as never,
+        {
+          deviceId: 'dev-cold-existing',
+          name: 'Remote Cold Existing',
+          online: true,
+          platform: 'linux',
+          isSelf: false,
+          remoteControlEnabled: true,
+          controlEnabled: true,
+        } as never,
+      ],
+      remoteInvoke: vi.fn(async (_deviceId: string, channel: string, payload?: unknown) => {
+        if (channel === 'maker:provider:list') {
+          return { ok: true as const, result: { providers: [makeProvider({ id: 'openai', name: 'OpenAI' })] } };
+        }
+        if (channel === 'maker:provider:set-remote-model-access') {
+          setModelAccessCalls.push(payload);
+          return { ok: true as const, result: {} };
+        }
+        return { ok: true as const, result: [] };
+      }),
+      invokeManagement: vi.fn(async (_invoke: unknown, deviceId: string, request: unknown) => {
+        const cmd = (request as { command?: { action?: string; linkId?: string } }).command;
+        if (cmd?.action === 'set-model-access') {
+          setModelAccessCalls.push({ deviceId, cmd });
+          return { ok: true };
+        }
+        if (cmd?.action === 'owned') {
+          if (deviceId === 'dev-fail-before') {
+            throw new Error('timeout');
+          }
+          if (deviceId === 'dev-cold-existing') {
+            return { ready: true, shares: [] };
+          }
+          ownedCallCount += 1;
+          if (ownedCallCount === 1) {
+            return { ready: true, shares: [] };
+          }
+          throw new Error('post-create timeout');
+        }
+        if (cmd?.action === 'create-link') {
+          createLinkCalls += 1;
+          return {
+            shareId: 'sh-new',
+            link: 'https://cindy.test/invite/orphan',
+            linkId: 'd'.repeat(64),
+            expiresAt: '2026-02-02T00:00:00.000Z',
+          };
+        }
+        if (cmd?.action === 'revoke-link' && cmd.linkId) {
+          revokeLinkCalls.push(cmd.linkId);
+          return { ok: true };
+        }
+        return { ok: true };
+      }) as never,
+      localShare: {
+        getOwnedSnapshot: () => [],
+        refreshHost: async () => undefined,
+        createSilentLink: vi.fn(),
+        revokeLink: vi.fn(),
+        setMember: vi.fn(),
+        setModelAccess: vi.fn(),
+        notifyMemberReady: vi.fn(),
+      },
+      now: () => 1_700_000_010_000,
+    });
+
+    await reconciler.syncNow();
+    expect(createLinkCalls).toBe(1);
+    expect(revokeLinkCalls).toEqual(['d'.repeat(64)]);
+    expect(submitPairingInvite).not.toHaveBeenCalled();
+    expect(getState().pendingInvites['mhp_fail_before']).toBeUndefined();
+    expect(getState().pendingInvites['mhp_fail_after']).toBeUndefined();
+    expect(getState().pendingInvites['mhp_cold_existing']).toBeUndefined();
+    expect(setModelAccessCalls).toEqual([
+      expect.objectContaining({ deviceId: 'dev-fail-after' }),
+    ]);
+  });
+
+  it('treats remote owned ready:false and cold-start empty shares safely and stops mid-pass owned retries on timeout', async () => {
+    const nowMs = 1_700_000_100_000;
+    const { port, getState } = createMemoryPort({
+      ...createDefaultMekaProviderHubState(),
+      hubEnabled: true,
+      selectedSources: {},
+      pendingInvites: {
+        mhp_used_not_ready: {
+          jobId: 'mhp_used_not_ready',
+          sourceId: 'mhs_not_ready',
+          hostDeviceId: 'dev-not-ready',
+          localProviderId: 'openai',
+          shareId: 'sh-not-ready',
+          linkId: 'a'.repeat(64),
+          targetPersonId: 1,
+          expiresAt: nowMs - 10_000,
+          createdAt: nowMs - 60_000,
+          state: 'link_used_unclaimed',
+        },
+        mhp_used_cold: {
+          jobId: 'mhp_used_cold',
+          sourceId: 'mhs_cold',
+          hostDeviceId: 'dev-cold',
+          localProviderId: 'openai',
+          shareId: 'sh-cold',
+          linkId: 'b'.repeat(64),
+          targetPersonId: 2,
+          expiresAt: nowMs - 10_000,
+          createdAt: nowMs - 60_000,
+          state: 'link_used_unclaimed',
+        },
+      },
+    });
+    const fence = createPendingJoinFenceEngine(port);
+    const syncedPayloads: Parameters<MekaProviderHubPsbClient['syncSources']>[0][] = [];
+    const reconcileReports: Parameters<MekaProviderHubPsbClient['reportMembershipReconcile']>[0][] = [];
+    const midPassOwnedCalls: number[] = [];
+    let coldOwnedCalls = 0;
+    let offlineOwnedCalls = 0;
+
+    const psb: MekaProviderHubPsbClient = {
+      getCatalog: vi.fn(),
+      getPendingPairings: vi.fn(),
+      claimPairingJob: vi.fn(),
+      adoptMembership: vi.fn(),
+      retryMembershipConflict: vi.fn(),
+      resetCooldowns: vi.fn(),
+      getMySources: vi.fn(async () => ({
+        ok: true as const,
+        sources: [
+          {
+            sourceId: 'mhs_not_ready',
+            hostDeviceId: 'dev-not-ready',
+            hostDeviceName: 'Not Ready Host',
+            isRemoteUpstream: true,
+            controllerDeviceId: 'dev-local',
+            localProviderId: 'openai',
+            providerName: 'OpenAI',
+            providerKind: 'subscription' as const,
+            cindyShareId: 'sh-not-ready',
+            shareEnabled: true,
+            adminStatus: 'open' as const,
+            hostOnline: true,
+            remoteControlReady: true,
+            lastSeenAt: nowMs - 1000,
+            revision: 1,
+            models: [],
+            memberCount: 1,
+            syncedMemberCount: 1,
+          },
+        ],
+      })),
+      syncSources: vi.fn(async (payload) => {
+        syncedPayloads.push(payload);
+        return {
+          ok: true as const,
+          syncedAt: nowMs,
+          sources: [],
+          desiredMemberships: [
+            {
+              sourceId: 'mhs_not_ready',
+              hostDeviceId: 'dev-not-ready',
+              localProviderId: 'openai',
+              cindyShareId: 'sh-not-ready',
+              personId: 1,
+              personName: 'Alice',
+              guestDeviceId: 'dev-a',
+              cindyMemberId: 'mem-a',
+              memberJoinedAt: null,
+              state: 'synced' as const,
+              desiredAction: 'keep' as const,
+              openModelKeys: ['gpt-5'],
+              openWireModels: {},
+              pendingPairingJobId: null,
+            },
+            {
+              sourceId: 'mhs_cold',
+              hostDeviceId: 'dev-cold',
+              localProviderId: 'openai',
+              cindyShareId: 'sh-cold',
+              personId: 2,
+              personName: 'Bob',
+              guestDeviceId: 'dev-b',
+              cindyMemberId: 'mem-b',
+              memberJoinedAt: null,
+              state: 'synced' as const,
+              desiredAction: 'keep' as const,
+              openModelKeys: ['gpt-5'],
+              openWireModels: {},
+              pendingPairingJobId: null,
+            },
+            {
+              sourceId: 'mhs_cold',
+              hostDeviceId: 'dev-cold',
+              localProviderId: 'openai',
+              cindyShareId: null,
+              personId: 22,
+              personName: 'Bob Legacy',
+              guestDeviceId: 'dev-b2',
+              cindyMemberId: 'mem-b2',
+              memberJoinedAt: null,
+              state: 'synced' as const,
+              desiredAction: 'keep' as const,
+              openModelKeys: ['gpt-5'],
+              openWireModels: {},
+              pendingPairingJobId: null,
+            },
+            {
+              sourceId: 'mhs_offline',
+              hostDeviceId: 'dev-offline',
+              localProviderId: 'openai',
+              cindyShareId: 'sh-offline',
+              personId: 5,
+              personName: 'Erin',
+              guestDeviceId: 'dev-e',
+              cindyMemberId: 'mem-e',
+              memberJoinedAt: null,
+              state: 'synced' as const,
+              desiredAction: 'keep' as const,
+              openModelKeys: ['gpt-5'],
+              openWireModels: {},
+              pendingPairingJobId: null,
+            },
+            {
+              sourceId: 'mhs_midfail',
+              hostDeviceId: 'dev-midfail',
+              localProviderId: 'openai',
+              cindyShareId: 'sh-midfail',
+              personId: 3,
+              personName: 'Carol',
+              guestDeviceId: 'dev-c',
+              cindyMemberId: 'mem-c1',
+              memberJoinedAt: null,
+              state: 'synced' as const,
+              desiredAction: 'keep' as const,
+              openModelKeys: ['gpt-5'],
+              openWireModels: {},
+              pendingPairingJobId: null,
+            },
+            {
+              sourceId: 'mhs_midfail',
+              hostDeviceId: 'dev-midfail',
+              localProviderId: 'openai',
+              cindyShareId: 'sh-midfail',
+              personId: 4,
+              personName: 'Dave',
+              guestDeviceId: 'dev-d',
+              cindyMemberId: 'mem-c2',
+              memberJoinedAt: null,
+              state: 'synced' as const,
+              desiredAction: 'keep' as const,
+              openModelKeys: ['gpt-5'],
+              openWireModels: {},
+              pendingPairingJobId: null,
+            },
+          ],
+          pendingInviteJobs: [],
+        };
+      }),
+      toggleSourceShare: vi.fn(),
+      deleteSource: vi.fn(),
+      reportMembershipReconcile: vi.fn(async (report) => {
+        reconcileReports.push(report);
+        return { ok: true as const, updated: 0 };
+      }),
+      reportSharerQuota: vi.fn(async () => ({ supported: true as const, updated: 0 })),
+      submitPairingInvite: vi.fn(),
+      revokePairingJob: vi.fn(),
+    };
+
+    const reconciler = createSharerReconciler({
+      statePort: port,
+      fence,
+      psb,
+      getAuthScope: () => ({ dataOwnerId: 'owner-1', authRealm: 'cn' }),
+      getLocalDevice: () => ({ deviceId: 'dev-local', deviceName: 'Local', remoteControlReady: true }),
+      listLocalProviders: async () => [],
+      listRemoteDevices: async () => [
+        {
+          deviceId: 'dev-not-ready',
+          name: 'Not Ready Host',
+          online: true,
+          platform: 'linux',
+          isSelf: false,
+          remoteControlEnabled: true,
+          controlEnabled: true,
+        } as never,
+        {
+          deviceId: 'dev-cold',
+          name: 'Cold Host',
+          online: true,
+          platform: 'linux',
+          isSelf: false,
+          remoteControlEnabled: true,
+          controlEnabled: true,
+        } as never,
+        {
+          deviceId: 'dev-midfail',
+          name: 'Mid Fail Host',
+          online: true,
+          platform: 'linux',
+          isSelf: false,
+          remoteControlEnabled: true,
+          controlEnabled: true,
+        } as never,
+        {
+          deviceId: 'dev-offline',
+          name: 'Offline Host',
+          online: false,
+          platform: 'linux',
+          isSelf: false,
+          remoteControlEnabled: true,
+          controlEnabled: true,
+        } as never,
+      ],
+      remoteInvoke: vi.fn(async (_deviceId: string, channel: string) => {
+        if (channel === 'maker:provider:list') {
+          return { ok: true as const, result: { providers: [makeProvider({ id: 'openai', name: 'OpenAI' })] } };
+        }
+        return { ok: true as const, result: [] };
+      }),
+      invokeManagement: vi.fn(async (_invoke: unknown, deviceId: string, request: unknown) => {
+        const cmd = (request as { command?: { action?: string } }).command;
+        if (cmd?.action === 'owned') {
+          if (deviceId === 'dev-not-ready') {
+            return { ready: false, shares: [] };
+          }
+          if (deviceId === 'dev-cold') {
+            coldOwnedCalls += 1;
+            return { ready: true, shares: [] };
+          }
+          if (deviceId === 'dev-offline') {
+            offlineOwnedCalls += 1;
+            throw new Error('offline device should not be probed');
+          }
+          if (deviceId === 'dev-midfail') {
+            midPassOwnedCalls.push(1);
+            if (midPassOwnedCalls.length === 1) {
+              return {
+                ready: true,
+                shares: [
+                  {
+                    shareId: 'sh-midfail',
+                    providerId: 'openai',
+                    providerLabel: 'OpenAI',
+                    status: 'active',
+                    members: [],
+                    links: [],
+                  },
+                ],
+              };
+            }
+            throw new Error('mid-pass timeout');
+          }
+        }
+        return { ok: true };
+      }) as never,
+      localShare: {
+        getOwnedSnapshot: () => [],
+        refreshHost: async () => undefined,
+        createSilentLink: vi.fn(),
+        revokeLink: vi.fn(),
+        setMember: vi.fn(),
+        setModelAccess: vi.fn(),
+        notifyMemberReady: vi.fn(),
+      },
+      now: () => nowMs,
+    });
+
+    await reconciler.syncNow();
+    const notReadySource = syncedPayloads[0]!.sources.find((s) => s.hostDeviceId === 'dev-not-ready');
+    expect(notReadySource).toMatchObject({ shareEnabled: true, remoteControlReady: false });
+    expect(reconcileReports).toHaveLength(0);
+    expect(getState().pendingInvites['mhp_used_not_ready']).toBeDefined();
+    expect(getState().pendingInvites['mhp_used_cold']).toBeDefined();
+    expect(midPassOwnedCalls.length).toBe(3);
+    expect(coldOwnedCalls).toBe(4);
+    expect(offlineOwnedCalls).toBe(0);
+  });
+
+  it('guards local incomplete owned snapshots across keep, pause, remove, invite, cleanup, and fence revocation with coalesced refreshHost', async () => {
+    const nowMs = 1_700_000_200_000;
+    const localRemovePolicyKey = memberGenerationKey('sh-local', 'mem-remove', '2026-01-01T00:00:00.000Z');
+    const { port, getState } = createMemoryPort({
+      ...createDefaultMekaProviderHubState(),
+      hubEnabled: true,
+      selectedSources: {},
+      psbMemberPolicies: {
+        [localRemovePolicyKey]: {
+          shareId: 'sh-local',
+          memberId: 'mem-remove',
+          joinedAt: '2026-01-01T00:00:00.000Z',
+          sourceId: 'mhs_local',
+          personId: 14,
+          ready: true,
+          openModelKeys: ['claude-sonnet-4'],
+          syncedWireModels: ['claude-sonnet-4'],
+          updatedAt: nowMs - 10_000,
+        },
+      },
+      pendingInvites: {
+        mhp_used_local: {
+          jobId: 'mhp_used_local',
+          sourceId: 'mhs_local',
+          hostDeviceId: 'dev-local',
+          localProviderId: 'anthropic',
+          shareId: 'sh-local',
+          linkId: 'a'.repeat(64),
+          targetPersonId: 1,
+          expiresAt: nowMs - 10_000,
+          createdAt: nowMs - 60_000,
+          state: 'link_used_unclaimed',
+        },
+        mhp_other_share: {
+          jobId: 'mhp_other_share',
+          sourceId: 'mhs_local',
+          hostDeviceId: 'dev-local',
+          localProviderId: 'anthropic',
+          shareId: 'sh-other',
+          linkId: 'c'.repeat(64),
+          targetPersonId: 2,
+          expiresAt: nowMs - 10_000,
+          createdAt: nowMs - 60_000,
+          state: 'active',
+        },
+      },
+    });
+    const fence = createPendingJoinFenceEngine(port);
+    const refreshHost = vi.fn(async (_reason?: string) => undefined);
+    const createSilentLink = vi.fn();
+    const revokeLink = vi.fn(async () => {
+      throw new Error('transient host disconnect');
+    });
+    const reconcileReports: Parameters<MekaProviderHubPsbClient['reportMembershipReconcile']>[0][] = [];
+
+    const psb: MekaProviderHubPsbClient = {
+      getCatalog: vi.fn(),
+      getPendingPairings: vi.fn(),
+      claimPairingJob: vi.fn(),
+      adoptMembership: vi.fn(),
+      retryMembershipConflict: vi.fn(),
+      resetCooldowns: vi.fn(),
+      getMySources: vi.fn(async () => ({ ok: true as const, sources: [] })),
+      syncSources: vi.fn(async () => ({
+        ok: true as const,
+        syncedAt: nowMs,
+        sources: [],
+        desiredMemberships: [
+          {
+            sourceId: 'mhs_local',
+            hostDeviceId: 'dev-local',
+            localProviderId: 'anthropic',
+            cindyShareId: 'sh-local',
+            personId: 11,
+            personName: 'Alice',
+            guestDeviceId: 'dev-alice',
+            cindyMemberId: 'mem-keep-1',
+            memberJoinedAt: null,
+            state: 'synced' as const,
+            desiredAction: 'keep' as const,
+            openModelKeys: ['claude-sonnet-4'],
+            openWireModels: {},
+            pendingPairingJobId: null,
+          },
+          {
+            sourceId: 'mhs_local',
+            hostDeviceId: 'dev-local',
+            localProviderId: 'anthropic',
+            cindyShareId: 'sh-local',
+            personId: 12,
+            personName: 'Bob',
+            guestDeviceId: 'dev-bob',
+            cindyMemberId: 'mem-keep-2',
+            memberJoinedAt: null,
+            state: 'synced' as const,
+            desiredAction: 'keep' as const,
+            openModelKeys: ['claude-sonnet-4'],
+            openWireModels: {},
+            pendingPairingJobId: null,
+          },
+          {
+            sourceId: 'mhs_local',
+            hostDeviceId: 'dev-local',
+            localProviderId: 'anthropic',
+            cindyShareId: 'sh-local',
+            personId: 13,
+            personName: 'Carol',
+            guestDeviceId: 'dev-carol',
+            cindyMemberId: 'mem-pause',
+            memberJoinedAt: null,
+            state: 'synced' as const,
+            desiredAction: 'pause' as const,
+            openModelKeys: [],
+            openWireModels: {},
+            pendingPairingJobId: null,
+          },
+          {
+            sourceId: 'mhs_local',
+            hostDeviceId: 'dev-local',
+            localProviderId: 'anthropic',
+            cindyShareId: 'sh-local',
+            personId: 14,
+            personName: 'Dave',
+            guestDeviceId: 'dev-dave',
+            cindyMemberId: 'mem-remove',
+            memberJoinedAt: null,
+            state: 'synced' as const,
+            desiredAction: 'remove' as const,
+            openModelKeys: [],
+            openWireModels: {},
+            pendingPairingJobId: null,
+          },
+          {
+            sourceId: 'mhs_local',
+            hostDeviceId: 'dev-local',
+            localProviderId: 'anthropic',
+            cindyShareId: 'sh-local',
+            personId: 2,
+            personName: 'Eve',
+            guestDeviceId: 'dev-eve',
+            cindyMemberId: 'mem-eve',
+            memberJoinedAt: null,
+            state: 'synced' as const,
+            desiredAction: 'keep' as const,
+            openModelKeys: ['claude-sonnet-4'],
+            openWireModels: {},
+            pendingPairingJobId: null,
+          },
+        ],
+        pendingInviteJobs: [
+          {
+            jobId: 'mhp_new_local',
+            sourceId: 'mhs_local',
+            hostDeviceId: 'dev-local',
+            localProviderId: 'anthropic',
+            targetPersonId: 15,
+            targetPersonName: 'Frank',
+            expiresAt: nowMs + 60_000,
+          },
+        ],
+      })),
+      toggleSourceShare: vi.fn(),
+      deleteSource: vi.fn(),
+      reportMembershipReconcile: vi.fn(async (report) => {
+        reconcileReports.push(report);
+        return { ok: true as const, updated: 0 };
+      }),
+      reportSharerQuota: vi.fn(async () => ({ supported: true as const, updated: 0 })),
+      submitPairingInvite: vi.fn(),
+      revokePairingJob: vi.fn(),
+    };
+
+    const reconciler = createSharerReconciler({
+      statePort: port,
+      fence,
+      psb,
+      getAuthScope: () => ({ dataOwnerId: 'owner-1', authRealm: 'cn' }),
+      getLocalDevice: () => ({ deviceId: 'dev-local', deviceName: 'Local', remoteControlReady: true }),
+      listLocalProviders: async () => [makeProvider()],
+      listRemoteDevices: async () => [],
+      remoteInvoke: vi.fn(),
+      localShare: {
+        getOwnedSnapshot: () => [
+          {
+            shareId: 'sh-local',
+            providerId: 'anthropic',
+            providerLabel: 'Anthropic',
+            status: 'active',
+            members: [
+              { memberId: 'mem-eve', guestDeviceId: 'dev-eve', status: 'active', note: 'Eve' },
+            ],
+            links: [],
+          } as never,
+          {
+            shareId: 'sh-other',
+            providerId: 'anthropic',
+            providerLabel: 'Anthropic',
+            status: 'active',
+            members: [],
+            links: [],
+          } as never,
+        ],
+        getCompleteOwnedSnapshot: () => null,
+        refreshHost,
+        createSilentLink,
+        revokeLink,
+        setMember: vi.fn(),
+        setModelAccess: vi.fn(async () => undefined),
+        notifyMemberReady: vi.fn(),
+      },
+      now: () => nowMs,
+    });
+
+    await reconciler.syncNow();
+    expect(refreshHost.mock.calls.filter((call) => call[0] === 'psb-join')).toHaveLength(1);
+    expect(createSilentLink).not.toHaveBeenCalled();
+    expect(getState().pendingInvites['mhp_used_local']).toBeDefined();
+    expect(getState().pendingInvites['mhp_other_share']).toBeDefined();
+    expect(getState().psbMemberPolicies[localRemovePolicyKey]).toBeUndefined();
+
+    const flatResults = reconcileReports.flat();
+    expect(flatResults.find((r) => r.personId === 11)).toBeUndefined();
+    expect(flatResults.find((r) => r.personId === 12)).toBeUndefined();
+    expect(flatResults.find((r) => r.personId === 13)).toBeUndefined();
+    expect(flatResults.find((r) => r.personId === 14)).toMatchObject({ state: 'removed' });
+    expect(flatResults.find((r) => r.personId === 2)).toMatchObject({ state: 'synced' });
+  });
+
+  it('preserves cached sources on local/remote list failures, handles non-array plugin engines, classifies omitted shareSupported as runtime, and clears remoteControlReason when ready', async () => {
+    expect(
+      evaluatePluginEngineShareEligibility(
+        makePluginEngine({ remoteUse: { supported: true, enabled: true, shareSupported: undefined } }),
+        { isLocal: true },
+      ),
+    ).toMatchObject({ shareable: false, unshareableKind: 'runtime' });
+    expect(
+      evaluatePluginEngineShareEligibility(
+        makePluginEngine({ remoteUse: { supported: true, enabled: true, shareSupported: false } }),
+        { isLocal: true },
+      ),
+    ).toMatchObject({ shareable: false, unshareableKind: 'policy' });
+
+    const { port } = createMemoryPort({
+      ...createDefaultMekaProviderHubState(),
+      hubEnabled: true,
+      selectedSources: {},
+    });
+    const fence = createPendingJoinFenceEngine(port);
+    const syncedPayloads: Parameters<MekaProviderHubPsbClient['syncSources']>[0][] = [];
+    let remoteOwnedCalls = 0;
+
+    const psb: MekaProviderHubPsbClient = {
+      getCatalog: vi.fn(),
+      getPendingPairings: vi.fn(),
+      claimPairingJob: vi.fn(),
+      adoptMembership: vi.fn(),
+      retryMembershipConflict: vi.fn(),
+      resetCooldowns: vi.fn(),
+      getMySources: vi.fn(async () => ({
+        ok: true as const,
+        sources: [
+          {
+            sourceId: 'mhs_local_cached',
+            hostDeviceId: 'dev-local',
+            hostDeviceName: 'Local',
+            isRemoteUpstream: false,
+            controllerDeviceId: 'dev-local',
+            localProviderId: 'anthropic',
+            providerName: 'Anthropic',
+            providerKind: 'subscription' as const,
+            cindyShareId: 'sh-local',
+            shareEnabled: true,
+            adminStatus: 'open' as const,
+            hostOnline: true,
+            remoteControlReady: true,
+            lastSeenAt: 1_700_000_000_000,
+            revision: 1,
+            models: [
+              {
+                modelId: 'm1',
+                modelKey: 'claude-sonnet-4',
+                displayName: 'Claude Sonnet 4',
+                agents: { 'claude-code': { wireModelId: 'claude-sonnet-4' } },
+                adminStatus: 'open' as const,
+                sourcePresent: true,
+              },
+            ],
+            memberCount: 1,
+            syncedMemberCount: 1,
+          },
+          {
+            sourceId: 'mhs_remote_cached',
+            hostDeviceId: 'dev-remote-down',
+            hostDeviceName: 'Remote Down',
+            isRemoteUpstream: true,
+            controllerDeviceId: 'dev-local',
+            localProviderId: 'openai',
+            providerName: 'OpenAI',
+            providerKind: 'subscription' as const,
+            cindyShareId: 'sh-remote-down',
+            shareEnabled: true,
+            adminStatus: 'open' as const,
+            hostOnline: true,
+            remoteControlReady: true,
+            lastSeenAt: 1_700_000_000_000,
+            revision: 1,
+            models: [],
+            memberCount: 1,
+            syncedMemberCount: 1,
+          },
+        ],
+      })),
+      syncSources: vi.fn(async (payload) => {
+        syncedPayloads.push(payload);
+        return {
+          ok: true as const,
+          syncedAt: 1_700_000_010_000,
+          sources: [],
+          desiredMemberships: [
+            {
+              sourceId: 'mhs_remote_cached',
+              hostDeviceId: 'dev-remote-down',
+              localProviderId: 'openai',
+              cindyShareId: 'sh-remote-down',
+              personId: 50,
+              personName: 'Zed',
+              guestDeviceId: 'dev-zed',
+              cindyMemberId: 'mem-zed',
+              memberJoinedAt: null,
+              state: 'synced' as const,
+              desiredAction: 'keep' as const,
+              openModelKeys: ['gpt-5'],
+              openWireModels: {},
+              pendingPairingJobId: null,
+            },
+          ],
+          pendingInviteJobs: [],
+        };
+      }),
+      toggleSourceShare: vi.fn(),
+      deleteSource: vi.fn(),
+      reportMembershipReconcile: vi.fn(async () => ({ ok: true as const, updated: 0 })),
+      reportSharerQuota: vi.fn(async () => ({ supported: true as const, updated: 0 })),
+      submitPairingInvite: vi.fn(),
+      revokePairingJob: vi.fn(),
+    };
+
+    const reconcilerFailLists = createSharerReconciler({
+      statePort: port,
+      fence,
+      psb,
+      getAuthScope: () => ({ dataOwnerId: 'owner-1', authRealm: 'cn' }),
+      getLocalDevice: () => ({ deviceId: 'dev-local', deviceName: 'Local', remoteControlReady: true }),
+      listLocalProviders: async () => {
+        throw new Error('local provider store busy');
+      },
+      listLocalPluginEngines: async () => {
+        throw new Error('local plugin host busy');
+      },
+      listRemoteDevices: async () => {
+        throw new Error('device link hub disconnected');
+      },
+      remoteInvoke: vi.fn(),
+      invokeManagement: vi.fn(async () => {
+        remoteOwnedCalls += 1;
+        return { ready: true, shares: [] };
+      }) as never,
+      localShare: {
+        getOwnedSnapshot: () => [],
+        refreshHost: async () => undefined,
+        createSilentLink: vi.fn(),
+        revokeLink: vi.fn(),
+        setMember: vi.fn(),
+        setModelAccess: vi.fn(),
+        notifyMemberReady: vi.fn(),
+      },
+    });
+
+    await reconcilerFailLists.syncNow();
+    expect(remoteOwnedCalls).toBe(0);
+    expect(syncedPayloads[0]!.sources).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ hostDeviceId: 'dev-local', localProviderId: 'anthropic', shareEnabled: true }),
+        expect.objectContaining({
+          hostDeviceId: 'dev-remote-down',
+          localProviderId: 'openai',
+          shareEnabled: true,
+          hostOnline: false,
+          remoteControlReady: false,
+        }),
+      ]),
+    );
+
+    const { port: port2 } = createMemoryPort({
+      ...createDefaultMekaProviderHubState(),
+      hubEnabled: true,
+      selectedSources: {},
+    });
+    const reconcilerMalformed = createSharerReconciler({
+      statePort: port2,
+      fence: createPendingJoinFenceEngine(port2),
+      psb: {
+        ...psb,
+        getMySources: vi.fn(async () => ({
+          ok: true as const,
+          sources: [
+            {
+              sourceId: 'mhs_remote_plug',
+              hostDeviceId: 'dev-remote-ok',
+              hostDeviceName: 'Remote OK',
+              isRemoteUpstream: true,
+              controllerDeviceId: 'dev-local',
+              localProviderId: 'acp-plugin:antigravity:agy',
+              providerName: 'Antigravity',
+              providerKind: 'plugin' as const,
+              cindyShareId: 'sh-remote-plug',
+              shareEnabled: true,
+              adminStatus: 'open' as const,
+              hostOnline: true,
+              remoteControlReady: true,
+              lastSeenAt: 1_700_000_000_000,
+              revision: 1,
+              models: [],
+              memberCount: 1,
+              syncedMemberCount: 1,
+            },
+          ],
+        })),
+      },
+      getAuthScope: () => ({ dataOwnerId: 'owner-1', authRealm: 'cn' }),
+      getLocalDevice: () => ({ deviceId: 'dev-local', deviceName: 'Local', remoteControlReady: true }),
+      listLocalProviders: async () => [],
+      listRemoteDevices: async () => [
+        {
+          deviceId: 'dev-remote-ok',
+          name: 'Remote OK',
+          online: true,
+          platform: 'linux',
+          isSelf: false,
+          remoteControlEnabled: true,
+          controlEnabled: true,
+        } as never,
+        {
+          deviceId: 'dev-plugin-only',
+          name: 'Remote Plugin Only',
+          online: true,
+          platform: 'linux',
+          isSelf: false,
+          remoteControlEnabled: true,
+          controlEnabled: true,
+        } as never,
+      ],
+      remoteInvoke: vi.fn(async (deviceId: string, channel: string) => {
+        if (deviceId === 'dev-plugin-only') {
+          if (channel === 'maker:provider:list') {
+            return { ok: false as const, error: { code: 'REQUEST_TIMEOUT', message: 'provider list timed out' } };
+          }
+          if (channel === 'maker:list-plugin-engines') {
+            return { ok: true as const, result: [makePluginEngine()] };
+          }
+          return { ok: true as const, result: {} };
+        }
+        if (channel === 'maker:provider:list') {
+          return {
+            ok: true as const,
+            result: {
+              providers: [makeProvider({ id: 'openai', name: 'OpenAI', connected: true, remoteInvocationEnabled: false })],
+            },
+          };
+        }
+        if (channel === 'maker:list-plugin-engines') {
+          return { ok: true as const, result: { malformed: true } };
+        }
+        return { ok: true as const, result: {} };
+      }),
+      invokeManagement: vi.fn(async (_invoke: unknown, _deviceId: string, request: unknown) => {
+        const cmd = (request as { command?: { action?: string } }).command;
+        if (cmd?.action === 'owned') {
+          return { ready: true, shares: [] };
+        }
+        return { ok: true };
+      }) as never,
+      localShare: {
+        getOwnedSnapshot: () => [],
+        refreshHost: async () => undefined,
+        createSilentLink: vi.fn(),
+        revokeLink: vi.fn(),
+        setMember: vi.fn(),
+        setModelAccess: vi.fn(),
+        notifyMemberReady: vi.fn(),
+      },
+    });
+
+    const view = await reconcilerMalformed.listDevicesAndProviders();
+    const remoteDev = view.devices.find((d) => d.deviceId === 'dev-remote-ok');
+    expect(remoteDev?.remoteControlReady).toBe(true);
+    expect(remoteDev?.remoteControlReason).toBeNull();
+    const pluginOnlyDev = view.devices.find((d) => d.deviceId === 'dev-plugin-only');
+    expect(pluginOnlyDev?.remoteControlReady).toBe(true);
+    expect(pluginOnlyDev?.remoteControlReason).toBeNull();
+    const cachedPlugin = remoteDev?.providers.find((p) => p.localProviderId === 'acp-plugin:antigravity:agy');
+    expect(cachedPlugin).toBeDefined();
+    expect(cachedPlugin?.shareEnabled).toBe(true);
+    const runtimeUnshareable = remoteDev?.providers.find((p) => p.localProviderId === 'openai');
+    expect(runtimeUnshareable?.shareable).toBe(false);
+    expect(runtimeUnshareable?.unshareableReason).toBeTruthy();
+  });
 });

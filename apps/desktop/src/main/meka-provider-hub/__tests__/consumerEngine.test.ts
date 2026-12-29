@@ -888,4 +888,77 @@ describe('consumerEngine silent pairing, manual_conflict, and Sub2API fault isol
     });
     expect(adoptMembership).not.toHaveBeenCalled();
   });
+
+  it('does not claim manual_conflict on PROVIDER_SHARE_ALREADY_MEMBER when received share refresh fails or remains unconfirmed', async () => {
+    const clock = 900_000;
+    const claimPairingJob = vi.fn();
+    const warn = vi.fn();
+    let refreshShouldReject = true;
+    let confirmed = true;
+
+    const psb = {
+      getPendingPairings: vi.fn(async () => ({
+        ok: true as const,
+        jobs: [
+          {
+            jobId: 'mhp_transient_already',
+            sourceId: 'mhs_transient',
+            ownerPersonId: 1,
+            ownerName: 'Owner',
+            hostDeviceId: 'dev-host',
+            hostDeviceName: 'Host',
+            localProviderId: 'openai',
+            providerName: 'OpenAI',
+            cindyShareId: 'sh-1',
+            inviteUrl: 'https://cindy.test/invite/transient',
+            expiresAt: clock + 60_000,
+          },
+        ],
+      })),
+      claimPairingJob,
+      getCatalog: vi.fn(async () => ({
+        ok: true as const,
+        generatedAt: clock,
+        sub2apiPolicy: { models: [] },
+        sharedSources: [],
+        managedShareIds: [],
+      })),
+    } as unknown as MekaProviderHubPsbClient;
+
+    const consumer = createMekaProviderHubConsumerEngine({
+      psb,
+      getAuthScope: () => ({ dataOwnerId: 'guest-1', authRealm: 'cn', deviceId: 'dev-guest' }),
+      sendSilentShareRequest: vi.fn(async () => {
+        throw createIpcError('PROVIDER_SHARE_ALREADY_MEMBER', 'Already a member');
+      }),
+      getReceivedShares: () => [],
+      refreshReceivedShares: vi.fn(async () => {
+        if (refreshShouldReject) {
+          throw new Error('network timeout');
+        }
+      }),
+      isReceivedSharesConfirmed: () => confirmed,
+      warn,
+      now: () => clock,
+    });
+
+    await consumer.refresh();
+    expect(claimPairingJob).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledTimes(1);
+
+    refreshShouldReject = false;
+    confirmed = false;
+    await consumer.refresh();
+    expect(claimPairingJob).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledTimes(2);
+
+    confirmed = true;
+    await consumer.refresh();
+    expect(claimPairingJob).toHaveBeenCalledTimes(1);
+    expect(claimPairingJob).toHaveBeenCalledWith('mhp_transient_already', {
+      status: 'manual_conflict',
+      cindyShareId: 'sh-1',
+      error: 'PROVIDER_SHARE_ALREADY_MEMBER_NOT_IN_RECEIVED_LIST',
+    });
+  });
 });

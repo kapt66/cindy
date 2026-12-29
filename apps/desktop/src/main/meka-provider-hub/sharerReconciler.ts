@@ -104,6 +104,7 @@ export interface SharerReconcilerDeps {
   ): Promise<ProviderShareQuotaAccountResult | { accounts: readonly ProviderShareQuotaAccount[] } | null>;
   localShare: {
     getOwnedSnapshot(): readonly ProviderShareOwned[];
+    getCompleteOwnedSnapshot?(): readonly ProviderShareOwned[] | null;
     refreshHost(reason: string): Promise<void>;
     createSilentLink(providerId: string): Promise<{ link: string; linkId: string; expiresAt: string; shareId?: string }>;
     revokeLink(linkId: string): Promise<void>;
@@ -1136,7 +1137,29 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
     }
   }
 
-  async function fetchRemoteDevicePluginEngines(deviceId: string): Promise<PluginEngineView[]> {
+  function isProviderSnapshotDegraded(provider: ProviderView): boolean {
+    return !provider.connected || provider.agents.length === 0 || extractProviderHubModels(provider).length === 0;
+  }
+
+  function isPluginEngineSnapshotDegraded(engine: PluginEngineView): boolean {
+    return (
+      engine.availability.state === 'unavailable'
+      || engine.suspended === true
+      || extractPluginEngineHubModels(engine).length === 0
+    );
+  }
+
+  function readLocalCompleteOwnedSnapshot(): readonly ProviderShareOwned[] | null {
+    return deps.localShare.getCompleteOwnedSnapshot
+      ? deps.localShare.getCompleteOwnedSnapshot()
+      : deps.localShare.getOwnedSnapshot();
+  }
+
+  async function fetchRemoteDevicePluginEngines(deviceId: string): Promise<{
+    engines: PluginEngineView[];
+    ok: boolean;
+    reason: string | null;
+  }> {
     try {
       const response = await withProbeTimeout(
         deps.remoteInvoke(
@@ -1147,16 +1170,38 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
         probeTimeoutMs,
         '远端设备响应超时',
       );
-      if (!response.ok) return [];
-      return parseRemotePluginEngineViews(response.result);
-    } catch {
-      return [];
+      if (!response.ok) {
+        return {
+          engines: [],
+          ok: false,
+          reason: response.error?.message ?? '无法读取远端设备插件引擎列表',
+        };
+      }
+      if (!Array.isArray(response.result)) {
+        return {
+          engines: [],
+          ok: false,
+          reason: '远端设备插件引擎列表格式无效',
+        };
+      }
+      return {
+        engines: parseRemotePluginEngineViews(response.result),
+        ok: true,
+        reason: null,
+      };
+    } catch (error) {
+      return {
+        engines: [],
+        ok: false,
+        reason: error instanceof Error ? error.message : '远端设备插件引擎列表不可用',
+      };
     }
   }
 
   async function fetchRemoteOwnedSharesWithStatus(deviceId: string): Promise<{
     shares: RemoteOwnedShare[] | null;
     timedOut: boolean;
+    unsupported: boolean;
     reason: string | null;
   }> {
     try {
@@ -1169,20 +1214,38 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
         ),
         probeTimeoutMs,
         '远端设备响应超时',
-      ) as { ready?: boolean; shares?: RemoteOwnedShare[] } | null;
-      if (!result || !Array.isArray(result.shares)) {
-        return { shares: null, timedOut: false, reason: '远端设备版本暂不支持远程共享管理，请升级 Cindy 后重试' };
+      ) as { ready?: boolean; complete?: boolean; shares?: RemoteOwnedShare[] } | null;
+      if (result && typeof result === 'object' && (result.ready === false || result.complete === false)) {
+        return {
+          shares: null,
+          timedOut: false,
+          unsupported: false,
+          reason: '远端设备共享服务正在初始化，请稍后重试',
+        };
       }
-      return { shares: result.shares, timedOut: false, reason: null };
+      if (!result || typeof result !== 'object' || result.ready !== true || !Array.isArray(result.shares)) {
+        return {
+          shares: null,
+          timedOut: false,
+          unsupported: true,
+          reason: '远端设备版本暂不支持远程共享管理，请升级 Cindy 后重试',
+        };
+      }
+      return { shares: result.shares, timedOut: false, unsupported: false, reason: null };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error ?? '');
-      const timedOut = message.includes('响应超时');
+      const code = readErrorCode(error);
+      const timedOut = message.includes('响应超时') || code === 'REQUEST_TIMEOUT' || code === 'TIMEOUT';
+      const unsupported = code === 'UNSUPPORTED_CAPABILITY' || code === 'CHANNEL_NOT_ALLOWED';
       return {
         shares: null,
         timedOut,
+        unsupported,
         reason: timedOut
           ? '远端设备响应超时，请稍后重试或检查该设备连接'
-          : '远端设备版本暂不支持远程共享管理，请升级 Cindy 后重试',
+          : unsupported
+            ? '远端设备版本暂不支持远程共享管理，请升级 Cindy 后重试'
+            : '远端设备共享管理暂不可达，请稍后重试或检查该设备连接',
       };
     }
   }
@@ -1302,6 +1365,7 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
     reports: PsbHubReconcileReportItem[],
     remoteOwnedByDevice: Map<string, RemoteOwnedShare[]>,
     gen: number,
+    failedRemoteOwnedDevices?: Set<string>,
   ): Promise<void> {
     if (!isCurrentGen(gen)) return;
     const currentNow = now();
@@ -1315,7 +1379,7 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
     );
     if (candidates.length === 0) return;
 
-    const localOwnedShares = deps.localShare.getOwnedSnapshot();
+    const localCompleteOwnedShares = readLocalCompleteOwnedSnapshot();
     const manualSet = new Set(state.manualMemberGenerations);
     const removeJobIds: string[] = [];
     const markUsedJobIds: string[] = [];
@@ -1326,7 +1390,7 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
       if (invite.state !== 'active') continue;
       const isLocalTarget = invite.hostDeviceId === localDevice.deviceId;
       const knownShare = isLocalTarget
-        ? localOwnedShares.find((item) => item.shareId === invite.shareId)
+        ? localCompleteOwnedShares?.find((item) => item.shareId === invite.shareId)
         : remoteOwnedByDevice.get(invite.hostDeviceId)?.find((item) => item.shareId === invite.shareId);
       const linkMissingFromShare =
         Boolean(knownShare)
@@ -1420,13 +1484,20 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
       if (isLocalTarget) {
         await deps.localShare.refreshHost('psb-used-cleanup');
         if (!isCurrentGen(gen)) return;
-        share = deps.localShare.getOwnedSnapshot().find((item) => item.shareId === invite.shareId);
+        const completeLocalShares = readLocalCompleteOwnedSnapshot();
+        if (completeLocalShares === null) continue;
+        share = completeLocalShares.find((item) => item.shareId === invite.shareId);
       } else {
+        if (failedRemoteOwnedDevices?.has(invite.hostDeviceId)) continue;
         const refreshed = await fetchRemoteOwnedShares(invite.hostDeviceId);
         if (!isCurrentGen(gen)) return;
-        if (!refreshed) continue;
+        if (!refreshed) {
+          failedRemoteOwnedDevices?.add(invite.hostDeviceId);
+          continue;
+        }
         remoteOwnedByDevice.set(invite.hostDeviceId, refreshed);
         share = refreshed.find((item) => item.shareId === invite.shareId);
+        if (!share && refreshed.length === 0) continue;
       }
       const plan = deps.fence.planUsedInviteCleanup(invite.shareId, share);
       if (plan.action === 'clear') {
@@ -1498,7 +1569,15 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
     gen: number,
   ): Promise<void> {
     if (!isCurrentGen(gen) || Object.hasOwn(state.pendingInvites, job.jobId)) return;
-    const beforeShares = deps.localShare.getOwnedSnapshot();
+    const beforeShares = readLocalCompleteOwnedSnapshot();
+    if (beforeShares === null) {
+      deps.warn?.('Skipped local pairing invite because local provider share snapshot is incomplete', {
+        jobId: job.jobId,
+        sourceId: job.sourceId,
+        localProviderId: job.localProviderId,
+      });
+      return;
+    }
     const created = await deps.localShare.createSilentLink(job.localProviderId);
     if (!isCurrentGen(gen)) {
       await deps.localShare.revokeLink(created.linkId).catch(() => undefined);
@@ -1509,15 +1588,17 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
       await deps.localShare.revokeLink(created.linkId).catch(() => undefined);
       return;
     }
-    const afterShares = deps.localShare.getOwnedSnapshot();
+    const afterComplete = readLocalCompleteOwnedSnapshot();
+    const afterShares = afterComplete ?? [];
     const resolved = resolveShareForCreatedInvite(created, afterShares, beforeShares, job.localProviderId);
-    if (!resolved) {
+    if (!resolved || (afterComplete === null && !resolved.share)) {
       deps.warn?.('Unable to resolve target shareId for local pairing invite; revoking link instead of guessing', {
         jobId: job.jobId,
         sourceId: job.sourceId,
         hostDeviceId: job.hostDeviceId,
         localProviderId: job.localProviderId,
         linkId: created.linkId,
+        snapshotComplete: afterComplete !== null,
       });
       await deps.localShare.revokeLink(created.linkId).catch(() => undefined);
       return;
@@ -1587,23 +1668,63 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
     desiredForSource: readonly PsbHubDesiredMembership[],
     tightenedSources: Set<string> | undefined,
     gen: number,
+    failedRemoteOwnedDevices?: Set<string>,
+    knownSourceShareId?: string | null,
   ): Promise<void> {
     if (!isCurrentGen(gen) || Object.hasOwn(state.pendingInvites, job.jobId)) return;
+    if (failedRemoteOwnedDevices?.has(job.hostDeviceId)) {
+      deps.warn?.('Skipped remote pairing invite because remote owned share snapshot failed in this sync pass', {
+        jobId: job.jobId,
+        sourceId: job.sourceId,
+        hostDeviceId: job.hostDeviceId,
+        localProviderId: job.localProviderId,
+      });
+      return;
+    }
     const provider = remoteProvidersByDevice.get(job.hostDeviceId)?.find((item) => item.id === job.localProviderId);
     const pluginEngine = remotePluginEnginesByDevice
       .get(job.hostDeviceId)
       ?.find((item) => item.providerId === job.localProviderId);
-    const ownedShares = remoteOwnedByDevice.get(job.hostDeviceId) ?? (await fetchRemoteOwnedShares(job.hostDeviceId)) ?? [];
-    if (!isCurrentGen(gen)) return;
+    let ownedShares: RemoteOwnedShare[] | null = remoteOwnedByDevice.get(job.hostDeviceId) ?? null;
+    if (ownedShares === null) {
+      ownedShares = await fetchRemoteOwnedShares(job.hostDeviceId);
+      if (!isCurrentGen(gen)) return;
+      if (ownedShares === null) {
+        failedRemoteOwnedDevices?.add(job.hostDeviceId);
+        deps.warn?.('Skipped remote pairing invite because remote owned share snapshot is unavailable', {
+          jobId: job.jobId,
+          sourceId: job.sourceId,
+          hostDeviceId: job.hostDeviceId,
+          localProviderId: job.localProviderId,
+        });
+        return;
+      }
+      remoteOwnedByDevice.set(job.hostDeviceId, ownedShares);
+    }
+    const expectsExistingRemoteShare =
+      Boolean(knownSourceShareId)
+      || desiredForSource.some((item) => Boolean(item.cindyShareId || item.cindyMemberId));
+    if (ownedShares.length === 0 && expectsExistingRemoteShare) {
+      deps.warn?.('Skipped remote pairing invite because remote owned share snapshot is empty for an existing share', {
+        jobId: job.jobId,
+        sourceId: job.sourceId,
+        hostDeviceId: job.hostDeviceId,
+        localProviderId: job.localProviderId,
+        knownSourceShareId: knownSourceShareId ?? null,
+      });
+      return;
+    }
     const providerOwnedShares = ownedShares.filter((item) => item.providerId === job.localProviderId);
-    if (provider || pluginEngine) {
+    const healthyProvider = provider && !isProviderSnapshotDegraded(provider) ? provider : undefined;
+    const healthyPluginEngine = pluginEngine && !isPluginEngineSnapshotDegraded(pluginEngine) ? pluginEngine : undefined;
+    if (healthyProvider || healthyPluginEngine) {
       const psbMemberIds = new Set(
         desiredForSource.map((item) => item.cindyMemberId).filter((id): id is string => Boolean(id)),
       );
       const allowedUnion = new Set<string>();
       for (const desired of desiredForSource) {
         if (desired.desiredAction === 'keep' || desired.desiredAction === 'need_invite') {
-          for (const modelId of expandAllowedWireModelsForTarget(provider, pluginEngine, desired.openModelKeys, desired.openWireModels) ?? []) {
+          for (const modelId of expandAllowedWireModelsForTarget(healthyProvider, healthyPluginEngine, desired.openModelKeys, desired.openWireModels) ?? []) {
             allowedUnion.add(modelId);
           }
         }
@@ -1636,7 +1757,7 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
       return;
     }
 
-    const refreshedShares = (await fetchRemoteOwnedShares(job.hostDeviceId)) ?? ownedShares;
+    const refreshedShares = await fetchRemoteOwnedShares(job.hostDeviceId);
     if (!isCurrentGen(gen)) {
       await runManagement(
         deps.remoteInvoke,
@@ -1646,15 +1767,25 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
       ).catch(() => undefined);
       return;
     }
-    remoteOwnedByDevice.set(job.hostDeviceId, refreshedShares);
-    const resolved = resolveShareForCreatedInvite(created, refreshedShares, ownedShares, job.localProviderId);
-    if (!resolved) {
-      deps.warn?.('Unable to resolve target shareId for remote pairing invite; revoking link instead of guessing', {
+    if (refreshedShares !== null) {
+      remoteOwnedByDevice.set(job.hostDeviceId, refreshedShares);
+    } else {
+      failedRemoteOwnedDevices?.add(job.hostDeviceId);
+    }
+    const resolved = resolveShareForCreatedInvite(
+      created,
+      refreshedShares ?? [],
+      ownedShares,
+      job.localProviderId,
+    );
+    if (!resolved || (refreshedShares === null && !resolved.share)) {
+      deps.warn?.('Unable to resolve authoritative target share for remote pairing invite; revoking link instead of guessing', {
         jobId: job.jobId,
         sourceId: job.sourceId,
         hostDeviceId: job.hostDeviceId,
         localProviderId: job.localProviderId,
         linkId: created.linkId,
+        refreshedOwnedAvailable: refreshedShares !== null,
       });
       await runManagement(
         deps.remoteInvoke,
@@ -1757,7 +1888,7 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
         invite.targetPersonId === input.personId
         && (invite.shareId === input.share.shareId || invite.sourceId === input.sourceId),
     );
-    const localOwnedShares = input.isLocalTarget ? deps.localShare.getOwnedSnapshot() : undefined;
+    const localOwnedShares = input.isLocalTarget ? (readLocalCompleteOwnedSnapshot() ?? undefined) : undefined;
     const knownShareForInvite = (shareId: string): ProviderShareOwned | undefined => {
       if (shareId === input.share.shareId) return input.share;
       return input.isLocalTarget
@@ -1886,16 +2017,33 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
     localPluginEngines: readonly PluginEngineView[],
     gen: number,
     cleanedMemberKeys?: Set<string>,
+    localHostRefreshState?: { refreshed: boolean },
   ): Promise<PsbHubReconcileReportItem | null> {
     if (!desired.cindyMemberId) return null;
     const provider = localProviders.find((item) => item.id === desired.localProviderId);
     const pluginEngine = localPluginEngines.find((item) => item.providerId === desired.localProviderId);
     if (desired.desiredAction === 'keep') {
-      await deps.localShare.refreshHost('psb-join');
-      const shares = deps.localShare.getOwnedSnapshot();
+      if (!localHostRefreshState || !localHostRefreshState.refreshed) {
+        await deps.localShare.refreshHost('psb-join');
+        if (!isCurrentGen(gen)) return null;
+        if (localHostRefreshState) {
+          localHostRefreshState.refreshed = true;
+        }
+      }
+      const completeShares = readLocalCompleteOwnedSnapshot();
+      const shares = completeShares ?? deps.localShare.getOwnedSnapshot();
       const share = findShareForDesiredMembership(shares, desired);
       const member = share?.members.find((entry) => entry.memberId === desired.cindyMemberId);
       if (!share || !member || (member.status as string) === 'removed') {
+        if ((!share || !member) && completeShares === null) {
+          deps.warn?.('Skipped local membership removal report because local provider share snapshot is incomplete', {
+            sourceId: desired.sourceId,
+            localProviderId: desired.localProviderId,
+            personId: desired.personId,
+            cindyMemberId: desired.cindyMemberId,
+          });
+          return null;
+        }
         return {
           sourceId: desired.sourceId,
           personId: desired.personId,
@@ -1906,9 +2054,11 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
           lastError: 'member_not_found',
         };
       }
+      const healthyProvider = provider && !isProviderSnapshotDegraded(provider) ? provider : undefined;
+      const healthyPluginEngine = pluginEngine && !isPluginEngineSnapshotDegraded(pluginEngine) ? pluginEngine : undefined;
       const expanded = expandAllowedWireModelsForTarget(
-        provider,
-        pluginEngine,
+        healthyProvider,
+        healthyPluginEngine,
         desired.openModelKeys,
         desired.openWireModels,
       );
@@ -1921,6 +2071,7 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
         return null;
       }
       await deps.localShare.setModelAccess(desired.localProviderId, expanded, member.memberId);
+      if (!isCurrentGen(gen)) return null;
       if (member.status === 'paused') {
         await deps.localShare.setMember(member.memberId, 'resume');
       }
@@ -1987,9 +2138,20 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
     if (desired.desiredAction === 'pause') {
       await deps.localShare.setModelAccess(desired.localProviderId, [], desired.cindyMemberId);
       if (!isCurrentGen(gen)) return null;
-      const share = findShareForDesiredMembership(deps.localShare.getOwnedSnapshot(), desired);
+      const completeShares = readLocalCompleteOwnedSnapshot();
+      const share = findShareForDesiredMembership(completeShares ?? deps.localShare.getOwnedSnapshot(), desired);
       const member = share?.members.find((entry) => entry.memberId === desired.cindyMemberId);
-      if (share && member) {
+      if (!share || !member) {
+        if (completeShares === null) {
+          deps.warn?.('Skipped local membership pause report because local provider share snapshot is incomplete', {
+            sourceId: desired.sourceId,
+            localProviderId: desired.localProviderId,
+            personId: desired.personId,
+            cindyMemberId: desired.cindyMemberId,
+          });
+          return null;
+        }
+      } else {
         await deps.fence.markPsbMemberNotReady({
           shareId: share.shareId,
           memberId: member.memberId,
@@ -2039,15 +2201,16 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
         if (code !== 'NOT_FOUND') throw error;
       }
       if (!isCurrentGen(gen)) return null;
-      if (share) {
-        await deps.fence.removePsbMemberPolicy(share.shareId, desired.cindyMemberId);
+      const shareIdForPolicy = share?.shareId ?? desired.cindyShareId;
+      if (shareIdForPolicy) {
+        await deps.fence.removePsbMemberPolicy(shareIdForPolicy, desired.cindyMemberId);
       }
       if (!isCurrentGen(gen)) return null;
       deps.localShare.notifyMemberReady(desired.localProviderId);
       return {
         sourceId: desired.sourceId,
         personId: desired.personId,
-        cindyShareId: share?.shareId ?? desired.cindyShareId,
+        cindyShareId: shareIdForPolicy,
         cindyMemberId: desired.cindyMemberId,
         state: 'removed',
         syncedModels: [],
@@ -2066,16 +2229,24 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
     tightenedSources: Set<string> | undefined,
     gen: number,
     cleanedMemberKeys?: Set<string>,
+    failedRemoteOwnedDevices?: Set<string>,
+    refreshedRemoteOwnedDevices?: Set<string>,
   ): Promise<PsbHubReconcileReportItem | null> {
     if (!desired.cindyMemberId) return null;
     const provider = remoteProvidersByDevice.get(desired.hostDeviceId)?.find((item) => item.id === desired.localProviderId);
     const pluginEngine = remotePluginEnginesByDevice
       .get(desired.hostDeviceId)
       ?.find((item) => item.providerId === desired.localProviderId);
-    let ownedShares: RemoteOwnedShare[] | null =
-      remoteOwnedByDevice.get(desired.hostDeviceId) ?? (await fetchRemoteOwnedShares(desired.hostDeviceId));
-    if (ownedShares !== null) {
-      remoteOwnedByDevice.set(desired.hostDeviceId, ownedShares);
+    let ownedShares: RemoteOwnedShare[] | null = remoteOwnedByDevice.get(desired.hostDeviceId) ?? null;
+    if (ownedShares === null && !failedRemoteOwnedDevices?.has(desired.hostDeviceId)) {
+      ownedShares = await fetchRemoteOwnedShares(desired.hostDeviceId);
+      if (!isCurrentGen(gen)) return null;
+      if (ownedShares !== null) {
+        remoteOwnedByDevice.set(desired.hostDeviceId, ownedShares);
+        refreshedRemoteOwnedDevices?.add(desired.hostDeviceId);
+      } else {
+        failedRemoteOwnedDevices?.add(desired.hostDeviceId);
+      }
     }
     let share = findShareForDesiredMembership(ownedShares, desired);
 
@@ -2085,14 +2256,32 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
       }
       let member = share?.members.find((entry) => entry.memberId === desired.cindyMemberId);
       if (!share || !member) {
-        const refreshed = await fetchRemoteOwnedShares(desired.hostDeviceId);
-        if (refreshed === null) {
+        if (failedRemoteOwnedDevices?.has(desired.hostDeviceId)) {
           return null;
         }
-        ownedShares = refreshed;
-        remoteOwnedByDevice.set(desired.hostDeviceId, refreshed);
-        share = findShareForDesiredMembership(ownedShares, desired);
-        member = share?.members.find((entry) => entry.memberId === desired.cindyMemberId);
+        if (!refreshedRemoteOwnedDevices?.has(desired.hostDeviceId)) {
+          const refreshed = await fetchRemoteOwnedShares(desired.hostDeviceId);
+          if (!isCurrentGen(gen)) return null;
+          if (refreshed === null) {
+            failedRemoteOwnedDevices?.add(desired.hostDeviceId);
+            return null;
+          }
+          refreshedRemoteOwnedDevices?.add(desired.hostDeviceId);
+          ownedShares = refreshed;
+          remoteOwnedByDevice.set(desired.hostDeviceId, refreshed);
+          share = findShareForDesiredMembership(ownedShares, desired);
+          member = share?.members.find((entry) => entry.memberId === desired.cindyMemberId);
+        }
+      }
+      if (!share && ownedShares.length === 0) {
+        deps.warn?.('Skipped remote member_not_found report because remote owned share snapshot is empty', {
+          sourceId: desired.sourceId,
+          hostDeviceId: desired.hostDeviceId,
+          localProviderId: desired.localProviderId,
+          cindyShareId: desired.cindyShareId,
+          personId: desired.personId,
+        });
+        return null;
       }
       if (!share || !member || (member.status as string) === 'removed') {
         return {
@@ -2105,9 +2294,11 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
           lastError: 'member_not_found',
         };
       }
+      const healthyProvider = provider && !isProviderSnapshotDegraded(provider) ? provider : undefined;
+      const healthyPluginEngine = pluginEngine && !isPluginEngineSnapshotDegraded(pluginEngine) ? pluginEngine : undefined;
       const expanded = expandAllowedWireModelsForTarget(
-        provider,
-        pluginEngine,
+        healthyProvider,
+        healthyPluginEngine,
         desired.openModelKeys,
         desired.openWireModels,
       );
@@ -2121,6 +2312,7 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
         return null;
       }
       await setRemoteModelAccess(desired.hostDeviceId, desired.localProviderId, expanded, desired.cindyMemberId);
+      if (!isCurrentGen(gen)) return null;
       if (member.status === 'paused') {
         await runManagement(
           deps.remoteInvoke,
@@ -2128,15 +2320,16 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
           { action: 'manage-share', command: { action: 'set-member', memberId: desired.cindyMemberId, status: 'resume' } },
           deps.remoteInvoke,
         );
+        if (!isCurrentGen(gen)) return null;
       }
-      if (provider || pluginEngine) {
+      if (healthyProvider || healthyPluginEngine) {
         const psbMemberIds = new Set(
           desiredForSource.map((item) => item.cindyMemberId).filter((id): id is string => Boolean(id)),
         );
         const allowedUnion = new Set<string>(expanded);
         for (const sibling of desiredForSource) {
           if (sibling.desiredAction === 'keep' || sibling.desiredAction === 'need_invite') {
-            for (const modelId of expandAllowedWireModelsForTarget(provider, pluginEngine, sibling.openModelKeys, sibling.openWireModels) ?? []) {
+            for (const modelId of expandAllowedWireModelsForTarget(healthyProvider, healthyPluginEngine, sibling.openModelKeys, sibling.openWireModels) ?? []) {
               allowedUnion.add(modelId);
             }
           }
@@ -2215,12 +2408,14 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
 
     if (desired.desiredAction === 'pause') {
       await setRemoteModelAccess(desired.hostDeviceId, desired.localProviderId, [], desired.cindyMemberId);
+      if (!isCurrentGen(gen)) return null;
       await runManagement(
         deps.remoteInvoke,
         desired.hostDeviceId,
         { action: 'manage-share', command: { action: 'set-member', memberId: desired.cindyMemberId, status: 'pause' } },
         deps.remoteInvoke,
       ).catch(() => undefined);
+      if (!isCurrentGen(gen)) return null;
       return {
         sourceId: desired.sourceId,
         personId: desired.personId,
@@ -2234,6 +2429,7 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
 
     if (desired.desiredAction === 'remove') {
       await setRemoteModelAccess(desired.hostDeviceId, desired.localProviderId, [], desired.cindyMemberId);
+      if (!isCurrentGen(gen)) return null;
       try {
         await runManagement(
           deps.remoteInvoke,
@@ -2378,18 +2574,34 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
     remoteProvidersByDevice: Map<string, ProviderView[]>;
     remotePluginEnginesByDevice: Map<string, PluginEngineView[]>;
     remoteOwnedByDevice: Map<string, RemoteOwnedShare[]>;
+    policyBlockedKeys: Set<string>;
+    failedRemoteOwnedDevices: Set<string>;
   }> {
     const gen = options.gen;
     const state = deps.statePort.read();
     const hubEnabled = state?.hubEnabled === true;
     const localDevice = deps.getLocalDevice();
-    const [localProviders, localPluginEngines] = await Promise.all([
-      deps.listLocalProviders().catch(() => [] as ProviderView[]),
-      Promise.resolve(deps.listLocalPluginEngines?.() ?? []).catch(() => [] as PluginEngineView[]),
+    let localProvidersOk = true;
+    let localPluginEnginesOk = true;
+    let remoteDevicesOk = true;
+    const [localProviders, localPluginEngines, rawRemoteDevices] = await Promise.all([
+      deps.listLocalProviders().catch(() => {
+        localProvidersOk = false;
+        return [] as ProviderView[];
+      }),
+      Promise.resolve()
+        .then(() => deps.listLocalPluginEngines?.() ?? [])
+        .catch(() => {
+          localPluginEnginesOk = false;
+          return [] as PluginEngineView[];
+        }),
+      deps.listRemoteDevices().catch(() => {
+        remoteDevicesOk = false;
+        return [] as DeviceLinkDeviceView[];
+      }),
     ]);
     const localOwnedShares = deps.localShare.getOwnedSnapshot();
-    const remoteDevices = (await deps.listRemoteDevices().catch(() => [] as DeviceLinkDeviceView[]))
-      .filter(isDesktopRemoteDevice);
+    const remoteDevices = rawRemoteDevices.filter(isDesktopRemoteDevice);
 
     if (options.refreshMySources && (gen === undefined || isCurrentGen(gen))) {
       try {
@@ -2408,6 +2620,8 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
     const remoteProvidersByDevice = new Map<string, ProviderView[]>();
     const remotePluginEnginesByDevice = new Map<string, PluginEngineView[]>();
     const remoteOwnedByDevice = new Map<string, RemoteOwnedShare[]>();
+    const policyBlockedKeys = new Set<string>();
+    const failedRemoteOwnedDevices = new Set<string>();
 
     if (localDevice) {
       const localOwnedByProvider = groupOwnedSharesByProvider(localOwnedShares);
@@ -2427,6 +2641,9 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
           isGroup,
           groupHasThirdPartyShare,
         });
+        if (eligibility.unshareableKind === 'policy') {
+          policyBlockedKeys.add(selKey);
+        }
         const shareEnabled = state?.selectedSources[selKey] ?? psbSource?.shareEnabled ?? false;
         const models = extractProviderHubModels(provider);
         const share = pickPrimaryShareForProvider(localOwnedByProvider.get(provider.id), psbSource?.cindyShareId);
@@ -2460,6 +2677,9 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
         const managed = Boolean(psbSource) || state?.selectedSources[selKey] === true;
         if (!shouldDisplayHubPluginEngine(engine, managed)) continue;
         const eligibility = evaluatePluginEngineShareEligibility(engine, { isLocal: true });
+        if (eligibility.unshareableKind === 'policy') {
+          policyBlockedKeys.add(selKey);
+        }
         const shareEnabled = state?.selectedSources[selKey] ?? psbSource?.shareEnabled ?? false;
         const models = extractPluginEngineHubModels(engine);
         const share = pickPrimaryShareForProvider(localOwnedByProvider.get(engine.providerId), psbSource?.cindyShareId);
@@ -2486,6 +2706,19 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
           })),
         });
       }
+      const cachedLocalSources = cachedMySources.filter((source) => source.hostDeviceId === localDevice.deviceId);
+      for (const source of cachedLocalSources) {
+        if (seenLocalIds.has(source.localProviderId)) continue;
+        if (source.providerKind === 'plugin') {
+          if (!localPluginEnginesOk) {
+            seenLocalIds.add(source.localProviderId);
+            items.push(mapCachedPsbSourceToProviderItem(source, '本机插件引擎列表暂不可用'));
+          }
+        } else if (!localProvidersOk) {
+          seenLocalIds.add(source.localProviderId);
+          items.push(mapCachedPsbSourceToProviderItem(source, '本机供应商列表暂不可用'));
+        }
+      }
       devices.push({
         deviceId: localDevice.deviceId,
         deviceName: localDevice.deviceName,
@@ -2505,14 +2738,17 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
         providers?: ProviderView[];
         pluginEngines?: PluginEngineView[];
         owned?: ProviderShareOwned[] | null;
+        ownedProbeFailed?: boolean;
+        policyBlockedKeys?: string[];
       }> => {
         const cachedDeviceSources = cachedMySources.filter((source) => source.hostDeviceId === device.deviceId);
         if (!device.online) {
           if (cachedDeviceSources.length === 0) {
-            return { deviceItem: null, deviceId: device.deviceId };
+            return { deviceItem: null, deviceId: device.deviceId, ownedProbeFailed: true };
           }
           return {
             deviceId: device.deviceId,
+            ownedProbeFailed: true,
             deviceItem: {
               deviceId: device.deviceId,
               deviceName: device.name,
@@ -2528,10 +2764,11 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
 
         if (!device.remoteControlEnabled) {
           if (cachedDeviceSources.length === 0) {
-            return { deviceItem: null, deviceId: device.deviceId };
+            return { deviceItem: null, deviceId: device.deviceId, ownedProbeFailed: true };
           }
           return {
             deviceId: device.deviceId,
+            ownedProbeFailed: true,
             deviceItem: {
               deviceId: device.deviceId,
               deviceName: device.name,
@@ -2545,91 +2782,112 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
           };
         }
 
-        const [providerRead, remotePluginEngines, remoteOwnedResult] = await Promise.all([
+        const [providerRead, pluginEngineRead, remoteOwnedResult] = await Promise.all([
           fetchRemoteDeviceProviders(device.deviceId),
           fetchRemoteDevicePluginEngines(device.deviceId),
           fetchRemoteOwnedSharesWithStatus(device.deviceId),
         ]);
+        const remotePluginEngines = pluginEngineRead.engines;
         const remoteOwned = remoteOwnedResult.shares;
         const remoteOwnedByProvider = groupOwnedSharesByProvider(remoteOwned);
+        const devicePolicyBlockedKeys: string[] = [];
 
-        let providers: MekaProviderHubPluginProviderItem[] = [];
+        const providers: MekaProviderHubPluginProviderItem[] = [];
         const seenRemoteIds = new Set<string>();
-        if (providerRead.providers.length > 0 || remotePluginEngines.length > 0) {
-          for (const provider of providerRead.providers) {
-            const selKey = sourceSelectionKey(device.deviceId, provider.id);
-            const psbSource = psbByKey.get(selKey);
-            const managed = Boolean(psbSource) || state?.selectedSources[selKey] === true;
-            if (!shouldDisplayHubProvider(provider, managed)) continue;
-            const isGroup = Boolean((provider as { group?: unknown }).group);
-            const eligibility = evaluateProviderShareEligibility(provider, { isLocal: false, isGroup });
-            const shareEnabled = state?.selectedSources[selKey] ?? psbSource?.shareEnabled ?? false;
-            const models = extractProviderHubModels(provider);
-            const share = pickPrimaryShareForProvider(remoteOwnedByProvider.get(provider.id), psbSource?.cindyShareId);
-            seenRemoteIds.add(provider.id);
-            providers.push({
-              localProviderId: provider.id,
-              providerName: provider.name,
-              providerKind: eligibility.providerKind,
-              shareable: eligibility.shareable && remoteOwned !== null,
-              unshareableReason: remoteOwned === null
-                ? (remoteOwnedResult.reason ?? '远端设备版本暂不支持远程共享管理，请升级 Cindy 后重试')
-                : eligibility.unshareableReason,
-              warning: eligibility.warning,
-              shareEnabled,
-              sourceId: psbSource?.sourceId ?? null,
-              adminStatus: psbSource?.adminStatus ?? null,
-              cindyShareId: share?.shareId ?? psbSource?.cindyShareId ?? null,
-              modelCount: models.length,
-              syncedMemberCount: psbSource?.syncedMemberCount ?? 0,
-              memberCount: psbSource?.memberCount ?? 0,
-              quotaSummary: psbSource?.quotaSummary ?? null,
-              models: models.map((model) => ({
-                modelKey: model.modelKey,
-                displayName: model.displayName,
-                agents: MEKA_HUB_AGENTS.filter((agent) => Boolean(model.agents[agent])),
-              })),
-            });
+        for (const provider of providerRead.providers) {
+          const selKey = sourceSelectionKey(device.deviceId, provider.id);
+          const psbSource = psbByKey.get(selKey);
+          const managed = Boolean(psbSource) || state?.selectedSources[selKey] === true;
+          if (!shouldDisplayHubProvider(provider, managed)) continue;
+          const isGroup = Boolean((provider as { group?: unknown }).group);
+          const eligibility = evaluateProviderShareEligibility(provider, { isLocal: false, isGroup });
+          if (eligibility.unshareableKind === 'policy') {
+            devicePolicyBlockedKeys.push(selKey);
           }
-          for (const engine of remotePluginEngines) {
-            if (seenRemoteIds.has(engine.providerId)) continue;
-            const selKey = sourceSelectionKey(device.deviceId, engine.providerId);
-            const psbSource = psbByKey.get(selKey);
-            const managed = Boolean(psbSource) || state?.selectedSources[selKey] === true;
-            if (!shouldDisplayHubPluginEngine(engine, managed)) continue;
-            const eligibility = evaluatePluginEngineShareEligibility(engine, { isLocal: false });
-            const shareEnabled = state?.selectedSources[selKey] ?? psbSource?.shareEnabled ?? false;
-            const models = extractPluginEngineHubModels(engine);
-            const share = pickPrimaryShareForProvider(remoteOwnedByProvider.get(engine.providerId), psbSource?.cindyShareId);
-            seenRemoteIds.add(engine.providerId);
-            providers.push({
-              localProviderId: engine.providerId,
-              providerName: engine.name,
-              providerKind: eligibility.providerKind,
-              shareable: eligibility.shareable && remoteOwned !== null,
-              unshareableReason: remoteOwned === null
-                ? (remoteOwnedResult.reason ?? '远端设备版本暂不支持远程共享管理，请升级 Cindy 后重试')
-                : eligibility.unshareableReason,
-              warning: eligibility.warning,
-              shareEnabled,
-              sourceId: psbSource?.sourceId ?? null,
-              adminStatus: psbSource?.adminStatus ?? null,
-              cindyShareId: share?.shareId ?? psbSource?.cindyShareId ?? null,
-              modelCount: models.length,
-              syncedMemberCount: psbSource?.syncedMemberCount ?? 0,
-              memberCount: psbSource?.memberCount ?? 0,
-              quotaSummary: psbSource?.quotaSummary ?? null,
-              models: models.map((model) => ({
-                modelKey: model.modelKey,
-                displayName: model.displayName,
-                agents: MEKA_HUB_AGENTS.filter((agent) => Boolean(model.agents[agent])),
-              })),
-            });
+          const shareEnabled = state?.selectedSources[selKey] ?? psbSource?.shareEnabled ?? false;
+          const models = extractProviderHubModels(provider);
+          const share = pickPrimaryShareForProvider(remoteOwnedByProvider.get(provider.id), psbSource?.cindyShareId);
+          seenRemoteIds.add(provider.id);
+          providers.push({
+            localProviderId: provider.id,
+            providerName: provider.name,
+            providerKind: eligibility.providerKind,
+            shareable: eligibility.shareable && remoteOwned !== null,
+            unshareableReason: remoteOwned === null
+              ? (remoteOwnedResult.reason ?? '远端设备版本暂不支持远程共享管理，请升级 Cindy 后重试')
+              : eligibility.unshareableReason,
+            warning: eligibility.warning,
+            shareEnabled,
+            sourceId: psbSource?.sourceId ?? null,
+            adminStatus: psbSource?.adminStatus ?? null,
+            cindyShareId: share?.shareId ?? psbSource?.cindyShareId ?? null,
+            modelCount: models.length,
+            syncedMemberCount: psbSource?.syncedMemberCount ?? 0,
+            memberCount: psbSource?.memberCount ?? 0,
+            quotaSummary: psbSource?.quotaSummary ?? null,
+            models: models.map((model) => ({
+              modelKey: model.modelKey,
+              displayName: model.displayName,
+              agents: MEKA_HUB_AGENTS.filter((agent) => Boolean(model.agents[agent])),
+            })),
+          });
+        }
+        for (const engine of remotePluginEngines) {
+          if (seenRemoteIds.has(engine.providerId)) continue;
+          const selKey = sourceSelectionKey(device.deviceId, engine.providerId);
+          const psbSource = psbByKey.get(selKey);
+          const managed = Boolean(psbSource) || state?.selectedSources[selKey] === true;
+          if (!shouldDisplayHubPluginEngine(engine, managed)) continue;
+          const eligibility = evaluatePluginEngineShareEligibility(engine, { isLocal: false });
+          if (eligibility.unshareableKind === 'policy') {
+            devicePolicyBlockedKeys.push(selKey);
           }
-        } else if (!providerRead.remoteControlReady && cachedDeviceSources.length > 0) {
-          providers = cachedDeviceSources.map((source) =>
-            mapCachedPsbSourceToProviderItem(source, providerRead.reason ?? '远端设备暂不可达'),
-          );
+          const shareEnabled = state?.selectedSources[selKey] ?? psbSource?.shareEnabled ?? false;
+          const models = extractPluginEngineHubModels(engine);
+          const share = pickPrimaryShareForProvider(remoteOwnedByProvider.get(engine.providerId), psbSource?.cindyShareId);
+          seenRemoteIds.add(engine.providerId);
+          providers.push({
+            localProviderId: engine.providerId,
+            providerName: engine.name,
+            providerKind: eligibility.providerKind,
+            shareable: eligibility.shareable && remoteOwned !== null,
+            unshareableReason: remoteOwned === null
+              ? (remoteOwnedResult.reason ?? '远端设备版本暂不支持远程共享管理，请升级 Cindy 后重试')
+              : eligibility.unshareableReason,
+            warning: eligibility.warning,
+            shareEnabled,
+            sourceId: psbSource?.sourceId ?? null,
+            adminStatus: psbSource?.adminStatus ?? null,
+            cindyShareId: share?.shareId ?? psbSource?.cindyShareId ?? null,
+            modelCount: models.length,
+            syncedMemberCount: psbSource?.syncedMemberCount ?? 0,
+            memberCount: psbSource?.memberCount ?? 0,
+            quotaSummary: psbSource?.quotaSummary ?? null,
+            models: models.map((model) => ({
+              modelKey: model.modelKey,
+              displayName: model.displayName,
+              agents: MEKA_HUB_AGENTS.filter((agent) => Boolean(model.agents[agent])),
+            })),
+          });
+        }
+        for (const source of cachedDeviceSources) {
+          if (seenRemoteIds.has(source.localProviderId)) continue;
+          if (source.providerKind === 'plugin') {
+            if (!pluginEngineRead.ok) {
+              seenRemoteIds.add(source.localProviderId);
+              providers.push(
+                mapCachedPsbSourceToProviderItem(
+                  source,
+                  pluginEngineRead.reason ?? providerRead.reason ?? '远端设备暂不可达',
+                ),
+              );
+            }
+          } else if (!providerRead.remoteControlReady) {
+            seenRemoteIds.add(source.localProviderId);
+            providers.push(
+              mapCachedPsbSourceToProviderItem(source, providerRead.reason ?? '远端设备暂不可达'),
+            );
+          }
         }
 
         if (providers.length === 0) {
@@ -2639,9 +2897,12 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
             providers: providerRead.providers,
             pluginEngines: remotePluginEngines,
             owned: remoteOwned,
+            ownedProbeFailed: remoteOwned === null,
+            policyBlockedKeys: devicePolicyBlockedKeys,
           };
         }
 
+        const remoteControlReady = (providerRead.remoteControlReady || remotePluginEngines.length > 0) && remoteOwned !== null;
         return {
           deviceId: device.deviceId,
           deviceItem: {
@@ -2650,21 +2911,27 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
             isLocal: false,
             isRemoteUpstream: true,
             online: true,
-            remoteControlReady: (providerRead.remoteControlReady || remotePluginEngines.length > 0) && remoteOwned !== null,
-            remoteControlReason: providerRead.reason ?? (remoteOwned === null
-              ? (remoteOwnedResult.reason ?? '远端设备不支持远程共享管理')
-              : null),
+            remoteControlReady,
+            remoteControlReason: remoteControlReady
+              ? null
+              : (providerRead.reason ?? (remoteOwned === null
+                ? (remoteOwnedResult.reason ?? '远端设备不支持远程共享管理')
+                : null)),
             providers,
           },
           providers: providerRead.providers,
           pluginEngines: remotePluginEngines,
           owned: remoteOwned,
+          ownedProbeFailed: remoteOwned === null,
+          policyBlockedKeys: devicePolicyBlockedKeys,
         };
       }),
     );
 
     const visibleRemoteDevices: MekaProviderHubPluginDeviceItem[] = [];
+    const seenRemoteDeviceIds = new Set<string>();
     for (const entry of remoteProbeResults) {
+      seenRemoteDeviceIds.add(entry.deviceId);
       if (entry.providers) {
         remoteProvidersByDevice.set(entry.deviceId, entry.providers);
       }
@@ -2674,8 +2941,37 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
       if (entry.owned) {
         remoteOwnedByDevice.set(entry.deviceId, entry.owned);
       }
+      if (entry.ownedProbeFailed) {
+        failedRemoteOwnedDevices.add(entry.deviceId);
+      }
+      for (const key of entry.policyBlockedKeys ?? []) {
+        policyBlockedKeys.add(key);
+      }
       if (entry.deviceItem) {
         visibleRemoteDevices.push(entry.deviceItem);
+      }
+    }
+    if (!remoteDevicesOk) {
+      const cachedByRemoteDevice = new Map<string, PsbHubMySourcesResponse['sources']>();
+      for (const source of cachedMySources) {
+        if (localDevice && source.hostDeviceId === localDevice.deviceId) continue;
+        if (seenRemoteDeviceIds.has(source.hostDeviceId)) continue;
+        const list = cachedByRemoteDevice.get(source.hostDeviceId) ?? [];
+        list.push(source);
+        cachedByRemoteDevice.set(source.hostDeviceId, list);
+      }
+      for (const [hostDeviceId, cachedSources] of cachedByRemoteDevice.entries()) {
+        failedRemoteOwnedDevices.add(hostDeviceId);
+        visibleRemoteDevices.push({
+          deviceId: hostDeviceId,
+          deviceName: cachedSources[0]?.hostDeviceName ?? hostDeviceId,
+          isLocal: false,
+          isRemoteUpstream: true,
+          online: false,
+          remoteControlReady: false,
+          remoteControlReason: '远端设备列表暂不可达',
+          providers: cachedSources.map((source) => mapCachedPsbSourceToProviderItem(source, '远端设备列表暂不可达')),
+        });
       }
     }
     visibleRemoteDevices.sort(compareRemoteDeviceItems);
@@ -2694,6 +2990,8 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
       remoteProvidersByDevice,
       remotePluginEnginesByDevice,
       remoteOwnedByDevice,
+      policyBlockedKeys,
+      failedRemoteOwnedDevices,
     };
   }
 
@@ -2730,6 +3028,8 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
       remoteProvidersByDevice,
       remotePluginEnginesByDevice,
       remoteOwnedByDevice,
+      policyBlockedKeys,
+      failedRemoteOwnedDevices,
     } = await buildDevicesAndProviders({ refreshMySources: true, gen });
     if (!isCurrentGen(gen)) return view;
 
@@ -2757,7 +3057,7 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
     if (!state.hubEnabled) {
       lastActiveJobIdsFromPsb = new Set();
       const reports: PsbHubReconcileReportItem[] = [];
-      await cleanupExpiredInvites(state, new Set(), reports, remoteOwnedByDevice, gen);
+      await cleanupExpiredInvites(state, new Set(), reports, remoteOwnedByDevice, gen, failedRemoteOwnedDevices);
       if (!isCurrentGen(gen)) return view;
       if (reports.length > 0) {
         await deps.psb.reportMembershipReconcile(reports).catch(() => undefined);
@@ -2790,22 +3090,39 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
         const rawEngine = rawEngineById.get(providerItem.localProviderId);
         const hasLiveRaw = Boolean(raw || rawEngine);
         const cachedPsbSource = cachedPsbByKey.get(selKey);
-        const models = raw
+        const liveModels = raw
           ? extractProviderHubModels(raw)
-          : (rawEngine
-            ? extractPluginEngineHubModels(rawEngine)
-            : (cachedPsbSource
-              ? (cachedPsbSource.models ?? [])
-                .filter((model) => model.sourcePresent !== false)
-                .map((model) => ({
-                  modelKey: model.modelKey,
-                  displayName: model.displayName,
-                  agents: model.agents,
-                }))
-              : []));
-        const effectiveShareEnabled = device.online && hasLiveRaw && !providerItem.shareable
+          : (rawEngine ? extractPluginEngineHubModels(rawEngine) : []);
+        const cachedModels = cachedPsbSource
+          ? (cachedPsbSource.models ?? [])
+            .filter((model) => model.sourcePresent !== false)
+            .map((model) => ({
+              modelKey: model.modelKey,
+              displayName: model.displayName,
+              agents: model.agents,
+            }))
+          : [];
+        const configuredShareEnabled = state.selectedSources[selKey] ?? providerItem.shareEnabled;
+        const policyBlocked = policyBlockedKeys.has(selKey);
+        const effectiveShareEnabled = device.online && hasLiveRaw && policyBlocked
           ? false
-          : (state.selectedSources[selKey] ?? providerItem.shareEnabled);
+          : configuredShareEnabled;
+        const models = hasLiveRaw && (liveModels.length > 0 || policyBlocked)
+          ? liveModels
+          : (cachedPsbSource ? cachedModels : liveModels);
+        const effectiveRemoteControlReady = hasLiveRaw && device.remoteControlReady && providerItem.shareable;
+        if (effectiveShareEnabled && (!effectiveRemoteControlReady || !providerItem.shareable)) {
+          deps.warn?.('Preserving Meka Hub shareEnabled during degraded or transiently unavailable provider probe', {
+            hostDeviceId: device.deviceId,
+            localProviderId: providerItem.localProviderId,
+            sourceId: providerItem.sourceId,
+            hostOnline: device.online,
+            hasLiveRaw,
+            deviceRemoteControlReady: device.remoteControlReady,
+            providerShareable: providerItem.shareable,
+            reason: providerItem.unshareableReason ?? device.remoteControlReason ?? null,
+          });
+        }
         if (
           device.isLocal
           && effectiveShareEnabled
@@ -2837,7 +3154,7 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
           cindyShareId: providerItem.cindyShareId ?? null,
           shareEnabled: effectiveShareEnabled,
           hostOnline: device.online,
-          remoteControlReady: hasLiveRaw && device.remoteControlReady && providerItem.shareable,
+          remoteControlReady: effectiveRemoteControlReady,
           models,
         });
         if (effectiveShareEnabled) {
@@ -2880,12 +3197,21 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
       desiredBySource.set(item.sourceId, list);
     }
 
+    const localHostRefreshState = { refreshed: false };
+    const refreshedRemoteOwnedDevices = new Set<string>();
     for (const desired of syncResult.desiredMemberships) {
       if (!isCurrentGen(gen)) return view;
       try {
         const isLocalTarget = desired.hostDeviceId === localDevice.deviceId;
         const report = isLocalTarget
-          ? await reconcileLocalDesiredMembership(desired, localProviders, localPluginEngines, gen, cleanedMemberKeys)
+          ? await reconcileLocalDesiredMembership(
+            desired,
+            localProviders,
+            localPluginEngines,
+            gen,
+            cleanedMemberKeys,
+            localHostRefreshState,
+          )
           : await reconcileRemoteDesiredMembership(
             desired,
             remoteProvidersByDevice,
@@ -2895,6 +3221,8 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
             tightenedRemoteSources,
             gen,
             cleanedMemberKeys,
+            failedRemoteOwnedDevices,
+            refreshedRemoteOwnedDevices,
           );
         if (!isCurrentGen(gen)) return view;
         if (report) reports.push(report);
@@ -2916,7 +3244,14 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
     await sweepLegacyPsbMemberNotes(remoteOwnedByDevice, cleanedMemberKeys, gen);
     if (!isCurrentGen(gen)) return view;
     const freshStateForCleanup = deps.statePort.read() ?? state;
-    await cleanupExpiredInvites(freshStateForCleanup, activeJobIds, reports, remoteOwnedByDevice, gen);
+    await cleanupExpiredInvites(
+      freshStateForCleanup,
+      activeJobIds,
+      reports,
+      remoteOwnedByDevice,
+      gen,
+      failedRemoteOwnedDevices,
+    );
     if (!isCurrentGen(gen)) return view;
 
     const freshStateBeforeInvites = deps.statePort.read() ?? state;
@@ -2928,6 +3263,10 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
         if (job.hostDeviceId === localDevice.deviceId) {
           await processLocalPendingInvite(job, freshStateBeforeInvites, gen);
         } else {
+          const knownSourceShareId =
+            syncResult.sources.find((source) => source.sourceId === job.sourceId)?.cindyShareId
+            ?? cachedMySources.find((source) => source.sourceId === job.sourceId)?.cindyShareId
+            ?? null;
           await processRemotePendingInvite(
             job,
             freshStateBeforeInvites,
@@ -2937,6 +3276,8 @@ export function createSharerReconciler(deps: SharerReconcilerDeps) {
             desiredBySource.get(job.sourceId) ?? [],
             tightenedRemoteSources,
             gen,
+            failedRemoteOwnedDevices,
+            knownSourceShareId,
           );
         }
       } catch (error) {

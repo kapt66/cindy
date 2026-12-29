@@ -52,6 +52,7 @@ export function classifyMekaHubProviderKind(
 
 export interface ProviderShareEligibilityResult {
   shareable: boolean;
+  unshareableKind: 'policy' | 'runtime' | null;
   unshareableReason: string | null;
   warning: string | null;
   providerKind: MekaHubProviderKind;
@@ -71,6 +72,7 @@ export function evaluateProviderShareEligibility(
   if (provider.id === 'meka') {
     return {
       shareable: false,
+      unshareableKind: 'policy',
       unshareableReason: 'Cindy Meka 托管供应商不可二次共享',
       warning: null,
       providerKind,
@@ -79,6 +81,7 @@ export function evaluateProviderShareEligibility(
   if (isOrganizationManagedProvider(provider)) {
     return {
       shareable: false,
+      unshareableKind: 'policy',
       unshareableReason: '组织托管（BYOK）供应商不可二次共享',
       warning: null,
       providerKind,
@@ -87,6 +90,7 @@ export function evaluateProviderShareEligibility(
   if (provider.subscriptionPoolAlias === true) {
     return {
       shareable: false,
+      unshareableKind: 'policy',
       unshareableReason: '订阅池别名不可直接共享，请共享对应的订阅容器',
       warning: null,
       providerKind,
@@ -95,6 +99,7 @@ export function evaluateProviderShareEligibility(
   if (provider.id.startsWith('acp-plugin:')) {
     return {
       shareable: false,
+      unshareableKind: 'policy',
       unshareableReason: '插件引擎（ACP）暂不支持通过 Meka 供应商中心共享',
       warning: null,
       providerKind,
@@ -103,6 +108,7 @@ export function evaluateProviderShareEligibility(
   if (provider.id.startsWith('share:')) {
     return {
       shareable: false,
+      unshareableKind: 'policy',
       unshareableReason: '他人共享的供应商不可二次转共享',
       warning: null,
       providerKind,
@@ -111,6 +117,7 @@ export function evaluateProviderShareEligibility(
   if (provider.id === 'xd') {
     return {
       shareable: false,
+      unshareableKind: 'policy',
       unshareableReason: '内置 XD 网关默认不开放组织共享',
       warning: null,
       providerKind,
@@ -120,6 +127,7 @@ export function evaluateProviderShareEligibility(
   if (!provider.connected || provider.agents.length === 0) {
     return {
       shareable: false,
+      unshareableKind: 'runtime',
       unshareableReason: '供应商未连接或无可用模型',
       warning: null,
       providerKind,
@@ -129,6 +137,7 @@ export function evaluateProviderShareEligibility(
   if (!context.isLocal && provider.remoteInvocationEnabled !== true) {
     return {
       shareable: false,
+      unshareableKind: 'runtime',
       unshareableReason: '该远端设备未开启远程调用，请先在该设备开启远程调用后共享',
       warning: null,
       providerKind,
@@ -146,6 +155,7 @@ export function evaluateProviderShareEligibility(
 
   return {
     shareable: true,
+    unshareableKind: null,
     unshareableReason: null,
     warning,
     providerKind,
@@ -297,6 +307,7 @@ export function evaluatePluginEngineShareEligibility(
   if (isPureHostRoutedPluginEngine(engine)) {
     return {
       shareable: false,
+      unshareableKind: 'policy',
       unshareableReason: '纯宿主模型代理型插件引擎不可直接共享',
       warning: null,
       providerKind,
@@ -305,6 +316,7 @@ export function evaluatePluginEngineShareEligibility(
   if (pluginEngineHostProviderIdFromProviderId(engine.providerId) !== null) {
     return {
       shareable: false,
+      unshareableKind: 'policy',
       unshareableReason: '宿主模型绑定型插件引擎不可直接共享',
       warning: null,
       providerKind,
@@ -313,6 +325,7 @@ export function evaluatePluginEngineShareEligibility(
   if (engine.accountProviderOf) {
     return {
       shareable: false,
+      unshareableKind: 'policy',
       unshareableReason: '独立账号视图不可直接共享，请共享主插件引擎',
       warning: null,
       providerKind,
@@ -323,6 +336,7 @@ export function evaluatePluginEngineShareEligibility(
   if (engine.availability.state === 'unavailable' || engine.suspended === true || selectableModels.length === 0) {
     return {
       shareable: false,
+      unshareableKind: 'runtime',
       unshareableReason: '插件引擎当前不可用或无可用模型',
       warning: null,
       providerKind,
@@ -332,6 +346,7 @@ export function evaluatePluginEngineShareEligibility(
   if (engine.remoteUse?.shareSupported !== true) {
     return {
       shareable: false,
+      unshareableKind: engine.remoteUse?.shareSupported === false ? 'policy' : 'runtime',
       unshareableReason: '该插件引擎不支持跨用户远程共享',
       warning: null,
       providerKind,
@@ -341,6 +356,7 @@ export function evaluatePluginEngineShareEligibility(
   if (!context.isLocal && engine.remoteUse?.enabled !== true) {
     return {
       shareable: false,
+      unshareableKind: 'runtime',
       unshareableReason: '该远端设备未开启插件引擎远程调用，请先在该设备开启远程调用后共享',
       warning: null,
       providerKind,
@@ -353,6 +369,7 @@ export function evaluatePluginEngineShareEligibility(
 
   return {
     shareable: true,
+    unshareableKind: null,
     unshareableReason: null,
     warning,
     providerKind,

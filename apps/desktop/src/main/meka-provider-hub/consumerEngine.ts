@@ -204,7 +204,10 @@ export function createMekaProviderHubConsumerEngine(deps: ConsumerEngineDeps) {
     } catch (error) {
       if (!isCurrentGen(gen)) return false;
       if (isAlreadyMemberError(error)) {
-        await deps.refreshReceivedShares('psb-hub-already-member').catch(() => undefined);
+        let refreshedOk = true;
+        await deps.refreshReceivedShares('psb-hub-already-member').catch(() => {
+          refreshedOk = false;
+        });
         if (!isCurrentGen(gen)) return false;
         const matched = findMatchingReceivedShare(deps.getReceivedShares(), job);
         if (matched?.memberId) {
@@ -226,6 +229,14 @@ export function createMekaProviderHubConsumerEngine(deps: ConsumerEngineDeps) {
             });
             return false;
           }
+        }
+        const confirmed = refreshedOk && (deps.isReceivedSharesConfirmed ? deps.isReceivedSharesConfirmed() : true);
+        if (!confirmed) {
+          deps.warn?.('Skipping manual_conflict claim because received shares refresh is unconfirmed', {
+            jobId: job.jobId,
+            sourceId: job.sourceId,
+          });
+          return false;
         }
         await deps.psb.claimPairingJob(job.jobId, {
           status: 'manual_conflict',
