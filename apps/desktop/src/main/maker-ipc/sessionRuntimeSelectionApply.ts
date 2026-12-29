@@ -532,6 +532,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
                   providerId: runtimeStatus.providerId,
                   model,
                   effort: atomicSelection?.effort,
+                  remoteHostId: runtimeStatus.remoteHostId,
                 })
               : {
                   model: model.trim() ? model : PLUGIN_ENGINE_DEFAULT_MODEL,
@@ -541,6 +542,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
               providerId: runtimeStatus.providerId,
               model,
               effort: byokEffort ?? atomicSelection?.effort,
+              remoteHostId: runtimeStatus.remoteHostId,
             });
         assertRuntimeOwnerCurrent();
         assertSharedTaskCurrent.admit();
@@ -798,6 +800,17 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         if (target && isLocalOnlyProviderForAgent(target, dbToMakerAgentKind(runtimeStatus.agentKind))) {
           throwIpcError('INVALID_PARAMS', 'This provider requires local execution');
         }
+        const transport = classifyRemoteSessionTransport(runtimeStatus.remoteHostId);
+        if ((transport === 'psb' || transport === 'mcpr') && agentSwitchDeps.assertTunnelRemoteRouteUsable) {
+          await agentSwitchDeps.assertTunnelRemoteRouteUsable({
+            sessionId,
+            remoteHostId: runtimeStatus.remoteHostId,
+            agentKind: dbToMakerAgentKind(runtimeStatus.agentKind),
+            model,
+            providerId: targetId ?? null,
+            agentDeviceId: runtimeStatus.agentDeviceId ?? null,
+          });
+        }
       }
       if (atomicSelection) {
         const meta = await maker.getSessionMeta(sessionId);
@@ -856,7 +869,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         };
       }
       if (internalOptions.source === 'user' && !internalOptions.applyingUserSelectionOnSend &&
-          (!runtimeStatus.remoteHostId || canStageArchivedSelection)) {
+          (classifyRemoteSessionTransport(runtimeStatus.remoteHostId) !== 'ssh' || canStageArchivedSelection)) {
         if (internalOptions.beforeMutation) await internalOptions.beforeMutation();
         assertRuntimeOwnerCurrent();
         assertSharedTaskCurrent.admit();
@@ -1093,7 +1106,8 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         if (!liveSessionBeforeRouteChange && !runtimeStatus.sdkSessionId) {
           coldPiRouteWithoutLiveWindowCheck = true;
         }
-        if (!liveSessionBeforeRouteChange && runtimeStatus.remoteHostId && runtimeStatus.sdkSessionId) {
+        const isSshRemote = classifyRemoteSessionTransport(runtimeStatus.remoteHostId) === 'ssh';
+        if (!liveSessionBeforeRouteChange && isSshRemote && runtimeStatus.sdkSessionId) {
           throwIpcError(
             localModelWindowSwitchErrorCode('MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN'),
             'cold remote Pi runtime cannot verify the target window; runtime selection was not changed',
@@ -1187,7 +1201,8 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
       let modelWindowRebuilt = false;
       let ownerPiFinalWindow = false;
       const modelSelectionOrigin = internalOptions.deviceLinkModelSelectionOrigin;
-      const ownerWindowRebuild = modelSelectionOrigin === 'owner' && !runtimeStatus.remoteHostId;
+      const isSshRemote = classifyRemoteSessionTransport(runtimeStatus.remoteHostId) === 'ssh';
+      const ownerWindowRebuild = modelSelectionOrigin === 'owner' && !isSshRemote;
       const allowRuntimeTargetWindow = ownerWindowRebuild && !runtimeStatus.orcaRole &&
         !parseOrcaRemoteLead(runtimeStatus.orcaRemoteLead);
       const localWindowRebuild = modelSelectionOrigin === undefined &&
@@ -1300,7 +1315,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           currentFastMode: getSessionFastMode(sessionId),
           gate: {
             inTurn: isSessionInTurn(sessionId),
-            isRemote: !!runtimeStatus.remoteHostId || modelSelectionOrigin === 'scoped' ||
+            isRemote: isSshRemote || modelSelectionOrigin === 'scoped' ||
               (!ownerWindowRebuild && !internalOptions.applyingUserSelectionOnSend && isDeviceLinkInvoke()),
             agentKind: runtimeAgentKind,
             runtimeRouteChanged: runtimeRouteChanged || piConfigurationRefresh,
@@ -1318,7 +1333,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
             !modelSwitchPreservesContextWindow(budgetCompareWindow ?? runtimeStatus.contextWindow, targetContextWindow)) {
           if (runtimeAgentKind === 'pi' && internalOptions.applyingUserSelectionOnSend &&
               (piPreview?.action === 'hot' || piPreview?.action === 'refresh') &&
-              localWindowRebuild && !runtimeStatus.remoteHostId && !isDeviceLinkInvoke() &&
+              localWindowRebuild && !isSshRemote && !isDeviceLinkInvoke() &&
               contextTokensKnown && liveContextTokens === 0 && verifiedTargetWindow &&
               liveSessionBeforeRouteChange?.getContextUsage) {
             const usage = await liveSessionBeforeRouteChange.getContextUsage().catch((error: unknown) => {
@@ -1690,7 +1705,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
                 const usage = liveSessionBeforeRouteChange?.getUsageSnapshot?.();
                 const { contextTokensKnown, contextTokens } = resolveModelSwitchContextTokens(runtimeStatus, usage?.contextTokens);
                 if (!hasModelWindowContextToProtect(contextTokensKnown, contextTokens)) return;
-                if (!localWindowRebuild || runtimeStatus.remoteHostId) {
+                if (!localWindowRebuild || isSshRemote) {
                   throwIpcError('PRECONDITION_FAILED', 'Pi cannot reload this task outside the model-window transaction');
                 }
                 const verifiedWindow = resolveWindowForRoute('pi', model, targetRouteProviderId, 'required');

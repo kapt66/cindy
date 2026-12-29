@@ -2342,14 +2342,58 @@ describe('performSessionAgentSwitch', () => {
     expect(calls).toEqual([]);
   });
 
-  it.each([
-    ['host-1', /SSH_HARNESS_SWITCH_UNSUPPORTED/],
-    ['psb:workspace', /\[UNSUPPORTED_CAPABILITY\] MEKA_PSB_HARNESS_SWITCH_UNSUPPORTED/],
-    ['mcpr:instance', /\[UNSUPPORTED_CAPABILITY\] MEKA_MCPR_HARNESS_SWITCH_UNSUPPORTED/],
-  ])('rejects Harness switching for %s with transport-specific guidance', async (remoteHostId, reason) => {
-    const remote = makeDeps({ getSessionRow: vi.fn(async () => makeRow({ remoteHostId })) });
-    await expect(performSessionAgentSwitch(remote.deps, validParams)).rejects.toThrow(reason);
+  it('rejects Harness switching for SSH host-1 with SSH_HARNESS_SWITCH_UNSUPPORTED', async () => {
+    const remote = makeDeps({ getSessionRow: vi.fn(async () => makeRow({ remoteHostId: 'host-1' })) });
+    await expect(performSessionAgentSwitch(remote.deps, validParams)).rejects.toThrow(/SSH_HARNESS_SWITCH_UNSUPPORTED/);
     expect(remote.calls).toEqual([]);
+  });
+
+  it.each(['psb:workspace', 'mcpr:instance'])(
+    'allows Harness switching for %s with tunnel validation and skips parked/native history relocation',
+    async (remoteHostId) => {
+      const assertTunnelRemoteRouteUsable = vi.fn(async () => {});
+      const findParkedEngineSession = vi.fn(async () => null);
+      const relocateNativeHistory = vi.fn(async () => null);
+      const remote = makeDeps({
+        getSessionRow: vi.fn(async () => makeRow({ remoteHostId })),
+        assertTunnelRemoteRouteUsable,
+        findParkedEngineSession,
+        relocateNativeHistory,
+      });
+      await expect(performSessionAgentSwitch(remote.deps, validParams)).resolves.toMatchObject({
+        switched: true,
+        agentKind: 'codex',
+        model: 'gpt-5.5',
+      });
+      expect(assertTunnelRemoteRouteUsable).toHaveBeenCalledTimes(2);
+      expect(assertTunnelRemoteRouteUsable).toHaveBeenCalledWith({
+        sessionId: 's1',
+        remoteHostId,
+        agentKind: 'codex',
+        model: 'gpt-5.5',
+        providerId: null,
+        agentDeviceId: null,
+      });
+      expect(findParkedEngineSession).not.toHaveBeenCalled();
+      expect(relocateNativeHistory).not.toHaveBeenCalled();
+      if (remoteHostId === 'psb:workspace') {
+        expect(remote.deps.bootstrapSwitchedSession).not.toHaveBeenCalled();
+      } else {
+        expect(remote.deps.bootstrapSwitchedSession).toHaveBeenCalledTimes(1);
+      }
+    },
+  );
+
+  it('aborts PSB/MCPR switch without DB write when assertTunnelRemoteRouteUsable rejects', async () => {
+    const assertTunnelRemoteRouteUsable = vi.fn(async () => {
+      throw new Error('[UNSUPPORTED_CAPABILITY] denied');
+    });
+    const remote = makeDeps({
+      getSessionRow: vi.fn(async () => makeRow({ remoteHostId: 'psb:workspace' })),
+      assertTunnelRemoteRouteUsable,
+    });
+    await expect(performSessionAgentSwitch(remote.deps, validParams)).rejects.toThrow('[UNSUPPORTED_CAPABILITY] denied');
+    expect(remote.deps.applyAgentSwitchToDb).not.toHaveBeenCalled();
   });
 
   it('Orca Lead/Worker 复用跨引擎交接事务', async () => {

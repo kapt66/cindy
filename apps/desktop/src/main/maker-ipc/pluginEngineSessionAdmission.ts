@@ -199,6 +199,11 @@ export async function admitRemotePluginEngineSwitchTarget(
   deviceId: string,
   target: Parameters<typeof admitPluginEngineSwitchTarget>[0],
 ): Promise<PluginEngineSwitchTarget> {
+  const transport = classifyRemoteSessionTransport(target.remoteHostId);
+  const isTunnelRemote = transport === 'psb' || transport === 'mcpr';
+  if (isTunnelRemote && pluginEngineHostProviderIdFromProviderId(target.providerId)) {
+    throw new SessionModelUnavailableError('远程工作区不支持绑定 Cindy 模型供应商的插件引擎。');
+  }
   let reply: { ok: boolean; result?: unknown };
   try {
     reply = await deps.listEngines(deviceId);
@@ -209,15 +214,35 @@ export async function admitRemotePluginEngineSwitchTarget(
   const suspended = deps.readSuspended?.();
   const engines = parseOfferedPluginEngines(reply.result)
     .map((engine) => suspended?.(engine) ? { ...engine, suspended: true as const } : engine);
+  if (isTunnelRemote) {
+    const key = pluginEngineKeyFromProviderId(target.providerId);
+    const engine = key ? engines.find((item) => item.key === key) : undefined;
+    if (engine) {
+      if (engine.remoteWorkspace !== true && engine.remoteUse?.supported !== true) {
+        throw new SessionModelUnavailableError(`${engine.name} 不支持在远程工作区里运行。请升级插件或改用本机工作区。`);
+      }
+      if (isProviderShareAgentDeviceId(deviceId) && engine.remoteUse?.shareSupported !== true) {
+        throw new SessionModelUnavailableError(`${engine.name} 不支持在共享设备的远程工作区里运行。`);
+      }
+    }
+  }
   return admitPluginEngineSwitchTarget(target, engines);
 }
 
 export function admitPluginEngineSwitchTarget(
-  target: { providerId: string | null | undefined; model: string; effort?: unknown; permissionMode?: string | null },
+  target: {
+    providerId: string | null | undefined;
+    model: string;
+    effort?: unknown;
+    permissionMode?: string | null;
+    remoteHostId?: string | null;
+  },
   engines: readonly PluginEngineView[],
   hostModelAccess?: ModelDisableOverrides,
   localBoundSettingsOf?: (provider: Pick<PluginHarness, 'key'>) => { disabledModels?: readonly string[] },
 ): PluginEngineSwitchTarget {
+  const transport = classifyRemoteSessionTransport(target.remoteHostId);
+  const isTunnelRemote = transport === 'psb' || transport === 'mcpr';
   const key = pluginEngineKeyFromProviderId(target.providerId);
   if (!key) throw new Error('缺少插件引擎标识。请重新选择插件引擎。');
   const engine = engines.find((item) => item.key === key);
@@ -227,9 +252,15 @@ export function admitPluginEngineSwitchTarget(
     const hint = engine.availability.message?.trim();
     throw new SessionModelUnavailableError(hint ? `${engine.name} 当前不可用：${hint}` : `${engine.name} 当前不可用。`);
   }
+  if (isTunnelRemote && engine.remoteWorkspace !== true) {
+    throw new SessionModelUnavailableError(`${engine.name} 不支持在远程工作区里运行。请升级插件或改用本机工作区。`);
+  }
   const model = target.model.trim() ? target.model : PLUGIN_ENGINE_DEFAULT_MODEL;
   const hostProviderId = pluginEngineHostProviderIdFromProviderId(target.providerId);
   if (hostProviderId) {
+    if (isTunnelRemote) {
+      throw new SessionModelUnavailableError(`${engine.name} 在远程工作区中不支持绑定 Cindy 模型供应商。`);
+    }
     if (!supportsPluginEngineHostProvider(engine, hostProviderId, isXaiSubscriptionProviderId)) {
       throw new SessionModelUnavailableError(`${engine.name} 不支持通过 Cindy 宿主模型供应商运行。请重新选择执行引擎。`);
     }

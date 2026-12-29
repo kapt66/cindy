@@ -1229,6 +1229,14 @@ describe('maker:set-model while a temporary scheduledModelBaseline is active', (
       remoteProviders?: unknown[];
       choiceStore?: ReturnType<typeof testModelChoiceStore>;
       subscriptionProvider?: ProviderView;
+      assertTunnelRemoteRouteUsable?: (input: {
+        sessionId: string;
+        remoteHostId: string;
+        agentKind: string;
+        model: string;
+        providerId: string | null;
+        agentDeviceId: string | null;
+      }) => Promise<void>;
     } = {},
   ) {
     type SelectionPorts = import('../sessionRuntimeSelectionApply.js').SessionRuntimeSelectionPorts;
@@ -1355,6 +1363,9 @@ describe('maker:set-model while a temporary scheduledModelBaseline is active', (
       agentSwitchDeps: {
         admitPluginEngineTarget,
         ...(portOverrides.disableRemotePluginAdmission ? {} : { admitRemotePluginEngineTarget }),
+        ...(portOverrides.assertTunnelRemoteRouteUsable
+          ? { assertTunnelRemoteRouteUsable: portOverrides.assertTunnelRemoteRouteUsable }
+          : {}),
         onPendingSwitchChanged: vi.fn(),
       },
       broadcastSessionRuntimeProjection,
@@ -1671,6 +1682,7 @@ describe('maker:set-model while a temporary scheduledModelBaseline is active', (
         providerId: AGY,
         model: 'gemini-4-pro',
         effort: 'high',
+        remoteHostId: null,
       });
       expect(h.admitPluginEngineTarget).not.toHaveBeenCalled();
       expect(JSON.parse(h.row.scheduledModelBaseline!)).toMatchObject({
@@ -2051,6 +2063,96 @@ describe('maker:set-model while a temporary scheduledModelBaseline is active', (
     expect(readSshCodexProviders).toHaveBeenCalledWith('ssh:devbox');
     expect(readRemoteProviders).not.toHaveBeenCalled();
   });
+
+  it.each(['psb:sess-1', 'mcpr:inst-1'] as const)(
+    'rejects disallowed same-engine routes on %s in both handleSetModel and applyScheduledBaselineSelection',
+    async (remoteHostId) => {
+      const reject = vi.fn(async () => {
+        throw Object.assign(new Error('Subscription-direct models are not supported in this remote workspace'), {
+          code: 'UNSUPPORTED_CAPABILITY',
+        });
+      });
+
+      const direct = await setupSetModelHarness(
+        {
+          agentKind: 'codex',
+          model: 'gpt-6.2-astra',
+          providerId: 'openai',
+          remoteHostId,
+          agentDeviceId: null,
+          scheduledModelBaseline: null,
+        },
+        { assertTunnelRemoteRouteUsable: reject },
+      );
+      try {
+        await expect(
+          direct.handleSetModel(
+            direct.id,
+            'gpt-6.2-astra',
+            'openai',
+            undefined,
+            { effort: 'high', fastMode: false },
+            { source: 'user' },
+          ),
+        ).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+        expect(reject).toHaveBeenCalledWith({
+          sessionId: direct.id,
+          remoteHostId,
+          agentKind: 'codex',
+          model: 'gpt-6.2-astra',
+          providerId: 'openai',
+          agentDeviceId: null,
+        });
+        expect(direct.persistSessionFields).not.toHaveBeenCalled();
+      } finally {
+        direct.cleanup();
+      }
+
+      reject.mockClear();
+      const baseline = await setupSetModelHarness(
+        {
+          agentKind: 'codex',
+          model: 'gpt-6.2-astra',
+          providerId: 'openai',
+          remoteHostId,
+          agentDeviceId: null,
+          scheduledModelBaseline: JSON.stringify({
+            scopeId: 'sched-tunnel',
+            agentKind: 'codex',
+            agentDeviceId: null,
+            model: 'gpt-6.2-astra',
+            providerId: 'openai',
+            effort: 'high',
+            fastMode: false,
+          }),
+        },
+        { assertTunnelRemoteRouteUsable: reject },
+      );
+      try {
+        await expect(
+          baseline.handleSetModel(
+            baseline.id,
+            'gpt-6.2-astra',
+            'openai',
+            undefined,
+            { effort: 'high', fastMode: false },
+            { source: 'user' },
+          ),
+        ).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+        expect(reject).toHaveBeenCalledWith({
+          sessionId: baseline.id,
+          remoteHostId,
+          agentKind: 'codex',
+          model: 'gpt-6.2-astra',
+          providerId: 'openai',
+          agentDeviceId: null,
+        });
+        expect(baseline.updateScheduledPreference).not.toHaveBeenCalled();
+      } finally {
+        baseline.cleanup();
+      }
+    },
+  );
 });
 
 describe('a send while the saved baseline points at an unreachable computer', () => {

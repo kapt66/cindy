@@ -1359,6 +1359,7 @@ import {
 import { dbToMakerAgentKind, dbToMakerEngineKind, makerToDbAgentKind, makerToDbEngineKind } from '../../shared/agentKindConversion.js';
 import {
   createPsbSessionRebindCoordinator,
+  psbAgentKindFromDb,
   type PsbSessionRebindDeps,
 } from '../remote-workspace/sessionRebind.js';
 import { getPsbRemoteService, readOrResolvePsbWorkspaceContext } from '../remote-workspace/index.js';
@@ -1895,13 +1896,19 @@ import { fetchProviderModels, fetchSavedOAuthProviderModels } from '../maker-hos
 import { detectProviderDeployment } from '../maker-host/provider-detection.js';
 import {
   beginProviderRouteMutation,
+  hasCustomProviderKey,
+  isProviderRouteMutationInProgress,
   providerRoutingForModel,
   setPendingCredentialSwitchReader,
 } from '../maker-host/provider-route.js';
 import { refreshXaiModelsFromHttp } from '../maker-host/model-discovery/xai.js';
 import { createSubscriptionModelRediscovery } from './providerModelRefreshCore.js';
 import { refreshBuiltinProviderModels, refreshModelsWithCatalog } from '../maker-host/provider-model-refresh.js';
-import { isMekaManagedProvider } from '../maker-host/meka-model-provider.js';
+import { getMekaManagedSupply, isMekaManagedProvider } from '../maker-host/meka-model-provider.js';
+import { resolvePiNativeProviders } from '../maker-host/pi-host.js';
+import { resolveRemoteClaudeRoute } from '../maker-host/remote-claude-route.js';
+import { evaluateRemoteCodexExecServerSupport } from '../maker-host/remote-codex-exec-server-support.js';
+import { createTunnelRemoteRouteAssertion } from './tunnelRemoteRouteAdmission.js';
 import {
   configureProviderModelAutoRefresh,
   refreshProviderModelsManually,
@@ -14581,6 +14588,32 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         : sessionId ? await readSessionAgentDeviceId(sessionId) : null;
       return agentDeviceId ? undefined : assertModelRouteUsable(agent, model, providerId, remoteHostId);
     },
+    assertTunnelRemoteRouteUsable: createTunnelRemoteRouteAssertion({
+      evaluateCodexExecServerSupport: (remoteHostId) => {
+        const psbService = getPsbRemoteService();
+        return evaluateRemoteCodexExecServerSupport(
+          remoteHostId,
+          {
+            getPsbSessionTarget: (psbSessionId) => psbService.sessionTarget(psbSessionId),
+            listPsbClients: () => psbService.listClients(),
+            listMcprInstances: () => getMekaRouterService().listInstances(),
+          },
+          { fallbackOnTransientError: false, requireOnlinePsbClient: true },
+        );
+      },
+      listProviders: (catalog) => getDesktopProviderService().listProviders({ allowSideEffects: false, catalog }),
+      getCatalog: () => getActiveCatalog(),
+      readClaudeApiKey: () => readClaudeApiKey(),
+      isProviderRouteMutationInProgress: (providerId) => isProviderRouteMutationInProgress(providerId),
+      providerRoutingForModel: (provider, agentKind, model) => providerRoutingForModel(provider, agentKind, model),
+      hasCustomProviderKey: (providerId, agentKind) => hasCustomProviderKey(providerId, agentKind),
+      readRemoteCodexOauthEgressSupport: (transport, remoteHostId) => readRemoteCodexOauthEgressSupport(transport, remoteHostId),
+      isDeviceLinkInvoke: () => isDeviceLinkInvoke(),
+      isSharedTaskInvoke: () => Boolean(getDeviceLinkInvokeContext()?.sharedTask),
+      readManagedSupplySignal: () => getMekaManagedSupply()?.readCredentialSignal(),
+      resolveRemoteClaudeRoute: (input) => resolveRemoteClaudeRoute(input),
+      resolvePiNativeProviders: (input) => resolvePiNativeProviders(input),
+    }),
     assertStoredLocalModelAvailable: async (agent, model, providerId) => assertStoredLocalModelAvailable(
       await getDesktopProviderService().listProviders({ allowSideEffects: false, catalog: getActiveCatalog() }),
       agent, model, providerId,
@@ -25178,7 +25211,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     persistRebind: async (input) => {
       let handoff: string | null = null;
-      let sourceAgentKind: 'cc' | 'codex' | 'pi' | undefined;
+      let sourceAgentKind: 'cc' | 'codex' | 'pi' | 'acp' | undefined;
       if (input.clearNativeSession) {
         const [row] = await getDbClient()
           .drizzle
@@ -25186,7 +25219,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           .from(sessions)
           .where(eq(sessions.id, input.sessionId))
           .limit(1);
-        const kind = row?.agentKind === 'codex' || row?.agentKind === 'pi' ? row.agentKind : 'cc';
+        const kind = row?.agentKind === 'codex' || row?.agentKind === 'pi' || row?.agentKind === 'acp' ? row.agentKind : 'cc';
         sourceAgentKind = kind;
         await drainPersistQueue();
         const history = await listMessagesForAgentHandoff(input.sessionId, 400);
@@ -25591,7 +25624,17 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       prepareCleanSafetyRebuildForSession(agentSwitchDeps, sessionId, options),
     prepareUnhealthySession: prepareUnhealthySessionForSend,
     preparePsbRemoteRebind: async (sessionId) => {
-      const remoteHostId = maker.getSession(sessionId)?.remoteHostId
+      const [row] = await getDbClient()
+        .drizzle
+        .select({
+          remoteHostId: sessions.remoteHostId,
+          agentKind: sessions.agentKind,
+        })
+        .from(sessions)
+        .where(eq(sessions.id, sessionId))
+        .limit(1);
+      const remoteHostId = row?.remoteHostId
+        ?? maker.getSession(sessionId)?.remoteHostId
         ?? (await readSessionRemoteHostIdCached(sessionId));
       const psbSessionId = parsePsbRemoteHostId(remoteHostId ?? null);
       if (!psbSessionId) return null;
@@ -25605,7 +25648,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         });
         return null;
       }
-      if (lookup?.ok && !psbSessionStatusNeedsRebind(lookup.snapshot.status.session.status)) {
+      if (
+        lookup?.ok
+        && !psbSessionStatusNeedsRebind(lookup.snapshot.status.session.status)
+        && lookup.snapshot.status.session.agentKind === psbAgentKindFromDb(row?.agentKind ?? null)
+      ) {
         return null;
       }
       return psbSessionRebind.prepareForSend(sessionId);

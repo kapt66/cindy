@@ -9,6 +9,7 @@ import { isAgentRunningOnOtherDevice } from '../../shared/meka-router.js';
 import { isPluginEngineEffort } from '../../shared/pluginEngines.js';
 import type { ScheduledModelBaseline } from '../../shared/scheduledModelBaseline.js';
 import { isDeviceLinkInvoke } from '../device-link/invoke-context.js';
+import { classifyRemoteSessionTransport } from '../maker-host/remote-session-routing.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
 import {
   resolveExclusiveSetModelReroute,
@@ -107,11 +108,13 @@ export async function applyScheduledBaselineSelection(input: {
           providerId: baseline.providerId,
           model,
           effort: atomicSelection?.effort,
+          remoteHostId,
         })
       : agentSwitchDeps.admitPluginEngineTarget!({
           providerId: baseline.providerId,
           model,
           effort: atomicSelection?.effort,
+          remoteHostId,
         });
     assertRuntimeOwnerCurrent();
     assertSharedTaskCurrent.admit();
@@ -194,7 +197,7 @@ export async function applyScheduledBaselineSelection(input: {
   );
   let effectiveProviderId = requestedProviderId;
   const baselineOnOtherDevice = isAgentRunningOnOtherDevice(baselineAgent, baselineDeviceId, remoteHostId);
-  const sshCodexProviders = !baselineOnOtherDevice && remoteHostId && baselineAgent === 'codex'
+  const sshCodexProviders = !baselineOnOtherDevice && remoteHostId && classifyRemoteSessionTransport(remoteHostId) === 'ssh' && baselineAgent === 'codex'
     ? await readSshCodexModelList({ id: remoteHostId }, listSshCodexProviders)
     : null;
   let nextEffort = atomicSelection ? atomicSelection.effort : baseline.effort;
@@ -237,6 +240,20 @@ export async function applyScheduledBaselineSelection(input: {
       if (target && isLocalOnlyProviderForAgent(target, baselineAgent)) {
         throwIpcError('INVALID_PARAMS', 'This provider requires local execution');
       }
+    }
+  }
+  if (remoteHostId) {
+    const transport = classifyRemoteSessionTransport(remoteHostId);
+    if ((transport === 'psb' || transport === 'mcpr') && agentSwitchDeps.assertTunnelRemoteRouteUsable) {
+      const targetId = effectiveProviderId === undefined ? baseline.providerId : effectiveProviderId;
+      await agentSwitchDeps.assertTunnelRemoteRouteUsable({
+        sessionId,
+        remoteHostId,
+        agentKind: baselineAgent,
+        model,
+        providerId: targetId ?? null,
+        agentDeviceId: baselineDeviceId ?? null,
+      });
     }
   }
 

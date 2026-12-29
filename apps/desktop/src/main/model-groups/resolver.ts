@@ -42,6 +42,7 @@ import {
   formatProviderAccountLabel,
 } from '../../shared/subscriptionProviderName.js';
 import { isPayAsYouGoRoute, isSameAccountRemoteOpenAiSubscription, routingPlanReaders, type RoutingQuotaPlan } from '../../shared/providerQuotaSource.js';
+import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { GHOST_REMOTE_AGENT_MODELS } from '../cindy-brain/ghostAgentModels.js';
 import { classifyRemoteSessionTransport } from '../maker-host/remote-session-routing.js';
 import { isGhostCardModelRouteAvailable, isPluginModelPickerRouteAvailable } from '../cindy-brain/ghostModelPicker.js';
@@ -679,7 +680,11 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
           && !(engine.defaultModelAllowed === false
             && (candidate.model === PLUGIN_ENGINE_DEFAULT_MODEL || !modelEntry))
           && (candidate.model === PLUGIN_ENGINE_DEFAULT_MODEL || engine.models.length === 0 || !!modelEntry);
-        const transportAllowed = !remoteHostId || (mekaTunnel && engine?.remoteUse?.supported === true
+        const engineRemoteWorkspaceAllowed = !agentDeviceId
+          ? engine?.remoteWorkspace === true
+          : (engine?.remoteWorkspace === true || engine?.remoteUse?.supported === true)
+            && (!isProviderShareAgentDeviceId(agentDeviceId) || engine?.remoteUse?.shareSupported === true);
+        const transportAllowed = !remoteHostId || (mekaTunnel && engineRemoteWorkspaceAllowed
           && !!mekaTunnelFilter && await within(mekaTunnelFilter(candidate, undefined),
             deps.remoteWaitMs ?? MODEL_GROUP_REMOTE_WAIT_MS).catch(() => false));
         const baseEligible = (!candidate.off || candidateKey === continuingSourceKey)

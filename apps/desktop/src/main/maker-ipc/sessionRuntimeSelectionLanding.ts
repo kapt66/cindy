@@ -3,6 +3,7 @@ import { eq } from 'drizzle-orm';
 import { dbToMakerAgentKind, isPluginEngineKind } from '../../shared/agentKindConversion.js';
 import { isPluginEngineSwitchSourceAllowed } from '../../shared/pluginEngines.js';
 import { hasBuiltinAgentKind } from '../maker-host/engineKind.js';
+import { classifyRemoteSessionTransport } from '../maker-host/remote-session-routing.js';
 import { getDbClient } from '../localDb/client/current.js';
 import { sessions } from '../localDb/schema.js';
 import { getSessionRowSnapshotStrict } from '../localDb/sessionDispatchSnapshot.js';
@@ -143,7 +144,7 @@ export async function readAcpSessionRuntimeProfiles(
   pendingIntent?: PendingAgentSwitchIntent,
 ) {
   const row = await getSessionRowSnapshotStrict(sessionId);
-  if (!row?.model || !isPluginEngineKind(row.agentKind) || !isPluginEngineSwitchSourceAllowed(row.source) || row.status === 'deleted' || row.remoteHostId) return null;
+  if (!row?.model || !isPluginEngineKind(row.agentKind) || !isPluginEngineSwitchSourceAllowed(row.source) || row.status === 'deleted' || classifyRemoteSessionTransport(row.remoteHostId) === 'ssh') return null;
   const control = getSessionRuntimeControlSnapshot(sessionId);
   const projected = projectAcpRuntimeProfiles({ ...row, model: row.model }, getLive(sessionId));
   const pendingMutation = pendingHarnessRuntimeMutation(pendingIntent, control.generation, projected.effective.agentDeviceId)

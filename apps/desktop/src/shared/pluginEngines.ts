@@ -140,6 +140,7 @@ export interface PluginEngineView {
   permissionModes: PluginEnginePermissionMode[];
   defaultPermissionMode: PluginEnginePermissionModeId;
   remoteUse?: { supported: boolean; enabled: boolean; shareSupported?: boolean };
+  remoteWorkspace?: true;
   hostToolsOnly?: true;
   hidden?: true;
   suspended?: true;
@@ -222,6 +223,7 @@ export function parseOfferedPluginEngines(raw: unknown): PluginEngineView[] {
       permissionModes,
       defaultPermissionMode: isPluginEnginePermissionModeId(view.defaultPermissionMode) ? view.defaultPermissionMode : 'ask',
       ...(view.hostToolsOnly === true ? { hostToolsOnly: true as const } : {}),
+      ...(view.remoteWorkspace === true || remoteUse.supported === true ? { remoteWorkspace: true as const } : {}),
       remoteUse: {
         supported: remoteUse.supported === true,
         enabled: remoteUse.enabled === true,
@@ -233,6 +235,7 @@ export function parseOfferedPluginEngines(raw: unknown): PluginEngineView[] {
     if (view.boundByokModels !== undefined) return [];
     if (!hostModelRouting) delete offered.hostModelRouting;
     if (view.hostModelRoutingDeclared !== true) delete offered.hostModelRoutingDeclared;
+    if (view.remoteWorkspace !== true && remoteUse.supported !== true) delete offered.remoteWorkspace;
     if (view.standaloneProvider !== true) delete offered.standaloneProvider;
     delete offered.byokModelRelay;
     delete offered.hidden;

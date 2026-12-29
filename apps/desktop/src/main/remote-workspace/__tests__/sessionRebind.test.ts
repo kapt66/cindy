@@ -260,6 +260,66 @@ describe('psb 会话发送前重建（决策矩阵）', () => {
     expect(h.emitted).toEqual([]);
   });
 
+  it('会话活着但 DB agentKind 已切换 ⇒ 使用带 agentKind 的幂等键重建并在持久化后停止旧会话', async () => {
+    const h = makeHarness({
+      row: makeRow({ agentKind: 'codex' }),
+      lookup: {
+        kind: 'found',
+        result: { session: makeSession({ agentKind: 'claude-code', status: 'running' }), workspace: makeWorkspace() },
+      },
+    });
+    await expect(
+      createPsbSessionRebindCoordinator(h.deps).prepareForSend('local-1'),
+    ).resolves.toEqual({
+      previousRemoteHostId: 'psb:old',
+      remoteHostId: 'psb:new-1',
+    });
+    expect(h.createCalls).toHaveLength(1);
+    expect(h.createCalls[0]?.agentKind).toBe('codex');
+    expect(h.createCalls[0]?.clientRequestId).toBe(deriveRebindRequestId('local-1', 'old', 'codex'));
+    expect(h.createCalls[0]?.clientRequestId).not.toBe(deriveRebindRequestId('local-1', 'old'));
+    expect(h.stopCalls).toEqual(['old']);
+  });
+
+  it('agentKindMismatch 且 sdkSessionId 为空 ⇒ clearNativeSession 为 false，避免重复 handoff 遮蔽 agent_switch', async () => {
+    const h = makeHarness({
+      row: makeRow({ agentKind: 'codex', sdkSessionId: null }),
+      lookup: {
+        kind: 'found',
+        result: { session: makeSession({ agentKind: 'claude-code', status: 'running' }), workspace: makeWorkspace() },
+      },
+    });
+    await expect(
+      createPsbSessionRebindCoordinator(h.deps).prepareForSend('local-1'),
+    ).resolves.toEqual({
+      previousRemoteHostId: 'psb:old',
+      remoteHostId: 'psb:new-1',
+    });
+    expect(h.persistCalls[0]?.clearNativeSession).toBe(false);
+    expect(h.stopCalls).toEqual(['old']);
+  });
+
+  it('agentKindMismatch 持久化冲突 ⇒ 仅回收新会话，绝不误停旧会话', async () => {
+    const h = makeHarness({
+      row: makeRow({ agentKind: 'codex', sdkSessionId: null }),
+      lookup: {
+        kind: 'found',
+        result: { session: makeSession({ agentKind: 'claude-code', status: 'running' }), workspace: makeWorkspace() },
+      },
+      persistResult: 'conflict',
+      persistSideEffect: () => {
+        h.row = makeRow({ agentKind: 'codex', remoteHostId: 'psb:winner' });
+      },
+    });
+    await expect(
+      createPsbSessionRebindCoordinator(h.deps).prepareForSend('local-1'),
+    ).resolves.toEqual({
+      previousRemoteHostId: 'psb:old',
+      remoteHostId: 'psb:winner',
+    });
+    expect(h.stopCalls).toEqual(['new-1']);
+  });
+
   it('不是 psb 会话（本地 / SSH / MCPRouter）⇒ 完全不碰 PSB', async () => {
     for (const remoteHostId of [null, 'ssh-host-1', 'mcpr:instance-1']) {
       const h = makeHarness({ row: makeRow({ remoteHostId }) });

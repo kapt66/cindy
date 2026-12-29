@@ -1,4 +1,5 @@
 import { modelSwitchPreservesContextWindow } from '../../shared/modelSwitchAssessment.js';
+import { classifyRemoteSessionTransport } from '../maker-host/remote-session-routing.js';
 import {
   DEFAULT_PROMPT_CACHE_TTL_MS,
   findModelGroupRoute,
@@ -206,17 +207,18 @@ export async function evaluateModelGroupBeforeSend(
 
   const autoSwitchOn = modelGroupAutoSwitchFor(config, selection);
   const remoteHostId = current.remoteHostId || undefined;
-  const sshHostId = remoteHostId;
-  const augmented = !remoteHostId && !current.readOnlyLocal && deps.augmentFailoverRoute
+  const isSshRemote = classifyRemoteSessionTransport(remoteHostId) === 'ssh';
+  const sshHostId = isSshRemote ? remoteHostId : undefined;
+  const augmented = !isSshRemote && !current.readOnlyLocal && deps.augmentFailoverRoute
     ? deps.augmentFailoverRoute(target.route, config)
     : { route: target.route, failoverCovers: undefined };
-  const route: ModelGroupRoute = remoteHostId || current.readOnlyLocal
+  const route: ModelGroupRoute = isSshRemote || current.readOnlyLocal
     ? {
         ...augmented.route,
         candidates: augmented.route.candidates.map((c) =>
-          c.agentDeviceId
+          ((isSshRemote || current.readOnlyLocal) && c.agentDeviceId)
           || (current.readOnlyLocal && c.agentKind === 'acp')
-          || (remoteHostId && c.agentKind !== current.agentKind)
+          || (isSshRemote && c.agentKind !== current.agentKind)
             ? { ...c, off: true } : c),
       }
     : augmented.route;

@@ -432,4 +432,32 @@ describe('switching an existing task onto a plugin engine', () => {
       readSuspended: () => { const off = turnedOff; return () => off; } }, 'remote-device', target()))
       .rejects.toThrow('已在「设置 → 模型供应商」中停用');
   });
+
+  it('enforces remoteWorkspace, no host routing, and shareSupported for PSB/MCPR switches', async () => {
+    expect(() => admitPluginEngineSwitchTarget(
+      { ...target(), remoteHostId: 'psb:ws' },
+      [view({ state: 'available' })],
+    )).toThrow('远程工作区');
+    expect(admitPluginEngineSwitchTarget(
+      { ...target(), remoteHostId: 'psb:ws' },
+      [{ ...view({ state: 'available' }), remoteWorkspace: true }],
+    )).toMatchObject({ model: 'deepseek-v4' });
+    expect(() => admitPluginEngineSwitchTarget(
+      { providerId: 'acp-plugin:_ns__local__dsh-acp:dsh@byok-acme', model: 'm1', remoteHostId: 'mcpr:inst' },
+      [{ ...view({ state: 'available' }), remoteWorkspace: true }],
+    )).toThrow('远程工作区');
+    await expect(admitRemotePluginEngineSwitchTarget(
+      { listEngines: async () => ({ ok: true, result: [offered] }), unreachableCode: 'REMOTE_AGENT_DEVICE_UNREACHABLE' },
+      'share:s1',
+      { ...target(), remoteHostId: 'psb:ws' },
+    )).rejects.toThrow('共享设备');
+    await expect(admitRemotePluginEngineSwitchTarget(
+      {
+        listEngines: async () => ({ ok: true, result: [{ ...offered, remoteUse: { supported: true, enabled: true, shareSupported: true } }] }),
+        unreachableCode: 'REMOTE_AGENT_DEVICE_UNREACHABLE',
+      },
+      'share:s1',
+      { ...target(), remoteHostId: 'mcpr:inst' },
+    )).resolves.toMatchObject({ model: 'deepseek-v4' });
+  });
 });

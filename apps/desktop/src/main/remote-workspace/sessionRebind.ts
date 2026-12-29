@@ -68,9 +68,13 @@ export interface PsbSessionRebindDeps {
 export function deriveRebindRequestId(
   localSessionId: string,
   previousPsbSessionId: string,
+  desiredAgentKind?: PsbCreateSessionRequest['agentKind'],
 ): string {
+  const input = desiredAgentKind
+    ? `${localSessionId}\u0000${previousPsbSessionId}\u0000${desiredAgentKind}`
+    : `${localSessionId}\u0000${previousPsbSessionId}`;
   const digest = createHash('sha256')
-    .update(`${localSessionId}\u0000${previousPsbSessionId}`)
+    .update(input)
     .digest('hex');
   return `psb-rebind-${digest.slice(0, 32)}`;
 }
@@ -122,7 +126,7 @@ function assertWorkspaceStartable(
   throw createIpcError(writability.ipcCode ?? 'INTERNAL', message);
 }
 
-function psbAgentKindFromDb(agentKind: string | null): PsbCreateSessionRequest['agentKind'] {
+export function psbAgentKindFromDb(agentKind: string | null): PsbCreateSessionRequest['agentKind'] {
   if (agentKind === 'codex') return 'codex';
   if (agentKind === 'pi') return 'pi';
   return 'claude-code';
@@ -156,7 +160,11 @@ export function createPsbSessionRebindCoordinator(
       remoteMissing = true;
     }
 
-    if (remote && !psbSessionNeedsRebind(remote.session.status)) {
+    const desiredAgentKind = psbAgentKindFromDb(row.agentKind);
+    const remoteNeedsStatusRebind = Boolean(remote && psbSessionNeedsRebind(remote.session.status));
+    const agentKindMismatch = Boolean(remote && remote.session.agentKind !== desiredAgentKind);
+    const stoppingAliveOldSession = Boolean(remote && !remoteNeedsStatusRebind && agentKindMismatch);
+    if (remote && !remoteNeedsStatusRebind && !agentKindMismatch) {
       return { kind: 'already-current', remoteHostId: previousRemoteHostId, reason: 'remote-session-alive' };
     }
 
@@ -191,8 +199,12 @@ export function createPsbSessionRebindCoordinator(
     const model = sanitizePsbSessionModelMetadata(row.model, PSB_TEXT_LIMITS.model);
     const created = await deps.createRemoteSession({
       workspaceId,
-      agentKind: psbAgentKindFromDb(row.agentKind),
-      clientRequestId: deriveRebindRequestId(sessionId, previousPsbSessionId),
+      agentKind: desiredAgentKind,
+      clientRequestId: deriveRebindRequestId(
+        sessionId,
+        previousPsbSessionId,
+        agentKindMismatch ? desiredAgentKind : undefined,
+      ),
       ...(title === undefined ? {} : { title }),
       ...(providerId === undefined ? {} : { providerId }),
       ...(model === undefined ? {} : { model }),
@@ -221,7 +233,7 @@ export function createPsbSessionRebindCoordinator(
         previousRemoteHostId,
         remoteHostId,
         workspaceId,
-        clearNativeSession: true,
+        clearNativeSession: agentKindMismatch ? row.sdkSessionId !== null : true,
       });
     } catch (error) {
       await cleanupCreated('persist-failed');
@@ -252,12 +264,25 @@ export function createPsbSessionRebindCoordinator(
       throw createIpcError('INTERNAL', 'The remote identity changed concurrently.');
     }
 
+    if (stoppingAliveOldSession) {
+      try {
+        await deps.stopRemoteSession(previousPsbSessionId);
+      } catch (error) {
+        deps.log.warn('psb rebind: failed to stop the replaced remote session', {
+          sessionId,
+          psbSessionId: previousPsbSessionId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+
     deps.log.info('psb rebind: rebound the task to a freshly created remote session', {
       sessionId,
       previousRemoteHostId,
       remoteHostId,
       workspaceId,
-      agentKind: psbAgentKindFromDb(row.agentKind),
+      agentKind: desiredAgentKind,
+      agentKindMismatch,
       remoteSessionMissing: remoteMissing,
       clearedNativeSession: row.sdkSessionId !== null,
     });

@@ -2360,3 +2360,72 @@ describe('minimum quota reserve floor', () => {
     expect(picked.trace[0]).toMatchObject({ state: 'skipped', why: 'belowReserve', reservePercent: 10 });
   });
 });
+
+describe('createModelGroupResolver ACP mekaTunnel parity', () => {
+  it.each(['psb:ws-1', 'mcpr:inst-1'] as const)(
+    'allows multi-account local ACP with remoteWorkspace=true and rejects non-shareable share: ACP on %s',
+    async (remoteHostId) => {
+      const localMultiAccount = {
+        key: 'demo:local',
+        providerId: 'acp-plugin:demo:local',
+        ghostId: 'demo',
+        harnessId: 'local',
+        name: 'Local Multi',
+        availability: { state: 'available' as const },
+        models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' }],
+        permissionModes: [{ id: 'default' as const, displayName: 'Default' }],
+        defaultPermissionMode: 'default' as const,
+        remoteWorkspace: true as const,
+        remoteUse: { supported: false, enabled: false },
+      };
+      const shareOnlyUnsupported = {
+        key: 'demo:share',
+        providerId: 'acp-plugin:demo:share',
+        ghostId: 'demo',
+        harnessId: 'share',
+        name: 'Share ACP',
+        availability: { state: 'available' as const },
+        models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' }],
+        permissionModes: [{ id: 'default' as const, displayName: 'Default' }],
+        defaultPermissionMode: 'default' as const,
+        remoteUse: { supported: true, enabled: true, shareSupported: false },
+      };
+      const resolver = createModelGroupResolver({
+        config: () => ({
+          routes: [{
+            id: 'r-acp-tunnel',
+            name: 'ACP Tunnel',
+            strategy: 'order',
+            candidates: [
+              { agentKind: 'acp', providerId: shareOnlyUnsupported.providerId, model: 'gemini-4-neon', agentDeviceId: 'share:hub-1' },
+              { agentKind: 'acp', providerId: localMultiAccount.providerId, model: 'gemini-4-neon' },
+            ],
+          }],
+        }),
+        views: async () => [],
+        pluginEngines: () => [localMultiAccount],
+        remotePluginEngines: async () => [shareOnlyUnsupported],
+        locations: async () => ({ status: 'complete', locations: [{ agentDeviceId: 'share:hub-1' }] }),
+        agents: () => [],
+        harnessInstalled: async () => false,
+        quotaWindows: async () => new Map(),
+        scope: () => 'owner',
+        now: () => NOW,
+        mekaTunnelFilter: () => async () => true,
+      });
+
+      const result = await resolver.resolve({
+        selection: { type: 'route', id: 'r-acp-tunnel' },
+        remoteHostId,
+      });
+      expect(result).toMatchObject({
+        outcome: 'routed',
+        route: {
+          agentKind: 'acp',
+          providerId: localMultiAccount.providerId,
+          model: 'gemini-4-neon',
+        },
+      });
+    },
+  );
+});

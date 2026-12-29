@@ -659,9 +659,9 @@ describe('computeModelGroupSwitchOffer', () => {
     expect(await computeModelGroupSwitchOffer(crossEngineOnly, 's1', undefined, { excludeCurrentModel: true })).toBeNull();
   });
 
-  it.each(['psb:ws', 'mcpr:host'])('only offers the existing Harness for %s', async (remoteHostId) => {
+  it.each(['psb:ws', 'mcpr:host'])('allows cross-engine switch offers for %s', async (remoteHostId) => {
     expect(await computeModelGroupSwitchOffer(deps({ row: { remoteHostId } }), 's1'))
-      .toMatchObject({ agentKind: 'codex', providerId: 'acct-b', crossEngine: false });
+      .toMatchObject({ agentKind: 'cc', providerId: 'anthropic', crossEngine: true });
   });
 
   it('recovers a read-only guest lane only onto sources this computer can run read-only', async () => {
@@ -1910,29 +1910,32 @@ describe('model group session bindings', () => {
     } as unknown as Parameters<typeof createModelGroupHandlers>[0]);
     try {
       await expect(handlers.resolve({ sessionId: id, selection, existingSession: true, sshHostId: 'fake-ssh' }))
-        .resolves.toMatchObject({ outcome: 'routed', route: CANDIDATES[3], supportsDeferredSessionSelection: true });
+        .resolves.toMatchObject({ outcome: 'routed', route: CANDIDATES[2], supportsDeferredSessionSelection: true });
       await expect(handlers.bindSession({ sessionId: id, selection, deferSelection: {} })).resolves.toEqual({ deferred: true });
       candidates = [CANDIDATES[2]];
       await expect(handlers.bindSession({ sessionId: id, selection, deferSelection: {} }))
-        .rejects.toThrow('[MODEL_SELECTION_UNAVAILABLE]');
+        .resolves.toEqual({ deferred: true });
       await expect(handlers.bindSession({ sessionId: id, selection, route: CANDIDATES[2] }))
+        .resolves.toBeUndefined();
+      candidates = [];
+      await expect(handlers.bindSession({ sessionId: id, selection, deferSelection: {} }))
         .rejects.toThrow('[MODEL_SELECTION_UNAVAILABLE]');
       await expect(handlers.bindSession({ sessionId: id, selection, route: CANDIDATES[3] }))
         .rejects.toThrow('[MODEL_SELECTION_UNAVAILABLE]');
-      expect(saveDeferredRouteChoice).toHaveBeenCalledTimes(1);
+      expect(saveDeferredRouteChoice).toHaveBeenCalledTimes(2);
     } finally {
       candidates = [CANDIDATES[2], CANDIDATES[3]];
       readConfig.mockRestore();
     }
     const applySameEngineRoute = vi.fn(async () => ({}));
-    const performCrossSwitch = vi.fn();
+    const performCrossSwitch = vi.fn(async () => ({ switched: true }));
     await expect(runModelGroupBeforeSend({
       readSession: async () => ({ ...ROW, remoteHostId }), readDeferredChoice: store.read,
       resolveDeferredSelection: resolver.resolve, applySameEngineRoute, performCrossSwitch,
       commitRoutePick: vi.fn(), evaluateTurnRouting: vi.fn(),
     }, id)).resolves.toMatchObject({ switched: true });
-    expect(applySameEngineRoute).toHaveBeenCalledWith(expect.objectContaining({ providerId: 'acct-b' }));
-    expect(performCrossSwitch).not.toHaveBeenCalled();
+    expect(performCrossSwitch).toHaveBeenCalledWith(expect.objectContaining({ providerId: 'anthropic' }));
+    expect(applySameEngineRoute).not.toHaveBeenCalled();
   });
 
   it('keeps the saved expanded route and blocks sending when its only source disconnects', async () => {
@@ -2478,13 +2481,16 @@ describe('evaluateModelGroupBeforeSend', () => {
     };
   };
 
-  it('skips a cross-Harness-only backup on the next tunnel turn', async () => {
+  it('allows a cross-Harness backup on the next tunnel turn while keeping SSH restricted', async () => {
     const d = turnDeps({
       config: { routes: [{ ...route('order'), candidates: [CANDIDATES[0], CANDIDATES[2]] }] },
       facts: [FACTS[0], FACTS[2]],
     });
     expect(await evaluateModelGroupBeforeSend(d, 's1', {
       source: 'desktop', agentKind: 'codex', providerId: 'acct-a', model: 'gpt', remoteHostId: 'mcpr:host',
+    }, { hasImages: false })).toMatchObject({ action: 'switch', target: CANDIDATES[2] });
+    expect(await evaluateModelGroupBeforeSend(d, 's1', {
+      source: 'desktop', agentKind: 'codex', providerId: 'acct-a', model: 'gpt', remoteHostId: 'ssh-host',
     }, { hasImages: false })).toMatchObject({ action: 'keep' });
   });
 

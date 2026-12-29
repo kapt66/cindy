@@ -1354,6 +1354,83 @@ describe('createContextOverflowRollover', () => {
     expect(deps.setPendingHandoff).not.toHaveBeenCalled();
   });
 
+  it.each(['psb:ws', 'mcpr:inst'])(
+    'rebuilds cold %s Pi sessions via DB-backed handoff without cold rehydration',
+    async (remoteHostId) => {
+      const deps = makeDeps([msg('user', '继续', 'u1')]);
+      deps.getSessionRow.mockResolvedValue({
+        ...(await deps.getSessionRow()),
+        agentKind: 'pi',
+        remoteHostId,
+        sdkSessionId: '/tmp/remote-cold-pi-session.jsonl',
+        contextTokens: 300_000,
+        contextWindow: 500_000,
+        model: 'wide-model',
+      });
+      deps.getLiveSession.mockReturnValue(undefined);
+      const rollover = createContextOverflowRollover(deps);
+
+      await expect(
+        rollover.prepareModelWindowSwitch('s1', { contextWindow: 272_000 }),
+      ).resolves.toBe('rebuilt');
+      expect(deps.rehydrateColdPiRuntimeForWindowVerification).not.toHaveBeenCalled();
+      expect(deps.commitRebuild).toHaveBeenCalledTimes(1);
+      expect(deps.setPendingHandoff).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each(['psb:ws', 'mcpr:inst'])(
+    'returns confirmation-required and unknown-context for cold %s Pi sessions and rebuilds when contextWindow is unknown with overflowing tokens',
+    async (remoteHostId) => {
+      const unknownDeps = makeDeps([msg('user', '继续', 'u1')]);
+      unknownDeps.getSessionRow.mockResolvedValue({
+        ...(await unknownDeps.getSessionRow()),
+        agentKind: 'pi',
+        remoteHostId,
+        contextTokens: 0,
+        contextWindow: 500_000,
+        model: 'wide-model',
+      });
+      unknownDeps.getLiveSession.mockReturnValue(undefined);
+      await expect(
+        createContextOverflowRollover(unknownDeps).prepareModelWindowSwitch('s1', { contextWindow: 272_000 }),
+      ).resolves.toBe('unknown-context');
+
+      const confirmDeps = makeDeps([msg('user', '继续', 'u1')]);
+      confirmDeps.getSessionRow.mockResolvedValue({
+        ...(await confirmDeps.getSessionRow()),
+        agentKind: 'pi',
+        remoteHostId,
+        contextTokens: 300_000,
+        contextWindow: 500_000,
+        model: 'wide-model',
+      });
+      confirmDeps.getLiveSession.mockReturnValue(undefined);
+      await expect(
+        createContextOverflowRollover(confirmDeps).prepareModelWindowSwitch('s1', {
+          contextWindow: 272_000,
+          recheckTargetPressure: true,
+        }),
+      ).resolves.toBe('confirmation-required');
+      expect(confirmDeps.commitRebuild).not.toHaveBeenCalled();
+
+      const zeroWindowDeps = makeDeps([msg('user', '继续', 'u1')]);
+      zeroWindowDeps.getSessionRow.mockResolvedValue({
+        ...(await zeroWindowDeps.getSessionRow()),
+        agentKind: 'pi',
+        remoteHostId,
+        contextTokens: 300_000,
+        contextWindow: 0,
+        model: 'wide-model',
+      });
+      zeroWindowDeps.getLiveSession.mockReturnValue(undefined);
+      await expect(
+        createContextOverflowRollover(zeroWindowDeps).prepareModelWindowSwitch('s1', { contextWindow: 272_000 }),
+      ).resolves.toBe('rebuilt');
+      expect(zeroWindowDeps.commitRebuild).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it.each([
     [500_000, 0, 'not-needed'],
     [600_000, 0, 'not-needed'],

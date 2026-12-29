@@ -16,6 +16,7 @@ import {
   type ModelGroupSelection,
 } from '../../shared/modelGroups.js';
 import { createLogger } from '../logger.js';
+import { classifyRemoteSessionTransport } from '../maker-host/remote-session-routing.js';
 import { getSessionRuntimeControlSnapshot, type SessionRuntimeRouteChangeAttribution } from '../maker-ipc/sessionRuntimeControl.js';
 import { bindModelGroupSession, claimModelGroupAlignment, clearModelGroupAlignments, isModelGroupSessionDetachedForDispatch, readModelGroupBindingForDispatch, targetMatchesPickedKey } from './sessionBindings.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
@@ -340,9 +341,9 @@ export async function runModelGroupBeforeSend(
           ...(options.hasImages ? { hasImages: true } : {}),
           ...(options.scheduled ? { scheduled: true } : {}),
         },
-      }, row.readOnlyLocal || row.remoteHostId ? {
+      }, row.readOnlyLocal || classifyRemoteSessionTransport(row.remoteHostId) === 'ssh' ? {
         ...(row.readOnlyLocal ? { readOnlyLocal: true } : {}),
-        ...(row.remoteHostId ? { mekaRemoteHarness: current.agentKind } : {}),
+        ...(classifyRemoteSessionTransport(row.remoteHostId) === 'ssh' ? { mekaRemoteHarness: current.agentKind } : {}),
       } : undefined);
       options.signal?.throwIfAborted();
       if (resolved.outcome === 'missing' && !isExpandedModelGroupId(deferred.selection.id)) {

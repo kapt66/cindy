@@ -182,6 +182,7 @@ describe('plugin engines with the settings from Settings → Model providers', (
       ],
       defaultPermissionMode: 'ask',
       remoteUse: { supported: true, enabled: false, shareSupported: false },
+      remoteWorkspace: true,
     };
     expect(JSON.stringify(ipc.list())).toBe(JSON.stringify([unchanged]));
     expect(JSON.stringify(ipc.listFromAnotherDevice())).toBe(JSON.stringify([unchanged]));
@@ -561,6 +562,7 @@ describe('plugin engines with accounts', () => {
       iconDataUrl: GOOGLE_GEMINI_MARK_DATA_URL,
       accountProviderOf: AGY_KEY,
       harnessBrand: 'antigravity',
+      remoteUse: { supported: false, enabled: false, shareSupported: false },
     });
 
     await handlers.get(PLUGIN_ENGINES_INVOKE.SET_PREFS)!({}, { key: AGY_KEY, name: 'Work Gemini' });

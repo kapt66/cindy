@@ -2,6 +2,7 @@ import { acpHarnessKeyFromProviderId, type AgentKind, type Effort, type EngineKi
 import type { SessionRuntimeProfile as ToolRuntimeProfile } from '@cindy/mcps';
 import { effectiveSourceIdForModel, findCatalogModel, type ProviderView } from '@cindy/model-providers';
 import { isPluginEngineEffort } from '../../shared/pluginEngines.js';
+import { classifyRemoteSessionTransport } from '../maker-host/remote-session-routing.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
 import { markModelGroupSessionTaskEffort, unbindModelGroupSession } from '../model-groups/sessionBindings.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
@@ -149,6 +150,9 @@ export function createSessionControlRuntimeWriter<Kind extends EngineKind = Agen
         ?? (builtinSourceOnly ? null : (await readAcpSessionRuntimeProfiles?.(id))?.effective)
         ?? null,
       resolve: async (profile, explicit) => {
+        const remoteHostId = agentSwitchDeps.getSessionRow
+          ? (await agentSwitchDeps.getSessionRow(targetSessionId))?.remoteHostId ?? null
+          : null;
         if (profile.agentKind === 'acp') {
           if (builtinSourceOnly) {
             throwIpcError('UNSUPPORTED_CAPABILITY', 'Plugin engines are unavailable for this built-in runtime control.');
@@ -163,6 +167,7 @@ export function createSessionControlRuntimeWriter<Kind extends EngineKind = Agen
             providerId: profile.providerId,
             model: profile.model,
             effort: profile.effort ?? '',
+            ...(remoteHostId ? { remoteHostId } : {}),
           };
           const admitted = profile.agentDeviceId
             ? (agentSwitchDeps.admitRemotePluginEngineTarget
@@ -188,7 +193,21 @@ export function createSessionControlRuntimeWriter<Kind extends EngineKind = Agen
           fastMode: profile.fastMode,
         };
         const reroute = builtinProfile.agentDeviceId ? undefined
-          : await assertModelRouteUsable(builtinProfile.agentKind, builtinProfile.model, builtinProfile.providerId);
+          : await assertModelRouteUsable(builtinProfile.agentKind, builtinProfile.model, builtinProfile.providerId, remoteHostId);
+        const transport = classifyRemoteSessionTransport(remoteHostId);
+        if ((transport === 'psb' || transport === 'mcpr') && agentSwitchDeps.assertTunnelRemoteRouteUsable) {
+          const checkedProviderId = reroute && shouldApplyExclusiveProviderRerouteLive(builtinProfile.providerId)
+            ? reroute
+            : builtinProfile.providerId;
+          await agentSwitchDeps.assertTunnelRemoteRouteUsable({
+            sessionId: targetSessionId,
+            remoteHostId: remoteHostId!,
+            agentKind: builtinProfile.agentKind,
+            model: builtinProfile.model,
+            providerId: checkedProviderId,
+            agentDeviceId: builtinProfile.agentDeviceId ?? null,
+          });
+        }
         const providers = builtinProfile.agentDeviceId
           ? await readUsableAgentDeviceProviders(builtinProfile.agentDeviceId, builtinProfile.agentKind, builtinProfile.model, builtinProfile.providerId)
           : await getDesktopProviderService().listProviders({ allowSideEffects: false, catalog: getActiveCatalog() });

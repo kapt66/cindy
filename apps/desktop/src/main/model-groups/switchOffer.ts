@@ -18,6 +18,7 @@ import {
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { parseScheduledModelBaseline } from '../../shared/scheduledModelBaseline.js';
 import { usageModelSelection } from '../../shared/usageModelLabel.js';
+import { classifyRemoteSessionTransport } from '../maker-host/remote-session-routing.js';
 import type { ModelGroupCandidateFacts, ModelGroupCandidateFactsOptions } from './pick.js';
 import { isModelGroupRecoverySource, isSameEngine, pickRecoveryCandidate, recoveryContext } from './recoveryPick.js';
 import type { SameAccountFailoverExpansion } from './sourceRoutes.js';
@@ -228,8 +229,9 @@ export async function computeModelGroupSwitchOffer(
   if (target.outcome === 'missing') return null;
 
   const remoteHostId = row.remoteHostId || undefined;
-  const sshHostId = remoteHostId;
-  const restrictLocal = Boolean(remoteHostId || recovery?.localOnly === true || recovery?.readOnlyLocal === true);
+  const isSshRemote = classifyRemoteSessionTransport(remoteHostId) === 'ssh';
+  const sshHostId = isSshRemote ? remoteHostId : undefined;
+  const restrictLocal = Boolean(isSshRemote || recovery?.localOnly === true || recovery?.readOnlyLocal === true);
   const augmented = !restrictLocal && deps.augmentFailoverRoute
     ? deps.augmentFailoverRoute(target.route, config)
     : { route: target.route, failoverCovers: undefined };
@@ -281,7 +283,7 @@ export async function computeModelGroupSwitchOffer(
       const locationBlocked = ((restrictLocal || recovery?.scheduled === true) && !!candidate.agentDeviceId)
         || (!!sshHostId && !isSameEngine(candidate, current))
         || (recovery?.readOnlyLocal === true && (!!candidate.agentDeviceId || candidate.agentKind === 'acp'));
-      const harnessBlocked = !!remoteHostId && candidate.agentKind !== row.agentKind;
+      const harnessBlocked = isSshRemote && candidate.agentKind !== row.agentKind;
       return locationBlocked || harnessBlocked || failed || recovery?.visited.has(key)
         ? { ...candidate, off: true }
         : candidate;

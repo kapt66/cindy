@@ -5,6 +5,7 @@ import { getDbClient } from '../localDb/client/current.js';
 import { sessions } from '../localDb/schema.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
 import { withRehydrateCloseSuppressed } from '../maker-host/rehydrateCloseSuppression.js';
+import { classifyRemoteSessionTransport } from '../maker-host/remote-session-routing.js';
 import type { getDesktopProviderService as getProviderServiceType } from '../maker-host/createDesktopProviderService.js';
 import {
   isConnectionUnreachableError,
@@ -575,7 +576,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
           const errMessage = error instanceof Error ? error.message : String(error);
           const errCode = errorCodeOf(error, errMessage);
           if (isWindowGateCode(errCode)) {
-            if (usingGroup && !runtimeSession?.remoteHostId && selected.agentKind !== 'acp') {
+            if (usingGroup && classifyRemoteSessionTransport(runtimeSession?.remoteHostId) !== 'ssh' && selected.agentKind !== 'acp') {
               log.info('automatic session runtime fallback switching via handoff after window gate refusal', {
                 sessionId,
                 episodeAttempt,

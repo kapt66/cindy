@@ -30,6 +30,7 @@ import {
 } from '../im/shared/channelSessionLanes.js';
 export { SHARED_MEMORY_SCRUB_BLOCKED_MESSAGE, SharedMemoryScrubBlockedError };
 import { decideCindyCompression } from './cindyContextCompression.js';
+import { classifyRemoteSessionTransport } from '../maker-host/remote-session-routing.js';
 import { dbToMakerEngineKind } from '../../shared/agentKindConversion.js';
 import {
   buildHandoff,
@@ -1009,28 +1010,31 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
             !modelSwitchPreservesContextWindow(sessionRow.contextWindow, target.contextWindow)) {
           return 'unknown-context';
         }
-        const requiresRemoteRebuild = shouldHandoffAfterContextAssessment(
-          assessModelSwitchContext({
-            contextTokens: persistedContextTokens,
-            targetContextWindow: target.contextWindow,
-            autoCompactThresholdPct: MODEL_WINDOW_SWITCH_FORCE_REBUILD_PCT,
-          }),
-        );
-        return requiresRemoteRebuild ? 'remote-unsupported' : 'not-needed';
+        if (classifyRemoteSessionTransport(sessionRow.remoteHostId) === 'ssh') {
+          const requiresRemoteRebuild = shouldHandoffAfterContextAssessment(
+            assessModelSwitchContext({
+              contextTokens: persistedContextTokens,
+              targetContextWindow: target.contextWindow,
+              autoCompactThresholdPct: MODEL_WINDOW_SWITCH_FORCE_REBUILD_PCT,
+            }),
+          );
+          return requiresRemoteRebuild ? 'remote-unsupported' : 'not-needed';
+        }
+      } else {
+        if (!deps.rehydrateColdPiRuntimeForWindowVerification) return 'unknown-context';
+        target.assertCanCommit?.();
+        try {
+          await deps.rehydrateColdPiRuntimeForWindowVerification(sessionId);
+        } catch (error) {
+          deps.log.warn('cold Pi runtime window verification failed', {
+            sessionId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+          return 'unknown-context';
+        }
+        live = deps.getLiveSession(sessionId);
+        rehydratedColdPi = true;
       }
-      if (!deps.rehydrateColdPiRuntimeForWindowVerification) return 'unknown-context';
-      target.assertCanCommit?.();
-      try {
-        await deps.rehydrateColdPiRuntimeForWindowVerification(sessionId);
-      } catch (error) {
-        deps.log.warn('cold Pi runtime window verification failed', {
-          sessionId,
-          error: error instanceof Error ? error.message : String(error),
-        });
-        return 'unknown-context';
-      }
-      live = deps.getLiveSession(sessionId);
-      rehydratedColdPi = true;
     }
     const liveUsage = live?.getUsageSnapshot?.();
     if (
@@ -1086,9 +1090,24 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
           autoCompactThresholdPct: MODEL_WINDOW_SWITCH_FORCE_REBUILD_PCT,
         }),
       );
-    if (currentContextWindow <= 0 && !targetPressureRequiresRebuild) return 'not-needed';
+    const coldTunnelPiOverflow =
+      sessionRow.agentKind === 'pi' &&
+      !live &&
+      Boolean(sessionRow.remoteHostId) &&
+      classifyRemoteSessionTransport(sessionRow.remoteHostId) !== 'ssh' &&
+      currentContextWindow <= 0 &&
+      contextTokens > 0 &&
+      shouldHandoffAfterContextAssessment(
+        assessModelSwitchContext({
+          contextTokens,
+          targetContextWindow: target.contextWindow,
+          autoCompactThresholdPct: MODEL_WINDOW_SWITCH_FORCE_REBUILD_PCT,
+        }),
+      );
+    if (currentContextWindow <= 0 && !targetPressureRequiresRebuild && !coldTunnelPiOverflow) return 'not-needed';
     if (
       !targetPressureRequiresRebuild &&
+      !coldTunnelPiOverflow &&
       !shouldRebuildForModelWindowSwitch({
         contextTokens,
         currentContextWindow,
@@ -1097,7 +1116,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     ) {
       return 'not-needed';
     }
-    if (sessionRow.remoteHostId) return 'remote-unsupported';
+    if (classifyRemoteSessionTransport(sessionRow.remoteHostId) === 'ssh') return 'remote-unsupported';
     if (live?.isTurnRunning()) return 'busy';
     if (targetPressureRequiresRebuild && target.confirmedTargetPressure !== true) {
       target.onConfirmationRequired?.(contextTokens);

@@ -12,6 +12,7 @@ import { fastModeToStorage } from '@cindy/maker-shared';
 import { makerToDbEngineKind } from '../../shared/agentKindConversion';
 import { scheduledCompanionModelWarning } from '../../shared/scheduledCompanionModel';
 import { isAgentRunningOnOtherDevice } from '../../shared/meka-router';
+import { classifyRemoteSessionTransport } from '../maker-host/remote-session-routing';
 import { parsePluginEngineProviderId } from '../../shared/pluginEngineProviderId';
 import type { PluginEngineView } from '../../shared/pluginEngines';
 
@@ -327,7 +328,7 @@ export function assertScheduledHarnessSupported(
     && providerId !== undefined && (target.providerId ?? null) !== (providerId ?? null);
   const changesDevice = agentDeviceId !== undefined && agentDeviceId !== (target.agentDeviceId ?? null);
   if (!changesHarness && !changesDevice && !changesPluginEngine) return;
-  if (target.remoteHostId) {
+  if (classifyRemoteSessionTransport(target.remoteHostId) === 'ssh') {
     throwIpcError('SSH_HARNESS_SWITCH_UNSUPPORTED', 'SSH automation targets must keep their current Harness');
   }
   if (target.agentKind === 'acp' || agentKind === 'acp') {

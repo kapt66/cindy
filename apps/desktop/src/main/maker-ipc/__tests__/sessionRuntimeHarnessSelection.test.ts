@@ -1023,7 +1023,20 @@ describe('runtime harness selection', () => {
     clearAllSessionRuntimeControlStates();
     const pending = createPendingAgentSwitchRegistry();
     const byokProviderId = 'acp-plugin:sample:engine@byok-example';
-    const sessionRow = {
+    const sessionRow: {
+      id: string;
+      source: string;
+      agentKind: string;
+      agentDeviceId: string | null;
+      model: string;
+      providerId: string;
+      effort: string;
+      permissionMode: string;
+      status: string;
+      remoteHostId: string | null;
+      orcaRole: string | null;
+      sdkSessionId: string;
+    } = {
       id: 'acp-byok-s1',
       source: 'desktop',
       agentKind: 'acp',
@@ -1142,6 +1155,35 @@ describe('runtime harness selection', () => {
         providerId: byokProviderId,
         model: 'grok-4',
         effort: 'high',
+      });
+
+      sessionRow.remoteHostId = 'psb:sess-1';
+      sessionRow.agentDeviceId = null;
+      await writer({
+        targetSessionId: 'acp-byok-s1',
+        expectedGeneration: 0,
+        patch: { model: 'grok-4-mini' },
+      });
+      expect(admitPluginEngineTarget).toHaveBeenLastCalledWith({
+        providerId: byokProviderId,
+        model: 'grok-4-mini',
+        effort: 'high',
+        permissionMode: 'ask',
+        remoteHostId: 'psb:sess-1',
+      });
+
+      sessionRow.remoteHostId = 'mcpr:inst-1';
+      await writer({
+        targetSessionId: 'acp-byok-s1',
+        expectedGeneration: 0,
+        patch: { agentDeviceId: 'studio-mac', model: 'grok-4-mini' },
+      });
+      expect(admitRemotePluginEngineTarget).toHaveBeenLastCalledWith('studio-mac', {
+        providerId: byokProviderId,
+        model: 'grok-4-mini',
+        effort: 'high',
+        permissionMode: 'ask',
+        remoteHostId: 'mcpr:inst-1',
       });
 
       for (const malformed of [

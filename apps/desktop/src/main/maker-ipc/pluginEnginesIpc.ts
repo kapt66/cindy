@@ -199,6 +199,7 @@ function toView(harness: PluginHarness, key = harness.key, declared = defaultPro
       enabled: false,
       shareSupported: harness.remoteWorkspace === true && harness.guestWorkspace === true,
     },
+    ...(harness.remoteWorkspace === true ? { remoteWorkspace: true as const } : {}),
     ...(off ? { defaultModelAllowed: false } : {}),
     ...(hidden ? { hidden: true as const } : {}),
     ...(suspended ? { suspended: true as const } : {}),
@@ -240,6 +241,7 @@ function separateProviderViews(harness: PluginHarness): PluginEngineView[] {
       ...view,
       accountProviderOf: harness.key,
       remoteUse: { supported: false, enabled: false, shareSupported: false },
+      ...(harness.remoteWorkspace === true ? { remoteWorkspace: true as const } : {}),
     };
   });
 }

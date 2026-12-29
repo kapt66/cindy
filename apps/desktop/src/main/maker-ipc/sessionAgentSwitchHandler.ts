@@ -285,6 +285,14 @@ export interface MakerSessionAgentSwitchHandlerDeps {
     targetAgentDeviceId?: string | null,
     remoteHostId?: string | null,
   ): Promise<string | undefined>;
+  assertTunnelRemoteRouteUsable?(input: {
+    sessionId: string;
+    remoteHostId: string;
+    agentKind: EngineKind;
+    model: string;
+    providerId: string | null;
+    agentDeviceId: string | null;
+  }): Promise<void>;
   assertStoredLocalModelAvailable?(agent: AgentKind, model: string, providerId: string | null | undefined): Promise<void>;
   assertAgentDeviceRouteUsable?(
     deviceId: string,
@@ -299,6 +307,7 @@ export interface MakerSessionAgentSwitchHandlerDeps {
     model: string;
     effort?: unknown;
     permissionMode?: string | null;
+    remoteHostId?: string | null;
   }): {
     model: string;
     effort: string;
@@ -312,6 +321,7 @@ export interface MakerSessionAgentSwitchHandlerDeps {
       model: string;
       effort?: unknown;
       permissionMode?: string | null;
+      remoteHostId?: string | null;
     },
   ): Promise<{
     model: string;
@@ -1096,10 +1106,7 @@ export async function performSessionAgentSwitch(
     throwIpcError('UNSUPPORTED_CAPABILITY', 'Review task settings are fixed to the source task');
   }
   const transport = classifyRemoteSessionTransport(row.remoteHostId);
-  if (transport === 'psb' || transport === 'mcpr') {
-    const reason = transport === 'psb' ? 'MEKA_PSB_HARNESS_SWITCH_UNSUPPORTED' : 'MEKA_MCPR_HARNESS_SWITCH_UNSUPPORTED';
-    throwIpcError('UNSUPPORTED_CAPABILITY', reason);
-  }
+  const isTunnelRemote = transport === 'psb' || transport === 'mcpr';
   const sourceIsPluginEngine = isPluginEngineKind(row.agentKind);
   const fromDbKind: DbEngineKind = sourceIsPluginEngine ? 'acp' : normalizeDbAgentKind(row.agentKind);
   const toDbKind: DbEngineKind = builtinTarget ? makerToDbAgentKind(builtinTarget) : 'acp';
@@ -1204,6 +1211,7 @@ export async function performSessionAgentSwitch(
       model,
       effort: admitBoundByok() ?? params.effort,
       permissionMode: permissionMode ?? row.permissionMode ?? null,
+      remoteHostId: row.remoteHostId,
     };
     if (!pluginTargetDeviceId) {
       if (!deps.admitPluginEngineTarget) {
@@ -1297,6 +1305,17 @@ export async function performSessionAgentSwitch(
       commitProviderGroupBinding = chosen.commitBinding;
     }
   }
+  if (isTunnelRemote && builtinTarget && deps.assertTunnelRemoteRouteUsable) {
+    await readBeforeAgentSwitch(deps.assertTunnelRemoteRouteUsable({
+      sessionId,
+      remoteHostId: row.remoteHostId!,
+      agentKind: builtinTarget,
+      model,
+      providerId: typeof normalizedProviderId === 'string' ? normalizedProviderId : null,
+      agentDeviceId: targetAgentDeviceId,
+    }), signal);
+    throwIfAgentSwitchAborted(signal);
+  }
   const agentDeviceChanges = targetAgentDeviceId !== currentAgentDeviceId;
   const projectedAgentDeviceChanges = targetAgentDeviceId !== projectedAgentDeviceId;
   const scheduledBaselineHidesAcpTarget =
@@ -1317,7 +1336,7 @@ export async function performSessionAgentSwitch(
       && !!modelGroupCandidateAccountId(params.modelGroupPickedKey)));
   if (params.applyNow === true) params.localSubscriptionAccount?.validate?.();
   const cleanSafetyRebuild = params.cleanSafetyRebuild === true && params.applyNow === true;
-  const fallbackHandoffRebuild = params.fallbackHandoffRebuild === true && params.applyNow === true && !row.remoteHostId;
+  const fallbackHandoffRebuild = params.fallbackHandoffRebuild === true && params.applyNow === true && classifyRemoteSessionTransport(row.remoteHostId) !== 'ssh';
   const rebuildingRoute = relocating || providerConnectionChanges || subscriptionAccountChanges || cleanSafetyRebuild || fallbackHandoffRebuild;
   const orcaGroupReturnRebuild = groupResolvedToCurrentPosition && (!!row.orcaRole || !!parseOrcaRemoteLead(row.orcaRemoteLead)) && fromDbKind === toDbKind;
   let remoteHandoffWindow: number | null | void = undefined;
@@ -1517,6 +1536,7 @@ export async function performSessionAgentSwitch(
       intent.rememberRemoteSelection = true;
     }
     if (deps.pendingSwitches.canRememberRemoteSelection?.() && targetAgentDeviceId === null && normalizedProviderId
+      && !row.remoteHostId
       && isUserPendingAgentSwitchIntent(intent) && !params.scheduledModelSwitch && !params.providerGroupRelocation
       && !params.preserveModelGroupBinding && !params.modelGroupPickedKey
       && (!params.routeChangeAttribution || params.routeChangeAttribution.by === 'user')
@@ -1548,6 +1568,7 @@ export async function performSessionAgentSwitch(
   const handoffGeneration = deps.readPendingHandoffGeneration?.(sessionId);
   const canLookupParked =
     Boolean(deps.findParkedEngineSession) &&
+    !row.remoteHostId &&
     !rebuildingRoute &&
     !orcaGroupReturnRebuild &&
     !(toDbKind === 'acp' && (isProviderShareAgentDeviceId(targetAgentDeviceId) || typeof normalizedProviderId !== 'string'));
@@ -1693,13 +1714,24 @@ export async function performSessionAgentSwitch(
         pluginTarget = await admitPluginTarget();
         return;
       }
-      if (!deps.assertModelRouteUsable) return;
-      const rerouteAtCommit = await readBeforeAgentSwitch(deps.assertModelRouteUsable(
-        builtinTarget, model, typeof normalizedProviderId === 'string' ? normalizedProviderId : null,
-        sessionId, requestedAgentDeviceId,
-        ...(row.remoteHostId ? [row.remoteHostId] as const : []),
-      ), signal);
-      if (rerouteAtCommit && typeof normalizedProviderId !== 'string') normalizedProviderId = rerouteAtCommit;
+      if (deps.assertModelRouteUsable) {
+        const rerouteAtCommit = await readBeforeAgentSwitch(deps.assertModelRouteUsable(
+          builtinTarget, model, typeof normalizedProviderId === 'string' ? normalizedProviderId : null,
+          sessionId, requestedAgentDeviceId,
+          ...(row.remoteHostId ? [row.remoteHostId] as const : []),
+        ), signal);
+        if (rerouteAtCommit && typeof normalizedProviderId !== 'string') normalizedProviderId = rerouteAtCommit;
+      }
+      if (isTunnelRemote && deps.assertTunnelRemoteRouteUsable) {
+        await readBeforeAgentSwitch(deps.assertTunnelRemoteRouteUsable({
+          sessionId,
+          remoteHostId: row.remoteHostId!,
+          agentKind: builtinTarget,
+          model,
+          providerId: typeof normalizedProviderId === 'string' ? normalizedProviderId : null,
+          agentDeviceId: targetAgentDeviceId,
+        }), signal);
+      }
     };
     if (sshSameEngineSafetyRebuild) {
       await revalidateRoute();
@@ -1773,7 +1805,7 @@ export async function performSessionAgentSwitch(
       deps.setSessionProvider(sessionId, row.providerId);
       assertTransferCurrent();
     };
-    if (builtinTarget && relocating && !forcedRelocation && !cleanSafetyRebuild && !subscriptionAccountChanges && fromDbKind === toDbKind && deps.relocateNativeHistory) {
+    if (builtinTarget && !row.remoteHostId && relocating && !forcedRelocation && !cleanSafetyRebuild && !subscriptionAccountChanges && fromDbKind === toDbKind && deps.relocateNativeHistory) {
       const fresh = await deps.getSessionRow(sessionId);
       assertTransferCurrent();
       if (!fresh) throw new Error('Session no longer exists');
@@ -2065,7 +2097,12 @@ export async function performSessionAgentSwitch(
     let bootstrapError: string | undefined;
     let resumed = !!(relocatedNativeId || parked);
     let retryPending = false;
-    if ((toDbKind !== 'acp' || parked) && !nativeBootstrapReady && (relocatedNativeId || parked || !params.skipBootstrap)) {
+    if (
+      (toDbKind !== 'acp' || parked)
+      && !nativeBootstrapReady
+      && (relocatedNativeId || parked || !params.skipBootstrap)
+      && classifyRemoteSessionTransport(row.remoteHostId) !== 'psb'
+    ) {
       assertSwitchCurrent();
       try {
         await bootstrapSwitchedSessionWithThinking(deps, sessionId, thinkingEnabled, !!relocatedNativeId, switchWriteAdmission?.assertCurrent);
@@ -2413,8 +2450,13 @@ export function applyPendingAgentSwitchIfIdle(
           throw new Error('The task subscription account changed');
         }
         throwIfAgentSwitchAborted(opts?.signal);
-        if (opts?.bootstrapAfterSwitch && !result.commitSubscriptionHandoff &&
-            !result.deferForAccountHandoff && !deps.getLiveSession(sessionId)) {
+        if (
+          opts?.bootstrapAfterSwitch
+          && !result.commitSubscriptionHandoff
+          && !result.deferForAccountHandoff
+          && !deps.getLiveSession(sessionId)
+          && classifyRemoteSessionTransport(deps.getSessionRow ? (await deps.getSessionRow(sessionId))?.remoteHostId : undefined) !== 'psb'
+        ) {
           await bootstrapSwitchedSessionWithThinking(deps, sessionId, intent.thinking);
         }
         return;
@@ -2587,7 +2629,7 @@ export async function prepareCleanSafetyRebuildForSession(
   const pluginEngine = isPluginEngineKind(row.agentKind);
   if (
     pluginEngine
-    && (row.remoteHostId || !row.providerId || getDeviceLinkInvokeContext()?.sharedTask || !isPluginEngineSwitchSourceAllowed(row.source))
+    && (classifyRemoteSessionTransport(row.remoteHostId) === 'ssh' || !row.providerId || getDeviceLinkInvokeContext()?.sharedTask || !isPluginEngineSwitchSourceAllowed(row.source))
   ) {
     return false;
   }

@@ -16,6 +16,7 @@ import {
 } from '../../shared/modelGroups.js';
 import { modelGroupRouteFor } from '../../shared/modelGroupRouteFor.js';
 import { parseScheduledModelBaseline } from '../../shared/scheduledModelBaseline.js';
+import { classifyRemoteSessionTransport } from '../maker-host/remote-session-routing.js';
 import { isDisallowedPluginEngineDeviceId } from '../maker-ipc/pluginEngineSessionAdmission.js';
 import {
   pickModelGroupCandidate,
@@ -139,8 +140,10 @@ export async function resolveBoundScheduleModelGroup(
     return { kind: 'follow-target' };
   }
 
-  const sshHostId = request.target.remoteHostId || undefined;
-  const location = request.localOnly || sshHostId ? { agentDeviceId: null } : undefined;
+  const remoteHostId = request.target.remoteHostId || undefined;
+  const isSshRemote = classifyRemoteSessionTransport(remoteHostId) === 'ssh';
+  const sshHostId = isSshRemote ? remoteHostId : undefined;
+  const location = request.localOnly || isSshRemote ? { agentDeviceId: null } : undefined;
   const currentDbAgentKind = asModelGroupAgentKind(request.target.agentKind);
   const sshBuiltinAgent = sshHostId && currentDbAgentKind && currentDbAgentKind !== 'acp'
     ? (currentDbAgentKind === 'cc' ? 'claude-code' : currentDbAgentKind)
@@ -203,7 +206,7 @@ export async function resolveBoundScheduleModelGroup(
       const primaryCandidate = constrainedRoute.candidates[matchingIndices[0]];
       const currentKey = modelGroupCandidateKey(primaryCandidate);
       const facts = await ports.candidateFacts(constrainedRoute, routeContext, {
-        ...(sshHostId ? { sshHostId } : {}),
+        ...(sshHostId ? { sshHostId } : remoteHostId ? { remoteHostId } : {}),
         cachedQuota: true,
         continuingSourceKey: currentKey,
         ...(augmented.failoverCovers?.size ? { failoverCovers: augmented.failoverCovers } : {}),
@@ -260,7 +263,7 @@ export async function resolveBoundScheduleModelGroup(
       selection,
       context: routeContext,
       ...(location ? { location } : {}),
-      ...(sshHostId ? { sshHostId } : {}),
+      ...(sshHostId ? { sshHostId } : remoteHostId ? { remoteHostId } : {}),
     },
     sshBuiltinAgent
       ? { acceptLocalModel: (_view, agent) => agent === sshBuiltinAgent }

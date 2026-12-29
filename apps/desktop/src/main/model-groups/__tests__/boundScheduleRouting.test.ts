@@ -546,6 +546,33 @@ describe('resolveBoundScheduleModelGroup', () => {
     expect(limits?.acceptLocalModel?.({} as ProviderView, 'codex', 'gpt-6.2-sol')).toBe(false);
   });
 
+  it.each(['psb:sess-1', 'mcpr:inst-1'] as const)('passes remoteHostId without sshHostId for %s targets', async (remoteHostId) => {
+    const { ports, resolve } = makePorts();
+    await resolveBoundScheduleModelGroup(ports, {
+      sessionId: 'sess-tunnel',
+      groupId: 'worker',
+      target: {
+        source: 'user',
+        agentKind: 'cc',
+        providerId: 'anthropic',
+        model: 'claude-opus-5-5',
+        remoteHostId,
+        agentDeviceId: null,
+      },
+      localOnly: false,
+    });
+
+    expect(resolve).toHaveBeenCalledTimes(1);
+    const [req, limits] = resolve.mock.calls[0];
+    expect(req).toEqual({
+      selection: { type: 'route', id: 'worker' },
+      context: { scheduled: true },
+      remoteHostId,
+    });
+    expect(req).not.toHaveProperty('sshHostId');
+    expect(limits).toBeUndefined();
+  });
+
   it('returns missing when the group is deleted and unavailable when no candidate can run', async () => {
     const missing = makePorts({ config: { routes: [] } });
     expect(await resolveBoundScheduleModelGroup(missing.ports, {

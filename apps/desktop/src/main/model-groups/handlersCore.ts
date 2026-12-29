@@ -26,6 +26,7 @@ import {
 import { providerShareIdOfAgentDeviceId } from '../../shared/providerShare.js';
 import { isOpenAiQuotaShare, type ProviderShareInsights } from '../../shared/providerShareInsights.js';
 import { isIpcError } from '../../shared/ipc-errors.js';
+import { classifyRemoteSessionTransport } from '../maker-host/remote-session-routing.js';
 import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
 import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent, tapWindowBroadcast } from '../device-link/broadcast-tap.js';
 import { createLogger } from '../logger.js';
@@ -214,9 +215,10 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts & (Model
     context?: ModelGroupResolveRequest['context'],
   ) => {
     if (!target?.remoteHostId) return;
+    const isSshRemote = classifyRemoteSessionTransport(target.remoteHostId) === 'ssh';
     const result = await ports.runtime().resolver.resolve({
       selection, remoteHostId: target.remoteHostId, dryRun: true, cachedQuota: true, context,
-    }, { mekaRemoteHarness: mekaRemoteSessionHarness(target) });
+    }, isSshRemote ? { mekaRemoteHarness: mekaRemoteSessionHarness(target) } : undefined);
     assertCurrent();
     if (result.outcome !== 'routed') {
       throwIpcError('MODEL_SELECTION_UNAVAILABLE', 'The selected route has no source for the current remote Harness');
@@ -348,7 +350,9 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts & (Model
       const previewScope = remote && request.dryRun && request.passiveQuota && readSharedQuota
         ? captureDataOwnerBroadcastScope() : null;
       const runtime = ports.runtime();
-      const harness = mekaRemoteSessionHarness(target);
+      const harness = classifyRemoteSessionTransport(target?.remoteHostId) === 'ssh'
+        ? mekaRemoteSessionHarness(target)
+        : undefined;
       const limits = harness ? { mekaRemoteHarness: harness } : undefined;
       let result = await runtime.resolver.resolve(request, limits);
       if (result.outcome === 'missing') {
@@ -439,7 +443,7 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts & (Model
         const unconfirmedLocalAccount = !confirm && !agentDeviceId && !!accountId;
         const current = await ports.readSessionTarget(sessionId);
         assertCurrent();
-        if (current?.remoteHostId && (agentDeviceId || agentKind !== mekaRemoteSessionHarness(current))) {
+        if (classifyRemoteSessionTransport(current?.remoteHostId) === 'ssh' && (agentDeviceId || agentKind !== mekaRemoteSessionHarness(current))) {
           throwIpcError('MODEL_SELECTION_UNAVAILABLE', 'The selected route does not match the current remote Harness');
         }
         await validateMekaRemoteSelection(current, selection, assertCurrent);

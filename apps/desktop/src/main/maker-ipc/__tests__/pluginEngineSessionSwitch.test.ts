@@ -433,8 +433,6 @@ describe('switching a task onto a plugin engine', () => {
   it.each([
     { name: 'a review task', row: { source: 'review' }, message: '[UNSUPPORTED_CAPABILITY]' },
     { name: 'an SSH task', row: { remoteHostId: 'ssh-host' }, message: '[SSH_HARNESS_SWITCH_UNSUPPORTED]' },
-    { name: 'a PSB task', row: { remoteHostId: 'psb:workspace' }, message: '[UNSUPPORTED_CAPABILITY] MEKA_PSB_HARNESS_SWITCH_UNSUPPORTED' },
-    { name: 'an MCPRouter task', row: { remoteHostId: 'mcpr:instance' }, message: '[UNSUPPORTED_CAPABILITY] MEKA_MCPR_HARNESS_SWITCH_UNSUPPORTED' },
   ])('still refuses $name before staging anything', async ({ row, message }) => {
     const { deps, pendingSwitches } = makeDeps(makeRow(row));
     await expect(performSessionAgentSwitch(deps, {
@@ -442,6 +440,16 @@ describe('switching a task onto a plugin engine', () => {
     })).rejects.toThrow(message);
     expect(pendingSwitches.get('s1')).toBeUndefined();
     expect(deps.admitPluginEngineTarget).not.toHaveBeenCalled();
+  });
+
+  it.each(['psb:workspace', 'mcpr:instance'])('stages switching %s onto a plugin engine and threads remoteHostId', async (remoteHostId) => {
+    const { deps, pendingSwitches } = makeDeps(makeRow({ remoteHostId }));
+    const staged = await performSessionAgentSwitch(deps, {
+      sessionId: 's1', targetAgentKind: 'acp', model: 'default', providerId: ENGINE,
+    });
+    expect(staged).toMatchObject({ deferred: true, agentKind: 'acp', model: 'default' });
+    expect(pendingSwitches.get('s1')).toMatchObject({ targetAgentKind: 'acp', providerId: ENGINE });
+    expect(deps.admitPluginEngineTarget).toHaveBeenCalledWith(expect.objectContaining({ remoteHostId }));
   });
 
   it('allows a plugin task (source=plugin) to switch to and from a plugin engine', async () => {
