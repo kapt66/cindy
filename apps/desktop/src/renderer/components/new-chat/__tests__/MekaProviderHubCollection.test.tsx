@@ -3289,4 +3289,141 @@ describe('Cindy Meka native UnifiedModelPanel pipeline', () => {
       ),
     );
   });
+
+  it('keeps Cindy Meka tab visible and selectable for a locked same-device picker without remoteAgent', async () => {
+    const catalog = makeCatalog({
+      sharedSources: [
+        makeSharedSource({
+          sourceId: 'mhs_same_dev',
+          bindMode: 'own_device',
+          cindyShareId: null,
+          deviceKey: 'dev-own-1',
+          localProviderId: 'openai',
+          providerName: 'OpenAI',
+          models: [
+            {
+              modelId: 'gpt-5.4',
+              modelKey: 'gpt-5.4',
+              displayName: 'GPT-5.4 Same Device',
+              agents: {
+                codex: { wireModelId: 'gpt-5.4', efforts: ['high'], defaultEffort: 'high' },
+              },
+              effectiveStatus: 'open',
+            },
+            {
+              modelId: 'gpt-5.5',
+              modelKey: 'gpt-5.5',
+              displayName: 'GPT-5.5 Same Device',
+              agents: {
+                codex: { wireModelId: 'gpt-5.5', efforts: ['high'], defaultEffort: 'high' },
+              },
+              effectiveStatus: 'open',
+            },
+          ],
+        }),
+      ],
+      managedShareIds: [],
+    });
+    hubCatalogTesting.setSnapshot(catalog);
+    const onProviderChange = vi.fn();
+    const onModelChange = vi.fn();
+    (window as unknown as { electronAPI: unknown }).electronAPI = {
+      deviceLink: {
+        getState: vi.fn(async () => ({ linkStatus: 'online', directDataDeviceIds: ['dev-own-1'] })),
+        onStateChanged: vi.fn(() => () => {}),
+        onStatusChanged: vi.fn(() => () => {}),
+        onRemotePush: vi.fn(() => () => {}),
+        listDevices: vi.fn(async () => [{ deviceId: 'dev-own-1', name: 'Own Mac', online: true }]),
+        invoke: vi.fn(async (_deviceId: string, channel: string) => {
+          if (channel === 'maker:model-favorites:get') {
+            return [];
+          }
+          if (channel === 'maker:provider:models-auto-refresh') {
+            return { ok: true };
+          }
+          if (channel === 'maker:provider:list') {
+            return {
+              providers: [
+                {
+                  id: 'openai',
+                  name: 'OpenAI',
+                  source: 'builtin',
+                  connected: true,
+                  agents: ['codex'],
+                  auth: { method: 'oauth', native: 'codex' },
+                  routing: { codex: {} },
+                  models: {
+                    codex: [
+                      { id: 'gpt-5.4', name: 'GPT-5.4', mode: 'chat', contextWindow: 200_000, efforts: ['high'], defaultEffort: 'high' },
+                      { id: 'gpt-5.5', name: 'GPT-5.5', mode: 'chat', contextWindow: 200_000, efforts: ['high'], defaultEffort: 'high' },
+                    ],
+                  },
+                },
+              ],
+            };
+          }
+          if (channel === 'maker:get-capabilities') {
+            return {
+              hasFastMode: true,
+              effortLevels: [{ id: 'high', displayName: 'High' }],
+              permissionModes: [{ id: 'default', displayName: 'Default' }],
+              availableModels: [
+                { id: 'gpt-5.4', displayName: 'GPT-5.4', contextWindow: 200_000, efforts: ['high'], defaultEffort: 'high' },
+                { id: 'gpt-5.5', displayName: 'GPT-5.5', contextWindow: 200_000, efforts: ['high'], defaultEffort: 'high' },
+              ],
+            };
+          }
+          return null;
+        }),
+      },
+      modelProviders: {
+        list: vi.fn(async () => ({ providers: [] })),
+      },
+      maker: {
+        getModelContextLimit: vi.fn(async () => null),
+      },
+    };
+
+    try {
+      render(
+        <ModelSelector
+          purpose="chat"
+          modelId="gpt-5.4"
+          effort="high"
+          vendorKey="codex"
+          deviceId="dev-own-1"
+          currentProviderId="openai"
+          agentDevice={{ deviceId: 'dev-own-1', name: 'Own Mac' }}
+          remoteAgent={undefined}
+          onProviderChange={onProviderChange}
+          onModelChange={onModelChange}
+          onEffortChange={vi.fn()}
+        />,
+      );
+
+      fireEvent.click(screen.getByRole('button'));
+      const hubTab = await waitFor(() =>
+        screen.getByRole('button', { name: 'Cindy Meka · Engineering Pool' }),
+      );
+      expect(hubTab).toBeTruthy();
+      fireEvent.click(hubTab);
+      expect(hubTab.getAttribute('aria-pressed')).toBe('true');
+      const dialog = screen.getByRole('dialog');
+      await waitFor(() => {
+        expect(dialog.querySelector('[data-testid="meka-hub-assigned-group-header"]')?.textContent).toBe(
+          'Cindy Meka · Engineering Pool',
+        );
+      });
+      const options = Array.from(dialog.querySelectorAll('[role="option"]'));
+      const targetOption = options.find((node) => node.textContent?.includes('GPT-5.5 Same Device'));
+      expect(targetOption, dialog.textContent ?? '').toBeTruthy();
+      expect(targetOption!.getAttribute('aria-disabled')).not.toBe('true');
+      fireEvent.click(targetOption!);
+      await waitFor(() => {
+        expect(onProviderChange).toHaveBeenCalledWith('openai', 'gpt-5.5', 'high', false);
+      });
+    } finally {
+      Reflect.deleteProperty(window, 'electronAPI');
+    }
+  });
 });

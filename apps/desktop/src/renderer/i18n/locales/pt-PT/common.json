@@ -18894,6 +18894,7 @@
         "unassignedGroupHint": "Ainda não foi atribuído nenhum grupo de modelos. Peça a um administrador para atribuir um grupo no PSB.",
         "statusCannotSwitchEngine": "Motor bloqueado",
         "cannotSwitchEngineHint": "Esta tarefa não permite alternar para o motor deste modelo",
+        "cannotRelocateDeviceHint": "Esta tarefa não permite alternar para uma fonte de modelo noutro dispositivo",
         "statusRemoteCodexUnsupported": "Este anfitrião remoto ainda não suporta Codex partilhado (atualize o runtime ou utilize um modelo compatível com Pi)",
         "statusRemoteEngineUnsupported": "Este motor não é suportado em áreas de trabalho remotas"
       }

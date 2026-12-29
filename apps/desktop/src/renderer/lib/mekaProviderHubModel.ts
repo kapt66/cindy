@@ -974,6 +974,7 @@ export function catalogContainsMekaHubSource(
 export type MekaHubFlatRowBlockReason =
   | MekaHubModelBlockReason
   | 'cannot_switch_engine'
+  | 'cannot_relocate_device'
   | 'remote_codex_unsupported'
   | 'remote_engine_unsupported';
 
@@ -1537,9 +1538,12 @@ export function projectMekaHubRows(args: {
         args.scope === 'session' &&
         item.sourceDeviceId !== args.activeDeviceId &&
         !args.canRelocateSharedDevice;
-      if (selectable && (!args.canSelectPluginEngine || acpNeedsRelocate)) {
+      if (selectable && !args.canSelectPluginEngine) {
         selectable = false;
         reasonKind = 'cannot_switch_engine';
+      } else if (selectable && acpNeedsRelocate) {
+        selectable = false;
+        reasonKind = 'cannot_relocate_device';
       }
       const brand = resolveMekaHubModelBrand({
         modelKey: item.model.modelKey,
@@ -1708,9 +1712,12 @@ export function projectMekaHubRows(args: {
         !args.canSwitchBuiltinAgent &&
         (!isBuiltinMekaHubAgent(args.currentAgent) ||
           !item.builtinAgents.includes(args.currentAgent));
-      if (needsRelocate || cannotStayOnCurrentAgent) {
+      if (cannotStayOnCurrentAgent) {
         selectable = false;
         reasonKind = 'cannot_switch_engine';
+      } else if (needsRelocate) {
+        selectable = false;
+        reasonKind = 'cannot_relocate_device';
       }
     }
 
@@ -1833,6 +1840,9 @@ export function mekaHubBlockReasonI18nKey(reason: MekaHubFlatRowBlockReason): st
   }
   if (reason === 'cannot_switch_engine') {
     return 'newChat.modelSelector.mekaHub.cannotSwitchEngineHint';
+  }
+  if (reason === 'cannot_relocate_device') {
+    return 'newChat.modelSelector.mekaHub.cannotRelocateDeviceHint';
   }
   if (reason === 'remote_codex_unsupported') {
     return 'newChat.modelSelector.mekaHub.statusRemoteCodexUnsupported';

@@ -1242,10 +1242,21 @@ function ModelSelectorContentView({
     [receivedShares, mekaHubCatalog, mekaHubDeviceLink, deviceLinkStatus.linkStatus, selectableDevices],
   );
   const pluginEngines = useMemo(() => {
-    if (!psbAutoReview || !requestedPluginEngines) return requestedPluginEngines;
+    const tunnelRemoteHost = isPluginEngineRemoteHostId(remoteHostId);
+    if ((!psbAutoReview && !tunnelRemoteHost) || !requestedPluginEngines) return requestedPluginEngines;
     return {
       ...requestedPluginEngines,
       engines: requestedPluginEngines.engines.filter(engine => {
+        if (tunnelRemoteHost) {
+          if (pluginEngineHostProviderIdFromProviderId(engine.providerId)) return false;
+          if (!engine.deviceId) {
+            if (engine.remoteWorkspace !== true) return false;
+          } else {
+            if (engine.remoteWorkspace !== true && engine.remoteUse?.supported !== true) return false;
+            if (isProviderShareAgentDeviceId(engine.deviceId) && engine.remoteUse?.shareSupported === false) return false;
+          }
+        }
+        if (!psbAutoReview) return true;
         const status = psbAutoReviewDeviceStatus(engine.deviceId, engine.providerId);
         return evaluatePsbAutoReviewCandidate({
           agentKind: 'acp',
@@ -1255,7 +1266,7 @@ function ModelSelectorContentView({
         }).ok;
       }),
     };
-  }, [psbAutoReview, requestedPluginEngines, psbAutoReviewDeviceStatus]);
+  }, [psbAutoReview, remoteHostId, requestedPluginEngines, psbAutoReviewDeviceStatus]);
   const confirmDialog = useOptionalConfirmDialog();
   const pickerGeneration = useRef(0);
   useLayoutEffect(() => () => {
@@ -1273,6 +1284,7 @@ function ModelSelectorContentView({
   const { t, i18n } = useTranslation();
   const favoritePluginModelCount = useFavoritePluginModelCount(pluginModels?.models ?? []);
   const remoteAgentDeviceId = remoteAgent?.selectedDeviceId ?? null;
+  const activeRemoteAgentDeviceId = remoteAgentDeviceId ?? fallbackAgentDeviceId;
   const draftActivePluginEngine = modelGroupsProp?.onAttach && !modelGroupsProp.managedMeta?.pendingSwitch
     ? pluginEngines?.active ?? null
     : null;
@@ -1308,7 +1320,7 @@ function ModelSelectorContentView({
   const { activeSourceRouteAtOpen, customModelGroupActiveAtOpen } = routingMode;
   const homeDeviceId = remoteAgent?.homeDeviceId;
   const isolatedMekaPicker = Boolean(
-    localOnlyReason || providersOverride || homeDeviceId || (deviceIdProp && !remoteAgent),
+    localOnlyReason || providersOverride || homeDeviceId || (deviceIdProp && !remoteAgent && deviceIdProp !== activeRemoteAgentDeviceId),
   );
   const mekaOriginScopeKey = psbAutoReview
     ? 'psb-auto-review'
@@ -1323,19 +1335,19 @@ function ModelSelectorContentView({
   const selectionCatalogDeviceId = activeSourceRouteAtOpen || customModelGroupActiveAtOpen ? null : remoteAgentDeviceId;
   const activeBuiltinSelectedViaHub = useMemo(() => {
     const target = {
-      deviceId: remoteAgentDeviceId,
+      deviceId: activeRemoteAgentDeviceId,
       providerId: currentProviderIdProp ?? null,
       modelId,
     };
     return isSelectionOwnedByMekaHub(mekaHubCatalog, target, mekaHubSelectionOrigin);
-  }, [remoteAgentDeviceId, currentProviderIdProp, modelId, mekaHubSelectionOrigin, mekaHubCatalog]);
+  }, [activeRemoteAgentDeviceId, currentProviderIdProp, modelId, mekaHubSelectionOrigin, mekaHubCatalog]);
   const preferredBrowseDeviceId =
     pluginEngines?.active ||
     activeSourceRouteAtOpen ||
     customModelGroupActiveAtOpen ||
     activeBuiltinSelectedViaHub ||
     isManagedByMekaHub(mekaHubCatalog, {
-      deviceId: remoteAgentDeviceId,
+      deviceId: activeRemoteAgentDeviceId,
       providerId: currentProviderIdProp ?? null,
     })
       ? null
@@ -1447,7 +1459,6 @@ function ModelSelectorContentView({
   const catalogTargetDeviceId = deviceId ? (parseModelCatalogKey(deviceId)?.agentDeviceId ?? deviceId) : null;
   const remoteAgentCatalogOnly = !remoteAgent && Boolean(fallbackAgentDeviceId && catalogTargetDeviceId === fallbackAgentDeviceId);
   const filterRemoteInvocationOnly = remoteAgentBrowsing || remoteAgentCatalogOnly;
-  const activeRemoteAgentDeviceId = remoteAgentDeviceId ?? fallbackAgentDeviceId;
   const remoteCatalogProviders = useMemo(
     () =>
       filterRemoteInvocationOnly
@@ -3731,11 +3742,11 @@ function ModelSelectorContentView({
     const mekaRemoteSupported =
       mekaTargetContext.transport === 'psb' || mekaTargetContext.transport === 'mcpr';
     const mekaHubLocalOnly =
-      Boolean(localOnlyReason) || (!remoteAgent && !mekaRemoteSupported);
+      Boolean(localOnlyReason) || (!remoteAgent && !mekaRemoteSupported && !(!homeDeviceId && deviceIdProp && deviceIdProp === activeRemoteAgentDeviceId));
     const showMekaCollectionTab =
       !providersOverride &&
       !homeDeviceId &&
-      (!deviceIdProp || !!remoteAgent) &&
+      (!deviceIdProp || !!remoteAgent || deviceIdProp === activeRemoteAgentDeviceId) &&
       (mekaHubCatalog.status === 'ready' || mekaHubCatalog.sharedSources.length > 0) &&
       (!mekaHubLocalOnly || hasVisibleLocalSelfMekaHubSource(mekaHubCatalog, unifiedAgents));
     const dismissMekaPick = (applied: boolean) => {
@@ -3752,7 +3763,7 @@ function ModelSelectorContentView({
           modelId: effectivePluginEngines.active.modelId,
         }
       : {
-          deviceId: remoteAgentDeviceId,
+          deviceId: activeRemoteAgentDeviceId,
           providerId: currentProviderId ?? activeSourceId ?? null,
           modelId,
         };
@@ -3800,7 +3811,7 @@ function ModelSelectorContentView({
           ),
         );
       }
-      if ((rowDeviceId !== null || remoteAgentDeviceId !== null) && remoteAgent?.onRelocate) {
+      if ((rowDeviceId !== null || activeRemoteAgentDeviceId !== null) && remoteAgent?.onRelocate) {
         return finish(
           runLiveWrite(() =>
             remoteAgent.onRelocate!({
@@ -3815,7 +3826,7 @@ function ModelSelectorContentView({
           ),
         );
       }
-      if (rowDeviceId !== remoteAgentDeviceId) {
+      if (rowDeviceId !== activeRemoteAgentDeviceId) {
         return false;
       }
       const crossEngineHandler = !dismiss && sessionEngineFilter?.onCrossEngineConfigure
@@ -3882,7 +3893,7 @@ function ModelSelectorContentView({
                   : {}),
               }
             : {
-                deviceId: remoteAgentDeviceId,
+                deviceId: activeRemoteAgentDeviceId,
                 providerId: currentProviderId ?? activeSourceId ?? null,
                 modelId,
                 agent: effectiveCurrentAgentKind,
@@ -4976,7 +4987,7 @@ export function ModelSelector({
     localOnlyReason ||
       providersOverride ||
       remoteAgent?.homeDeviceId ||
-      (deviceId && !remoteAgent),
+      (deviceId && !remoteAgent && deviceId !== (agentDevice?.deviceId ?? null)),
   );
   const mekaOriginScopeKey =
     executionTarget === 'psb-auto-review'

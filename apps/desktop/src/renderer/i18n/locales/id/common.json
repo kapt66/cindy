@@ -18864,6 +18864,7 @@
         "unassignedGroupHint": "Belum ada grup model yang ditetapkan. Minta admin untuk menetapkan grup di konsol PSB.",
         "statusCannotSwitchEngine": "Mesin terkunci",
         "cannotSwitchEngineHint": "Tugas ini tidak mendukung pergantian ke mesin model ini",
+        "cannotRelocateDeviceHint": "Tugas ini tidak mendukung pergantian ke sumber model di perangkat lain",
         "statusRemoteCodexUnsupported": "Host jarak jauh ini belum mendukung Codex bersama (tingkatkan runtime atau gunakan model yang mendukung Pi)",
         "statusRemoteEngineUnsupported": "Mesin ini tidak didukung di ruang kerja jarak jauh"
       }

@@ -694,9 +694,9 @@ describe('mekaProviderHubModel', () => {
       canSelectPluginEngine: true,
     });
     expect(localSessionNoRelocate.map((row) => [row.source.sourceId, row.selectable, row.reasonKind])).toEqual([
-      ['mhs_share', false, 'cannot_switch_engine'],
+      ['mhs_share', false, 'cannot_relocate_device'],
       ['mhs_local', true, 'ready'],
-      ['mhs_acp', false, 'cannot_switch_engine'],
+      ['mhs_acp', false, 'cannot_relocate_device'],
     ]);
 
     const remoteSessionNoRelocate = projectMekaHubRows({
@@ -712,9 +712,12 @@ describe('mekaProviderHubModel', () => {
     });
     expect(remoteSessionNoRelocate.map((row) => [row.source.sourceId, row.selectable, row.reasonKind])).toEqual([
       ['mhs_share', true, 'ready'],
-      ['mhs_local', false, 'cannot_switch_engine'],
-      ['mhs_acp', false, 'cannot_switch_engine'],
+      ['mhs_local', false, 'cannot_relocate_device'],
+      ['mhs_acp', false, 'cannot_relocate_device'],
     ]);
+    expect(mekaHubBlockReasonI18nKey('cannot_relocate_device')).toBe(
+      'newChat.modelSelector.mekaHub.cannotRelocateDeviceHint',
+    );
 
     expect(
       resolveMekaHubModelBrand({
@@ -936,7 +939,7 @@ describe('mekaProviderHubModel', () => {
     expect(claudeRow?.entry.capabilities['claude-code']?.supportsUltrafastMode).toBe(true);
     expect(claudeRow?.entry.capabilities.pi?.thinkingToggle).toBe(true);
     expect(claudeRow?.selectable).toBe(false);
-    expect(claudeRow?.reasonKind).toBe('cannot_switch_engine');
+    expect(claudeRow?.reasonKind).toBe('cannot_relocate_device');
 
     const sameDeviceRow = projected.find((row) => row.source.sourceId === 'mhs_share_same_dev');
     expect(sameDeviceRow?.selectable).toBe(true);

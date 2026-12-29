@@ -18867,6 +18867,7 @@
         "unassignedGroupHint": "尚未指派模型分組，請聯絡管理員在 PSB 後台指派分組",
         "statusCannotSwitchEngine": "無法切換引擎",
         "cannotSwitchEngineHint": "目前任務不支援切換至此模型的引擎",
+        "cannotRelocateDeviceHint": "目前任務不支援切換至其他裝置的模型來源",
         "statusRemoteCodexUnsupported": "目前遠端節點暫不支援共享 Codex（請升級遠端執行環境或改用支援 Pi 的模型）",
         "statusRemoteEngineUnsupported": "遠端工作區暫不支援此引擎"
       }
