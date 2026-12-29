@@ -252,7 +252,12 @@ function MekaHubRowSourceDetails({
   const detailLines = quota
     ? quota.windows.map((window) => formatMekaHubQuotaWindowLine(window, nowMs, t))
     : [];
-  const titleText = detailLines.length > 0 ? [label, ...detailLines].join(' · ') : label;
+  const accountCountLabel =
+    quota?.accountCount && quota.accountCount > 1
+      ? t('providerGroup.member.accountCount', { count: quota.accountCount })
+      : null;
+  const titleParts = [label, ...(accountCountLabel ? [accountCountLabel] : []), ...detailLines];
+  const titleText = titleParts.join(' · ');
   const exhaustedOrLimited = Boolean(quota && (quota.isExhausted || quota.isShortTermLimited));
   const percentColorClass = quota
     ? exhaustedOrLimited
@@ -331,7 +336,15 @@ function MekaHubGroupQuotaSummary({
       {rollup.sources.map((entry) => (
         <div key={entry.source.sourceId} className="space-y-0.5">
           <div className="font-medium">
-            {[entry.source.providerName, entry.source.ownerName].filter(Boolean).join(' · ')}
+            {[
+              entry.source.providerName,
+              entry.source.ownerName,
+              entry.accountCount && entry.accountCount > 1
+                ? t('providerGroup.member.accountCount', { count: entry.accountCount })
+                : null,
+            ]
+              .filter(Boolean)
+              .join(' · ')}
           </div>
           {entry.windows.map((window, index) => (
             <div

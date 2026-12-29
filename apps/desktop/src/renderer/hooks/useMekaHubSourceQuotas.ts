@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import type { TFunction } from 'i18next';
 import type { ProviderView } from '@cindy/model-providers';
 import type {
@@ -12,6 +12,7 @@ import type { GhostHarnessUsage } from '@cindy/plugin-protocol';
 import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
+  subscribeDataOwnerGeneration,
   type DataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import { quotaSeverity, type QuotaSeverity } from '@/components/status/QuotaBar';
@@ -60,6 +61,31 @@ import {
   type XaiSubscriptionUsageSnapshot,
 } from '../../shared/xaiSubscriptionUsage';
 
+export interface MekaHubQuotaAccountView {
+  readonly state:
+    | 'ready'
+    | 'limited'
+    | 'unavailable'
+    | 'unsupported'
+    | 'offline'
+    | 'needs-update'
+    | 'unlimited';
+  readonly updatedAt: number | null;
+  readonly windows: readonly MekaHubQuotaWindow[];
+}
+
+interface SourceQuotaFetchPayload {
+  readonly summary: MekaHubQuotaSummary | null;
+  readonly accounts: readonly MekaHubQuotaAccountView[];
+}
+
+const EMPTY_FETCH_PAYLOAD: SourceQuotaFetchPayload = {
+  summary: null,
+  accounts: [],
+};
+
+const EMPTY_LIVE_ENTRIES: ReadonlyMap<string, SourceQuotaFetchPayload> = new Map();
+
 const QUOTA_CACHE_TTL_MS = 30_000;
 const MAX_CONCURRENT_QUOTA_FETCHES = 4;
 
@@ -67,12 +93,23 @@ interface CachedSourceQuota {
   owner: DataOwnerGeneration;
   fetchedAt: number;
   summary: MekaHubQuotaSummary | null;
+  accounts: readonly MekaHubQuotaAccountView[];
 }
 
 const sourceQuotaCache = new Map<string, CachedSourceQuota>();
-const inFlightQuotaReads = new Map<string, Promise<MekaHubQuotaSummary | null>>();
+const inFlightQuotaReads = new Map<string, Promise<SourceQuotaFetchPayload>>();
 let activeQuotaFetchCount = 0;
 const pendingQuotaFetchQueue: Array<() => void> = [];
+
+function dataOwnerKey(owner: DataOwnerGeneration | null | undefined): string {
+  return `${owner?.dataOwnerId ?? ''}:${owner?.generation ?? 0}`;
+}
+
+function subscribeOwner(listener: () => void): () => void {
+  return typeof subscribeDataOwnerGeneration === 'function'
+    ? subscribeDataOwnerGeneration(listener)
+    : () => {};
+}
 
 function runWithQuotaConcurrency<T>(task: () => Promise<T>): Promise<T> {
   return new Promise<T>((resolve, reject) => {
@@ -186,39 +223,61 @@ function aggregateQuotaSummaries(
   };
 }
 
+function normalizeShareInsightsPayload(
+  insights: ProviderShareInsights | null | undefined,
+  nowMs = Date.now(),
+): SourceQuotaFetchPayload {
+  if (!insights || typeof insights !== 'object') return EMPTY_FETCH_PAYLOAD;
+  if (insights.status?.quota === 'disabled' || insights.capabilities?.quota === false) {
+    return {
+      summary: {
+        state: 'disabled',
+        updatedAt: nowMs,
+        windows: [],
+      },
+      accounts: [],
+    };
+  }
+  if (insights.status?.quota !== 'ready' || !insights.quota?.accounts?.length) {
+    return EMPTY_FETCH_PAYLOAD;
+  }
+  const effectiveAccounts = insights.quota.accounts.filter(
+    (account): account is ProviderShareQuotaAccount => Boolean(account) && account.state !== 'unsupported',
+  );
+  if (effectiveAccounts.length === 0) return EMPTY_FETCH_PAYLOAD;
+
+  const accountViews: MekaHubQuotaAccountView[] = [];
+  const accountSummaries: MekaHubQuotaSummary[] = [];
+  for (const account of effectiveAccounts) {
+    const updatedAt =
+      typeof account.updatedAt === 'number' && Number.isFinite(account.updatedAt) && account.updatedAt > 0
+        ? account.updatedAt
+        : null;
+    const windows = account.state === 'ready' ? normalizeShareAccountWindows(account, nowMs) : [];
+    accountViews.push({
+      state: account.state,
+      updatedAt,
+      windows,
+    });
+    if (account.state === 'ready' && windows.length > 0) {
+      accountSummaries.push({
+        state: 'available',
+        updatedAt: updatedAt ?? nowMs,
+        windows,
+      });
+    }
+  }
+  return {
+    summary: aggregateQuotaSummaries(accountSummaries, nowMs, effectiveAccounts.length),
+    accounts: accountViews,
+  };
+}
+
 export function normalizeShareInsightsToQuotaSummary(
   insights: ProviderShareInsights | null | undefined,
   nowMs = Date.now(),
 ): MekaHubQuotaSummary | null {
-  if (!insights || typeof insights !== 'object') return null;
-  if (insights.status?.quota === 'disabled' || insights.capabilities?.quota === false) {
-    return {
-      state: 'disabled',
-      updatedAt: nowMs,
-      windows: [],
-    };
-  }
-  if (insights.status?.quota !== 'ready' || !insights.quota?.accounts?.length) {
-    return null;
-  }
-  const readyAccounts = insights.quota.accounts.filter((account) => account.state === 'ready');
-  if (readyAccounts.length === 0) return null;
-
-  const accountSummaries: MekaHubQuotaSummary[] = [];
-  for (const account of readyAccounts) {
-    const windows = normalizeShareAccountWindows(account, nowMs);
-    if (windows.length === 0) continue;
-    const updatedAt =
-      typeof account.updatedAt === 'number' && Number.isFinite(account.updatedAt) && account.updatedAt > 0
-        ? account.updatedAt
-        : nowMs;
-    accountSummaries.push({
-      state: 'available',
-      updatedAt,
-      windows,
-    });
-  }
-  return aggregateQuotaSummaries(accountSummaries, nowMs, readyAccounts.length);
+  return normalizeShareInsightsPayload(insights, nowMs).summary;
 }
 
 export function normalizePluginUsageToQuotaSummary(
@@ -483,43 +542,62 @@ type ElectronQuotaApi = {
   };
 };
 
+function normalizeSubscriptionPoolPayload(
+  pool: SubscriptionPoolView | null | undefined,
+  isPlugin: boolean,
+  nowMs = Date.now(),
+): SourceQuotaFetchPayload {
+  if (!pool || typeof pool !== 'object' || pool.configured !== true || !Array.isArray(pool.accounts)) {
+    return EMPTY_FETCH_PAYLOAD;
+  }
+  const effectivePoolAccounts = pool.accounts.filter(
+    (account) => !account.paused && account.status !== 'signed-out',
+  );
+  if (effectivePoolAccounts.length === 0) return EMPTY_FETCH_PAYLOAD;
+
+  const accountViews: MekaHubQuotaAccountView[] = [];
+  const accountSummaries: MekaHubQuotaSummary[] = [];
+  for (const account of effectivePoolAccounts) {
+    let normalized: MekaHubQuotaSummary | null = null;
+    if ((account.status === 'ready' || account.status === 'limited') && account.usage) {
+      const usage = account.usage as NonNullable<typeof account.usage> & {
+        xai?: XaiSubscriptionUsageSnapshot;
+      };
+      if (isPlugin || usage.plugin) {
+        normalized = normalizePluginUsageToQuotaSummary(usage.plugin, nowMs);
+      } else if (usage.codex) {
+        normalized = normalizeCodexRateLimitsToQuotaSummary(usage.codex, nowMs);
+      } else if (usage.claude) {
+        normalized = normalizeClaudeSubscriptionToQuotaSummary(usage.claude, nowMs);
+      } else if (usage.xai) {
+        normalized = normalizeXaiSubscriptionToQuotaSummary(usage.xai, nowMs);
+      }
+      if (normalized) {
+        accountSummaries.push(normalized);
+      }
+    }
+    const accountState: MekaHubQuotaAccountView['state'] =
+      account.status === 'ready' || account.status === 'limited' || account.status === 'unavailable'
+        ? account.status
+        : 'unavailable';
+    accountViews.push({
+      state: accountState,
+      updatedAt: normalized ? normalized.updatedAt : null,
+      windows: normalized ? normalized.windows : [],
+    });
+  }
+  return {
+    summary: aggregateQuotaSummaries(accountSummaries, nowMs, effectivePoolAccounts.length),
+    accounts: accountViews,
+  };
+}
+
 export function normalizeSubscriptionPoolToQuotaSummary(
   pool: SubscriptionPoolView | null | undefined,
   isPlugin: boolean,
   nowMs = Date.now(),
 ): MekaHubQuotaSummary | null {
-  if (!pool || typeof pool !== 'object' || pool.configured !== true || !Array.isArray(pool.accounts)) {
-    return null;
-  }
-  const activeReady = pool.accounts.filter((account) => !account.paused && account.status === 'ready');
-  const candidates =
-    activeReady.length > 0
-      ? activeReady
-      : pool.accounts.filter((account) => !account.paused && account.status === 'limited' && Boolean(account.usage));
-  if (candidates.length === 0) return null;
-
-  const accountSummaries: MekaHubQuotaSummary[] = [];
-  for (const account of candidates) {
-    const usage = account.usage as
-      | (NonNullable<typeof account.usage> & { xai?: XaiSubscriptionUsageSnapshot })
-      | undefined;
-    if (!usage) continue;
-    let normalized: MekaHubQuotaSummary | null = null;
-    if (isPlugin || usage.plugin) {
-      normalized = normalizePluginUsageToQuotaSummary(usage.plugin, nowMs);
-    } else if (usage.codex) {
-      normalized = normalizeCodexRateLimitsToQuotaSummary(usage.codex, nowMs);
-    } else if (usage.claude) {
-      normalized = normalizeClaudeSubscriptionToQuotaSummary(usage.claude, nowMs);
-    } else if (usage.xai) {
-      normalized = normalizeXaiSubscriptionToQuotaSummary(usage.xai, nowMs);
-    }
-    if (normalized) {
-      accountSummaries.push(normalized);
-    }
-  }
-  if (accountSummaries.length === 0) return null;
-  return aggregateQuotaSummaries(accountSummaries, nowMs, accountSummaries.length);
+  return normalizeSubscriptionPoolPayload(pool, isPlugin, nowMs).summary;
 }
 
 async function fetchAccountPoolQuota(
@@ -527,53 +605,57 @@ async function fetchAccountPoolQuota(
   source: MekaProviderHubSharedSource,
   isPlugin: boolean,
   nowMs: number,
-): Promise<MekaHubQuotaSummary | null> {
+): Promise<SourceQuotaFetchPayload> {
   try {
     let rawPool: unknown = null;
     if (source.bindMode === 'local_self') {
       const command = electronAPI?.subscriptionAccounts?.command;
-      if (!command) return null;
+      if (!command) return EMPTY_FETCH_PAYLOAD;
       rawPool = await command({ action: 'read', providerId: source.localProviderId });
     } else if (source.bindMode === 'own_device') {
       const invoke = electronAPI?.deviceLink?.invoke;
-      if (!invoke) return null;
+      if (!invoke) return EMPTY_FETCH_PAYLOAD;
       rawPool = await invoke(source.hostDeviceId, SUBSCRIPTION_ACCOUNTS_CHANNEL, [
         { action: 'read', providerId: source.localProviderId },
       ]);
     } else {
-      return null;
+      return EMPTY_FETCH_PAYLOAD;
     }
-    return normalizeSubscriptionPoolToQuotaSummary(
+    return normalizeSubscriptionPoolPayload(
       rawPool as SubscriptionPoolView | null | undefined,
       isPlugin,
       nowMs,
     );
   } catch {
-    return null;
+    return EMPTY_FETCH_PAYLOAD;
   }
+}
+
+function singleAccountPayload(summary: MekaHubQuotaSummary | null): SourceQuotaFetchPayload {
+  return summary ? { summary, accounts: [] } : EMPTY_FETCH_PAYLOAD;
 }
 
 async function fetchSourceQuota(
   owner: DataOwnerGeneration,
   source: MekaProviderHubSharedSource,
   liveProvider: ProviderView | undefined,
-): Promise<MekaHubQuotaSummary | null> {
+): Promise<SourceQuotaFetchPayload> {
   const nowMs = Date.now();
   const electronAPI = (window as unknown as { electronAPI?: ElectronQuotaApi }).electronAPI;
 
   if (source.bindMode === 'share') {
-    if (!source.cindyShareId) return null;
+    if (!source.cindyShareId) return EMPTY_FETCH_PAYLOAD;
     const command = electronAPI?.providerShare?.command;
-    if (!command) return null;
+    if (!command) return EMPTY_FETCH_PAYLOAD;
     try {
       const result = (await command({
         action: 'insights',
         shareId: source.cindyShareId,
         includeUsage: false,
       })) as ProviderShareInsights | null;
-      return normalizeShareInsightsToQuotaSummary(result, Date.now());
+      return normalizeShareInsightsPayload(result, Date.now());
     } catch {
-      return null;
+      return EMPTY_FETCH_PAYLOAD;
     }
   }
 
@@ -582,8 +664,8 @@ async function fetchSourceQuota(
   const family = isPlugin ? null : resolveBuiltinSubscriptionFamily(source, liveProvider);
 
   if (isPlugin || family !== null) {
-    const poolSummary = await fetchAccountPoolQuota(electronAPI, source, isPlugin, Date.now());
-    if (poolSummary) return poolSummary;
+    const poolPayload = await fetchAccountPoolQuota(electronAPI, source, isPlugin, Date.now());
+    if (poolPayload.summary) return poolPayload;
   }
 
   if (isPlugin) {
@@ -592,13 +674,13 @@ async function fetchSourceQuota(
     try {
       const read = readPluginEngineUsage(owner, targetDeviceId, engineKey);
       const usage = await read.result;
-      return normalizePluginUsageToQuotaSummary(usage, Date.now());
+      return singleAccountPayload(normalizePluginUsageToQuotaSummary(usage, Date.now()));
     } catch {
-      return null;
+      return EMPTY_FETCH_PAYLOAD;
     }
   }
 
-  if (!family) return null;
+  if (!family) return EMPTY_FETCH_PAYLOAD;
   const providerId = source.localProviderId;
 
   if (source.bindMode === 'local_self') {
@@ -608,30 +690,32 @@ async function fetchSourceQuota(
         if (reader) {
           const result = providerId && providerId !== 'openai' ? await reader(providerId) : await reader();
           const normalized = normalizeCodexRateLimitsToQuotaSummary(result, nowMs);
-          if (normalized) return normalized;
+          if (normalized) return singleAccountPayload(normalized);
         }
         const fallbackReader = electronAPI?.maker?.usage?.getAccountUsage;
-        if (!fallbackReader) return null;
+        if (!fallbackReader) return EMPTY_FETCH_PAYLOAD;
         const fallbackResult = await fallbackReader('codex', providerId);
-        return normalizeCodexRateLimitsToQuotaSummary(fallbackResult as CodexRateLimitsInput | null, nowMs);
+        return singleAccountPayload(
+          normalizeCodexRateLimitsToQuotaSummary(fallbackResult as CodexRateLimitsInput | null, nowMs),
+        );
       }
       if (family === 'claude') {
         const reader = electronAPI?.maker?.usage?.getClaudeSubscription;
-        if (!reader) return null;
+        if (!reader) return EMPTY_FETCH_PAYLOAD;
         const result = await reader(providerId);
-        return normalizeClaudeSubscriptionToQuotaSummary(result, nowMs);
+        return singleAccountPayload(normalizeClaudeSubscriptionToQuotaSummary(result, nowMs));
       }
       const reader = electronAPI?.maker?.usage?.getXaiSubscription;
-      if (!reader) return null;
+      if (!reader) return EMPTY_FETCH_PAYLOAD;
       const result = await reader(providerId);
-      return normalizeXaiSubscriptionToQuotaSummary(result, nowMs);
+      return singleAccountPayload(normalizeXaiSubscriptionToQuotaSummary(result, nowMs));
     } catch {
-      return null;
+      return EMPTY_FETCH_PAYLOAD;
     }
   }
 
   const invoke = electronAPI?.deviceLink?.invoke;
-  if (!invoke) return null;
+  if (!invoke) return EMPTY_FETCH_PAYLOAD;
   try {
     if (family === 'codex') {
       const args = providerId === 'openai' ? [providerId, DEFAULT_ACCOUNT_USAGE_SCOPE] : [providerId];
@@ -640,7 +724,7 @@ async function fetchSourceQuota(
           | CodexRateLimitsInput
           | null;
         const normalized = normalizeCodexRateLimitsToQuotaSummary(result, nowMs);
-        if (normalized) return normalized;
+        if (normalized) return singleAccountPayload(normalized);
       } catch {
       }
       const fallbackArgs =
@@ -650,7 +734,7 @@ async function fetchSourceQuota(
       const fallbackResult = (await invoke(source.hostDeviceId, 'maker:usage:account', fallbackArgs)) as
         | CodexRateLimitsInput
         | null;
-      return normalizeCodexRateLimitsToQuotaSummary(fallbackResult, nowMs);
+      return singleAccountPayload(normalizeCodexRateLimitsToQuotaSummary(fallbackResult, nowMs));
     }
     if (family === 'claude') {
       const args =
@@ -658,14 +742,14 @@ async function fetchSourceQuota(
       const result = (await invoke(source.hostDeviceId, 'maker:usage:claude-subscription', args)) as
         | ClaudeSubscriptionUsageSnapshot
         | null;
-      return normalizeClaudeSubscriptionToQuotaSummary(result, nowMs);
+      return singleAccountPayload(normalizeClaudeSubscriptionToQuotaSummary(result, nowMs));
     }
     const result = (await invoke(source.hostDeviceId, 'maker:usage:xai-subscription', [providerId])) as
       | XaiSubscriptionUsageSnapshot
       | null;
-    return normalizeXaiSubscriptionToQuotaSummary(result, nowMs);
+    return singleAccountPayload(normalizeXaiSubscriptionToQuotaSummary(result, nowMs));
   } catch {
-    return null;
+    return EMPTY_FETCH_PAYLOAD;
   }
 }
 
@@ -704,6 +788,7 @@ export interface UseMekaHubSourceQuotasArgs {
 
 export interface UseMekaHubSourceQuotasResult {
   quotaBySourceId: ReadonlyMap<string, MekaHubQuotaSummary>;
+  accountsBySourceId: ReadonlyMap<string, readonly MekaHubQuotaAccountView[]>;
   nowMs: number;
 }
 
@@ -714,9 +799,20 @@ export function useMekaHubSourceQuotas({
   remoteGroups,
   deviceLink,
 }: UseMekaHubSourceQuotasArgs): UseMekaHubSourceQuotasResult {
-  const [liveMap, setLiveMap] = useState<ReadonlyMap<string, MekaHubQuotaSummary | null>>(() => new Map());
+  const currentOwner = useSyncExternalStore(subscribeOwner, getDataOwnerGeneration);
+  const currentOwnerKey = dataOwnerKey(currentOwner);
+  const [liveState, setLiveState] = useState<{
+    ownerKey: string;
+    entries: ReadonlyMap<string, SourceQuotaFetchPayload>;
+  }>(() => ({
+    ownerKey: currentOwnerKey,
+    entries: EMPTY_LIVE_ENTRIES,
+  }));
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const groupStatus = catalog.assignedGroup?.status ?? null;
+
+  const activeLiveEntries =
+    liveState.ownerKey === currentOwnerKey ? liveState.entries : EMPTY_LIVE_ENTRIES;
 
   const activeSources = useMemo(() => {
     const deduped: MekaProviderHubSharedSource[] = [];
@@ -740,18 +836,22 @@ export function useMekaHubSourceQuotas({
     if (!enabled || activeSources.length === 0) return;
     let cancelled = false;
     const owner = getDataOwnerGeneration();
+    const ownerKey = dataOwnerKey(owner);
     const now = Date.now();
     setNowMs(now);
 
-    const immediateUpdates = new Map<string, MekaHubQuotaSummary | null>();
+    const immediateUpdates = new Map<string, SourceQuotaFetchPayload>();
     const toFetch: MekaProviderHubSharedSource[] = [];
 
     for (const source of activeSources) {
       if (source.quotaSummary?.state === 'disabled') {
         immediateUpdates.set(source.sourceId, {
-          state: 'disabled',
-          updatedAt: source.quotaSummary.updatedAt,
-          windows: [],
+          summary: {
+            state: 'disabled',
+            updatedAt: source.quotaSummary.updatedAt,
+            windows: [],
+          },
+          accounts: [],
         });
         continue;
       }
@@ -762,23 +862,28 @@ export function useMekaHubSourceQuotas({
         isDataOwnerGenerationCurrent(cached.owner) &&
         now - cached.fetchedAt < QUOTA_CACHE_TTL_MS
       ) {
-        immediateUpdates.set(source.sourceId, cached.summary);
+        immediateUpdates.set(source.sourceId, {
+          summary: cached.summary,
+          accounts: cached.accounts,
+        });
         continue;
       }
       toFetch.push(source);
     }
 
     if (immediateUpdates.size > 0) {
-      setLiveMap((prev) => {
-        let changed = false;
-        const next = new Map(prev);
-        for (const [sourceId, summary] of immediateUpdates) {
-          if (next.get(sourceId) !== summary) {
-            next.set(sourceId, summary);
+      setLiveState((prev) => {
+        const sameOwner = prev.ownerKey === ownerKey;
+        let changed = !sameOwner;
+        const next = sameOwner ? new Map(prev.entries) : new Map<string, SourceQuotaFetchPayload>();
+        for (const [sourceId, payload] of immediateUpdates) {
+          const existing = next.get(sourceId);
+          if (existing?.summary !== payload.summary || existing?.accounts !== payload.accounts) {
+            next.set(sourceId, payload);
             changed = true;
           }
         }
-        return changed ? next : prev;
+        return changed ? { ownerKey, entries: next } : prev;
       });
     }
 
@@ -790,11 +895,16 @@ export function useMekaHubSourceQuotas({
       if (!promise) {
         const liveProvider = findLiveProviderForSource(source, localProviders, remoteGroups);
         promise = runWithQuotaConcurrency(() => fetchSourceQuota(owner, source, liveProvider))
-          .then((summary) => {
+          .then((payload) => {
             if (isDataOwnerGenerationCurrent(owner)) {
-              sourceQuotaCache.set(key, { owner, fetchedAt: Date.now(), summary });
+              sourceQuotaCache.set(key, {
+                owner,
+                fetchedAt: Date.now(),
+                summary: payload.summary,
+                accounts: payload.accounts,
+              });
             }
-            return summary;
+            return payload;
           })
           .finally(() => {
             if (inFlightQuotaReads.get(key) === promise) {
@@ -804,14 +914,18 @@ export function useMekaHubSourceQuotas({
         inFlightQuotaReads.set(key, promise);
       }
 
-      void promise.then((summary) => {
+      void promise.then((payload) => {
         if (cancelled || !isDataOwnerGenerationCurrent(owner)) return;
         setNowMs(Date.now());
-        setLiveMap((prev) => {
-          if (prev.get(source.sourceId) === summary) return prev;
-          const next = new Map(prev);
-          next.set(source.sourceId, summary);
-          return next;
+        setLiveState((prev) => {
+          const sameOwner = prev.ownerKey === ownerKey;
+          const existing = sameOwner ? prev.entries.get(source.sourceId) : undefined;
+          if (sameOwner && existing?.summary === payload.summary && existing?.accounts === payload.accounts) {
+            return prev;
+          }
+          const next = sameOwner ? new Map(prev.entries) : new Map<string, SourceQuotaFetchPayload>();
+          next.set(source.sourceId, payload);
+          return { ownerKey, entries: next };
         });
       });
     }
@@ -819,21 +933,41 @@ export function useMekaHubSourceQuotas({
     return () => {
       cancelled = true;
     };
-  }, [activeSources, enabled, localProviders, remoteGroups]);
+  }, [activeSources, currentOwnerKey, enabled, localProviders, remoteGroups]);
 
   const quotaBySourceId = useMemo(() => {
     const result = new Map<string, MekaHubQuotaSummary>();
     for (const source of catalog.sharedSources) {
       if (result.has(source.sourceId)) continue;
-      const effective = readEffectiveQuotaSummary(source, liveMap.get(source.sourceId), nowMs);
+      const effective = readEffectiveQuotaSummary(
+        source,
+        activeLiveEntries.get(source.sourceId)?.summary,
+        nowMs,
+      );
       if (effective) {
         result.set(source.sourceId, effective);
       }
     }
     return result;
-  }, [catalog.sharedSources, liveMap, nowMs]);
+  }, [activeLiveEntries, catalog.sharedSources, nowMs]);
 
-  return { quotaBySourceId, nowMs };
+  const accountsBySourceId = useMemo(() => {
+    const result = new Map<string, readonly MekaHubQuotaAccountView[]>();
+    for (const source of catalog.sharedSources) {
+      if (result.has(source.sourceId)) continue;
+      const effective = quotaBySourceId.get(source.sourceId);
+      if (effective?.state === 'disabled' || source.quotaSummary?.state === 'disabled') {
+        continue;
+      }
+      const entry = activeLiveEntries.get(source.sourceId);
+      if (entry && entry.accounts.length > 0) {
+        result.set(source.sourceId, entry.accounts);
+      }
+    }
+    return result;
+  }, [activeLiveEntries, catalog.sharedSources, quotaBySourceId]);
+
+  return { quotaBySourceId, accountsBySourceId, nowMs };
 }
 
 export function resetMekaHubSourceQuotasCacheForTest(): void {
@@ -870,6 +1004,7 @@ export interface ResolvedMekaHubModelQuota {
   readonly isShortTermLimited: boolean;
   readonly isShortTermLow: boolean;
   readonly resetPending: boolean;
+  readonly accountCount?: number;
 }
 
 function normalizedModelIdCandidates(
@@ -1038,7 +1173,19 @@ export function resolveMekaHubModelQuota(
     isShortTermLimited,
     isShortTermLow,
     resetPending: primary.resetPending,
+    ...(typeof summary.accountCount === 'number' && summary.accountCount > 1
+      ? { accountCount: summary.accountCount }
+      : {}),
   };
+}
+
+export function resolveMekaHubQuotaWindows(
+  windows: readonly MekaHubQuotaWindow[],
+  nowMs: number,
+): MekaHubResolvedQuotaWindow[] {
+  return windows
+    .map((window) => toResolvedWindow(window, nowMs))
+    .filter((item): item is MekaHubResolvedQuotaWindow => item !== null);
 }
 
 export interface MekaHubSourceQuotaSummaryItem {
@@ -1050,6 +1197,7 @@ export interface MekaHubSourceQuotaSummaryItem {
   readonly hasShortTermLimited: boolean;
   readonly hasShortTermLow: boolean;
   readonly severity: QuotaSeverity;
+  readonly accountCount?: number;
 }
 
 export interface MekaHubQuotasRollup {
@@ -1106,6 +1254,9 @@ export function summarizeMekaHubQuotas(
       hasShortTermLimited,
       hasShortTermLow,
       severity,
+      ...(typeof summary.accountCount === 'number' && summary.accountCount > 1
+        ? { accountCount: summary.accountCount }
+        : {}),
     });
   }
 

@@ -1,6 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { renderHook, waitFor } from '@testing-library/react';
+import { act, renderHook, waitFor } from '@testing-library/react';
+import {
+  __testing as dataOwnerTesting,
+  setDataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 import {
   createEmptyMekaProviderHubCatalogSnapshot,
   type MekaHubQuotaSummary,
@@ -92,6 +96,7 @@ describe('useMekaHubSourceQuotas', () => {
   afterEach(() => {
     vi.restoreAllMocks();
     resetMekaHubSourceQuotasCacheForTest();
+    dataOwnerTesting.reset();
   });
 
   it('fetches once per unique active online sourceId, skips non-ready sources, and respects enabled=false', async () => {
@@ -1172,5 +1177,271 @@ describe('useMekaHubSourceQuotas', () => {
         nowMs,
       }),
     ).toBeNull();
+  });
+
+  it('preserves effective pool accountCount and sanitized accountsBySourceId for share with unavailable slots and own_device with limited slots', async () => {
+    const nowMs = Date.now();
+    const futureMs = nowMs + 4 * 60 * 60 * 1000;
+    const futureSec = Math.floor(futureMs / 1000);
+
+    providerShareCommand.mockResolvedValue({
+      version: 1,
+      capabilities: { quota: true, usage: false },
+      status: { quota: 'ready', usage: 'not-requested' },
+      quota: {
+        group: true,
+        partial: true,
+        accounts: [
+          {
+            state: 'ready',
+            updatedAt: nowMs - 1_000,
+            windows: [
+              { kind: 'week', label: null, remainingPercent: 80, resetsAt: futureMs, windowMinutes: 10080 },
+            ],
+            balance: null,
+          },
+          {
+            state: 'unavailable',
+            updatedAt: null,
+            windows: [],
+            balance: null,
+          },
+          {
+            state: 'unsupported',
+            updatedAt: null,
+            windows: [],
+            balance: null,
+          },
+        ],
+      },
+      usage: null,
+    });
+
+    deviceLinkInvoke.mockResolvedValue({
+      providerId: 'openai',
+      configured: true,
+      strategy: 'least-used',
+      accounts: [
+        {
+          id: 'secret-acct-1',
+          identity: 'alice@example.com',
+          signedInIdentity: 'alice@example.com',
+          directory: '/secret/dir-1',
+          paused: false,
+          limit: 5,
+          weight: 1,
+          running: 0,
+          status: 'ready',
+          usage: {
+            codex: {
+              buckets: {
+                codex: {
+                  limitId: 'codex',
+                  limitName: null,
+                  updatedAt: nowMs - 2_000,
+                  primary: { usedPercent: 20, windowMinutes: 300, resetsAt: futureSec },
+                  secondary: null,
+                },
+              },
+              credits: null,
+            },
+          },
+        },
+        {
+          id: 'secret-acct-2',
+          identity: 'bob@example.com',
+          directory: '/secret/dir-2',
+          paused: false,
+          limit: 5,
+          weight: 1,
+          running: 0,
+          status: 'limited',
+          usage: {
+            codex: {
+              buckets: {
+                codex: {
+                  limitId: 'codex',
+                  limitName: null,
+                  updatedAt: nowMs - 1_500,
+                  primary: { usedPercent: 100, windowMinutes: 300, resetsAt: futureSec },
+                  secondary: null,
+                },
+              },
+              credits: null,
+            },
+          },
+        },
+        {
+          id: 'secret-acct-3',
+          identity: 'cara@example.com',
+          directory: '/secret/dir-3',
+          paused: false,
+          limit: 5,
+          weight: 1,
+          running: 0,
+          status: 'unavailable',
+        },
+        {
+          id: 'paused-acct',
+          identity: 'paused@example.com',
+          directory: '/secret/dir-4',
+          paused: true,
+          limit: 5,
+          weight: 1,
+          running: 0,
+          status: 'ready',
+        },
+        {
+          id: 'signed-out-acct',
+          identity: 'out@example.com',
+          directory: '/secret/dir-5',
+          paused: false,
+          limit: 5,
+          weight: 1,
+          running: 0,
+          status: 'signed-out',
+        },
+      ],
+    });
+
+    const shareSource = makeSource({
+      sourceId: 'src_share_partial',
+      bindMode: 'share',
+      cindyShareId: 'sh-partial',
+    });
+    const ownSource = makeSource({
+      sourceId: 'src_own_mixed',
+      bindMode: 'own_device',
+      cindyShareId: null,
+      deviceKey: 'dev-own',
+      hostDeviceId: 'dev-own',
+      membershipState: 'self_account',
+    });
+
+    const { result } = renderHook(() =>
+      useMekaHubSourceQuotas({
+        catalog: makeCatalog([shareSource, ownSource]),
+        enabled: true,
+      }),
+    );
+
+    await waitFor(() => {
+      expect(result.current.accountsBySourceId.get('src_share_partial')).toHaveLength(2);
+      expect(result.current.accountsBySourceId.get('src_own_mixed')).toHaveLength(3);
+    });
+
+    const shareSummary = result.current.quotaBySourceId.get('src_share_partial');
+    expect(shareSummary?.accountCount).toBe(2);
+    expect(shareSummary?.windows[0]?.remainingPercent).toBe(80);
+    const shareAccounts = result.current.accountsBySourceId.get('src_share_partial')!;
+    expect(shareAccounts.map((a) => a.state)).toEqual(['ready', 'unavailable']);
+
+    const ownSummary = result.current.quotaBySourceId.get('src_own_mixed');
+    expect(ownSummary?.accountCount).toBe(3);
+    expect(ownSummary?.windows[0]?.remainingPercent).toBe(40);
+    const ownAccounts = result.current.accountsBySourceId.get('src_own_mixed')!;
+    expect(ownAccounts.map((a) => a.state)).toEqual(['ready', 'limited', 'unavailable']);
+    for (const acct of ownAccounts) {
+      expect(Object.keys(acct).sort()).toEqual(['state', 'updatedAt', 'windows']);
+    }
+
+    const rollup = summarizeMekaHubQuotas(
+      [shareSource, ownSource],
+      result.current.quotaBySourceId,
+      nowMs,
+    );
+    expect(rollup.sources.find((s) => s.source.sourceId === 'src_share_partial')?.accountCount).toBe(2);
+    expect(rollup.sources.find((s) => s.source.sourceId === 'src_own_mixed')?.accountCount).toBe(3);
+
+    const resolvedModel = resolveMekaHubModelQuota(ownSummary, {
+      wireModelId: 'gpt-5.4',
+      nowMs,
+    });
+    expect(resolvedModel?.accountCount).toBe(3);
+  });
+
+  it('never exposes accountCount or accountsBySourceId when quota is disabled and clears live data on account switch', async () => {
+    const nowMs = Date.now();
+    const futureMs = nowMs + 4 * 60 * 60 * 1000;
+
+    setDataOwnerGeneration('owner-a', 1);
+
+    providerShareCommand.mockImplementation(async ({ shareId }: { shareId: string }) => {
+      if (shareId === 'sh-disabled') {
+        return {
+          version: 1,
+          capabilities: { quota: false, usage: false },
+          status: { quota: 'disabled', usage: 'disabled' },
+          quota: null,
+          usage: null,
+        };
+      }
+      return {
+        version: 1,
+        capabilities: { quota: true, usage: false },
+        status: { quota: 'ready', usage: 'not-requested' },
+        quota: {
+          group: true,
+          partial: false,
+          accounts: [
+            {
+              state: 'ready',
+              updatedAt: nowMs,
+              windows: [{ kind: 'week', label: null, remainingPercent: 90, resetsAt: futureMs, windowMinutes: 10080 }],
+              balance: null,
+            },
+            {
+              state: 'ready',
+              updatedAt: nowMs,
+              windows: [{ kind: 'week', label: null, remainingPercent: 70, resetsAt: futureMs, windowMinutes: 10080 }],
+              balance: null,
+            },
+          ],
+        },
+        usage: null,
+      };
+    });
+
+    const disabledSource = makeSource({
+      sourceId: 'src_disabled',
+      cindyShareId: 'sh-disabled',
+      quotaSummary: {
+        state: 'available',
+        updatedAt: nowMs - 10_000,
+        accountCount: 3,
+        windows: [
+          { kind: 'week', label: null, remainingPercent: 50, resetsAt: new Date(futureMs).toISOString(), windowMinutes: 10080, models: [] },
+        ],
+      },
+    });
+    const activeSource = makeSource({
+      sourceId: 'src_active_pool',
+      cindyShareId: 'sh-active',
+    });
+
+    const catalog = makeCatalog([disabledSource, activeSource]);
+    const { result, rerender } = renderHook(
+      ({ enabled }: { enabled: boolean }) => useMekaHubSourceQuotas({ catalog, enabled }),
+      { initialProps: { enabled: true } },
+    );
+
+    await waitFor(() => {
+      expect(result.current.quotaBySourceId.get('src_disabled')?.state).toBe('disabled');
+      expect(result.current.accountsBySourceId.get('src_active_pool')).toHaveLength(2);
+    });
+
+    const disabledEffective = result.current.quotaBySourceId.get('src_disabled');
+    expect(disabledEffective?.state).toBe('disabled');
+    expect(disabledEffective?.accountCount).toBeUndefined();
+    expect(disabledEffective?.windows).toEqual([]);
+    expect(result.current.accountsBySourceId.has('src_disabled')).toBe(false);
+
+    rerender({ enabled: false });
+    act(() => {
+      setDataOwnerGeneration('owner-b', 2);
+    });
+
+    expect(result.current.accountsBySourceId.size).toBe(0);
+    expect(result.current.quotaBySourceId.has('src_active_pool')).toBe(false);
   });
 });

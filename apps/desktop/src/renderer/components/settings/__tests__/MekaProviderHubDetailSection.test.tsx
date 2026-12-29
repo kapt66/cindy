@@ -1,6 +1,11 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  __testing as dataOwnerTesting,
+  setDataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
+import { resetMekaHubSourceQuotasCacheForTest } from '@/hooks/useMekaHubSourceQuotas';
 import {
   createEmptyMekaProviderHubCatalogSnapshot,
   type MekaProviderHubCatalogSnapshot,
@@ -41,6 +46,9 @@ vi.mock('react-i18next', () => ({
 
 afterEach(() => {
   cleanup();
+  resetMekaHubSourceQuotasCacheForTest();
+  dataOwnerTesting.reset();
+  delete (window as unknown as { electronAPI?: unknown }).electronAPI;
   deviceLinkMock.linkStatus = 'online';
   deviceLinkMock.connectionIssue = null;
   deviceLinkMock.selfDeviceId = 'dev-self';
@@ -651,5 +659,257 @@ describe('MekaProviderHubDetailSection', () => {
     expect(screen.getByTestId('meka-provider-hub-source-diagnostic-status').className).toContain(
       'text-[var(--error-fg)]',
     );
+  });
+
+  it('shows account counts for share and own_device pools, expands sanitized per-account details, hides count on disabled, renders static count for PSB-only snapshots, and resets expansion on account switch', async () => {
+    const nowMs = Date.now();
+    const futureMs = nowMs + 4 * 60 * 60 * 1000;
+    const futureSec = Math.floor(futureMs / 1000);
+
+    setDataOwnerGeneration('user-a', 1);
+
+    const providerShareCommand = vi.fn().mockImplementation(async ({ shareId }: { shareId: string }) => {
+      if (shareId === 'sh-share-multi') {
+        return {
+          version: 1,
+          capabilities: { quota: true, usage: false },
+          status: { quota: 'ready', usage: 'not-requested' },
+          quota: {
+            group: true,
+            partial: true,
+            accounts: [
+              {
+                state: 'ready',
+                updatedAt: nowMs,
+                windows: [
+                  { kind: 'week', label: null, remainingPercent: 85, resetsAt: futureMs, windowMinutes: 10080 },
+                ],
+                balance: null,
+              },
+              {
+                state: 'unavailable',
+                updatedAt: null,
+                windows: [],
+                balance: null,
+              },
+            ],
+          },
+          usage: null,
+        };
+      }
+      return null;
+    });
+
+    const deviceLinkInvoke = vi.fn().mockResolvedValue({
+      providerId: 'openai',
+      configured: true,
+      strategy: 'least-used',
+      accounts: [
+        {
+          id: 'own-acct-1',
+          identity: 'owner1@example.com',
+          directory: '/tmp/a',
+          paused: false,
+          limit: 5,
+          weight: 1,
+          running: 0,
+          status: 'ready',
+          usage: {
+            codex: {
+              buckets: {
+                codex: {
+                  limitId: 'codex',
+                  limitName: null,
+                  updatedAt: nowMs,
+                  primary: { usedPercent: 10, windowMinutes: 300, resetsAt: futureSec },
+                  secondary: null,
+                },
+              },
+              credits: null,
+            },
+          },
+        },
+        {
+          id: 'own-acct-2',
+          identity: 'owner2@example.com',
+          directory: '/tmp/b',
+          paused: false,
+          limit: 5,
+          weight: 1,
+          running: 0,
+          status: 'limited',
+        },
+      ],
+    });
+
+    (window as unknown as { electronAPI: unknown }).electronAPI = {
+      providerShare: { command: providerShareCommand },
+      deviceLink: { invoke: deviceLinkInvoke },
+    };
+
+    const catalog: MekaProviderHubCatalogSnapshot = {
+      ...createEmptyMekaProviderHubCatalogSnapshot(),
+      status: 'ready',
+      fetchedAt: nowMs,
+      assignedGroup: { groupId: 'mhg_accounts', name: 'Accounts Pool', status: 'open' },
+      sharedSources: [
+        {
+          sourceId: 'src_share_multi',
+          ownerPersonId: 1,
+          ownerName: 'Alice',
+          hostDeviceId: 'dev-alice',
+          hostDeviceName: 'Alice Mac',
+          localProviderId: 'anthropic',
+          providerName: 'Anthropic',
+          providerKind: 'subscription',
+          cindyShareId: 'sh-share-multi',
+          deviceKey: 'share:sh-share-multi',
+          bindMode: 'share',
+          membershipState: 'synced',
+          hostOnline: true,
+          sourceStatus: 'open',
+          models: [],
+        },
+        {
+          sourceId: 'src_own_multi',
+          ownerPersonId: 2,
+          ownerName: 'Self',
+          hostDeviceId: 'dev-own',
+          hostDeviceName: 'Own Mac',
+          localProviderId: 'openai',
+          providerName: 'OpenAI',
+          providerKind: 'subscription',
+          cindyShareId: null,
+          deviceKey: 'dev-own',
+          bindMode: 'own_device',
+          membershipState: 'self_account',
+          hostOnline: true,
+          sourceStatus: 'open',
+          models: [],
+        },
+        {
+          sourceId: 'src_psb_static',
+          ownerPersonId: 3,
+          ownerName: 'Cara',
+          hostDeviceId: 'dev-cara',
+          hostDeviceName: 'Cara Mac',
+          localProviderId: 'openai',
+          providerName: 'OpenAI Static',
+          providerKind: 'subscription',
+          cindyShareId: 'sh-static-only',
+          deviceKey: 'share:sh-static-only',
+          bindMode: 'share',
+          membershipState: 'synced',
+          hostOnline: true,
+          sourceStatus: 'open',
+          quotaSummary: {
+            state: 'available',
+            updatedAt: nowMs,
+            accountCount: 3,
+            windows: [
+              {
+                kind: 'week',
+                label: null,
+                remainingPercent: 60,
+                resetsAt: new Date(futureMs).toISOString(),
+                windowMinutes: 10080,
+                models: [],
+              },
+            ],
+          },
+          models: [],
+        },
+        {
+          sourceId: 'src_disabled_count',
+          ownerPersonId: 4,
+          ownerName: 'Dana',
+          hostDeviceId: 'dev-dana',
+          hostDeviceName: 'Dana Mac',
+          localProviderId: 'openai',
+          providerName: 'OpenAI Disabled',
+          providerKind: 'subscription',
+          cindyShareId: 'sh-disabled-count',
+          deviceKey: 'share:sh-disabled-count',
+          bindMode: 'share',
+          membershipState: 'synced',
+          hostOnline: true,
+          sourceStatus: 'open',
+          quotaSummary: {
+            state: 'disabled',
+            updatedAt: nowMs,
+            accountCount: 4,
+            windows: [],
+          },
+          models: [],
+        },
+      ],
+      managedShareIds: ['sh-share-multi', 'sh-static-only', 'sh-disabled-count'],
+    };
+
+    render(
+      <MekaProviderHubDetailSection
+        catalog={catalog}
+        refreshing={false}
+        onRefresh={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getAllByTestId('meka-provider-hub-source-account-toggle')).toHaveLength(2);
+    });
+
+    const cards = screen.getAllByTestId('meka-provider-hub-source-quota-card');
+    const shareCard = cards.find((c) => c.getAttribute('data-meka-hub-source-id') === 'src_share_multi')!;
+    const ownCard = cards.find((c) => c.getAttribute('data-meka-hub-source-id') === 'src_own_multi')!;
+    const staticCard = cards.find((c) => c.getAttribute('data-meka-hub-source-id') === 'src_psb_static')!;
+    const disabledCard = cards.find((c) => c.getAttribute('data-meka-hub-source-id') === 'src_disabled_count')!;
+
+    const shareToggle = within(shareCard).getByTestId('meka-provider-hub-source-account-toggle');
+    expect(shareToggle.textContent).toContain('providerGroup.member.accountCount:{"count":2}');
+    expect(shareToggle.getAttribute('aria-expanded')).toBe('false');
+
+    const ownToggle = within(ownCard).getByTestId('meka-provider-hub-source-account-toggle');
+    expect(ownToggle.textContent).toContain('providerGroup.member.accountCount:{"count":2}');
+
+    expect(within(staticCard).queryByTestId('meka-provider-hub-source-account-toggle')).toBeNull();
+    expect(within(staticCard).getByTestId('meka-provider-hub-source-account-count').textContent).toBe(
+      'providerGroup.member.accountCount:{"count":3}',
+    );
+
+    expect(within(disabledCard).queryByTestId('meka-provider-hub-source-account-toggle')).toBeNull();
+    expect(within(disabledCard).queryByTestId('meka-provider-hub-source-account-count')).toBeNull();
+
+    fireEvent.click(shareToggle);
+    expect(shareToggle.getAttribute('aria-expanded')).toBe('true');
+    const shareList = within(shareCard).getByTestId('meka-provider-hub-source-account-list');
+    expect(within(shareList).getByTestId('meka-provider-hub-source-account-group-note').textContent).toBe(
+      'providerShare.insights.groupNote',
+    );
+    const shareItems = within(shareList).getAllByTestId('meka-provider-hub-source-account-item');
+    expect(shareItems).toHaveLength(2);
+    expect(shareItems[0]!.textContent).toContain('providerShare.insights.account:{"number":1}');
+    expect(shareItems[0]!.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow')).toBe('85');
+    expect(shareItems[1]!.textContent).toContain('providerShare.insights.account:{"number":2}');
+    expect(shareItems[1]!.querySelector('[role="progressbar"]')).toBeNull();
+    expect(
+      within(shareItems[1]!).getByTestId('meka-provider-hub-source-account-empty-status').textContent,
+    ).toBe('providerShare.insights.unavailable');
+
+    fireEvent.click(ownToggle);
+    const ownList = within(ownCard).getByTestId('meka-provider-hub-source-account-list');
+    const ownItems = within(ownList).getAllByTestId('meka-provider-hub-source-account-item');
+    expect(ownItems).toHaveLength(2);
+    expect(ownItems[0]!.textContent).not.toContain('owner1@example.com');
+    expect(ownItems[1]!.textContent).not.toContain('owner2@example.com');
+    expect(ownItems[1]!.querySelector('[role="progressbar"]')).toBeNull();
+    expect(
+      within(ownItems[1]!).getByTestId('meka-provider-hub-source-account-empty-status').textContent,
+    ).toBe('quotaCard.exhausted');
+
+    act(() => {
+      setDataOwnerGeneration('user-b', 2);
+    });
+
+    expect(screen.queryByTestId('meka-provider-hub-source-account-list')).toBeNull();
   });
 });

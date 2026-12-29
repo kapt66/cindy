@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react';
-import { AlertTriangle, RefreshCw } from 'lucide-react';
+import { useMemo, useState, useSyncExternalStore } from 'react';
+import { AlertTriangle, ChevronRight, RefreshCw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { formatContextWindow, type ProviderView } from '@cindy/model-providers';
 import type {
@@ -9,6 +9,10 @@ import type {
   MekaProviderHubSharedModel,
   MekaProviderHubSharedSource,
 } from '../../../shared/mekaProviderHub';
+import {
+  getDataOwnerGeneration,
+  subscribeDataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 import { ModelIconMark } from '@/components/new-chat/ModelIconMark';
 import { QUOTA_TEXT_COLOR_CLASSES } from '@/components/status/QuotaBar';
 import { QuotaHoverCard } from '@/components/status/QuotaHoverCard';
@@ -19,8 +23,10 @@ import {
   formatMekaHubQuotaWindowLine,
   formatMekaHubQuotaWindowTitle,
   resolveMekaHubModelQuota,
+  resolveMekaHubQuotaWindows,
   summarizeMekaHubQuotas,
   useMekaHubSourceQuotas,
+  type MekaHubQuotaAccountView,
   type MekaHubResolvedQuotaWindow,
 } from '@/hooks/useMekaHubSourceQuotas';
 import { localizedBrandName } from '@/lib/modelDisplayNames';
@@ -44,6 +50,20 @@ import {
   ReadOnlyProviderModelSection,
   type ReadOnlyProviderModel,
 } from './ReadOnlyProviderModels';
+
+const EMPTY_EXPANDED_SOURCE_IDS: ReadonlySet<string> = new Set();
+
+function subscribeOwner(listener: () => void): () => void {
+  return typeof subscribeDataOwnerGeneration === 'function'
+    ? subscribeDataOwnerGeneration(listener)
+    : () => {};
+}
+
+function accountEmptyStatusI18nKey(state: MekaHubQuotaAccountView['state']): string {
+  if (state === 'limited') return 'quotaCard.exhausted';
+  if (state === 'ready') return 'providerShare.insights.unavailable';
+  return `providerShare.insights.${state}`;
+}
 
 const SOURCE_STATUS_I18N_KEY: Record<MekaHubSourceStatusKind, string> = {
   ready: 'newChat.modelSelector.mekaHub.statusReady',
@@ -180,7 +200,24 @@ export function MekaProviderHubDetailSection({
       selfDeviceId,
     ],
   );
-  const { quotaBySourceId, nowMs } = useMekaHubSourceQuotas({
+  const currentOwner = useSyncExternalStore(subscribeOwner, getDataOwnerGeneration);
+  const ownerKey = `${currentOwner?.dataOwnerId ?? ''}:${currentOwner?.generation ?? 0}`;
+  const [expandedState, setExpandedState] = useState<{
+    ownerKey: string;
+    sourceIds: ReadonlySet<string>;
+  }>(() => ({ ownerKey, sourceIds: EMPTY_EXPANDED_SOURCE_IDS }));
+  const expandedSourceIds =
+    expandedState.ownerKey === ownerKey ? expandedState.sourceIds : EMPTY_EXPANDED_SOURCE_IDS;
+  const toggleSourceExpanded = (sourceId: string) => {
+    setExpandedState((prev) => {
+      const base = prev.ownerKey === ownerKey ? prev.sourceIds : EMPTY_EXPANDED_SOURCE_IDS;
+      const next = new Set(base);
+      if (next.has(sourceId)) next.delete(sourceId);
+      else next.add(sourceId);
+      return { ownerKey, sourceIds: next };
+    });
+  };
+  const { quotaBySourceId, accountsBySourceId, nowMs } = useMekaHubSourceQuotas({
     catalog,
     enabled: true,
     localProviders,
@@ -471,56 +508,162 @@ export function MekaProviderHubDetailSection({
 
       {sourceQuotaCards.length > 0 ? (
         <div data-testid="meka-provider-hub-source-quotas" className="flex shrink-0 flex-col">
-          {sourceQuotaCards.map(({ source, summary, windows }) => (
-            <div
-              key={source.sourceId}
-              data-testid="meka-provider-hub-source-quota-card"
-              data-meka-hub-source-id={source.sourceId}
-              className="shrink-0 border-t"
-              style={{ borderColor: 'var(--settings-theme-card-border)' }}
-            >
-              <div className="flex items-center justify-between gap-2 px-5 pb-1 pt-3">
-                <span
-                  className="min-w-0 truncate text-13 font-medium"
-                  style={{ color: 'var(--settings-section-title)' }}
-                >
-                  {formatMekaHubSourceLabel(source)}
-                </span>
-              </div>
-              {summary.state === 'disabled' ? (
-                <p
-                  data-testid="meka-provider-hub-source-quota-disabled"
-                  className="px-5 pb-3 pt-1 text-12 text-[var(--text-tertiary)]"
-                >
-                  {t('providerShare.insights.notShared')}
-                </p>
-              ) : (
-                <div className="px-1 pb-2">
-                  <QuotaHoverCard
-                    variant="embedded"
-                    hideIdentity
-                    account={{
-                      windows: windows.map((window, index) => ({
-                        key: `${source.sourceId}:${index}`,
-                        title: formatMekaHubQuotaWindowTitle(window, t),
-                        showRemaining: true,
-                        window: {
-                          utilization: window.usedPercent,
-                          resetsAt: window.resetsAtSec,
-                          severity: window.severity,
-                        },
-                        ...(window.windowMinutes
-                          ? { paceWindowMinutes: window.windowMinutes }
-                          : {}),
-                      })),
-                      ...(summary.updatedAt > 0 ? { updatedAt: summary.updatedAt } : {}),
-                    }}
-                    nowMs={nowMs}
-                  />
+          {sourceQuotaCards.map(({ source, summary, windows }) => {
+            const liveAccounts =
+              summary.state === 'disabled' ? [] : (accountsBySourceId.get(source.sourceId) ?? []);
+            const displayAccountCount =
+              summary.state === 'disabled'
+                ? null
+                : liveAccounts.length > 1
+                  ? liveAccounts.length
+                  : summary.accountCount && summary.accountCount > 1
+                    ? summary.accountCount
+                    : null;
+            const canExpandAccounts = summary.state !== 'disabled' && liveAccounts.length > 1;
+            const isExpanded = canExpandAccounts && expandedSourceIds.has(source.sourceId);
+
+            return (
+              <div
+                key={source.sourceId}
+                data-testid="meka-provider-hub-source-quota-card"
+                data-meka-hub-source-id={source.sourceId}
+                className="shrink-0 border-t"
+                style={{ borderColor: 'var(--settings-theme-card-border)' }}
+              >
+                <div className="flex items-center justify-between gap-2 px-5 pb-1 pt-3">
+                  <span
+                    className="min-w-0 truncate text-13 font-medium"
+                    style={{ color: 'var(--settings-section-title)' }}
+                  >
+                    {formatMekaHubSourceLabel(source)}
+                  </span>
+                  {displayAccountCount !== null ? (
+                    canExpandAccounts ? (
+                      <button
+                        type="button"
+                        aria-expanded={isExpanded}
+                        data-testid="meka-provider-hub-source-account-toggle"
+                        onClick={() => toggleSourceExpanded(source.sourceId)}
+                        className="inline-flex shrink-0 items-center gap-1 rounded px-1 py-0.5 text-12 tabular-nums text-[var(--text-tertiary)] transition-colors hover:text-[var(--text-secondary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+                      >
+                        <span>
+                          {t('providerGroup.member.accountCount', { count: displayAccountCount })}
+                        </span>
+                        <span
+                          className={cn(
+                            'inline-flex transition-transform duration-150',
+                            isExpanded && 'rotate-90',
+                          )}
+                        >
+                          <ChevronRight size={13} aria-hidden />
+                        </span>
+                      </button>
+                    ) : (
+                      <span
+                        data-testid="meka-provider-hub-source-account-count"
+                        className="shrink-0 text-12 tabular-nums text-[var(--text-tertiary)]"
+                      >
+                        {t('providerGroup.member.accountCount', { count: displayAccountCount })}
+                      </span>
+                    )
+                  ) : null}
                 </div>
-              )}
-            </div>
-          ))}
+                {summary.state === 'disabled' ? (
+                  <p
+                    data-testid="meka-provider-hub-source-quota-disabled"
+                    className="px-5 pb-3 pt-1 text-12 text-[var(--text-tertiary)]"
+                  >
+                    {t('providerShare.insights.notShared')}
+                  </p>
+                ) : isExpanded ? (
+                  <div
+                    data-testid="meka-provider-hub-source-account-list"
+                    className="space-y-2.5 px-5 pb-3 pt-1"
+                  >
+                    <p
+                      data-testid="meka-provider-hub-source-account-group-note"
+                      className="text-12 leading-[1.5] text-[var(--text-secondary)]"
+                    >
+                      {t('providerShare.insights.groupNote')}
+                    </p>
+                    {liveAccounts.map((account, accountIndex) => {
+                      const resolvedAccountWindows = resolveMekaHubQuotaWindows(
+                        account.windows,
+                        nowMs,
+                      );
+                      return (
+                        <div
+                          key={accountIndex}
+                          data-testid="meka-provider-hub-source-account-item"
+                          className="overflow-hidden rounded-xl border border-[var(--settings-theme-card-border)] bg-[var(--settings-theme-card-bg)]"
+                        >
+                          <h4 className="px-4 pt-2.5 text-13 font-medium text-[var(--text-primary)]">
+                            {t('providerShare.insights.account', { number: accountIndex + 1 })}
+                          </h4>
+                          {resolvedAccountWindows.length > 0 ? (
+                            <QuotaHoverCard
+                              variant="embedded"
+                              hideIdentity
+                              account={{
+                                windows: resolvedAccountWindows.map((window, index) => ({
+                                  key: `${source.sourceId}:${accountIndex}:${index}`,
+                                  title: formatMekaHubQuotaWindowTitle(window, t),
+                                  showRemaining: true,
+                                  window: {
+                                    utilization: window.usedPercent,
+                                    resetsAt: window.resetsAtSec,
+                                    severity: window.severity,
+                                  },
+                                  ...(window.windowMinutes
+                                    ? { paceWindowMinutes: window.windowMinutes }
+                                    : {}),
+                                })),
+                                ...(account.updatedAt && account.updatedAt > 0
+                                  ? { updatedAt: account.updatedAt }
+                                  : {}),
+                              }}
+                              nowMs={nowMs}
+                            />
+                          ) : (
+                            <p
+                              data-testid="meka-provider-hub-source-account-empty-status"
+                              className="px-4 py-2.5 text-12 text-[var(--text-secondary)]"
+                            >
+                              {t(accountEmptyStatusI18nKey(account.state))}
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div className="px-1 pb-2">
+                    <QuotaHoverCard
+                      variant="embedded"
+                      hideIdentity
+                      account={{
+                        windows: windows.map((window, index) => ({
+                          key: `${source.sourceId}:${index}`,
+                          title: formatMekaHubQuotaWindowTitle(window, t),
+                          showRemaining: true,
+                          window: {
+                            utilization: window.usedPercent,
+                            resetsAt: window.resetsAtSec,
+                            severity: window.severity,
+                          },
+                          ...(window.windowMinutes
+                            ? { paceWindowMinutes: window.windowMinutes }
+                            : {}),
+                        })),
+                        ...(summary.updatedAt > 0 ? { updatedAt: summary.updatedAt } : {}),
+                      }}
+                      nowMs={nowMs}
+                    />
+                  </div>
+                )}
+              </div>
+            );
+          })}
         </div>
       ) : null}
 
