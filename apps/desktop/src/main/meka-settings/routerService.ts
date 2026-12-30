@@ -1,6 +1,7 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
 
 import {
   buildMcprRemoteHostId,
@@ -32,9 +33,11 @@ import {
   type FetchLike,
   type ManagedMekaPlugin,
   type MekaRouterClient,
+  type MekaRouterSessionRefreshResult,
 } from './routerClient.js';
 import {
   MekaRouterNotConfiguredError,
+  MekaRouterUnavailableError,
   toMekaRouterFailureError,
 } from './mekaRouterFailure.js';
 import { classifyMekaRouterToolRisk, type MekaToolRisk } from './mekaRiskPolicy.js';
@@ -92,6 +95,7 @@ export interface MekaSecretVault {
 
 export interface MekaRouterServiceDeps {
   configPath: string;
+  beforeAccess?: (allowLegacyReconnect?: boolean) => void;
   vault: MekaSecretVault;
   fetchImpl?: FetchLike;
   client?: MekaRouterClient;
@@ -209,7 +213,7 @@ export function createMekaRouterService(deps: MekaRouterServiceDeps) {
     deps.client ??
     createMekaRouterClient({
       ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
-      refreshSession: () => refreshStoredSession(),
+      refreshSession: (rejected) => refreshStoredSession(rejected),
     });
   const readFile =
     deps.readFile ??
@@ -237,17 +241,59 @@ export function createMekaRouterService(deps: MekaRouterServiceDeps) {
     ((directoryPath) => fs.mkdir(directoryPath, { recursive: true }).then(() => undefined));
   let sequence = 0;
   let reconnectInFlight: Promise<boolean> | null = null;
+  const connectionContext = new AsyncLocalStorage<true>();
+  let connectionTail: Promise<void> = Promise.resolve();
   let mekaLocalVcsConnectionEpoch = 0;
   let mekaLocalVcsConnectionChanges = 0;
 
-  async function load(): Promise<JsonRecord> {
+  function runConnectionChange<T>(change: () => Promise<T>): Promise<T> {
+    const result = connectionTail.then(() => connectionContext.run(true, change));
+    connectionTail = result.then(() => undefined, () => undefined);
+    return result;
+  }
+
+  async function load(allowLegacyReconnect?: boolean): Promise<JsonRecord> {
+    deps.beforeAccess?.(allowLegacyReconnect);
     const content = await readFile(deps.configPath);
+    deps.beforeAccess?.(allowLegacyReconnect);
     if (!content) return {};
     const parsed: unknown = JSON.parse(content);
     return isRecord(parsed) ? parsed : {};
   }
 
-  async function save(raw: JsonRecord): Promise<void> {
+  async function readConnection() {
+    const raw = await load();
+    const baseUrl = text(raw.routerUrl);
+    return {
+      raw,
+      baseUrl: baseUrl ? client.normalizeBaseUrl(baseUrl) : null,
+      token: deps.vault.read(SECRET_KEYS.sessionToken),
+      clientKey: deps.vault.read(SECRET_KEYS.clientKey),
+      designUrl: deps.vault.read(SECRET_KEYS.mekaDesignUrl),
+    };
+  }
+
+  function connectionSnapshot() {
+    return runConnectionChange(readConnection);
+  }
+
+  function checkConnection(
+    current: Awaited<ReturnType<typeof readConnection>>,
+    baseUrl: string,
+    token: string,
+  ): void {
+    if (current.baseUrl === baseUrl && current.token === token) return;
+    const changed = new MekaRouterUnavailableError('account-transition');
+    changed.message = 'The MCPRouter connection changed while the request was running. Retry using the current connection.';
+    throw changed;
+  }
+
+  async function save(
+    raw: JsonRecord,
+    allowLegacyReconnect?: boolean,
+    beforeCommit?: () => void,
+  ): Promise<void> {
+    deps.beforeAccess?.(allowLegacyReconnect);
     if (typeof raw.schemaVersion === 'number' && raw.schemaVersion > 1) {
       throw new Error(`Meka settings schemaVersion ${raw.schemaVersion} is read-only`);
     }
@@ -257,8 +303,10 @@ export function createMekaRouterService(deps: MekaRouterServiceDeps) {
     };
     await mkdir(path.dirname(deps.configPath));
     const temp = `${deps.configPath}.tmp-router-${process.pid}-${++sequence}`;
-    await writeFile(temp, `${JSON.stringify(next, null, 2)}\n`);
     try {
+      await writeFile(temp, `${JSON.stringify(next, null, 2)}\n`);
+      deps.beforeAccess?.(allowLegacyReconnect);
+      beforeCommit?.();
       await rename(temp, deps.configPath);
     } catch (error) {
       await unlink(temp);
@@ -266,70 +314,90 @@ export function createMekaRouterService(deps: MekaRouterServiceDeps) {
     }
   }
 
-  async function auth(): Promise<{ baseUrl: string; token: string; clientKey: string }> {
-    let raw = await load();
-    let configuredBaseUrl = text(raw.routerUrl);
-    let baseUrl = configuredBaseUrl ? client.normalizeBaseUrl(configuredBaseUrl) : null;
-    let token = deps.vault.read(SECRET_KEYS.sessionToken);
-    let clientKey = deps.vault.read(SECRET_KEYS.clientKey);
-    if ((!baseUrl || !token || !clientKey) && (await reconnectStoredCredentials())) {
-      raw = await load();
-      configuredBaseUrl = text(raw.routerUrl);
-      baseUrl = configuredBaseUrl ? client.normalizeBaseUrl(configuredBaseUrl) : null;
-      token = deps.vault.read(SECRET_KEYS.sessionToken);
-      clientKey = deps.vault.read(SECRET_KEYS.clientKey);
+  async function saveConnection(
+    raw: JsonRecord,
+    changes: ReadonlyArray<readonly [string, string | null]>,
+    allowLegacyReconnect?: boolean,
+  ): Promise<void> {
+    const previous = new Map<string, string | null>();
+    try {
+      await save(raw, allowLegacyReconnect, () => {
+        for (const [key, value] of changes) {
+          previous.set(key, deps.vault.read(key));
+          if (value === null) deps.vault.remove(key);
+          else deps.vault.store(key, value);
+        }
+      });
+    } catch (error) {
+      const rollbackErrors: unknown[] = [];
+      for (const [key, value] of previous) {
+        try {
+          if (value === null) deps.vault.remove(key);
+          else deps.vault.store(key, value);
+        } catch (rollbackError) {
+          rollbackErrors.push(rollbackError);
+        }
+      }
+      if (rollbackErrors.length) {
+        throw new AggregateError([error, ...rollbackErrors], 'Could not save or restore MCPRouter credentials');
+      }
+      throw error;
     }
-    if (!baseUrl || !token || !clientKey) throw new MekaRouterNotConfiguredError();
-    return { baseUrl, token, clientKey };
   }
 
-  async function sessionAuth(): Promise<{ baseUrl: string; token: string }> {
-    let raw = await load();
-    let configuredBaseUrl = text(raw.routerUrl);
-    let baseUrl = configuredBaseUrl ? client.normalizeBaseUrl(configuredBaseUrl) : null;
-    let token = deps.vault.read(SECRET_KEYS.sessionToken);
-    if ((!baseUrl || !token) && (await reconnectStoredCredentials())) {
-      raw = await load();
-      configuredBaseUrl = text(raw.routerUrl);
-      baseUrl = configuredBaseUrl ? client.normalizeBaseUrl(configuredBaseUrl) : null;
-      token = deps.vault.read(SECRET_KEYS.sessionToken);
+  async function auth() {
+    let current = await connectionSnapshot();
+    if ((!current.baseUrl || !current.token || !current.clientKey) && (await reconnectStoredCredentials())) {
+      current = await connectionSnapshot();
     }
+    const { baseUrl, token, clientKey } = current;
+    if (!baseUrl || !token || !clientKey) throw new MekaRouterNotConfiguredError();
+    return { ...current, baseUrl, token, clientKey };
+  }
+
+  async function sessionAuth(validate?: (raw: JsonRecord) => void) {
+    let current = await connectionSnapshot();
+    validate?.(current.raw);
+    if ((!current.baseUrl || !current.token) && (await reconnectStoredCredentials())) {
+      current = await connectionSnapshot();
+      validate?.(current.raw);
+    }
+    const { baseUrl, token } = current;
     if (!baseUrl || !token) throw new MekaRouterNotConfiguredError();
-    return { baseUrl, token };
+    return { ...current, baseUrl, token };
   }
 
   async function syncMekaDesignFromRouter(
-    raw: JsonRecord,
     baseUrl: string,
     token: string,
   ): Promise<{ designUrl: string | null; routerUrl: string | null; conflict: boolean }> {
-    const previousUrl = deps.vault.read(SECRET_KEYS.mekaDesignUrl);
     const routes = await client.listRoutes(baseUrl, token);
-    const routerUrl = findMekaDesignEndpoint(
-      routes,
-      previousUrl,
-      raw.mekadesignConfigured === true,
-    );
-    if (raw.mekaDesignRouterSyncSuppressed === true && !previousUrl) {
-      return { designUrl: null, routerUrl, conflict: false };
-    }
-    if (previousUrl && routerUrl && previousUrl !== routerUrl) {
-      return { designUrl: previousUrl, routerUrl, conflict: true };
-    }
-    const syncedUrl = previousUrl ?? routerUrl;
-    const syncedConfigured = syncedUrl !== null;
-    if (previousUrl === syncedUrl && (raw.mekadesignConfigured === true) === syncedConfigured) {
+    return runConnectionChange(async () => {
+      const current = await readConnection();
+      checkConnection(current, baseUrl, token);
+      const { raw, designUrl: previousUrl } = current;
+      const routerUrl = findMekaDesignEndpoint(
+        routes,
+        previousUrl,
+        raw.mekadesignConfigured === true,
+      );
+      if (raw.mekaDesignRouterSyncSuppressed === true && !previousUrl) {
+        return { designUrl: null, routerUrl, conflict: false };
+      }
+      if (previousUrl && routerUrl && previousUrl !== routerUrl) {
+        return { designUrl: previousUrl, routerUrl, conflict: true };
+      }
+      const syncedUrl = previousUrl ?? routerUrl;
+      const syncedConfigured = syncedUrl !== null;
+      if (previousUrl === syncedUrl && (raw.mekadesignConfigured === true) === syncedConfigured) {
+        return { designUrl: syncedUrl, routerUrl, conflict: false };
+      }
+      await saveConnection(
+        { ...raw, mekadesignConfigured: syncedConfigured },
+        syncedUrl && !previousUrl ? [[SECRET_KEYS.mekaDesignUrl, syncedUrl]] : [],
+      );
       return { designUrl: syncedUrl, routerUrl, conflict: false };
-    }
-    try {
-      if (syncedUrl) deps.vault.store(SECRET_KEYS.mekaDesignUrl, syncedUrl);
-      await save({ ...raw, mekadesignConfigured: syncedConfigured });
-      return { designUrl: syncedUrl, routerUrl, conflict: false };
-    } catch (error) {
-      if (previousUrl) deps.vault.store(SECRET_KEYS.mekaDesignUrl, previousUrl);
-      else deps.vault.remove(SECRET_KEYS.mekaDesignUrl);
-      throw error;
-    }
+    });
   }
 
   async function completeConnection(
@@ -337,69 +405,78 @@ export function createMekaRouterService(deps: MekaRouterServiceDeps) {
     normalizedUsername: string,
     password: string,
     token: string,
+    allowLegacyReconnect?: boolean,
   ): Promise<void> {
     const clientKey = await client.ensureClientKey(baseUrl, token);
-    const raw = await load();
-    const existingMekaDesignUrl = deps.vault.read(SECRET_KEYS.mekaDesignUrl);
-    let mekaDesignUrl: string | null = null;
-    let routeDiscoverySucceeded = false;
+    deps.beforeAccess?.(allowLegacyReconnect);
+    let discoveredRoutes: unknown[] | null = null;
     try {
-      const routes = await client.listRoutes(baseUrl, token);
-      routeDiscoverySucceeded = true;
-      mekaDesignUrl = findMekaDesignEndpoint(
-        routes,
-        existingMekaDesignUrl,
-        raw.mekadesignConfigured === true,
-      );
+      discoveredRoutes = await client.listRoutes(baseUrl, token);
     } catch {
     }
+    const raw = await load(allowLegacyReconnect);
+    const existingMekaDesignUrl = deps.vault.read(SECRET_KEYS.mekaDesignUrl);
+    const mekaDesignUrl = discoveredRoutes
+      ? findMekaDesignEndpoint(discoveredRoutes, existingMekaDesignUrl, raw.mekadesignConfigured === true)
+      : null;
     const effectiveMekaDesignUrl =
       existingMekaDesignUrl ?? (raw.mekaDesignRouterSyncSuppressed === true ? null : mekaDesignUrl);
     mekaLocalVcsConnectionEpoch += 1;
     mekaLocalVcsConnectionChanges += 1;
     try {
-      deps.vault.store(SECRET_KEYS.password, password);
-      deps.vault.store(SECRET_KEYS.sessionToken, token);
-      deps.vault.store(SECRET_KEYS.clientKey, clientKey);
-      if (effectiveMekaDesignUrl) {
-        deps.vault.store(SECRET_KEYS.mekaDesignUrl, effectiveMekaDesignUrl);
+      const changes: Array<[string, string]> = [
+        [SECRET_KEYS.password, password],
+        [SECRET_KEYS.sessionToken, token],
+        [SECRET_KEYS.clientKey, clientKey],
+      ];
+      if (effectiveMekaDesignUrl && effectiveMekaDesignUrl !== existingMekaDesignUrl) {
+        changes.push([SECRET_KEYS.mekaDesignUrl, effectiveMekaDesignUrl]);
       }
-      await save({
+      await saveConnection({
         ...raw,
         routerUrl: baseUrl,
         routerUsername: normalizedUsername,
         mekadesignConfigured:
           effectiveMekaDesignUrl !== null ||
-          (!routeDiscoverySucceeded && raw.mekadesignConfigured === true),
-      });
-    } catch (error) {
-      for (const key of [SECRET_KEYS.password, SECRET_KEYS.sessionToken, SECRET_KEYS.clientKey]) {
-        deps.vault.remove(key);
-      }
-      if (existingMekaDesignUrl) {
-        deps.vault.store(SECRET_KEYS.mekaDesignUrl, existingMekaDesignUrl);
-      } else {
-        deps.vault.remove(SECRET_KEYS.mekaDesignUrl);
-      }
-      throw error;
+          (discoveredRoutes === null && raw.mekadesignConfigured === true),
+      }, changes, allowLegacyReconnect);
     } finally {
       mekaLocalVcsConnectionChanges -= 1;
     }
   }
 
+  async function reconnectUsing(raw: JsonRecord): Promise<MekaRouterSessionRefreshResult | null> {
+    const username = text(raw.routerUsername);
+    const password = deps.vault.read(SECRET_KEYS.password);
+    if (!username || !password) return null;
+    const baseUrl = client.normalizeBaseUrl(text(raw.routerUrl) ?? DEFAULT_MEKA_MCPROUTER_URL);
+    const token = await client.login(baseUrl, username, password);
+    deps.beforeAccess?.();
+    await completeConnection(baseUrl, username, password, token);
+    return { baseUrl, token };
+  }
+
+  function connectWithCredentials(
+    routerUrl: string,
+    username: string,
+    password: string,
+    mode: 'login' | 'register',
+  ): Promise<void> {
+    return runConnectionChange(async () => {
+      deps.beforeAccess?.(true);
+      const baseUrl = client.normalizeBaseUrl(routerUrl.trim() || DEFAULT_MEKA_MCPROUTER_URL);
+      const normalizedUsername = username.trim();
+      if (!normalizedUsername || !password) throw new Error('MCPRouter credentials are required');
+      const token = await client[mode](baseUrl, normalizedUsername, password);
+      deps.beforeAccess?.(true);
+      await completeConnection(baseUrl, normalizedUsername, password, token, true);
+    });
+  }
+
   async function reconnectStoredCredentials(): Promise<boolean> {
+    if (connectionContext.getStore()) return false;
     if (reconnectInFlight) return reconnectInFlight;
-    const attempt = (async () => {
-      const raw = await load();
-      const username = text(raw.routerUsername);
-      const password = deps.vault.read(SECRET_KEYS.password);
-      if (!username || !password) return false;
-      const configuredBaseUrl = text(raw.routerUrl);
-      const baseUrl = client.normalizeBaseUrl(configuredBaseUrl ?? DEFAULT_MEKA_MCPROUTER_URL);
-      const token = await client.login(baseUrl, username, password);
-      await completeConnection(baseUrl, username, password, token);
-      return true;
-    })();
+    const attempt = runConnectionChange(async () => (await reconnectUsing(await load())) !== null);
     reconnectInFlight = attempt;
     try {
       return await attempt;
@@ -408,31 +485,23 @@ export function createMekaRouterService(deps: MekaRouterServiceDeps) {
     }
   }
 
-  async function refreshStoredSession(): Promise<{ baseUrl: string; token: string } | null> {
-    if (reconnectInFlight) return null;
-    const reconnected = await reconnectStoredCredentials();
-    if (!reconnected) return null;
-    try {
-      return await sessionAuth();
-    } catch {
-      return null;
-    }
+  async function refreshStoredSession(
+    rejected: MekaRouterSessionRefreshResult,
+  ): Promise<MekaRouterSessionRefreshResult | null> {
+    if (connectionContext.getStore()) return null;
+    return runConnectionChange(async () => {
+      const current = await readConnection();
+      checkConnection(current, rejected.baseUrl, rejected.token);
+      return reconnectUsing(current.raw);
+    });
   }
 
   async function saveMekaDesignEndpoint(raw: JsonRecord, url: string): Promise<void> {
-    const previousUrl = deps.vault.read(SECRET_KEYS.mekaDesignUrl);
-    deps.vault.store(SECRET_KEYS.mekaDesignUrl, url);
-    try {
-      await save({
-        ...raw,
-        mekadesignConfigured: true,
-        mekaDesignRouterSyncSuppressed: false,
-      });
-    } catch (error) {
-      if (previousUrl) deps.vault.store(SECRET_KEYS.mekaDesignUrl, previousUrl);
-      else deps.vault.remove(SECRET_KEYS.mekaDesignUrl);
-      throw error;
-    }
+    await saveConnection({
+      ...raw,
+      mekadesignConfigured: true,
+      mekaDesignRouterSyncSuppressed: false,
+    }, [[SECRET_KEYS.mekaDesignUrl, url]]);
   }
 
   return {
@@ -441,11 +510,14 @@ export function createMekaRouterService(deps: MekaRouterServiceDeps) {
       let session: { baseUrl: string; token: string };
       try {
         session = await sessionAuth();
-      } catch {
+      } catch (error) {
+        const status = error instanceof MekaRouterRequestError ? error.status : null;
         return {
           contractVersion: MCPR_CAPABILITY_CONTRACT_VERSION,
           configured: false,
-          remote: 'unauthenticated',
+          remote: status === 401 ? 'expired'
+            : error instanceof MekaRouterNotConfiguredError ? 'unauthenticated'
+            : 'unavailable',
           checkedAt,
         };
       }
@@ -478,21 +550,14 @@ export function createMekaRouterService(deps: MekaRouterServiceDeps) {
       route: string,
       input: Record<string, unknown>,
     ): Promise<McprCallResponse> {
-      const raw = await load();
-      const bindings = isRecord(raw.projectRemoteInstanceIds) ? raw.projectRemoteInstanceIds : {};
-      const selected = bindings[projectId];
-      const allowed = new Set(
-        Array.isArray(selected)
-          ? selected.filter((item): item is string => typeof item === 'string')
-          : [],
-      );
       const instanceId = text(input.instanceId);
-      if (!instanceId || !allowed.has(instanceId)) {
-        throw new Error(
-          `MCPRouter instance is not bound to project ${projectId}: ${instanceId ?? 'missing'}`,
-        );
-      }
-      const { baseUrl, token } = await sessionAuth();
+      const { baseUrl, token } = await sessionAuth((raw) => {
+        const bindings = isRecord(raw.projectRemoteInstanceIds) ? raw.projectRemoteInstanceIds : {};
+        const selected = bindings[projectId];
+        if (!instanceId || !Array.isArray(selected) || !selected.includes(instanceId)) {
+          throw new Error(`MCPRouter instance is not bound to project ${projectId}: ${instanceId ?? 'missing'}`);
+        }
+      });
       return client.callPluginCapability(baseUrl, token, {
         contractVersion: MCPR_CAPABILITY_CONTRACT_VERSION,
         route,
@@ -527,95 +592,90 @@ export function createMekaRouterService(deps: MekaRouterServiceDeps) {
     },
 
     async getSettings(): Promise<MekaRouterSettingsView> {
-      const raw = await load();
-      const configuredBaseUrl = text(raw.routerUrl);
-      const routerUrl = configuredBaseUrl ? client.normalizeBaseUrl(configuredBaseUrl) : null;
-      const token = deps.vault.read(SECRET_KEYS.sessionToken);
-      const clientKey = deps.vault.read(SECRET_KEYS.clientKey);
-      let designUrl = deps.vault.read(SECRET_KEYS.mekaDesignUrl);
-      let mekaDesignConfigured = raw.mekadesignConfigured === true && !!designUrl;
-      let mekaDesignConflict = false;
-      let mekaDesignConflictId: string | null = null;
-      if (
-        routerUrl &&
-        token &&
-        clientKey &&
-        !(typeof raw.schemaVersion === 'number' && raw.schemaVersion > 1)
-      ) {
-        try {
-          const synced = await syncMekaDesignFromRouter(raw, routerUrl, token);
-          designUrl = synced.designUrl;
-          mekaDesignConflict = synced.conflict;
-          mekaDesignConflictId =
-            synced.conflict && synced.designUrl && synced.routerUrl
-              ? opaqueEndpointId(`${synced.designUrl}\0${synced.routerUrl}`)
-              : null;
-          mekaDesignConfigured = designUrl !== null;
-        } catch {
+      try {
+        const initial = await connectionSnapshot();
+        const { baseUrl, token, clientKey } = initial;
+        let current = initial;
+        let conflictId: string | null = null;
+        if (baseUrl && token && clientKey && !(typeof initial.raw.schemaVersion === 'number' && initial.raw.schemaVersion > 1)) {
+          let synced: Awaited<ReturnType<typeof syncMekaDesignFromRouter>> | undefined;
+          try {
+            synced = await syncMekaDesignFromRouter(baseUrl, token);
+          } catch {
+          }
+          current = await connectionSnapshot();
+          if (current.baseUrl === baseUrl && current.token === token && current.designUrl === synced?.designUrl &&
+            synced?.conflict && synced.designUrl && synced.routerUrl) {
+            conflictId = opaqueEndpointId(`${synced.designUrl}\0${synced.routerUrl}`);
+          }
         }
+        return {
+          configured: !!current.baseUrl && !!current.token && !!current.clientKey,
+          routerUrl: current.baseUrl,
+          defaultRouterUrl: DEFAULT_MEKA_MCPROUTER_URL,
+          routerUsername: text(current.raw.routerUsername),
+          mekaDesignConfigured: current.raw.mekadesignConfigured === true && current.designUrl !== null,
+          mekaDesignUrl: current.designUrl,
+          mekaDesignConflict: conflictId !== null,
+          mekaDesignConflictId: conflictId,
+        };
+      } catch (error) {
+        if (!(error instanceof MekaRouterUnavailableError)) throw error;
+        return {
+          configured: false,
+          connectionUnavailable: error.reason,
+          routerUrl: null,
+          defaultRouterUrl: DEFAULT_MEKA_MCPROUTER_URL,
+          routerUsername: null,
+          mekaDesignConfigured: false,
+          mekaDesignUrl: null,
+          mekaDesignConflict: false,
+          mekaDesignConflictId: null,
+        };
       }
-      return {
-        configured: !!routerUrl && !!token && !!clientKey,
-        routerUrl,
-        defaultRouterUrl: DEFAULT_MEKA_MCPROUTER_URL,
-        routerUsername: text(raw.routerUsername),
-        mekaDesignConfigured,
-        mekaDesignUrl: designUrl,
-        mekaDesignConflict,
-        mekaDesignConflictId,
-      };
     },
 
     async getConnectionStatus(): Promise<{ configured: boolean }> {
-      const raw = await load();
-      const configuredBaseUrl = text(raw.routerUrl);
-      const routerUrl = configuredBaseUrl ? client.normalizeBaseUrl(configuredBaseUrl) : null;
-      const token = deps.vault.read(SECRET_KEYS.sessionToken);
-      const clientKey = deps.vault.read(SECRET_KEYS.clientKey);
-      return { configured: !!routerUrl && !!token && !!clientKey };
+      const { baseUrl, token, clientKey } = await connectionSnapshot();
+      return { configured: !!baseUrl && !!token && !!clientKey };
     },
 
     async reconnectStored(): Promise<boolean> {
       return reconnectStoredCredentials();
     },
 
-    async connect(routerUrl: string, username: string, password: string): Promise<void> {
-      const baseUrl = client.normalizeBaseUrl(routerUrl.trim() || DEFAULT_MEKA_MCPROUTER_URL);
-      const normalizedUsername = username.trim();
-      if (!normalizedUsername || !password) throw new Error('MCPRouter credentials are required');
-      const token = await client.login(baseUrl, normalizedUsername, password);
-      await completeConnection(baseUrl, normalizedUsername, password, token);
+    connect(routerUrl: string, username: string, password: string): Promise<void> {
+      return connectWithCredentials(routerUrl, username, password, 'login');
     },
 
-    async register(routerUrl: string, username: string, password: string): Promise<void> {
-      const baseUrl = client.normalizeBaseUrl(routerUrl.trim() || DEFAULT_MEKA_MCPROUTER_URL);
-      const normalizedUsername = username.trim();
-      if (!normalizedUsername || !password) throw new Error('MCPRouter credentials are required');
-      const token = await client.register(baseUrl, normalizedUsername, password);
-      await completeConnection(baseUrl, normalizedUsername, password, token);
+    register(routerUrl: string, username: string, password: string): Promise<void> {
+      return connectWithCredentials(routerUrl, username, password, 'register');
     },
 
-    async disconnect(): Promise<void> {
-      const raw = await load();
-      const configuredBaseUrl = text(raw.routerUrl);
-      const baseUrl = configuredBaseUrl ? client.normalizeBaseUrl(configuredBaseUrl) : null;
-      const token = deps.vault.read(SECRET_KEYS.sessionToken);
-      if (baseUrl && token) await client.logout(baseUrl, token);
-      mekaLocalVcsConnectionEpoch += 1;
-      mekaLocalVcsConnectionChanges += 1;
-      try {
-        for (const key of [SECRET_KEYS.password, SECRET_KEYS.sessionToken, SECRET_KEYS.clientKey]) {
-          deps.vault.remove(key);
+    disconnect(): Promise<void> {
+      return runConnectionChange(async () => {
+        const raw = await load();
+        const configuredBaseUrl = text(raw.routerUrl);
+        const baseUrl = configuredBaseUrl ? client.normalizeBaseUrl(configuredBaseUrl) : null;
+        const token = deps.vault.read(SECRET_KEYS.sessionToken);
+        mekaLocalVcsConnectionEpoch += 1;
+        mekaLocalVcsConnectionChanges += 1;
+        try {
+          await saveConnection({
+            ...raw,
+            routerUrl: null,
+            routerUsername: null,
+            routeEnabledCache: {},
+          }, [
+            [SECRET_KEYS.password, null],
+            [SECRET_KEYS.sessionToken, null],
+            [SECRET_KEYS.clientKey, null],
+          ]);
+        } finally {
+          mekaLocalVcsConnectionChanges -= 1;
         }
-        await save({
-          ...raw,
-          routerUrl: null,
-          routerUsername: null,
-          routeEnabledCache: {},
-        });
-      } finally {
-        mekaLocalVcsConnectionChanges -= 1;
-      }
+        if (baseUrl && token) await client.logout(baseUrl, token);
+      });
     },
 
     async listToolsAndRoutes(): Promise<{ tools: MekaRouterTool[]; routes: MekaRouterRoute[] }> {
@@ -647,8 +707,7 @@ export function createMekaRouterService(deps: MekaRouterServiceDeps) {
     },
 
     async listProjectTools(projectId: string): Promise<Array<Record<string, unknown>>> {
-      const { baseUrl, token, clientKey } = await auth();
-      const raw = await load();
+      const { raw, baseUrl, token, clientKey, designUrl } = await auth();
       const bindings = isRecord(raw.projectRemoteInstanceIds) ? raw.projectRemoteInstanceIds : {};
       const selected = bindings[projectId];
       const allowed = new Set(
@@ -662,7 +721,7 @@ export function createMekaRouterService(deps: MekaRouterServiceDeps) {
       ]);
       const mekaDesignTools = findMekaDesignToolNames(
         routes,
-        deps.vault.read(SECRET_KEYS.mekaDesignUrl),
+        designUrl,
         raw.mekadesignConfigured === true,
       );
       return tools.filter(isRecord).filter((tool) => {
@@ -679,8 +738,7 @@ export function createMekaRouterService(deps: MekaRouterServiceDeps) {
       args: Record<string, unknown>,
       authorizeHighRisk?: MekaRouterHighRiskAuthorization,
     ): Promise<{ content: unknown[]; isError?: boolean }> {
-      const { baseUrl, token, clientKey } = await auth();
-      const raw = await load();
+      const { raw, baseUrl, token, clientKey, designUrl } = await auth();
       const bindings = isRecord(raw.projectRemoteInstanceIds) ? raw.projectRemoteInstanceIds : {};
       const selected = bindings[projectId];
       const allowed = new Set(
@@ -694,7 +752,7 @@ export function createMekaRouterService(deps: MekaRouterServiceDeps) {
       ]);
       const mekaDesignTools = findMekaDesignToolNames(
         routes,
-        deps.vault.read(SECRET_KEYS.mekaDesignUrl),
+        designUrl,
         raw.mekadesignConfigured === true,
       );
       if (mekaDesignTools.has(name)) {
@@ -731,40 +789,43 @@ export function createMekaRouterService(deps: MekaRouterServiceDeps) {
 
     async connectMekaDesign(endpoint: string): Promise<void> {
       const url = client.normalizeMcpEndpointUrl(endpoint);
-      const raw = await load();
-      await saveMekaDesignEndpoint(raw, url);
+      await runConnectionChange(async () => saveMekaDesignEndpoint(await load(), url));
     },
 
     async useMekaDesignFromRouter(conflictId: string): Promise<void> {
       const { baseUrl, token } = await auth();
-      const raw = await load();
       const routes = await client.listRoutes(baseUrl, token);
-      const url = findMekaDesignEndpoint(routes, null, raw.mekadesignConfigured === true);
-      if (!url) throw new Error('MCPRouter does not have a MekaDesign address');
-      const currentUrl = deps.vault.read(SECRET_KEYS.mekaDesignUrl);
-      if (!currentUrl || opaqueEndpointId(`${currentUrl}\0${url}`) !== conflictId) {
-        throw new Error('MekaDesign address conflict changed; refresh settings and confirm again');
-      }
-      await saveMekaDesignEndpoint(raw, url);
+      await runConnectionChange(async () => {
+        const current = await readConnection();
+        checkConnection(current, baseUrl, token);
+        const { raw, designUrl } = current;
+        const url = findMekaDesignEndpoint(routes, null, raw.mekadesignConfigured === true);
+        if (!url) throw new Error('MCPRouter does not have a MekaDesign address');
+        if (!designUrl || opaqueEndpointId(`${designUrl}\0${url}`) !== conflictId) {
+          throw new Error('MekaDesign address conflict changed; refresh settings and confirm again');
+        }
+        await saveMekaDesignEndpoint(raw, url);
+      });
     },
 
     async disconnectMekaDesign(): Promise<void> {
-      const raw = await load();
-      const previousUrl = deps.vault.read(SECRET_KEYS.mekaDesignUrl);
-      deps.vault.remove(SECRET_KEYS.mekaDesignUrl);
-      try {
-        await save({
+      await runConnectionChange(async () => {
+        const raw = await load();
+        await saveConnection({
           ...raw,
           mekadesignConfigured: false,
           mekaDesignRouterSyncSuppressed: true,
-        });
-      } catch (error) {
-        if (previousUrl) deps.vault.store(SECRET_KEYS.mekaDesignUrl, previousUrl);
-        throw error;
-      }
+        }, [[SECRET_KEYS.mekaDesignUrl, null]]);
+      });
     },
 
     getMekaDesignEndpoint(): string | null {
+      try {
+        deps.beforeAccess?.();
+      } catch (error) {
+        if (!(error instanceof MekaRouterUnavailableError)) throw error;
+        if (error.reason === 'account-transition') return null;
+      }
       return deps.vault.read(SECRET_KEYS.mekaDesignUrl);
     },
 
@@ -818,21 +879,18 @@ export function createMekaRouterService(deps: MekaRouterServiceDeps) {
     async getMekaLocalVcsRevision(projectId: string, instanceId?: string): Promise<string | null> {
       const generation = sequence;
       const connection = mekaLocalVcsConnectionEpoch;
-      const raw = await load();
+      const { raw, baseUrl: url, token, clientKey } = await connectionSnapshot();
       if (generation !== sequence || connection !== mekaLocalVcsConnectionEpoch || mekaLocalVcsConnectionChanges) return null;
       const bindings = isRecord(raw.projectRemoteInstanceIds) ? raw.projectRemoteInstanceIds[projectId] : null;
       const ids = new Set(Array.isArray(bindings)
         ? bindings.flatMap(item => typeof item === 'string' && item.trim() ? [item.trim()] : []) : []);
-      const url = text(raw.routerUrl);
-      const token = deps.vault.read(SECRET_KEYS.sessionToken);
-      const clientKey = deps.vault.read(SECRET_KEYS.clientKey);
       const [boundId] = ids;
       if (!url || !token || !clientKey || ids.size !== 1 || (instanceId !== undefined && boundId !== instanceId)) return null;
       return opaqueEndpointId(JSON.stringify([generation, connection, url, raw.routerUsername, boundId, token, clientKey]));
     },
 
     async listProjectBindings(projectId: string): Promise<string[]> {
-      const raw = await load();
+      const raw = await runConnectionChange(load);
       const bindings = isRecord(raw.projectRemoteInstanceIds) ? raw.projectRemoteInstanceIds : {};
       const value = bindings[projectId];
       return Array.isArray(value)
@@ -847,12 +905,14 @@ export function createMekaRouterService(deps: MekaRouterServiceDeps) {
     },
 
     async setProjectBindings(projectId: string, instanceIds: string[]): Promise<void> {
-      const raw = await load();
-      const bindings = isRecord(raw.projectRemoteInstanceIds)
-        ? { ...raw.projectRemoteInstanceIds }
-        : {};
-      bindings[projectId] = [...new Set(instanceIds.map((id) => id.trim()).filter(Boolean))];
-      await save({ ...raw, projectRemoteInstanceIds: bindings });
+      await runConnectionChange(async () => {
+        const raw = await load();
+        const bindings = isRecord(raw.projectRemoteInstanceIds)
+          ? { ...raw.projectRemoteInstanceIds }
+          : {};
+        bindings[projectId] = [...new Set(instanceIds.map((id) => id.trim()).filter(Boolean))];
+        await save({ ...raw, projectRemoteInstanceIds: bindings });
+      });
     },
 
     async getTunnelAuth(): Promise<{ baseUrl: string; sessionToken: string }> {
@@ -1112,11 +1172,15 @@ export function createMekaRouterService(deps: MekaRouterServiceDeps) {
       baseUrl: string;
       clientKey: string | null;
     }> {
-      const raw = await load();
-      const configuredBaseUrl = text(raw.routerUrl);
-      const baseUrl = client.normalizeBaseUrl(configuredBaseUrl ?? DEFAULT_MEKA_MCPROUTER_URL);
-      const token = deps.vault.read(SECRET_KEYS.sessionToken);
-      const clientKey = deps.vault.read(SECRET_KEYS.clientKey);
+      let current: Awaited<ReturnType<typeof readConnection>>;
+      try {
+        current = await connectionSnapshot();
+      } catch (error) {
+        if (!(error instanceof MekaRouterUnavailableError)) throw error;
+        return { baseUrl: client.normalizeBaseUrl(DEFAULT_MEKA_MCPROUTER_URL), clientKey: null };
+      }
+      const { baseUrl: configuredBaseUrl, token, clientKey } = current;
+      const baseUrl = configuredBaseUrl ?? client.normalizeBaseUrl(DEFAULT_MEKA_MCPROUTER_URL);
       return {
         baseUrl,
         clientKey: configuredBaseUrl && token && clientKey ? clientKey : null,

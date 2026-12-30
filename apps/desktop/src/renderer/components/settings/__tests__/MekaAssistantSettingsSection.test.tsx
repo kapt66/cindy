@@ -74,6 +74,18 @@ it('mounts both searchable workspace paths and shares the initial settings read 
   expect(getP4).toHaveBeenCalledOnce();
 });
 
+it('offers to refresh a pending Router migration and restores the connected state in place', async () => {
+  const { router } = stubSettings('default');
+  router.get.mockResolvedValueOnce({ configured: false, connectionUnavailable: 'owner-claim-pending' });
+  render(<MekaAssistantSettingsSection />);
+  await screen.findByText('settings.meka.router.unavailable.owner-claim-pending');
+  expect(screen.queryByRole('button', { name: 'settings.meka.router.connect' })).toBeNull();
+
+  fireEvent.click(screen.getByRole('button', { name: 'settings.meka.router.refresh' }));
+  await screen.findByText('settings.meka.router.connected');
+  expect(screen.queryByText('settings.meka.router.unavailable.owner-claim-pending')).toBeNull();
+});
+
 it('shows the searchable review preference below the workspace paths and saves changes', async () => {
   const { setRevertP4AfterShelve } = stubSettings('default');
   render(<MekaAssistantSettingsSection />);

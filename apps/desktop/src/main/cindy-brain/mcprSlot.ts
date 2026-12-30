@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { ghostInstallApprovalToken, type InstalledGhost } from '../../shared/ghost.js';
 import type { PsbRemoteProjectBridge } from './psbRemoteProjectBridge.js';
 import { createLogger } from '../logger.js';
+import { MekaRouterUnavailableError } from '../meka-settings/mekaRouterFailure.js';
 import {
   isMcprScope,
   mcprRouteMatches,
@@ -39,6 +40,7 @@ export interface McprSlotDeps {
   getGhost(id: string): InstalledGhost | null;
   getService(): McprService;
   getLocalServerService?: () => McprLocalServerService | null;
+  runMcprLocalServer?: (invoke: (service: McprLocalServerService) => Promise<unknown>) => Promise<unknown>;
   runPsbLocalServer?: (isApproved: () => boolean, invoke: (service: McprLocalServerService) => Promise<unknown>) => Promise<unknown>;
   openLoginWindow?: () => void;
   getToolCallSessionId?: (ghostId: string, callId: string) => string | null;
@@ -173,8 +175,11 @@ export class GhostMcprSlot {
       };
     }
     if (payload.operation === 'configure-login') {
-      const status = await this.deps.getService().getPluginCapabilityStatus();
-      if (status.remote !== 'authenticated') this.deps.openLoginWindow?.();
+      const service = this.deps.getService();
+      const status = await service.getPluginCapabilityStatus();
+      if ((status.remote === 'unauthenticated' || status.remote === 'expired') && this.deps.getService() === service) {
+        this.deps.openLoginWindow?.();
+      }
       return {
         operation: 'configure-login',
         result:
@@ -230,7 +235,9 @@ export class GhostMcprSlot {
                     : await local.logs(instanceId, programId);
         const result = await (backend === 'psb'
           ? this.deps.runPsbLocalServer?.(isPsbCurrent, invoke)
-          : invokeLegacyLocal(this.deps.getLocalServerService?.(), invoke));
+          : this.deps.runMcprLocalServer
+            ? this.deps.runMcprLocalServer(invoke)
+            : invokeLegacyLocal(this.deps.getLocalServerService?.(), invoke));
         if (result === undefined) throw new Error('本地服务器能力不可用');
         return { operation: 'call', result: { ok: true, contractVersion: MCPR_CAPABILITY_CONTRACT_VERSION, route: 'local-server', output: result } };
       } catch (error) {
@@ -298,7 +305,9 @@ export class GhostMcprSlot {
             ? 'MCPRouter 登录已过期'
             : notConfigured
               ? 'MCPRouter 尚未配置'
-              : 'MCPRouter 当前不可用',
+              : error instanceof MekaRouterUnavailableError
+                ? error.message
+                : 'MCPRouter 当前不可用',
         ),
       };
     }

@@ -1,7 +1,11 @@
 import { parsePsbRemoteHostId } from './psb-remote-workspace.js';
 
+export type MekaRouterUnavailableReason =
+  | 'account-transition' | 'owner-claim-pending' | 'files-pending' | 'legacy-reconnect-required';
+
 export interface MekaRouterSettingsView {
   configured: boolean;
+  connectionUnavailable?: MekaRouterUnavailableReason;
   routerUrl: string | null;
   defaultRouterUrl: string;
   routerUsername: string | null;

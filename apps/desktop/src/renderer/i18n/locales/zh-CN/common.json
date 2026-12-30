@@ -12565,6 +12565,12 @@
         "connected": "已连接",
         "disconnect": "断开",
         "loadFailed": "无法读取 MCPRouter 状态",
+        "unavailable": {
+          "account-transition": "Cindy 正在恢复账号，恢复后请重试。",
+          "legacy-reconnect-required": "此前的 Cindy 更新留下了不完整的连接资料。请重新连接 MCPRouter。",
+          "owner-claim-pending": "已保存的 MCPRouter 连接正在等待迁移。请关闭使用同一数据目录的其他 Cindy 实例后重试。如果仍在等待，请重启 Cindy。",
+          "files-pending": "无法迁移已保存的 MCPRouter 连接。请检查 Cindy 对数据目录的读写权限，然后重试。"
+        },
         "routes": "工具路由（{{count}}）",
         "noRoutes": "当前没有静态工具路由",
         "systemTools": "另有 {{count}} 个系统工具，由服务端管理",

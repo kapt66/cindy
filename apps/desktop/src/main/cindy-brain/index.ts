@@ -538,6 +538,7 @@ import { getRemoteOauthContext } from '../plugin-oauth/context.js';
 import { withGhostSkillProjectionReconcile } from '../authBoundaryQuarantine.js';
 import {
   activeOwnerScopeKey,
+  activeStableOwnerScopeKey,
   getActiveDataOwnerPushStamp,
   getDataOwnerLifetime,
   getActiveAppSession,
@@ -835,6 +836,7 @@ import { GhostMcprSlot, type McprLocalServerService } from './mcprSlot.js';
 import { createHostPsbRemoteProjectBridge } from './psbRemoteProjectBridge.js';
 import type { PsbRemoteService } from '../remote-workspace/index.js';
 import { LocalServerSupervisor } from './localServerSupervisor.js';
+import { createMcprLocalServerScope } from './mcprLocalServerScope.js';
 import { createPsbLocalServerSource } from './psbLocalServerSource.js';
 import { resolveLocalServerProjectDirectory } from './localServerProjectDirectory.js';
 import { GhostBrowserExtensionSlot } from './browserExtensionSlot.js';
@@ -1269,7 +1271,7 @@ import {
   readMekaPsbHostOverride,
 } from './mekaPsbHostOverride.js';
 import { getMekaP4SettingsService, getMekaRouterService } from '../meka-settings/ipc.js';
-import { openMekaRouterLoginWindow } from '../meka-settings/routerLoginWindow.js';
+import { requestMekaRouterLogin } from '../meka-settings/routerLoginWindow.js';
 import { watcherHostClient } from '../watcher-host/index.js';
 import { configureMekaFormalCredentials } from '../meka-formal/providers.js';
 import { isIpcErrorCode, type IpcErrorCode } from '../../shared/ipc-errors.js';
@@ -8589,7 +8591,14 @@ function requirePsbRemoteService(): PsbRemoteService {
   if (!psbRemoteServiceProvider) throw new Error('PSB remote service is unavailable');
   return psbRemoteServiceProvider();
 }
-let localServerSupervisorSingleton: LocalServerSupervisor | null = null;
+const mcprLocalServerScope = createMcprLocalServerScope(
+  () => {
+    const key = activeStableOwnerScopeKey();
+    return key ? { key, userDataPath: ownerScopedUserDataPath('mcpr-local-server') } : null;
+  },
+  createMcprLocalServerSupervisor,
+  (error) => log.warn('Failed to stop MCPRouter local server after the account changed', error),
+);
 let psbLocalServerSupervisor: { root: string; supervisor: LocalServerSupervisor } | null = null;
 const psbLocalServerRequest = new AsyncLocalStorage<() => void>();
 let psbLocalServerStopping: Promise<void> = Promise.resolve();
@@ -8601,7 +8610,10 @@ function stopPsbLocalServer(): Promise<void> {
   return psbLocalServerStopping;
 }
 
-onAppSessionInvalidated(() => { void stopPsbLocalServer(); });
+onAppSessionInvalidated(() => {
+  void mcprLocalServerScope.stop();
+  void stopPsbLocalServer();
+});
 
 async function runPsbLocalServer(isApproved: () => boolean, invoke: (service: McprLocalServerService) => Promise<unknown>) {
   const owner = getActiveAppSession();
@@ -8746,42 +8758,44 @@ async function selectLocalServerConfigDirectory(_instanceId: string, _inputId?: 
   return result.canceled || !result.filePaths[0] ? null : result.filePaths[0];
 }
 
-function getLocalServerSupervisor(): LocalServerSupervisor {
-  if (!localServerSupervisorSingleton) {
-    const service = getMekaRouterService();
-    localServerSupervisorSingleton = new LocalServerSupervisor({
-      userDataPath: app.getPath('userData'),
-      downloadArtifact: (instanceId, taskId, relativePath) =>
-        service.downloadBuildArtifact(instanceId, taskId, relativePath),
-      getArtifact: async (instanceId, taskId) =>
-        artifactOutput(
-          await service.callPluginCapability({
-            contractVersion: 1,
-            route: 'server-runtime.build.artifact',
-            scope: 'selected-instance',
-            input: { instanceId, taskId },
-          }),
-        ),
-      getBuildMetadata: (instanceId, taskId) =>
-        localServerBuildMetadata(service, instanceId, taskId),
-      getRuntimeContract: async (instanceId) => {
-        const output = jsonOutput(
-          await service.callPluginCapability({
-            contractVersion: 1,
-            route: 'server-runtime.build.contract',
-            scope: 'selected-instance',
-            input: { instanceId },
-          }),
-        );
-        const contract = output.runtimeContract;
-        if (!contract || typeof contract !== 'object' || Array.isArray(contract))
-          throw new Error('MCPRouter returned invalid runtime contract');
-        return contract as Record<string, unknown>;
-      },
-      selectConfigDirectory: selectLocalServerConfigDirectory,
-    });
-  }
-  return localServerSupervisorSingleton;
+function createMcprLocalServerSupervisor(userDataPath: string, assertCurrent: () => void): LocalServerSupervisor {
+  const boundService = getMekaRouterService();
+  const service = () => {
+    assertCurrent();
+    return boundService;
+  };
+  return new LocalServerSupervisor({
+    userDataPath,
+    downloadArtifact: (instanceId, taskId, relativePath) =>
+      service().downloadBuildArtifact(instanceId, taskId, relativePath),
+    getArtifact: async (instanceId, taskId) =>
+      artifactOutput(
+        await service().callPluginCapability({
+          contractVersion: 1,
+          route: 'server-runtime.build.artifact',
+          scope: 'selected-instance',
+          input: { instanceId, taskId },
+        }),
+      ),
+    getBuildMetadata: (instanceId, taskId) =>
+      localServerBuildMetadata(service(), instanceId, taskId),
+    getRuntimeContract: async (instanceId) => {
+      const output = jsonOutput(
+        await service().callPluginCapability({
+          contractVersion: 1,
+          route: 'server-runtime.build.contract',
+          scope: 'selected-instance',
+          input: { instanceId },
+        }),
+      );
+      const contract = output.runtimeContract;
+      if (!contract || typeof contract !== 'object' || Array.isArray(contract))
+        throw new Error('MCPRouter returned invalid runtime contract');
+      return contract as Record<string, unknown>;
+    },
+    selectConfigDirectory: selectLocalServerConfigDirectory,
+    assertCurrent,
+  });
 }
 
 function localServerService(supervisor: LocalServerSupervisor): McprLocalServerService {
@@ -8826,7 +8840,7 @@ export function getGhostMcprSlot(): GhostMcprSlot {
     mcprSlotSingleton = new GhostMcprSlot({
       getGhost: findGhostForInstanceId,
       getService: getMekaRouterService,
-      getLocalServerService: () => localServerService(getLocalServerSupervisor()),
+      runMcprLocalServer: (invoke) => mcprLocalServerScope.run((supervisor) => invoke(localServerService(supervisor))),
       runPsbLocalServer,
       getPsbBridge: async () => createHostPsbRemoteProjectBridge({
         getService: requirePsbRemoteService,
@@ -8836,7 +8850,7 @@ export function getGhostMcprSlot(): GhostMcprSlot {
           return result.ok && result.confirmed === true;
         },
       }),
-      openLoginWindow: openMekaRouterLoginWindow,
+      openLoginWindow: () => { void requestMekaRouterLogin(); },
       getToolCallSessionId: (ghostId, callId) => {
         const info = getGhostCardService().inFlightCallInfoOf(callId);
         return info?.ghostId === ghostId ? info.sessionId : null;
@@ -12299,11 +12313,10 @@ export function registerGhostIpc(
     nodeRuntimeBrokerSingleton?.destroyAll();
     changeChecksSingleton?.dispose();
     void getGhostBrowserExtensionSlot().dispose();
-    const supervisor = localServerSupervisorSingleton;
-    if (supervisor || psbLocalServerSupervisor) {
+    const mcprServerStopping = mcprLocalServerScope.stop();
+    if (mcprServerStopping || psbLocalServerSupervisor) {
       event.preventDefault();
-      localServerSupervisorSingleton = null;
-      void Promise.allSettled([supervisor?.stopAll(), stopPsbLocalServer()]).finally(() => app.quit());
+      void Promise.allSettled([mcprServerStopping, stopPsbLocalServer()]).finally(() => app.quit());
     }
   });
   const suspendPluginApps = () => { void revokePluginAppServers().catch(() => log.warn('plugin page revocation on suspend failed')); };

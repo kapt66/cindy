@@ -12567,6 +12567,12 @@
         "connected": "Connected",
         "disconnect": "Disconnect",
         "loadFailed": "Could not load MCPRouter status",
+        "unavailable": {
+          "account-transition": "Cindy está restaurando tu cuenta. Vuelve a intentarlo cuando esté lista.",
+          "legacy-reconnect-required": "Una actualización anterior de Cindy dejó esta conexión incompleta. Vuelve a conectar MCPRouter.",
+          "owner-claim-pending": "La conexión guardada de MCPRouter está pendiente de migración. Cierra las demás instancias de Cindy que usen la misma carpeta de datos y vuelve a intentarlo. Si sigue pendiente, reinicia Cindy.",
+          "files-pending": "Cindy no pudo migrar la conexión guardada de MCPRouter. Comprueba los permisos de lectura y escritura de la carpeta de datos y vuelve a intentarlo."
+        },
         "routes": "Tool routes ({{count}})",
         "noRoutes": "No static tool routes are available",
         "systemTools": "{{count}} additional system tools are managed by the server",

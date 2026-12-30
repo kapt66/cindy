@@ -12565,6 +12565,12 @@
         "connected": "연결됨",
         "disconnect": "연결 해제",
         "loadFailed": "MCPRouter 상태를 불러올 수 없습니다",
+        "unavailable": {
+          "account-transition": "Cindy에서 계정을 복원하고 있습니다. 준비되면 다시 시도하세요.",
+          "legacy-reconnect-required": "이전 Cindy 업데이트로 연결 정보가 불완전해졌습니다. MCPRouter에 다시 연결하세요.",
+          "owner-claim-pending": "저장된 MCPRouter 연결이 이전을 기다리고 있습니다. 같은 데이터 폴더를 쓰는 다른 Cindy 인스턴스를 닫고 다시 시도하세요. 계속 대기 중이면 Cindy를 다시 시작하세요.",
+          "files-pending": "저장된 MCPRouter 연결을 이전하지 못했습니다. 데이터 폴더의 읽기 및 쓰기 권한을 확인한 후 다시 시도하세요."
+        },
         "routes": "도구 경로({{count}})",
         "noRoutes": "사용 가능한 정적 도구 경로가 없습니다",
         "systemTools": "추가 시스템 도구 {{count}}개는 서버에서 관리합니다",

@@ -395,7 +395,16 @@ export function MekaAssistantSettingsSection() {
             {router?.configured && (
               <span className={STATUS_PILL_CLASS}>{t('settings.meka.router.connected')}</span>
             )}
-            {router?.configured ? (
+            {router?.connectionUnavailable && router.connectionUnavailable !== 'legacy-reconnect-required' ? (
+              <button
+                type="button"
+                className={BUTTON_CLASS}
+                onClick={() => void refreshRouter()}
+                disabled={routerRefreshing}
+              >
+                {t('settings.meka.router.refresh')}
+              </button>
+            ) : router?.configured ? (
               <button
                 data-settings-search-action="Disconnect MCPRouter and clear saved credentials"
                 type="button"
@@ -418,6 +427,11 @@ export function MekaAssistantSettingsSection() {
             )}
           </div>
         </div>
+        {router?.connectionUnavailable && (
+          <p role="status" className="mt-2 text-13 text-[var(--settings-section-desc)]">
+            {t(`settings.meka.router.unavailable.${router.connectionUnavailable}`)}
+          </p>
+        )}
         {router?.configured && (
           <>
             <div className="text-12 text-[var(--text-tertiary)]">

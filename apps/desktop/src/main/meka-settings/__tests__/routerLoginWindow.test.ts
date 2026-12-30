@@ -21,7 +21,6 @@ import {
   completeMekaRouterLogin,
   markMekaRouterLoginPresented,
   MEKA_ROUTER_OPEN_LOGIN_CHANNEL,
-  openMekaRouterLoginWindow,
   requestMekaRouterLogin,
   resetMekaRouterLoginWindow,
 } from '../routerLoginWindow.js';
@@ -56,50 +55,54 @@ describe('MCPRouter login window presenter', () => {
     trusted.mockReturnValue(false);
   });
 
-  it('focuses a trusted app window and opens the existing login dialog', () => {
+  it('focuses a trusted app window and opens the existing login dialog', async () => {
     const win = fakeWindow({ visible: false, minimized: true });
     electron.getAllWindows.mockReturnValue([win]);
     trusted.mockImplementation((candidate) => candidate === win);
 
-    expect(openMekaRouterLoginWindow()).toBe(true);
+    const result = requestMekaRouterLogin();
     expect(win.show).toHaveBeenCalledOnce();
     expect(win.restore).toHaveBeenCalledOnce();
     expect(win.focus).toHaveBeenCalledOnce();
-    expect(win.webContents.send).toHaveBeenCalledWith(MEKA_ROUTER_OPEN_LOGIN_CHANNEL);
+    expect(win.webContents.send).toHaveBeenCalledWith(MEKA_ROUTER_OPEN_LOGIN_CHANNEL, { requestId: expect.any(String) });
+    resetMekaRouterLoginWindow();
+    await expect(result).resolves.toEqual({ opened: false, outcome: 'cancelled' });
   });
 
-  it('does not send the login event when no trusted app window exists', () => {
+  it('does not send the login event when no trusted app window exists', async () => {
     const untrusted = fakeWindow();
     electron.getAllWindows.mockReturnValue([untrusted]);
 
-    expect(openMekaRouterLoginWindow()).toBe(false);
+    await expect(requestMekaRouterLogin()).resolves.toEqual({ opened: false, outcome: 'unavailable' });
     expect(untrusted.webContents.send).not.toHaveBeenCalled();
   });
 
-  it('ignores a focused detached sidebar and sends the login event to the main shell', () => {
+  it('ignores a focused detached sidebar and sends the login event to the main shell', async () => {
     const sidebar = fakeWindow({ url: 'https://app.example/?sidebarWindow=1#/sidebar-window' });
     const main = fakeWindow();
     electron.getFocusedWindow.mockReturnValue(sidebar);
     electron.getAllWindows.mockReturnValue([sidebar, main]);
     trusted.mockReturnValue(true);
 
-    expect(openMekaRouterLoginWindow()).toBe(true);
+    const result = requestMekaRouterLogin();
     expect(sidebar.webContents.send).not.toHaveBeenCalled();
-    expect(main.webContents.send).toHaveBeenCalledWith(MEKA_ROUTER_OPEN_LOGIN_CHANNEL);
+    expect(main.webContents.send).toHaveBeenCalledWith(MEKA_ROUTER_OPEN_LOGIN_CHANNEL, { requestId: expect.any(String) });
+    resetMekaRouterLoginWindow();
+    await expect(result).resolves.toEqual({ opened: false, outcome: 'cancelled' });
     expect(main.focus).toHaveBeenCalledOnce();
   });
 
-  it('does not report success when only utility app windows exist', () => {
+  it('does not report success when only utility app windows exist', async () => {
     const utility = fakeWindow({ url: 'https://app.example/?view=voice-input-overlay' });
     electron.getFocusedWindow.mockReturnValue(utility);
     electron.getAllWindows.mockReturnValue([utility]);
     trusted.mockReturnValue(true);
 
-    expect(openMekaRouterLoginWindow()).toBe(false);
+    await expect(requestMekaRouterLogin()).resolves.toEqual({ opened: false, outcome: 'unavailable' });
     expect(utility.webContents.send).not.toHaveBeenCalled();
   });
 
-  it('ignores the resource usage window when selecting the login target', () => {
+  it('ignores the resource usage window when selecting the login target', async () => {
     const resourceUsage = fakeWindow({
       url: 'https://app.example/?resourceUsageWindow=1#/resource-usage-window',
     });
@@ -108,9 +111,11 @@ describe('MCPRouter login window presenter', () => {
     electron.getAllWindows.mockReturnValue([resourceUsage, main]);
     trusted.mockReturnValue(true);
 
-    expect(openMekaRouterLoginWindow()).toBe(true);
+    const result = requestMekaRouterLogin();
     expect(resourceUsage.webContents.send).not.toHaveBeenCalled();
-    expect(main.webContents.send).toHaveBeenCalledWith(MEKA_ROUTER_OPEN_LOGIN_CHANNEL);
+    expect(main.webContents.send).toHaveBeenCalledWith(MEKA_ROUTER_OPEN_LOGIN_CHANNEL, { requestId: expect.any(String) });
+    resetMekaRouterLoginWindow();
+    await expect(result).resolves.toEqual({ opened: false, outcome: 'cancelled' });
   });
 
   it('waits for the presented login dialog and resumes after a successful connection', async () => {

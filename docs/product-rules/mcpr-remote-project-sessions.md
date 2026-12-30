@@ -28,6 +28,10 @@ Claude（`cc`）或 Codex（`codex`）；其它 Agent 类型保留在服务端�
 - Renderer 只消费 Host 投影的实例 ID、显示名和虚拟工作区引用；Main 在创建会话和建立隧道时再次校验实例归属、绑定关系、支持状态和可用状态。
 - MCPRouter session cookie 继续只存放在 Host/OS 加密存储中；模板创建复用现有 `meka-settings:router:create-instance` IPC。
 - 登录和注册分别使用 `meka-settings:router:connect` 与 `meka-settings:router:register` IPC，二者在 Main 内共用连接收尾流程，不能在 Renderer 复制凭证持久化逻辑。
+- 升级时，旧版连接资料仅迁入已验证归属的 Cindy 账号目录。归属校验暂缓或文件迁移未完成时，后续访问重试迁移。远程项目入口和设置页提示恢复步骤，宿主只在确实缺少登录配置或会话过期时打开登录框。
+- 当前账号已重新登录、注册了新的 MCPRouter 账号，或主动断开连接时，当前配置优先，旧版凭证留在原处。
+- 旧版若已迁入登录配置，但无法确认剩余凭证属于当前连接，设置页提供手动重连。后台续期与新登录、注册及断开按顺序提交，迟到的旧请求不能切换到新账号继续执行。
+- MCPRouter 本地服务器的运行记录、已下载产物及项目配置按 Cindy 账号保存。旧版共用缓存若没有可确认的账号归属，升级后需在当前账号下重新准备本地服务器。设置中明确保存的本机工作目录继续按设备保存。
 - 远程目标不支持本机 worktree、路径型附件或本机 extra dirs；图片附件仍可按现有缓存交接规则发送。
 - device-link 与 MCPRouter 目标互斥。手机版和 device-link 控制端不新增 MCPRouter API；它们继续通过被控桌面的既有流程工作。
 

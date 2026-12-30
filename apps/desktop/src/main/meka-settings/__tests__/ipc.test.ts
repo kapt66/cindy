@@ -130,9 +130,12 @@ beforeEach(() => {
   ports.claimedOwnerId = null;
   ports.ownerScopedCalls = 0;
   ports.stableListeners.clear();
-  ports.createMekaRouterService.mockImplementation((opts: { configPath: string; vault: { read: (key: string) => string | null } }) => ({
+  ports.createMekaRouterService.mockImplementation((opts: { configPath: string; beforeAccess?: () => void; vault: { read: (key: string) => string | null } }) => ({
     configPath: opts.configPath,
-    vault: opts.vault,
+    vault: { read: (key: string) => {
+      opts.beforeAccess?.();
+      return opts.vault.read(key);
+    } },
     getSettings: vi.fn(async () => ({ configPath: opts.configPath })),
   }));
   disposeMekaSettingsServices();
@@ -235,6 +238,8 @@ it('migrates legacy settings and all four credential pairs exclusively for the c
   }
 
   ports.claimedOwnerId = 'owner-a';
+  fs.writeFileSync(path.join(userDataDir, '.owner-namespace-claim-v1.json'),
+    JSON.stringify({ version: 1, ownerKey: 'key-owner-a', complete: true }));
   ports.session = { mode: 'cloud', dataOwnerId: 'owner-b', generation: 1 };
   ports.scopeKey = 'cloud:owner-b:1';
   const routerB = getMekaRouterService() as unknown as { vault: { read: (k: string) => string | null } };
@@ -245,12 +250,10 @@ it('migrates legacy settings and all four credential pairs exclusively for the c
   ports.session = { mode: 'cloud', dataOwnerId: 'owner-a', generation: 2 };
   ports.scopeKey = 'cloud:owner-a:2';
   const ownerADir = path.join(userDataDir, 'owners', 'owner-a');
-  fs.mkdirSync(ownerADir, { recursive: true });
-  fs.writeFileSync(path.join(ownerADir, 'meka.router.clientKey.enc'), 'enc:newer-client-a', 'utf8');
 
   const routerA = getMekaRouterService() as unknown as { vault: { read: (k: string) => string | null } };
   expect(routerA.vault.read('meka.router.sessionToken')).toBe('token-a');
-  expect(routerA.vault.read('meka.router.clientKey')).toBe('newer-client-a');
+  expect(routerA.vault.read('meka.router.clientKey')).toBe('client-a');
   expect(routerA.vault.read('meka.router.password')).toBe('plain-pass-a');
   expect(routerA.vault.read('meka.mekadesign.url')).toBe('https://design.a');
   expect(fs.existsSync(path.join(ownerADir, 'meka-assistant-settings.json'))).toBe(true);
@@ -258,7 +261,7 @@ it('migrates legacy settings and all four credential pairs exclusively for the c
     expect(fs.existsSync(path.join(userDataDir, name))).toBe(false);
   }
   const marker = JSON.parse(fs.readFileSync(path.join(userDataDir, 'meka-settings-legacy-owner.json'), 'utf8'));
-  expect(marker).toEqual({ ownerKey: 'key-owner-a' });
+  expect(marker).toEqual({ ownerKey: 'key-owner-a', migrationStarted: true, designMigrationStarted: true });
 
   ports.session = { mode: 'cloud', dataOwnerId: 'owner-b', generation: 3 };
   ports.scopeKey = 'cloud:owner-b:3';
@@ -284,9 +287,15 @@ it('falls back to copy and unlink when legacy migration hits EXDEV across volume
   const userDataDir = createTempUserData();
   fs.writeFileSync(path.join(userDataDir, 'meka.router.sessionToken.enc'), 'enc:cross-vol-token', 'utf8');
   fs.writeFileSync(path.join(userDataDir, 'meka.router.clientKey.enc'), 'enc:locked-key', 'utf8');
+  fs.writeFileSync(path.join(userDataDir, 'meka-assistant-settings.json'),
+    JSON.stringify({ routerUrl: 'https://legacy.router', routerUsername: 'fixture-user' }));
 
-  const renameSpy = vi.spyOn(fs, 'renameSync').mockImplementation((src) => {
+  const renameSync = fs.renameSync;
+  const renameSpy = vi.spyOn(fs, 'renameSync').mockImplementation((src, dest) => {
     const fileName = path.basename(String(src));
+    if (fileName !== 'meka.router.sessionToken.enc' && fileName !== 'meka.router.clientKey.enc') {
+      return renameSync(src, dest);
+    }
     const code = fileName === 'meka.router.sessionToken.enc' ? 'EXDEV' : 'EACCES';
     throw Object.assign(new Error(code), { code });
   });
@@ -297,14 +306,130 @@ it('falls back to copy and unlink when legacy migration hits EXDEV across volume
     ports.scopeKey = 'cloud:owner-a:1';
 
     const routerA = getMekaRouterService() as unknown as { vault: { read: (k: string) => string | null } };
-    expect(routerA.vault.read('meka.router.sessionToken')).toBe('cross-vol-token');
+    expect(() => routerA.vault.read('meka.router.sessionToken')).toThrow(/could not migrate/);
     expect(fs.existsSync(path.join(userDataDir, 'meka.router.sessionToken.enc'))).toBe(false);
     expect(fs.existsSync(path.join(userDataDir, 'owners', 'owner-a', 'meka.router.sessionToken.enc'))).toBe(true);
 
-    expect(routerA.vault.read('meka.router.clientKey')).toBeNull();
     expect(fs.existsSync(path.join(userDataDir, 'meka.router.clientKey.enc'))).toBe(true);
+    renameSpy.mockRestore();
+    expect(routerA.vault.read('meka.router.sessionToken')).toBe('cross-vol-token');
+    expect(routerA.vault.read('meka.router.clientKey')).toBe('locked-key');
   } finally {
     renameSpy.mockRestore();
+  }
+});
+
+it('detects JSON-first partial upgrades without importing their unmatched Router credentials', async () => {
+  const dir = createTempUserData();
+  const scoped = path.join(dir, 'owners', 'owner-a');
+  fs.mkdirSync(scoped, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'meka-settings-legacy-owner.json'), JSON.stringify({ ownerKey: 'key-owner-a' }));
+  fs.writeFileSync(path.join(scoped, 'meka-assistant-settings.json'),
+    JSON.stringify({ routerUrl: 'https://legacy.router', routerUsername: 'fixture-user' }));
+  const password = 'meka.router.password.enc';
+  fs.writeFileSync(path.join(dir, password), 'enc:legacy');
+  ports.claimedOwnerId = 'owner-a';
+  const actual = await vi.importActual<typeof import('../routerService.js')>('../routerService.js');
+  ports.createMekaRouterService.mockImplementation(actual.createMekaRouterService);
+  const service = getMekaRouterService();
+  await expect(service.getSettings()).resolves.toMatchObject({ connectionUnavailable: 'legacy-reconnect-required' });
+  await expect(service.getPluginCapabilityStatus()).resolves.toMatchObject({ remote: 'unavailable' });
+  expect(fs.existsSync(path.join(scoped, password))).toBe(false);
+  expect(fs.readFileSync(path.join(dir, password), 'utf8')).toBe('enc:legacy');
+});
+
+it('keeps an explicit MekaDesign disconnect while restoring a verified legacy Router connection', async () => {
+  const dir = createTempUserData();
+  const scoped = path.join(dir, 'owners', 'owner-a');
+  fs.mkdirSync(scoped, { recursive: true });
+  const settingsFile = 'meka-assistant-settings.json';
+  fs.writeFileSync(path.join(scoped, settingsFile), JSON.stringify({
+    mekadesignConfigured: false, mekaDesignRouterSyncSuppressed: true,
+  }));
+  fs.writeFileSync(path.join(dir, settingsFile), JSON.stringify({
+    routerUrl: 'https://legacy.router', routerUsername: 'fixture-user', mekadesignConfigured: true,
+  }));
+  fs.writeFileSync(path.join(dir, 'meka.router.sessionToken.enc'), 'enc:token');
+  fs.writeFileSync(path.join(dir, 'meka.router.clientKey.enc'), 'enc:key');
+  fs.writeFileSync(path.join(dir, 'meka.mekadesign.url.enc'), 'enc:legacy-design');
+  ports.claimedOwnerId = 'owner-a';
+  const actual = await vi.importActual<typeof import('../routerService.js')>('../routerService.js');
+  ports.createMekaRouterService.mockImplementation(actual.createMekaRouterService);
+  const service = getMekaRouterService();
+  await expect(service.getConnectionStatus()).resolves.toEqual({ configured: true });
+  expect(service.getMekaDesignEndpoint()).toBeNull();
+  expect(fs.existsSync(path.join(dir, 'meka.mekadesign.url.enc'))).toBe(true);
+});
+
+it('retries deferred migration on the same Router service and merges legacy login with scoped preferences', async () => {
+  const userDataDir = createTempUserData();
+  const scopedDir = path.join(userDataDir, 'owners', 'owner-a');
+  fs.mkdirSync(scopedDir, { recursive: true });
+  fs.writeFileSync(path.join(scopedDir, 'meka-assistant-settings.json'),
+    JSON.stringify({ remoteProjectBackend: 'psb' }));
+  fs.writeFileSync(path.join(userDataDir, 'meka-assistant-settings.json'), JSON.stringify({
+    routerUrl: 'https://router.example', routerUsername: 'fixture-user',
+  }));
+  fs.writeFileSync(path.join(userDataDir, 'meka.router.sessionToken.enc'), 'enc:fixture-token');
+  fs.writeFileSync(path.join(userDataDir, 'meka.router.clientKey.enc'), 'enc:fixture-key');
+  const actual = await vi.importActual<typeof import('../routerService.js')>('../routerService.js');
+  ports.createMekaRouterService.mockImplementation(actual.createMekaRouterService);
+
+  const service = getMekaRouterService();
+  await expect(service.getSettings()).resolves.toMatchObject({
+    configured: false, connectionUnavailable: 'owner-claim-pending',
+  });
+  await expect(service.getPluginCapabilityStatus()).resolves.toMatchObject({ remote: 'unavailable' });
+  await expect(service.reconnectStored()).rejects.toMatchObject({ reason: 'owner-claim-pending' });
+  expect(fs.existsSync(path.join(userDataDir, 'meka.router.sessionToken.enc'))).toBe(true);
+
+  ports.claimedOwnerId = 'owner-a';
+  expect(getMekaRouterService()).toBe(service);
+  await expect(service.getConnectionStatus()).resolves.toEqual({ configured: true });
+  expect(JSON.parse(fs.readFileSync(path.join(scopedDir, 'meka-assistant-settings.json'), 'utf8')))
+    .toMatchObject({ routerUsername: 'fixture-user', remoteProjectBackend: 'psb' });
+
+  ports.scopeKey = 'cloud:owner-b:2';
+  await expect(service.getTunnelAuth()).rejects.toMatchObject({ reason: 'account-transition' });
+});
+
+it.each([
+  { username: 'legacy-user', description: 'explicitly signed in again' },
+  { username: 'new-user', description: 'registered another Router account' },
+  { username: null, description: 'explicitly disconnected' },
+])('keeps scoped Router settings authoritative when the user $description', async ({ username }) => {
+  const userDataDir = createTempUserData();
+  const settingsFile = 'meka-assistant-settings.json';
+  const scopedDir = path.join(userDataDir, 'owners', 'owner-a');
+  const scopedSettings = JSON.stringify({ routerUrl: username ? 'https://router.example' : null, routerUsername: username });
+  fs.mkdirSync(scopedDir, { recursive: true });
+  fs.writeFileSync(path.join(scopedDir, settingsFile), scopedSettings);
+  const legacyFiles = {
+    [settingsFile]: JSON.stringify({ routerUrl: 'https://router.example', routerUsername: 'legacy-user' }),
+    'meka.router.sessionToken.enc': 'enc:old-token',
+    'meka.router.clientKey.enc': 'enc:old-key',
+    'meka.router.password.enc': 'enc:old-password',
+  };
+  for (const [name, content] of Object.entries(legacyFiles)) {
+    fs.writeFileSync(path.join(userDataDir, name), content);
+  }
+  if (username) {
+    fs.writeFileSync(path.join(scopedDir, 'meka.router.sessionToken.enc'), 'enc:new-token');
+    fs.writeFileSync(path.join(scopedDir, 'meka.router.clientKey.enc'), 'enc:new-key');
+  }
+  const actual = await vi.importActual<typeof import('../routerService.js')>('../routerService.js');
+  ports.createMekaRouterService.mockImplementation(actual.createMekaRouterService);
+  const service = getMekaRouterService();
+  await expect(service.getConnectionStatus()).resolves.toEqual({ configured: username !== null });
+  ports.claimedOwnerId = 'owner-a';
+  await expect(service.getConnectionStatus()).resolves.toEqual({ configured: username !== null });
+  if (username) {
+    await expect(service.getTunnelAuth()).resolves.toMatchObject({ sessionToken: 'new-token' });
+  }
+  expect(fs.existsSync(path.join(scopedDir, 'meka.router.password.enc'))).toBe(false);
+  expect(fs.readFileSync(path.join(scopedDir, settingsFile), 'utf8')).toBe(scopedSettings);
+  for (const [name, content] of Object.entries(legacyFiles)) {
+    expect(fs.readFileSync(path.join(userDataDir, name), 'utf8')).toBe(content);
   }
 });
 

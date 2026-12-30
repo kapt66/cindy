@@ -1,11 +1,19 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { createMekaRouterService, type MekaSecretVault } from '../routerService';
+import { createMekaRouterService, type MekaRouterServiceDeps, type MekaSecretVault } from '../routerService';
 import type { MekaRouterClient } from '../routerClient';
 import { MekaRouterRequestError, MekaRouterResponseInvalidError } from '../routerClient';
 import { DEFAULT_MEKA_MCPROUTER_URL } from '../config';
+import { MekaRouterUnavailableError } from '../mekaRouterFailure';
 
-function setup(initial: Record<string, unknown> = {}) {
+function setup(
+  initial: Record<string, unknown> = {},
+  options: Pick<MekaRouterServiceDeps, 'beforeAccess' | 'fetchImpl'> & {
+    beforeRename?: () => void;
+    afterWrite?: () => void;
+    afterRead?: () => Promise<void>;
+  } = {},
+) {
   let persisted = `${JSON.stringify(initial)}\n`;
   const temporary = new Map<string, string>();
   const secrets = new Map<string, string>();
@@ -57,12 +65,19 @@ function setup(initial: Record<string, unknown> = {}) {
   const service = createMekaRouterService({
     configPath: 'C:\\userData\\meka-assistant-settings.json',
     vault,
-    client,
-    readFile: async () => persisted,
+    ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : { client }),
+    ...(options.beforeAccess ? { beforeAccess: options.beforeAccess } : {}),
+    readFile: async () => {
+      const content = persisted;
+      await options.afterRead?.();
+      return content;
+    },
     writeFile: async (filePath, content) => {
       temporary.set(filePath, content);
+      options.afterWrite?.();
     },
     rename: async (from) => {
+      options.beforeRename?.();
       persisted = temporary.get(from) ?? persisted;
       temporary.delete(from);
     },
@@ -80,6 +95,157 @@ function setup(initial: Record<string, unknown> = {}) {
 }
 
 describe('MekaRouterService', () => {
+  it('preserves the existing local connection when saving the replacement or disconnect fails', async () => {
+    const persisted = { routerUrl: 'https://router.example', routerUsername: 'old' };
+    const saveError = new Error('Could not save MCPRouter settings');
+    const fixture = setup(persisted, { beforeRename: () => { throw saveError; } });
+    const originalSecrets = {
+      'meka.router.password': 'old-password',
+      'meka.router.sessionToken': 'old-session-token',
+      'meka.router.clientKey': 'old-client-key',
+    };
+    for (const [key, value] of Object.entries(originalSecrets)) fixture.secrets.set(key, value);
+    await expect(fixture.service.connect('https://router.example', 'new', 'new-password')).rejects.toBe(saveError);
+    expect(fixture.readPersisted()).toEqual(persisted);
+    expect(Object.fromEntries(fixture.secrets)).toEqual(originalSecrets);
+    await expect(fixture.service.disconnect()).rejects.toBe(saveError);
+    expect(fixture.readPersisted()).toEqual(persisted);
+    expect(Object.fromEntries(fixture.secrets)).toEqual(originalSecrets);
+    expect(fixture.client.logout).not.toHaveBeenCalled();
+  });
+
+  it('checks the owner again after staging the config and before overwriting credentials', async () => {
+    let accountReady = true;
+    const switched = new MekaRouterUnavailableError('account-transition');
+    const fixture = setup({}, {
+      beforeAccess: () => { if (!accountReady) throw switched; },
+      afterWrite: () => { accountReady = false; },
+    });
+    await expect(fixture.service.connect('https://router.example', 'new', 'password')).rejects.toBe(switched);
+    expect(fixture.readPersisted()).toEqual({});
+    expect(fixture.secrets.size).toBe(0);
+  });
+
+  it('preserves anonymous market access while allowing only deliberate credentials to resolve a partial upgrade', async () => {
+    const pending = new MekaRouterUnavailableError('legacy-reconnect-required');
+    const fixture = setup({}, {
+      beforeAccess: (allowLegacyReconnect) => { if (!allowLegacyReconnect) throw pending; },
+    });
+    await expect(fixture.service.getPluginRegistryAccess()).resolves.toEqual({
+      baseUrl: DEFAULT_MEKA_MCPROUTER_URL.replace(/\/+$/, ''), clientKey: null,
+    });
+    await expect(fixture.service.reconnectStored()).rejects.toBe(pending);
+    await fixture.service.connect('https://router.example', 'new', 'password');
+    expect(fixture.readPersisted()).toMatchObject({ routerUsername: 'new' });
+    expect(fixture.client.login).toHaveBeenCalledOnce();
+    await fixture.service.register('https://router.example', 'registered', 'password');
+    expect(fixture.readPersisted()).toMatchObject({ routerUsername: 'registered' });
+  });
+
+  it('serializes reconnect and disconnect so queued reconnects cannot resurrect a connection', async () => {
+    const fixture = setup({ routerUrl: 'https://router.example', routerUsername: 'old' });
+    fixture.secrets.set('meka.router.password', 'old-password');
+    const reconnectStarted = Promise.withResolvers<void>();
+    const login = Promise.withResolvers<string>();
+    vi.mocked(fixture.client.login).mockImplementationOnce(() => {
+      reconnectStarted.resolve();
+      return login.promise;
+    });
+    const reconnect = fixture.service.reconnectStored();
+    await reconnectStarted.promise;
+    const disconnect = fixture.service.disconnect();
+    login.resolve('renewed-token');
+    await expect(reconnect).resolves.toBe(true);
+    await disconnect;
+    await expect(fixture.service.reconnectStored()).resolves.toBe(false);
+    expect(fixture.readPersisted()).toMatchObject({ routerUrl: null, routerUsername: null });
+    expect(fixture.secrets.size).toBe(0);
+    expect(fixture.client.logout).toHaveBeenCalledWith('https://router.example', 'renewed-token');
+  });
+
+  it('never replays an expired request using a different login on the same Router', async () => {
+    const requested = Promise.withResolvers<void>();
+    const oldResponse = Promise.withResolvers<Response>();
+    const fetchImpl = vi.fn(async (url: string) => {
+      const { pathname } = new URL(url);
+      if (pathname === '/api/project-agent-instances') {
+        requested.resolve();
+        return oldResponse.promise;
+      }
+      if (pathname === '/api/auth/login') {
+        return new Response(null, { headers: { 'set-cookie': 'session=new-token; Path=/;' } });
+      }
+      if (pathname === '/api/keys') return Response.json({ key: 'new-key' });
+      if (pathname === '/api/routes') return Response.json([]);
+      throw new Error(`Unexpected Router endpoint: ${pathname}`);
+    });
+    const fixture = setup({ routerUrl: 'https://router.example', routerUsername: 'old' }, { fetchImpl });
+    fixture.secrets.set('meka.router.password', 'old-password');
+    fixture.secrets.set('meka.router.sessionToken', 'old-token');
+    fixture.secrets.set('meka.router.clientKey', 'old-key');
+
+    const instances = fixture.service.listInstances();
+    const rejection = expect(instances).rejects.toThrow('MCPRouter connection changed');
+    await requested.promise;
+    await fixture.service.connect('https://router.example', 'new', 'new-password');
+    oldResponse.resolve(new Response(null, { status: 401 }));
+    await rejection;
+    expect(fetchImpl.mock.calls.filter(([url]) => url.endsWith('/api/project-agent-instances'))).toHaveLength(1);
+    expect(fetchImpl.mock.calls.filter(([url]) => url.endsWith('/api/auth/login'))).toHaveLength(1);
+    expect(fixture.readPersisted()).toMatchObject({ routerUsername: 'new' });
+  });
+
+  it('pairs the old Router URL with its own credentials when login is queued during the config read', async () => {
+    const readStarted = Promise.withResolvers<void>();
+    const releaseRead = Promise.withResolvers<void>();
+    let firstRead = true;
+    const fixture = setup({ routerUrl: 'https://old.example', routerUsername: 'old' }, {
+      afterRead: async () => {
+        if (!firstRead) return;
+        firstRead = false;
+        readStarted.resolve();
+        await releaseRead.promise;
+      },
+    });
+    fixture.secrets.set('meka.router.sessionToken', 'old-token');
+    fixture.secrets.set('meka.router.clientKey', 'old-key');
+    const credentialRead = fixture.service.getPluginRegistryAccess();
+    await readStarted.promise;
+    const login = fixture.service.connect('https://new.example', 'new', 'new-password');
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(fixture.client.login).not.toHaveBeenCalled();
+    releaseRead.resolve();
+    await expect(credentialRead).resolves.toEqual({ baseUrl: 'https://old.example', clientKey: 'old-key' });
+    await login;
+    await expect(fixture.service.getPluginRegistryAccess()).resolves.toEqual({ baseUrl: 'https://new.example', clientKey: 'client-key' });
+  });
+
+  it('ignores late route discovery from the previous Router login without overwriting newer settings', async () => {
+    const requested = Promise.withResolvers<void>();
+    const oldRoutes = Promise.withResolvers<Array<Record<string, unknown>>>();
+    const fixture = setup({ routerUrl: 'https://old.example', routerUsername: 'old' });
+    fixture.secrets.set('meka.router.sessionToken', 'old-token');
+    fixture.secrets.set('meka.router.clientKey', 'old-key');
+    vi.mocked(fixture.client.listRoutes).mockImplementationOnce(() => {
+      requested.resolve();
+      return oldRoutes.promise;
+    });
+    const settings = fixture.service.getSettings();
+    await requested.promise;
+    await fixture.service.connect('https://new.example', 'new', 'new-password');
+    await fixture.service.setProjectBindings('new-project', ['new-instance']);
+    oldRoutes.resolve([{ endpoint: 'https://design-old.example/mcp', clientName: 'MekaDesign' }]);
+    await expect(settings).resolves.toMatchObject({
+      routerUrl: 'https://new.example', routerUsername: 'new', mekaDesignConfigured: false,
+    });
+    expect(fixture.readPersisted()).toMatchObject({
+      routerUrl: 'https://new.example', routerUsername: 'new',
+      projectRemoteInstanceIds: { 'new-project': ['new-instance'] },
+    });
+    expect(fixture.secrets.has('meka.mekadesign.url')).toBe(false);
+  });
+
   it('reconnects from Host-owned stored credentials without user configuration', async () => {
     const fixture = setup({
       routerUrl: 'https://router.example/',

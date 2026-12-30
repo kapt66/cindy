@@ -35,7 +35,7 @@ function finishPendingLogin(outcome: MekaRouterLoginOutcome): boolean {
   return true;
 }
 
-export function openMekaRouterLoginWindow(requestId?: string): boolean {
+function openMekaRouterLoginWindow(requestId: string): boolean {
   const isLoginTarget = (candidate: BrowserWindow | null | undefined): candidate is BrowserWindow =>
     Boolean(
       isTrustedAppRendererWindow(candidate) &&
@@ -48,11 +48,7 @@ export function openMekaRouterLoginWindow(requestId?: string): boolean {
   if (!win.isVisible()) win.show();
   if (win.isMinimized()) win.restore();
   win.focus();
-  if (requestId) {
-    win.webContents.send(MEKA_ROUTER_OPEN_LOGIN_CHANNEL, { requestId });
-  } else {
-    win.webContents.send(MEKA_ROUTER_OPEN_LOGIN_CHANNEL);
-  }
+  win.webContents.send(MEKA_ROUTER_OPEN_LOGIN_CHANNEL, { requestId });
   return true;
 }
 

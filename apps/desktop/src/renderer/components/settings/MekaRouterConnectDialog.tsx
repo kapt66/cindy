@@ -1,10 +1,16 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { Eye, EyeOff, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import type { MekaRouterSettingsView } from '../../../shared/meka-router';
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  subscribeDataOwnerGeneration,
+  type DataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import { extractIpcError } from '@/utils/ipcError';
@@ -26,19 +32,41 @@ const INPUT_CLASS = cn(
   'text-[var(--settings-input-text)] focus:border-[var(--settings-input-border-focus)]',
 );
 
-export function MekaRouterConnectDialog({
-  open,
-  settings,
-  onOpenChange,
-  onConnected,
-}: {
+interface MekaRouterConnectDialogProps {
   open: boolean;
   settings: MekaRouterSettingsView | null;
   onOpenChange: (open: boolean) => void;
   onConnected: () => void | Promise<void>;
+}
+
+export function MekaRouterConnectDialog({
+  open,
+  onOpenChange,
+  onConnected,
+}: MekaRouterConnectDialogProps) {
+  const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
+  if (!open) return null;
+  return (
+    <OpenMekaRouterConnectDialog
+      key={JSON.stringify([owner.dataOwnerId, owner.generation])}
+      owner={owner}
+      onOpenChange={onOpenChange}
+      onConnected={onConnected}
+    />
+  );
+}
+
+function OpenMekaRouterConnectDialog({
+  owner,
+  onOpenChange,
+  onConnected,
+}: Pick<MekaRouterConnectDialogProps, 'onOpenChange' | 'onConnected'> & {
+  owner: DataOwnerGeneration;
 }) {
   const { t } = useTranslation();
   const routerSetting = useSettingDefinition(mekaAssistantSettings.router);
+  const [settings, setSettings] = useState<MekaRouterSettingsView | 'error' | null>(null);
+  const [attempt, setAttempt] = useState(0);
   const [routerUrl, setRouterUrl] = useState('');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -46,19 +74,44 @@ export function MekaRouterConnectDialog({
   const [showPassword, setShowPassword] = useState(false);
   const [mode, setMode] = useState<AuthMode>('login');
   const [submitting, setSubmitting] = useState(false);
+  const mounted = useRef(false);
+
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   useEffect(() => {
-    if (!open) return;
-    setRouterUrl(settings?.routerUrl ?? settings?.defaultRouterUrl ?? '');
-    setUsername(settings?.routerUsername ?? '');
-    setPassword('');
-    setConfirmPassword('');
-    setShowPassword(false);
-    setMode('login');
-  }, [open, settings]);
+    let active = true;
+    void window.electronAPI.mekaSettings.router.get().then(
+      (current) => {
+        if (!active || !mounted.current || !isDataOwnerGenerationCurrent(owner)) return;
+        setRouterUrl(current.routerUrl ?? current.defaultRouterUrl);
+        setUsername(current.routerUsername ?? '');
+        setSettings(current);
+      },
+      () => {
+        if (active && mounted.current && isDataOwnerGenerationCurrent(owner)) setSettings('error');
+      },
+    );
+    return () => { active = false; };
+  }, [attempt, owner]);
+
+  const readySettings = settings && settings !== 'error' ? settings : null;
+  const unavailable: string | undefined = readySettings?.connectionUnavailable;
+  const canEnterCredentials = !!readySettings && (!unavailable || unavailable === 'legacy-reconnect-required');
+
+  const retry = () => {
+    setSettings(null);
+    setAttempt((current) => current + 1);
+  };
 
   const submit = async () => {
     if (
+      !canEnterCredentials ||
+      !isDataOwnerGenerationCurrent(owner) ||
       submitting ||
       !routerUrl.trim() ||
       !username.trim() ||
@@ -77,7 +130,9 @@ export function MekaRouterConnectDialog({
         username,
         password,
       });
+      if (!mounted.current || !isDataOwnerGenerationCurrent(owner)) return;
       await onConnected();
+      if (!mounted.current || !isDataOwnerGenerationCurrent(owner)) return;
       setPassword('');
       setConfirmPassword('');
       onOpenChange(false);
@@ -89,9 +144,11 @@ export function MekaRouterConnectDialog({
         ),
       );
     } catch (error) {
-      toast.error(extractIpcError(error)?.message ?? String(error));
+      if (mounted.current && isDataOwnerGenerationCurrent(owner)) {
+        toast.error(extractIpcError(error)?.message ?? String(error));
+      }
     } finally {
-      setSubmitting(false);
+      if (mounted.current && isDataOwnerGenerationCurrent(owner)) setSubmitting(false);
     }
   };
 
@@ -103,6 +160,7 @@ export function MekaRouterConnectDialog({
   };
 
   const canSubmit =
+    canEnterCredentials &&
     !submitting &&
     !!routerUrl.trim() &&
     !!username.trim() &&
@@ -111,7 +169,7 @@ export function MekaRouterConnectDialog({
 
   return (
     <Dialog.Root
-      open={open}
+      open
       onOpenChange={(nextOpen) => {
         if (!submitting) onOpenChange(nextOpen);
       }}
@@ -152,14 +210,21 @@ export function MekaRouterConnectDialog({
               </button>
             </Dialog.Close>
           </div>
-          <Dialog.Description className="text-13 leading-[1.538] text-[var(--text-secondary)]">
-            {t(
-              mode === 'register'
-                ? 'settings.meka.router.registerDescription'
-                : 'settings.meka.router.loginDescription',
-            )}
+          <Dialog.Description
+            role={!canEnterCredentials ? 'status' : undefined}
+            className="text-13 leading-[1.538] text-[var(--text-secondary)]"
+          >
+            {unavailable
+              ? t(`settings.meka.router.unavailable.${unavailable}`)
+              : settings === 'error'
+                ? t('settings.meka.router.loadFailed')
+                : settings === null
+                  ? t('ccAgent.common.loading')
+                  : t(mode === 'register'
+                    ? 'settings.meka.router.registerDescription'
+                    : 'settings.meka.router.loginDescription')}
           </Dialog.Description>
-          <form
+          {canEnterCredentials ? <form
             className="flex flex-col gap-4"
             onSubmit={(event) => {
               event.preventDefault();
@@ -176,7 +241,7 @@ export function MekaRouterConnectDialog({
                 type="url"
                 value={routerUrl}
                 onChange={(event) => setRouterUrl(event.target.value)}
-                placeholder={settings?.defaultRouterUrl ?? 'https://router.example'}
+                placeholder={readySettings?.defaultRouterUrl}
                 autoComplete="url"
                 autoFocus
               />
@@ -274,7 +339,18 @@ export function MekaRouterConnectDialog({
                 </button>
               </div>
             </div>
-          </form>
+          </form> : (
+            <div className="flex items-center justify-end gap-2">
+              <Dialog.Close asChild>
+                <button type="button" className={BUTTON_CLASS}>
+                  {t('logic.confirm.cancel')}
+                </button>
+              </Dialog.Close>
+              <button type="button" className={BUTTON_CLASS} disabled={settings === null} onClick={retry}>
+                {t('settings.meka.router.refresh')}
+              </button>
+            </div>
+          )}
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>

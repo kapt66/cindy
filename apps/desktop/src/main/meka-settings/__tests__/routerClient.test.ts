@@ -667,24 +667,30 @@ describe('MekaRouterClient', () => {
     expect(fetchImpl).toHaveBeenCalledTimes(4);
   });
 
-  it('reports why the automatic re-login failed instead of a bare 401', async () => {
+  it('preserves the original network failure during automatic re-login', async () => {
     const fetchImpl = vi.fn(async () =>
       Response.json({ error: 'Unauthorized' }, { status: 401 }),
     ) as unknown as typeof fetch;
-    const refreshSession = vi.fn(async () => {
-      throw new Error('MCPRouter login failed (401): {"error":"Invalid credentials"}');
-    });
+    const failure = new Error('network timeout');
+    const refreshSession = vi.fn().mockRejectedValue(failure);
     const client = createMekaRouterClient({ fetchImpl, refreshSession });
 
     await expect(
       client.listTemplates('https://router.example', 'expired-session'),
-    ).rejects.toMatchObject({
-      status: 401,
-      message: expect.stringContaining('automatic re-login failed'),
+    ).rejects.toBe(failure);
+    expect(refreshSession).toHaveBeenCalledWith({ baseUrl: 'https://router.example', token: 'expired-session' });
+    expect(fetchImpl).toHaveBeenCalledOnce();
+  });
+
+  it('never replays a rejected operation at a different Router endpoint', async () => {
+    const fetchImpl = vi.fn(async () => new Response(null, { status: 401 }));
+    const client = createMekaRouterClient({
+      fetchImpl,
+      refreshSession: async () => ({ baseUrl: 'https://another-router.example', token: 'new-token' }),
     });
     await expect(
       client.listTemplates('https://router.example', 'expired-session'),
-    ).rejects.toThrow('Invalid credentials');
-    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    ).rejects.toMatchObject({ status: 401 });
+    expect(fetchImpl).toHaveBeenCalledOnce();
   });
 });

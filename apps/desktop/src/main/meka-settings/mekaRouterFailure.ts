@@ -1,4 +1,5 @@
 import type { MekaRouterErrorCode } from '../../shared/ipc-errors.js';
+import type { MekaRouterUnavailableReason } from '../../shared/meka-router.js';
 import { MekaRouterRequestError, MekaRouterResponseInvalidError } from './routerClient.js';
 
 export class MekaRouterNotConfiguredError extends Error {
@@ -8,7 +9,23 @@ export class MekaRouterNotConfiguredError extends Error {
   }
 }
 
-export type MekaRouterFailureCode = MekaRouterErrorCode | 'INTERNAL';
+const ROUTER_UNAVAILABLE_MESSAGES = {
+  'legacy-reconnect-required': 'An earlier Cindy update left the MCPRouter connection incomplete. Open Meka Assistant settings and reconnect to restore it.',
+  'account-transition': 'Cindy is restoring the account session. Retry once the account is ready.',
+  'owner-claim-pending': 'MCPRouter settings are waiting for account migration. Close other Cindy instances using the same data directory and retry. If migration is still pending, restart Cindy.',
+  'files-pending': 'MCPRouter could not migrate the saved settings. Check that Cindy can read and write its data directory, then retry.',
+} satisfies Record<MekaRouterUnavailableReason, string>;
+
+export class MekaRouterUnavailableError extends Error {
+  readonly code = 'PRECONDITION_FAILED';
+
+  constructor(readonly reason: MekaRouterUnavailableReason) {
+    super(ROUTER_UNAVAILABLE_MESSAGES[reason]);
+    this.name = 'MekaRouterUnavailableError';
+  }
+}
+
+export type MekaRouterFailureCode = MekaRouterErrorCode | 'INTERNAL' | 'PRECONDITION_FAILED';
 
 export interface MekaRouterFailure {
   code: MekaRouterFailureCode;
@@ -28,6 +45,7 @@ export function classifyMekaRouterFailure(
   error: unknown,
   endpoint: string,
 ): MekaRouterFailure {
+  if (error instanceof MekaRouterUnavailableError) return { code: error.code, detail: error.message };
   if (error instanceof MekaRouterNotConfiguredError) {
     return { code: 'MEKA_ROUTER_NOT_CONFIGURED', detail: `MCPRouter is not configured (${endpoint})` };
   }

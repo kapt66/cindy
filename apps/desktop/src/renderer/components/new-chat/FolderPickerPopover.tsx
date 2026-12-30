@@ -176,6 +176,8 @@ interface FolderPickerPopoverProps {
   onSelectPsbProject?: (project: PsbRemoteProject) => void;
   onDeletePsbProject?: (id: string) => void;
   mcprConfigured?: boolean;
+  mcprConnectionUnavailable?: string;
+  mcprCanReconnect?: boolean;
   onConnectMcpr?: () => void;
   psbRemoteOnly?: boolean;
   psbSelectedWorkspaceId?: string | null;
@@ -210,6 +212,8 @@ export function FolderPickerPopover({
   onSelectPsbProject,
   onDeletePsbProject,
   mcprConfigured = false,
+  mcprConnectionUnavailable,
+  mcprCanReconnect = false,
   onConnectMcpr,
   psbRemoteOnly = false,
   psbSelectedWorkspaceId = null,
@@ -707,7 +711,12 @@ export function FolderPickerPopover({
           </div>
         ) : null}
 
-        {isProjectPicker && mcprRemoteOnly && !psbRemoteOnly && !mcprConfigured && onConnectMcpr ? (
+        {isProjectPicker && mcprRemoteOnly && !psbRemoteOnly && mcprConnectionUnavailable && (
+          <p role="status" className="px-3 py-2.5 text-sm text-[var(--folder-item-name)]">
+            {mcprConnectionUnavailable}
+          </p>
+        )}
+        {isProjectPicker && mcprRemoteOnly && !psbRemoteOnly && !mcprConfigured && (!mcprConnectionUnavailable || mcprCanReconnect) && onConnectMcpr ? (
           <button
             type="button"
             onClick={() => {

@@ -28,7 +28,9 @@ export interface MekaRouterSessionRefreshResult {
   token: string;
 }
 
-export type MekaRouterSessionRefresher = () => Promise<MekaRouterSessionRefreshResult | null>;
+export type MekaRouterSessionRefresher = (
+  rejected: MekaRouterSessionRefreshResult,
+) => Promise<MekaRouterSessionRefreshResult | null>;
 
 export interface RouterClientDeps {
   fetchImpl?: FetchLike;
@@ -36,24 +38,30 @@ export interface RouterClientDeps {
 }
 
 const refreshContext = new AsyncLocalStorage<true>();
-const refreshInFlight = new WeakMap<RouterClientDeps, Promise<MekaRouterSessionRefreshResult | null>>();
+const refreshInFlight = new WeakMap<
+  RouterClientDeps,
+  Map<string, Promise<MekaRouterSessionRefreshResult | null>>
+>();
 
-function refreshSession(deps: RouterClientDeps): Promise<MekaRouterSessionRefreshResult | null> {
+function refreshSession(
+  deps: RouterClientDeps,
+  rejected: MekaRouterSessionRefreshResult,
+): Promise<MekaRouterSessionRefreshResult | null> {
   const refresh = deps.refreshSession;
   if (!refresh) return Promise.resolve(null);
   if (refreshContext.getStore()) return Promise.resolve(null);
-  const pending = refreshInFlight.get(deps);
+  const sessions = refreshInFlight.get(deps) ?? new Map();
+  refreshInFlight.set(deps, sessions);
+  const key = JSON.stringify([rejected.baseUrl, rejected.token]);
+  const pending = sessions.get(key);
   if (pending) return pending;
   let tracked: Promise<MekaRouterSessionRefreshResult | null>;
-  tracked = refreshContext.run(true, () => Promise.resolve(refresh())).finally(() => {
-    if (refreshInFlight.get(deps) === tracked) refreshInFlight.delete(deps);
+  tracked = refreshContext.run(true, async () => refresh(rejected)).finally(() => {
+    sessions.delete(key);
+    if (!sessions.size) refreshInFlight.delete(deps);
   });
-  refreshInFlight.set(deps, tracked);
+  sessions.set(key, tracked);
   return tracked;
-}
-
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 export class MekaRouterRequestError extends Error {
@@ -177,27 +185,17 @@ async function request(
   init: RequestInit = {},
   timeoutMs = REQUEST_TIMEOUT_MS,
 ): Promise<Response> {
-  const response = await fetchWithTimeout(deps, `${normalizeBaseUrl(baseUrl)}${pathname}`, init, timeoutMs);
+  const normalizedBaseUrl = normalizeBaseUrl(baseUrl);
+  const response = await fetchWithTimeout(deps, `${normalizedBaseUrl}${pathname}`, init, timeoutMs);
   if (response.status !== 401) return response;
   const headers = init.headers as Record<string, string> | undefined;
-  if (!headers?.cookie || !deps.refreshSession) return response;
-  let refreshFailure: unknown = null;
-  const refreshed = await refreshSession(deps).catch((error) => {
-    refreshFailure = error;
-    return null;
-  });
-  if (!refreshed?.token) {
-    if (refreshFailure) {
-      throw new MekaRouterRequestError(
-        `MCPRouter session expired and automatic re-login failed: ${errorText(refreshFailure)}`,
-        401,
-      );
-    }
-    return response;
-  }
+  const token = headers?.cookie?.match(/^session=(.+)$/)?.[1];
+  if (!token || !deps.refreshSession) return response;
+  const refreshed = await refreshSession(deps, { baseUrl: normalizedBaseUrl, token });
+  if (!refreshed?.token || normalizeBaseUrl(refreshed.baseUrl) !== normalizedBaseUrl) return response;
   return fetchWithTimeout(
     deps,
-    `${normalizeBaseUrl(refreshed.baseUrl)}${pathname}`,
+    `${normalizedBaseUrl}${pathname}`,
     { ...init, headers: { ...headers, cookie: `session=${refreshed.token}` } },
     timeoutMs,
   );

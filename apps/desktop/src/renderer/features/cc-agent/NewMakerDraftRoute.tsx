@@ -1417,7 +1417,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   }, [allowsNewMcprTarget, isMekaDraft]);
   useEffect(() => {
     void refreshMcprSettings();
-  }, [refreshMcprSettings]);
+  }, [folderPickerOpen, refreshMcprSettings]);
   const [devicePickerOpen, setDevicePickerOpen] = useState(false);
   const [deviceLastUsedAt, setDeviceLastUsedAt] = useState<Readonly<Record<string, number>>>({});
   const pageDragCounterRef = useRef(0);
@@ -11209,6 +11209,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   deviceScope={folderPickerDeviceScope}
                   mcprRemoteOnly={mcprChannelSelected && !isPsbChannelSelected}
                   mcprConfigured={mcprConfigured}
+                  mcprConnectionUnavailable={mcprSettings?.connectionUnavailable
+                    ? t(`settings.meka.router.unavailable.${mcprSettings.connectionUnavailable}`)
+                    : undefined}
+                  mcprCanReconnect={mcprSettings?.connectionUnavailable === 'legacy-reconnect-required'}
                   onConnectMcpr={allowsNewMcprTarget ? handleConnectMcpr : undefined}
                   psbRemoteOnly={isPsbChannelSelected && !isPsbProjectChannel}
                   psbProjectOnly={isPsbProjectChannel}

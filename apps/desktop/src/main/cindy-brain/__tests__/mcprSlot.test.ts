@@ -193,6 +193,32 @@ describe('GhostMcprSlot', () => {
     expect(openLoginWindow).toHaveBeenCalledOnce();
   });
 
+  it('does not ask for a login when Router status is unavailable', async () => {
+    const openLoginWindow = vi.fn();
+    const { slot, service } = makeSlot({ openLoginWindow });
+    service.getPluginCapabilityStatus.mockResolvedValue({
+      contractVersion: 1, configured: false, remote: 'unavailable', checkedAt: '2026-08-05T00:00:00.000Z',
+    });
+    await expect(slot.handleRequest('mcpr-ghost', { operation: 'configure-login' }))
+      .resolves.toMatchObject({ result: { code: 'AUTH_UNAVAILABLE' } });
+    expect(openLoginWindow).not.toHaveBeenCalled();
+  });
+
+  it('does not ask the next account to sign in after an earlier account finishes its status check', async () => {
+    const previous = makeSlot().service;
+    const next = makeSlot().service;
+    const status = Promise.withResolvers<McprStatus>();
+    previous.getPluginCapabilityStatus.mockReturnValueOnce(status.promise);
+    let active = previous;
+    const openLoginWindow = vi.fn();
+    const { slot } = makeSlot({ getService: () => active, openLoginWindow });
+    const result = slot.handleRequest('mcpr-ghost', { operation: 'configure-login' });
+    active = next;
+    status.resolve({ contractVersion: 1, configured: true, remote: 'expired', checkedAt: '2026-08-05T00:00:00.000Z' });
+    await result;
+    expect(openLoginWindow).not.toHaveBeenCalled();
+  });
+
   it('keeps local server lifecycle behind the server runtime manifest permission', async () => {
     const service = { prepare: vi.fn(async () => ({ instanceId: 'instance-1', taskId: 'task-1', runId: 'run-1', status: 'preparing', logs: [] })) };
     const { slot } = makeSlot({

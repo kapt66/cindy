@@ -12565,6 +12565,12 @@
         "connected": "接続済み",
         "disconnect": "切断",
         "loadFailed": "MCPRouter の状態を読み込めません",
+        "unavailable": {
+          "account-transition": "Cindy はアカウントを復元しています。準備ができてから再試行してください。",
+          "legacy-reconnect-required": "以前の Cindy の更新で接続情報が不完全になりました。MCPRouter に再接続してください。",
+          "owner-claim-pending": "保存済みの MCPRouter 接続は移行待ちです。同じデータフォルダーを使う他の Cindy を閉じて再試行してください。解決しない場合は Cindy を再起動してください。",
+          "files-pending": "保存済みの MCPRouter 接続を移行できませんでした。Cindy がデータフォルダーを読み書きできることを確認して再試行してください。"
+        },
         "routes": "ツールルート（{{count}}）",
         "noRoutes": "静的ツールルートはありません",
         "systemTools": "追加のシステムツール {{count}} 件はサーバーによって管理されています",

@@ -17,12 +17,12 @@ import {
   dataOwnerStorageKey,
   getActiveAppSession,
   getActiveDataOwnerPushStamp,
-  isAppSessionBoundaryPending,
   onAppSessionStable,
   ownerScopedUserDataPath,
 } from '../appSessionState.js';
 import { createLogger } from '../logger.js';
-import { inspectSettingsJson } from '../maker-host/inspect-settings-json.js';
+import { MEKA_SETTINGS_FILE, migrateLegacyMekaSettings, readLegacyMekaSettingsOwnerKey } from './legacyMekaSettingsCore.js';
+import { MekaRouterUnavailableError } from './mekaRouterFailure.js';
 import { hasLegacyOwnerNamespaceClaim } from '../ownerNamespaceMigration.js';
 import { isMainShellWindowUrl } from '../cindy-brain/scheduleSlot.js';
 import { isTrustedAppRendererWindow, assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
@@ -33,25 +33,13 @@ import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
 import type { MekaP4Settings } from '../../shared/meka-settings.js';
 
 const log = createLogger('meka-settings/ipc');
-const MEKA_SETTINGS_FILE = 'meka-assistant-settings.json';
 const MEKA_WORKSPACE_PATHS_FILE = 'meka-workspace-paths.json';
-const MEKA_SETTINGS_LEGACY_OWNER_MARKER = 'meka-settings-legacy-owner.json';
 const MEKA_LOCAL_PATH_FIELDS = [
   'p4RootPath',
   'localServerPath',
   'subfolders',
   'revertP4AfterShelve',
 ] as const;
-const MEKA_LEGACY_SECRET_KEYS = [
-  'meka.router.sessionToken',
-  'meka.router.clientKey',
-  'meka.router.password',
-  'meka.mekadesign.url',
-] as const;
-const MEKA_LEGACY_MIGRATION_FILES: readonly string[] = [
-  MEKA_SETTINGS_FILE,
-  ...MEKA_LEGACY_SECRET_KEYS.flatMap((key) => [`${key}.enc`, `${key}.plain`]),
-];
 
 export const MEKA_SETTINGS_CHANNELS = {
   GET_P4: 'meka-settings:get-p4',
@@ -156,6 +144,7 @@ function createUnavailableMekaRouterService(): MekaRouterService {
   };
   return createMekaRouterService({
     configPath: path.join(app.getPath('userData'), '__unavailable-meka-router__.json'),
+    beforeAccess: () => { throw new MekaRouterUnavailableError('account-transition'); },
     readFile: async () => null,
     writeFile: async () => failWrite(),
     mkdir: async () => failWrite(),
@@ -176,99 +165,15 @@ function assertStableAccountSession(): void {
   }
 }
 
-function readLegacyMekaSettingsOwnerKey(userDataPath: string): string | null | undefined {
-  const result = inspectSettingsJson(
-    path.join(userDataPath, MEKA_SETTINGS_LEGACY_OWNER_MARKER),
-    (raw) => raw.ownerKey,
-    4096,
+function migrateForActiveCloudOwner(scopedDir: string) {
+  const { mode, dataOwnerId } = getActiveAppSession();
+  if (mode !== 'cloud' || !dataOwnerId) return 'ready';
+  return migrateLegacyMekaSettings(
+    app.getPath('userData'),
+    scopedDir,
+    dataOwnerStorageKey(dataOwnerId),
+    () => hasLegacyOwnerNamespaceClaim(dataOwnerId),
   );
-  if (result.status !== 'ready') {
-    log.warn('invalid Meka settings legacy owner marker; refusing legacy migration');
-    return null;
-  }
-  if (result.missing) return undefined;
-  return typeof result.value === 'string' && result.value ? result.value : null;
-}
-
-function claimLegacyMekaSettingsOwnership(
-  userDataPath: string,
-  ownerKey: string,
-  dataOwnerId: string,
-): boolean {
-  if (!hasLegacyOwnerNamespaceClaim(dataOwnerId)) return false;
-  const existing = readLegacyMekaSettingsOwnerKey(userDataPath);
-  if (existing !== undefined) return existing === ownerKey;
-  const markerPath = path.join(userDataPath, MEKA_SETTINGS_LEGACY_OWNER_MARKER);
-  try {
-    fs.mkdirSync(path.dirname(markerPath), { recursive: true });
-    fs.writeFileSync(markerPath, JSON.stringify({ ownerKey }, null, 2), {
-      encoding: 'utf-8',
-      flag: 'wx',
-    });
-    return true;
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'EEXIST') {
-      return readLegacyMekaSettingsOwnerKey(userDataPath) === ownerKey;
-    }
-    log.warn('failed to claim Meka settings legacy storage', {
-      error: err instanceof Error ? err.message : String(err),
-    });
-    return false;
-  }
-}
-
-function migrateLegacyMekaSettingsIfClaimed(scopedDir: string): void {
-  if (isAppSessionBoundaryPending()) return;
-  const session = getActiveAppSession();
-  if (session.mode !== 'cloud' || !session.dataOwnerId) return;
-  if (!hasLegacyOwnerNamespaceClaim(session.dataOwnerId)) return;
-  const userDataDir = app.getPath('userData');
-  if (path.resolve(scopedDir) === path.resolve(userDataDir)) return;
-  const presentLegacyFiles = MEKA_LEGACY_MIGRATION_FILES.filter((fileName) =>
-    fs.existsSync(path.join(userDataDir, fileName)),
-  );
-  if (presentLegacyFiles.length === 0) return;
-  const ownerKey = dataOwnerStorageKey(session.dataOwnerId);
-  if (!claimLegacyMekaSettingsOwnership(userDataDir, ownerKey, session.dataOwnerId)) return;
-  try {
-    fs.mkdirSync(scopedDir, { recursive: true });
-  } catch (err) {
-    log.warn('failed to prepare owner-scoped Meka settings directory', {
-      ownerKey,
-      error: err instanceof Error ? err.message : String(err),
-    });
-    return;
-  }
-  for (const fileName of presentLegacyFiles) {
-    const legacyPath = path.join(userDataDir, fileName);
-    const scopedPath = path.join(scopedDir, fileName);
-    try {
-      if (!fs.existsSync(legacyPath)) continue;
-      if (!fs.existsSync(scopedPath)) {
-        try {
-          fs.renameSync(legacyPath, scopedPath);
-        } catch (renameErr) {
-          if ((renameErr as NodeJS.ErrnoException).code !== 'EXDEV') throw renameErr;
-          fs.copyFileSync(legacyPath, scopedPath, fs.constants.COPYFILE_EXCL);
-          fs.unlinkSync(legacyPath);
-        }
-      } else {
-        fs.unlinkSync(legacyPath);
-      }
-    } catch (err) {
-      log.warn('failed to migrate legacy Meka settings file', {
-        ownerKey,
-        fileName,
-        error: err instanceof Error ? err.message : String(err),
-      });
-    }
-  }
-}
-
-function resolveMekaSettingsScopedDir(): string {
-  const scopedDir = path.dirname(ownerScopedUserDataPath(MEKA_SETTINGS_FILE));
-  migrateLegacyMekaSettingsIfClaimed(scopedDir);
-  return scopedDir;
 }
 
 function createEncryptedVault(userDataPath: string) {
@@ -323,10 +228,19 @@ export function getMekaRouterService(): MekaRouterService {
     return createUnavailableMekaRouterService();
   }
   if (routerSingleton && routerScopeKey === stableScope) return routerSingleton;
-  const scopedDir = resolveMekaSettingsScopedDir();
+  const scopedDir = path.dirname(ownerScopedUserDataPath(MEKA_SETTINGS_FILE));
   routerSingleton = createMekaRouterService({
     configPath: path.join(scopedDir, MEKA_SETTINGS_FILE),
     vault: createEncryptedVault(scopedDir),
+    beforeAccess: (allowLegacyReconnect) => {
+      if (activeStableOwnerScopeKey() !== stableScope) {
+        throw new MekaRouterUnavailableError('account-transition');
+      }
+      const migration = migrateForActiveCloudOwner(scopedDir);
+      if (migration !== 'ready' && !(allowLegacyReconnect && migration === 'legacy-reconnect-required')) {
+        throw new MekaRouterUnavailableError(migration);
+      }
+    },
     fetchImpl: net.fetch as unknown as FetchLike,
   });
   routerScopeKey = stableScope;
@@ -347,7 +261,8 @@ export function getMekaP4SettingsService(): MekaP4SettingsService {
     });
   }
   if (p4Singleton && p4ScopeKey === stableScope) return p4Singleton;
-  const scopedDir = resolveMekaSettingsScopedDir();
+  const scopedDir = path.dirname(ownerScopedUserDataPath(MEKA_SETTINGS_FILE));
+  migrateForActiveCloudOwner(scopedDir);
   backfillMachineWorkspacePathsIfNeeded(userDataDir, scopedDir);
   p4Singleton = createMekaP4SettingsService({
     configPath: workspacePathsFile,

@@ -12555,6 +12555,12 @@
         "connected": "Connected",
         "disconnect": "Disconnect",
         "loadFailed": "Could not load MCPRouter status",
+        "unavailable": {
+          "account-transition": "Cindy sedang memulihkan akun Anda. Coba lagi setelah akun siap.",
+          "legacy-reconnect-required": "Pembaruan Cindy sebelumnya membuat koneksi ini tidak lengkap. Sambungkan kembali MCPRouter.",
+          "owner-claim-pending": "Koneksi MCPRouter yang tersimpan menunggu migrasi. Tutup instans Cindy lain yang memakai folder data yang sama, lalu coba lagi. Jika masih tertunda, mulai ulang Cindy.",
+          "files-pending": "Cindy tidak dapat memindahkan koneksi MCPRouter yang tersimpan. Periksa izin baca dan tulis folder data, lalu coba lagi."
+        },
         "routes": "Tool routes ({{count}})",
         "noRoutes": "No static tool routes are available",
         "systemTools": "{{count}} additional system tools are managed by the server",

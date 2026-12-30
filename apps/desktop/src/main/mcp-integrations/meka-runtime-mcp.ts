@@ -11,6 +11,7 @@ import { z } from 'zod';
 import type { MekaRoleMcpEntry } from '../../shared/meka-projects.js';
 import type { MekaRouterInstance } from '../../shared/meka-router.js';
 import { getMekaRouterService } from '../meka-settings/ipc.js';
+import { MekaRouterUnavailableError } from '../meka-settings/mekaRouterFailure.js';
 import type { MekaRouterLoginResult } from '../meka-settings/routerLoginWindow.js';
 import { MEKA_AGENT_CAPABILITIES, MEKA_AGENT_KINDS } from '../meka-injection/mekaAgentMatrix.js';
 import { isPsbSessionHeaderTransport } from '../../shared/psb-remote-workspace.js';
@@ -173,6 +174,7 @@ function sanitizeRouterToolValue(value: unknown): unknown {
 }
 
 type McprRecoveryCode =
+  | 'MCPR_CONNECTION_PENDING'
   | 'MCPR_NOT_CONNECTED'
   | 'MCPR_AUTH_REQUIRED'
   | 'MCPR_PROJECT_NOT_BOUND'
@@ -227,6 +229,7 @@ function mcprRecoveryAction(code: McprRecoveryCode): string {
       return '由 MCPRouter 部署方升级并重启目标 Runtime；客户端无法代替部署方升级。完成后回到当前任务重试。';
     case 'MCPR_INVALID_INPUT':
       return '这不是连接或登录问题：MCPRouter 拒绝了本次参数。按该工具的参数 schema 修正后重试（例如 list_remote_directory 省略 path 表示仓库根目录，子目录写相对路径）；不要重新登录、改网络配置或反复原样重试。';
+    case 'MCPR_CONNECTION_PENDING':
     case 'MCPR_UNAVAILABLE':
       return '检查当前网络，并在 Cindy 的“设置 → Meka 助理”确认 MCPRouter 连接；必要时重新连接，恢复后回到当前任务重试。';
   }
@@ -489,9 +492,10 @@ function createRouterServer(context: McpProviderContext): McpServer {
       configured = (await service.getConnectionStatus()).configured;
     } catch {
     }
-    const reasonCode = classifyMcprFailure(reason, configured);
+    const unavailable = error instanceof MekaRouterUnavailableError;
+    const reasonCode = unavailable ? 'MCPR_CONNECTION_PENDING' : classifyMcprFailure(reason, configured);
     const loginPrompt = completedLoginPrompt ?? (await promptForRouterLogin(reasonCode));
-    const userAction = promptedMcprRecoveryAction(reasonCode, loginPrompt);
+    const userAction = unavailable ? reason : promptedMcprRecoveryAction(reasonCode, loginPrompt);
     return jsonResult(
       {
         ok: false,
@@ -528,6 +532,9 @@ function createRouterServer(context: McpProviderContext): McpServer {
     try {
       return await ensureRemoteProjectReference(service, selectedProjectId);
     } catch (initialError) {
+      if (initialError instanceof MekaRouterUnavailableError) {
+        throw new RemoteReferenceRecoveryError(initialError);
+      }
       let configured: boolean | null = null;
       try {
         configured = (await service.getConnectionStatus()).configured;

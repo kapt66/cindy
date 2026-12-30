@@ -57,7 +57,7 @@ import { LegalTermsUpdateGate } from '@/components/auth/LegalTermsUpdateGate';
 import { useLegalTermsGateBlocking } from '@/components/auth/legalTermsGateState';
 import { GlobalDropImportListener } from '@/components/layout/GlobalDropImportListener';
 import { MekaRouterConnectDialog } from '@/components/settings/MekaRouterConnectDialog';
-import type { MekaRouterSettingsView } from '../../../shared/meka-router';
+import { useAutomaticMekaRouterLogin } from './useAutomaticMekaRouterLogin';
 import {
   DeviceConnectionIndicator,
   NewDeviceArrivalNotice,
@@ -505,37 +505,9 @@ function MainLayoutContent() {
   const [performanceTraceStatusHost, setPerformanceTraceStatusHost] = useState<HTMLDivElement | null>(null);
   const [sharedTaskInvitation, setSharedTaskInvitation] = useState<{ link: string; id: number } | null>(null);
   const invitationSequence = useRef(0);
-  const [routerLoginOpen, setRouterLoginOpen] = useState(false);
-  const [routerLoginSettings, setRouterLoginSettings] = useState<MekaRouterSettingsView | null>(
-    null,
-  );
-  const [routerLoginRequestId, setRouterLoginRequestId] = useState<string | null>(null);
-  useEffect(
-    () =>
-      window.electronAPI.mekaSettings.router.onOpenLogin((requestId) => {
-        void window.electronAPI.mekaSettings.router
-          .get()
-          .then(setRouterLoginSettings)
-          .catch(() => setRouterLoginSettings(null))
-          .finally(() => {
-            setRouterLoginRequestId(requestId);
-            setRouterLoginOpen(true);
-          });
-      }),
-    [],
-  );
-  useEffect(() => {
-    if (!routerLoginOpen || !routerLoginRequestId) return;
-    void window.electronAPI.mekaSettings.router.reportLoginState(routerLoginRequestId, 'presented');
-  }, [routerLoginOpen, routerLoginRequestId]);
+  const { settings: routerLoginSettings, close: closeRouterLogin } = useAutomaticMekaRouterLogin();
   const handleRouterLoginOpenChange = useStableCallback((open: boolean) => {
-    setRouterLoginOpen(open);
-    if (open) return;
-    const requestId = routerLoginRequestId;
-    setRouterLoginRequestId(null);
-    if (requestId) {
-      void window.electronAPI.mekaSettings.router.reportLoginState(requestId, 'cancelled');
-    }
+    if (!open) closeRouterLogin();
   });
   const [shareImportRequest, setShareImportRequest] = useState<{
     id: number;
@@ -2720,12 +2692,10 @@ function MainLayoutContent() {
         </Suspense>
       )}
       <MekaRouterConnectDialog
-        open={routerLoginOpen}
+        open={routerLoginSettings !== null}
         settings={routerLoginSettings}
         onOpenChange={handleRouterLoginOpenChange}
-        onConnected={async () => {
-          setRouterLoginSettings(await window.electronAPI.mekaSettings.router.get());
-        }}
+        onConnected={() => undefined}
       />
       <GlobalDropImportListener onOpenShareImport={openShareImport} />
       {shareImportRequest && !legalTermsGateBlocking && (
