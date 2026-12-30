@@ -441,6 +441,7 @@ describe('McprRemoteExecutor', () => {
     ]);
     const observedHelperCwds: string[] = [];
     let forceFindFallback = false;
+    const abortListenerInstalled = Promise.withResolvers<void>();
     let forceGrepFallback = false;
 
     const exec: McprExecRunner = vi.fn(async (_hostId, request, deps) => {
@@ -552,6 +553,7 @@ describe('McprRemoteExecutor', () => {
         if (deps?.signal?.aborted) throw new Error('aborted');
         return await new Promise<McprExecResult>((_resolve, reject) => {
           deps?.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+          abortListenerInstalled.resolve();
         });
       }
 
@@ -635,7 +637,7 @@ describe('McprRemoteExecutor', () => {
 
     const ac = new AbortController();
     const abortedRun = executor.handle('exec.run', { command: 'sleep-abort', cwd: '/workspace' }, ac.signal);
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await abortListenerInstalled.promise;
     ac.abort();
     await expect(abortedRun).resolves.toEqual({ output: '', exitCode: null, aborted: true });
 
@@ -647,12 +649,13 @@ describe('McprRemoteExecutor', () => {
     let active = 0;
     let peak = 0;
     let busyFailuresLeft = 2;
+    const releaseAttempts = Promise.withResolvers<void>();
 
     const exec: McprExecRunner = vi.fn(async (_hostId, request) => {
       active += 1;
       peak = Math.max(peak, active);
       try {
-        await new Promise((resolve) => setTimeout(resolve, 15));
+        await releaseAttempts.promise;
         if (request.env?.CINDY_PATH === '/workspace/retry.txt' && busyFailuresLeft > 0) {
           busyFailuresLeft -= 1;
           throw new Error('[PSB_EXEC_BUSY] too many concurrent commands');
@@ -672,14 +675,24 @@ describe('McprRemoteExecutor', () => {
       exec,
     });
 
-    const results = await Promise.all(
-      Array.from({ length: 8 }, (_, index) => executor.handle('fs.stat', {
-        path: index === 0 ? '/workspace/retry.txt' : `/workspace/file-${index}.txt`,
-      })),
-    );
-    expect(results).toHaveLength(8);
-    expect(peak).toBeLessThanOrEqual(4);
-    expect(busyFailuresLeft).toBe(0);
+    vi.useFakeTimers();
+    try {
+      const results = Promise.all(
+        Array.from({ length: 8 }, (_, index) => executor.handle('fs.stat', {
+          path: index === 0 ? '/workspace/retry.txt' : `/workspace/file-${index}.txt`,
+        })),
+      );
+      const assertion = expect(results).resolves.toHaveLength(8);
+      await vi.waitFor(() => expect(peak).toBe(4));
+      releaseAttempts.resolve();
+      await vi.runAllTimersAsync();
+      await assertion;
+      expect(peak).toBe(4);
+      expect(busyFailuresLeft).toBe(0);
+    } finally {
+      releaseAttempts.resolve();
+      vi.useRealTimers();
+    }
   });
 
   it('anchors bash, startBackgroundBash, and rawExecRun cwd to workingDir even after cd outside workspace, and drains wait queue on close without deadlocking', async () => {

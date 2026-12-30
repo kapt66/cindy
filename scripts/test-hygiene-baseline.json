@@ -873,9 +873,6 @@
       "realWaits": 1,
       "shortRealWaits": 2
     },
-    "apps/desktop/src/renderer/__tests__/newMakerDraftRemoteHost.test.ts": {
-      "resetModules": 6
-    },
     "apps/desktop/src/renderer/__tests__/newMakerGenericCreatePreservesDraft.test.ts": {
       "sourceReads": 3
     },

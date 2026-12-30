@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
-import { act, renderHook, waitFor } from '@testing-library/react';
+import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   getDataOwnerGeneration,
   setDataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import { nextSelectableDevices } from '@/hooks/useControllableDevices';
+import { useDeviceLinkConnectionStatus } from '../useDeviceLinkDeviceList';
 
 type StatusPayload = {
   status: 'stopped' | 'connecting' | 'online';
@@ -18,16 +19,31 @@ type IssueEventPayload = {
 let statusListener: ((payload: StatusPayload) => void) | null = null;
 let issueListener: ((payload: IssueEventPayload) => void) | null = null;
 
-describe('useDeviceLinkConnectionStatus', () => {
-  const initialOwner = getDataOwnerGeneration();
+const initialOwner = getDataOwnerGeneration();
+const deviceLink = {
+  getState: vi.fn(),
+  listDevices: vi.fn(),
+  onPresenceChanged: () => () => {},
+  onStatusChanged: (listener: (payload: StatusPayload) => void) => {
+    statusListener = listener;
+    return () => { statusListener = null; };
+  },
+  onConnectionIssue: (listener: (payload: IssueEventPayload) => void) => {
+    issueListener = listener;
+    return () => { issueListener = null; };
+  },
+  onSettingsChanged: () => () => {},
+};
 
+describe('useDeviceLinkConnectionStatus', () => {
   beforeEach(() => {
-    statusListener = null;
-    issueListener = null;
+    vi.stubGlobal('electronAPI', { deviceLink });
   });
 
   afterEach(() => {
-    setDataOwnerGeneration(initialOwner.dataOwnerId, initialOwner.generation + 1);
+    cleanup();
+    setDataOwnerGeneration(initialOwner.dataOwnerId);
+    vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
 
@@ -64,30 +80,9 @@ describe('useDeviceLinkConnectionStatus', () => {
       ],
     }));
 
-    Object.defineProperty(window, 'electronAPI', {
-      configurable: true,
-      value: {
-        deviceLink: {
-          getState,
-          listDevices,
-          onPresenceChanged: vi.fn(() => vi.fn()),
-          onStatusChanged: vi.fn((cb: (payload: StatusPayload) => void) => {
-            statusListener = cb;
-            return vi.fn();
-          }),
-          onConnectionIssue: vi.fn((cb: (payload: IssueEventPayload) => void) => {
-            issueListener = cb;
-            return vi.fn();
-          }),
-          onSettingsChanged: vi.fn(() => vi.fn()),
-        },
-      },
-    });
-
-    vi.resetModules();
-    const ownerGen = await import('@/contexts/dataOwnerGeneration');
-    ownerGen.setDataOwnerGeneration('owner-a', 1);
-    const { useDeviceLinkConnectionStatus } = await import('../useDeviceLinkDeviceList');
+    deviceLink.getState = getState;
+    deviceLink.listDevices = listDevices;
+    setDataOwnerGeneration('owner-a');
 
     const { result } = renderHook(() => useDeviceLinkConnectionStatus());
 
@@ -142,7 +137,7 @@ describe('useDeviceLinkConnectionStatus', () => {
       ],
     });
     act(() => {
-      ownerGen.setDataOwnerGeneration('owner-b', 2);
+      setDataOwnerGeneration('owner-b');
     });
 
     await waitFor(() => {
@@ -184,30 +179,9 @@ describe('useDeviceLinkConnectionStatus', () => {
           }),
       );
 
-    Object.defineProperty(window, 'electronAPI', {
-      configurable: true,
-      value: {
-        deviceLink: {
-          getState,
-          listDevices: vi.fn(async () => ({ devices: [] })),
-          onPresenceChanged: vi.fn(() => vi.fn()),
-          onStatusChanged: vi.fn((cb: (payload: StatusPayload) => void) => {
-            statusListener = cb;
-            return vi.fn();
-          }),
-          onConnectionIssue: vi.fn((cb: (payload: IssueEventPayload) => void) => {
-            issueListener = cb;
-            return vi.fn();
-          }),
-          onSettingsChanged: vi.fn(() => vi.fn()),
-        },
-      },
-    });
-
-    vi.resetModules();
-    const ownerGen = await import('@/contexts/dataOwnerGeneration');
-    ownerGen.setDataOwnerGeneration('user-a', 1);
-    const { useDeviceLinkConnectionStatus } = await import('../useDeviceLinkDeviceList');
+    deviceLink.getState = getState;
+    deviceLink.listDevices = vi.fn(async () => ({ devices: [] }));
+    setDataOwnerGeneration('user-a');
 
     const { result } = renderHook(() => useDeviceLinkConnectionStatus());
 
@@ -217,7 +191,7 @@ describe('useDeviceLinkConnectionStatus', () => {
     });
 
     act(() => {
-      ownerGen.setDataOwnerGeneration('user-b', 2);
+      setDataOwnerGeneration('user-b');
     });
 
     expect(result.current).toEqual({

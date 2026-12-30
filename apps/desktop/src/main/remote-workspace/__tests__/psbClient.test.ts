@@ -3088,18 +3088,26 @@ describe('本地↔远程一致薄客户端（p4-query / sync / p4 file action /
   });
 
   it('mekaWorkspaceSync 在轮询 sleep 期间响应 AbortSignal 立即中止', async () => {
-    const controller = new AbortController();
-    const fetch = vi.fn<(url: string, options: RequestInit) => Promise<Response>>()
-      .mockResolvedValueOnce(jsonResponse(202, {
-        data: { workspaceId: 'ws-1', operationId: 'sync-abort', syncState: 'syncing' },
-      }))
-      .mockResolvedValueOnce(jsonResponse(200, {
-        data: { operationId: 'sync-abort', state: 'running' },
-      }));
-    const api = makeApi(fetch, makeTokens().port);
-    const pending = api.mekaWorkspaceSync('ws-1', { scope: 'all' }, controller.signal, { waitBudgetMs: 30_000 });
-    setTimeout(() => controller.abort(), 20);
-    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    vi.useFakeTimers();
+    try {
+      const controller = new AbortController();
+      const fetch = vi.fn<(url: string, options: RequestInit) => Promise<Response>>()
+        .mockResolvedValueOnce(jsonResponse(202, {
+          data: { workspaceId: 'ws-1', operationId: 'sync-abort', syncState: 'syncing' },
+        }))
+        .mockResolvedValueOnce(jsonResponse(200, {
+          data: { operationId: 'sync-abort', state: 'running' },
+        }));
+      const api = makeApi(fetch, makeTokens().port);
+      const pending = api.mekaWorkspaceSync('ws-1', { scope: 'all' }, controller.signal, { waitBudgetMs: 30_000 });
+      const aborted = expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fetch).toHaveBeenCalledTimes(2);
+      controller.abort();
+      await aborted;
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('mekaWorkspaceP4FileAction 精确返回 outcomes[]，区分成功、部分失败 STALE 与 409 UNSUPPORTED', async () => {
@@ -3278,20 +3286,28 @@ describe('本地↔远程一致薄客户端（p4-query / sync / p4 file action /
       path: 'agent.cs',
     })).resolves.toEqual({ kind: 'mekaReadUnsupported' });
 
-    const controller = new AbortController();
-    const abortFetch = vi.fn<(url: string, options: RequestInit) => Promise<Response>>()
-      .mockResolvedValueOnce(jsonResponse(202, {
-        data: { workspaceId: 'ws-1', repositoryId: 'p4:main', action: 'diff', operationId: 'op-a' },
-      }))
-      .mockResolvedValueOnce(jsonResponse(200, {
-        data: { operationId: 'op-a', state: 'running', progressEvents: [] },
-      }));
-    const abortApi = makeApi(abortFetch, makeTokens().port);
-    const pending = abortApi.mekaWorkspaceAgentFileDiff('ws-1', {
-      repositoryId: 'p4:main',
-      path: 'agent.cs',
-    }, controller.signal);
-    setTimeout(() => controller.abort(), 20);
-    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    vi.useFakeTimers();
+    try {
+      const controller = new AbortController();
+      const abortFetch = vi.fn<(url: string, options: RequestInit) => Promise<Response>>()
+        .mockResolvedValueOnce(jsonResponse(202, {
+          data: { workspaceId: 'ws-1', repositoryId: 'p4:main', action: 'diff', operationId: 'op-a' },
+        }))
+        .mockResolvedValueOnce(jsonResponse(200, {
+          data: { operationId: 'op-a', state: 'running', progressEvents: [] },
+        }));
+      const abortApi = makeApi(abortFetch, makeTokens().port);
+      const pending = abortApi.mekaWorkspaceAgentFileDiff('ws-1', {
+        repositoryId: 'p4:main',
+        path: 'agent.cs',
+      }, controller.signal);
+      const aborted = expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(abortFetch).toHaveBeenCalledTimes(2);
+      controller.abort();
+      await aborted;
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

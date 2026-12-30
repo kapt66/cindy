@@ -307,6 +307,7 @@ describe('ExecServerRelay remote transport and remotePosix parity', () => {
     let cursor = 0;
     let nextId = 0;
     const pushedFrames: unknown[] = [];
+    const finishPolling = Promise.withResolvers<void>();
     const invoke = vi.fn(async (args: unknown[]) => {
       const req = args[0] as { op: string; runId?: string; frames?: unknown[] };
       if (req.op === 'caps') {
@@ -360,8 +361,8 @@ describe('ExecServerRelay remote transport and remotePosix parity', () => {
           cursor += buf.length;
           return { runs: [{ runId, cursor, data: buf.toString('base64') }] };
         }
-        await new Promise((resolve) => setTimeout(resolve, 40));
-        return { runs: [{ runId, cursor }] };
+        await finishPolling.promise;
+        return { runs: [{ runId, cursor, done: true }] };
       }
       return {};
     });
@@ -397,26 +398,36 @@ describe('ExecServerRelay remote transport and remotePosix parity', () => {
       },
     );
 
-    const iter = handle.events()[Symbol.asyncIterator]();
-    const firstEvent = await Promise.race([
-      iter.next(),
-      new Promise<never>((_, reject) => setTimeout(() => reject(new Error('timed out waiting for error event')), 3000)),
-    ]);
-
-    expect(firstEvent.done).toBe(false);
-    expect(firstEvent.value).toMatchObject({
-      type: 'error',
-      source: 'codex',
-      data: {
-        message: expect.stringContaining('[PSB_TUNNEL_MODE_UNSUPPORTED]'),
-        isTerminal: false,
-      },
-    });
-    await vi.waitFor(() => expect(pushedFrames).toContainEqual({
-      connId: '22222222-2222-4222-8222-222222222222',
-      kind: 'close',
-    }));
-
-    await handle.close();
+    try {
+      const nextEvent = handle.events()[Symbol.asyncIterator]().next();
+      let outcome: { value: Awaited<typeof nextEvent> } | { error: unknown } | undefined;
+      void nextEvent.then(
+        (value) => { outcome = { value }; },
+        (error: unknown) => { outcome = { error }; },
+      );
+      const settled = await vi.waitFor(() => {
+        if (!outcome) throw new Error('Timed out waiting for the Codex transport error event');
+        return outcome;
+      }, { timeout: 3000 });
+      if ('error' in settled) throw settled.error;
+      const firstEvent = settled.value;
+      expect(firstEvent.done).toBe(false);
+      expect(firstEvent.value).toMatchObject({
+        type: 'error',
+        source: 'codex',
+        data: {
+          message: expect.stringContaining('[PSB_TUNNEL_MODE_UNSUPPORTED]'),
+          isTerminal: false,
+        },
+      });
+      await vi.waitFor(() => expect(pushedFrames).toContainEqual({
+        connId: '22222222-2222-4222-8222-222222222222',
+        kind: 'close',
+      }));
+    } finally {
+      const close = handle.close();
+      finishPolling.resolve();
+      await close;
+    }
   });
 });

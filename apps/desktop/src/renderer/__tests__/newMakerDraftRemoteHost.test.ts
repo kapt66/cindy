@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as draftStore from '@/state/newMakerDraft';
 
 class MemLocalStorage {
   private store = new Map<string, string>();
@@ -26,16 +27,16 @@ beforeEach(() => {
   memStorage = new MemLocalStorage();
   vi.stubGlobal('window', { localStorage: memStorage });
   vi.stubGlobal('localStorage', memStorage);
-  vi.resetModules();
+  draftStore.__reloadForTest();
 });
 
-async function loadModule() {
-  return await import('@/state/newMakerDraft');
-}
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 describe('newMakerDraft remote host identity', () => {
-  it('preserves remoteHostId across storage reload when workingDir exists', async () => {
-    const m1 = await loadModule();
+  it('preserves remoteHostId across storage reload when workingDir exists', () => {
+    const m1 = draftStore;
     m1.patchDraft({
       workingDir: '/srv/app',
       remoteHostId: 'mcpr:instance-a',
@@ -44,24 +45,23 @@ describe('newMakerDraft remote host identity', () => {
     });
     expect(m1.getDraft().remoteHostId).toBe('mcpr:instance-a');
 
-    vi.resetModules();
-    const m2 = await loadModule();
+    draftStore.__reloadForTest();
+    const m2 = draftStore;
     expect(m2.getDraft().workingDir).toBe('/srv/app');
     expect(m2.getDraft().remoteHostId).toBe('mcpr:instance-a');
     expect(m2.getDraft().remoteProjectName).toBe('SAGA2服务器');
     expect(m2.getDraft().remoteInstanceName).toBe('zhouwenkang/saga2-server');
   });
 
-  it('does not use a device-link project as a local directory on reload', async () => {
-    const draft = await loadModule();
+  it('does not use a device-link project as a local directory on reload', () => {
+    const draft = draftStore;
     draft.patchDraft({ workingDir: '/studio/only', deviceLinkDeviceId: 'studio' });
-    // reset-modules: simulate an app restart so the draft reloads the remote path and device identity from storage.
-    vi.resetModules();
-    expect((await loadModule()).getDraft()).toMatchObject({ workingDir: null, deviceLinkDeviceId: null });
+    draftStore.__reloadForTest();
+    expect(draftStore.getDraft()).toMatchObject({ workingDir: null, deviceLinkDeviceId: null });
   });
 
-  it('clears remoteHostId when switching to a local project or dialogue', async () => {
-    const { getDraft, patchDraft } = await loadModule();
+  it('clears remoteHostId when switching to a local project or dialogue', () => {
+    const { getDraft, patchDraft } = draftStore;
     patchDraft({
       workingDir: '/srv/app',
       remoteHostId: 'remote-host-a',
@@ -80,8 +80,8 @@ describe('newMakerDraft remote host identity', () => {
     expect(getDraft().remoteHostId).toBeNull();
   });
 
-  it('keeps collab available for remote project drafts (worker inherits remoteHostId)', async () => {
-    const { getDraft, patchDraft, patchCollab } = await loadModule();
+  it('keeps collab available for remote project drafts (worker inherits remoteHostId)', () => {
+    const { getDraft, patchDraft, patchCollab } = draftStore;
     patchDraft({ workingDir: '/local/app', collab: { enabled: true, worker: 'codex' } });
     expect(getDraft().collab.enabled).toBe(true);
 
@@ -94,8 +94,8 @@ describe('newMakerDraft remote host identity', () => {
     expect(getDraft().collab.enabled).toBe(true);
   });
 
-  it('keeps collab enabled when switching from a project to dialogue', async () => {
-    const { getDraft, patchDraft, patchCollab } = await loadModule();
+  it('keeps collab enabled when switching from a project to dialogue', () => {
+    const { getDraft, patchDraft, patchCollab } = draftStore;
     patchDraft({ workingDir: '/local/app' });
     patchCollab({ enabled: true });
 
@@ -105,7 +105,7 @@ describe('newMakerDraft remote host identity', () => {
     expect(getDraft().collab.enabled).toBe(true);
   });
 
-  it('keeps collab on reload for a persisted dialogue draft', async () => {
+  it('keeps collab on reload for a persisted dialogue draft', () => {
     memStorage.setItem(
       'xdt:newMakerDraft:v1',
       JSON.stringify({
@@ -114,13 +114,13 @@ describe('newMakerDraft remote host identity', () => {
         collab: { enabled: true, worker: 'codex' },
       }),
     );
-    vi.resetModules();
-    const { getDraft } = await loadModule();
+    draftStore.__reloadForTest();
+    const { getDraft } = draftStore;
     expect(getDraft().workingDir).toBeNull();
     expect(getDraft().collab.enabled).toBe(true);
   });
 
-  it('keeps collab on reload when a persisted draft is remote', async () => {
+  it('keeps collab on reload when a persisted draft is remote', () => {
     memStorage.setItem(
       'xdt:newMakerDraft:v1',
       JSON.stringify({
@@ -130,14 +130,14 @@ describe('newMakerDraft remote host identity', () => {
         collab: { enabled: true, worker: 'codex' },
       }),
     );
-    vi.resetModules();
-    const { getDraft } = await loadModule();
+    draftStore.__reloadForTest();
+    const { getDraft } = draftStore;
     expect(getDraft().remoteHostId).toBe('remote-host-a');
     expect(getDraft().collab.enabled).toBe(true);
   });
 
-  it('keeps collab on for remote project drafts regardless of vendor', async () => {
-    const { getDraft, patchDraft, patchCollab } = await loadModule();
+  it('keeps collab on for remote project drafts regardless of vendor', () => {
+    const { getDraft, patchDraft, patchCollab } = draftStore;
     patchDraft({ vendor: 'codex', workingDir: '/srv/app', remoteHostId: 'remote-host-a' });
     patchCollab({ enabled: true });
     expect(getDraft().remoteHostId).toBe('remote-host-a');
@@ -147,7 +147,7 @@ describe('newMakerDraft remote host identity', () => {
     expect(getDraft().collab.enabled).toBe(true);
   });
 
-  it('keeps collab on reload for a persisted remote codex draft', async () => {
+  it('keeps collab on reload for a persisted remote codex draft', () => {
     memStorage.setItem(
       'xdt:newMakerDraft:v1',
       JSON.stringify({
@@ -157,13 +157,13 @@ describe('newMakerDraft remote host identity', () => {
         collab: { enabled: true, worker: 'codex' },
       }),
     );
-    vi.resetModules();
-    const { getDraft } = await loadModule();
+    draftStore.__reloadForTest();
+    const { getDraft } = draftStore;
     expect(getDraft().remoteHostId).toBe('remote-host-a');
     expect(getDraft().collab.enabled).toBe(true);
   });
 
-  it('keeps legacy draft storage without remoteHostId as local', async () => {
+  it('keeps legacy draft storage without remoteHostId as local', () => {
     memStorage.setItem(
       'xdt:newMakerDraft:v1',
       JSON.stringify({
@@ -171,14 +171,14 @@ describe('newMakerDraft remote host identity', () => {
         workingDir: '/legacy/app',
       }),
     );
-    vi.resetModules();
-    const { getDraft } = await loadModule();
+    draftStore.__reloadForTest();
+    const { getDraft } = draftStore;
     expect(getDraft().workingDir).toBe('/legacy/app');
     expect(getDraft().remoteHostId).toBeNull();
   });
 
-  it('classifies agentDevice support accurately across local, MCPR, PSB, SSH, and Device Link', async () => {
-    const { draftSupportsAgentDevice } = await loadModule();
+  it('classifies agentDevice support accurately across local, MCPR, PSB, SSH, and Device Link', () => {
+    const { draftSupportsAgentDevice } = draftStore;
     expect(draftSupportsAgentDevice({ deviceLinkDeviceId: null, remoteHostId: null, psbTarget: null })).toBe(true);
     expect(draftSupportsAgentDevice({ deviceLinkDeviceId: null, remoteHostId: 'mcpr:inst-1', psbTarget: null })).toBe(true);
     expect(draftSupportsAgentDevice({ deviceLinkDeviceId: null, remoteHostId: 'psb:sess-1', psbTarget: null })).toBe(true);
@@ -200,8 +200,8 @@ describe('newMakerDraft remote host identity', () => {
     expect(draftSupportsAgentDevice({ deviceLinkDeviceId: 'dev-1', remoteHostId: null, psbTarget: null })).toBe(false);
   });
 
-  it('preserves MCPR shared agentDeviceId and remoteModelChoice across patchDraft and storage reload', async () => {
-    const { getDraft, patchDraft } = await loadModule();
+  it('preserves MCPR shared agentDeviceId and remoteModelChoice across patchDraft and storage reload', () => {
+    const { getDraft, patchDraft } = draftStore;
     patchDraft({
       workingDir: '/remote/repo',
       remoteHostId: 'mcpr:inst-1',
@@ -228,16 +228,16 @@ describe('newMakerDraft remote host identity', () => {
     expect(getDraft().agentDeviceName).toBe('Alice');
     expect(getDraft().remoteModelChoice?.model).toBe('gpt-6.2-sol');
 
-    vi.resetModules();
-    const reloaded = await loadModule();
+    draftStore.__reloadForTest();
+    const reloaded = draftStore;
     expect(reloaded.getDraft().remoteHostId).toBe('mcpr:inst-1');
     expect(reloaded.getDraft().agentDeviceId).toBe('share:s-mcpr-1');
     expect(reloaded.getDraft().agentDeviceName).toBe('Alice');
     expect(reloaded.getDraft().remoteModelChoice?.model).toBe('gpt-6.2-sol');
   });
 
-  it('preserves PSB target agentDeviceId and remoteModelChoice across patchDraft and reload while clearing deviceLinkDeviceId', async () => {
-    const { getDraft, patchDraft } = await loadModule();
+  it('preserves PSB target agentDeviceId and remoteModelChoice across patchDraft and reload while clearing deviceLinkDeviceId', () => {
+    const { getDraft, patchDraft } = draftStore;
     const psbTarget = {
       workspaceId: 'ws-42',
       workspaceTitle: 'Auto Workspace',
@@ -269,15 +269,15 @@ describe('newMakerDraft remote host identity', () => {
     expect(getDraft().agentDeviceId).toBe('share:s-psb-1');
     expect(getDraft().remoteModelChoice?.deviceId).toBe('share:s-psb-1');
 
-    vi.resetModules();
-    const reloaded = await loadModule();
+    draftStore.__reloadForTest();
+    const reloaded = draftStore;
     expect(reloaded.getDraft().psbTarget?.workspaceId).toBe('ws-42');
     expect(reloaded.getDraft().agentDeviceId).toBe('share:s-psb-1');
     expect(reloaded.getDraft().agentDeviceName).toBe('Bob');
     expect(reloaded.getDraft().remoteModelChoice?.deviceId).toBe('share:s-psb-1');
   });
 
-  it('cleanly clears agentDeviceId and remoteModelChoice on MCPR when switching to local model, model group, or plugin engine', async () => {
+  it('cleanly clears agentDeviceId and remoteModelChoice on MCPR when switching to local model, model group, or plugin engine', () => {
     const {
       getDraft,
       patchDraft,
@@ -285,7 +285,7 @@ describe('newMakerDraft remote host identity', () => {
       patchVendorPrefs,
       applyRemoteDraftModelGroupPreference,
       applyRemoteDraftPluginEnginePreference,
-    } = await loadModule();
+    } = draftStore;
     patchDraft({ workingDir: '/remote/repo', remoteHostId: 'mcpr:inst-2' });
 
     expect(
@@ -360,8 +360,8 @@ describe('newMakerDraft remote host identity', () => {
     expect(getDraft().pluginEngine?.providerId).toBe('acp-plugin:cindy-antigravity-acp:agy');
   });
 
-  it('still strips agentDeviceId for pure SSH drafts on patchDraft and storage reload', async () => {
-    const { getDraft, patchDraft } = await loadModule();
+  it('still strips agentDeviceId for pure SSH drafts on patchDraft and storage reload', () => {
+    const { getDraft, patchDraft } = draftStore;
     patchDraft({
       workingDir: '/srv/app',
       remoteHostId: 'builder-ssh',
@@ -382,15 +382,15 @@ describe('newMakerDraft remote host identity', () => {
     expect(getDraft().agentDeviceId).toBeNull();
     expect(getDraft().agentDeviceName).toBeNull();
 
-    vi.resetModules();
-    const reloaded = await loadModule();
+    draftStore.__reloadForTest();
+    const reloaded = draftStore;
     expect(reloaded.getDraft().remoteHostId).toBe('builder-ssh');
     expect(reloaded.getDraft().agentDeviceId).toBeNull();
     expect(reloaded.getDraft().agentDeviceName).toBeNull();
   });
 
-  it('resets omitted-host ACP collab when switching lead to a remote plugin engine device', async () => {
-    const { getDraft, patchCollab, patchDraft } = await loadModule();
+  it('resets omitted-host ACP collab when switching lead to a remote plugin engine device', () => {
+    const { getDraft, patchCollab, patchDraft } = draftStore;
     patchCollab({
       enabled: true,
       worker: 'acp',
