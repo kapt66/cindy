@@ -1,4 +1,5 @@
 import {
+  normalizeMekaHubCustomName,
   normalizeMekaHubQuotaSummary,
   type MekaHubAccessStatus,
   type MekaHubAgent,
@@ -103,6 +104,7 @@ export interface PsbHubMySourcesResponse {
     controllerDeviceId: string;
     localProviderId: string;
     providerName: string;
+    readonly customName?: string | null;
     providerKind: MekaHubProviderKind;
     cindyShareId: string | null;
     shareEnabled: boolean;
@@ -149,6 +151,7 @@ export interface PsbHubCatalogSharedSource {
   hostDeviceName: string;
   localProviderId: string;
   providerName: string;
+  readonly customName?: string | null;
   providerKind: MekaHubProviderKind;
   cindyShareId: string | null;
   bindMode: MekaHubBindMode;
@@ -365,6 +368,7 @@ export function createMekaProviderHubPsbClient(
         ...response,
         sources: (response.sources ?? []).map((source) => ({
           ...source,
+          customName: normalizeMekaHubCustomName(source.customName),
           adminStatus: source.adminStatus ?? 'open',
           quotaSummary: normalizeMekaHubQuotaSummary(source.quotaSummary),
         })),
@@ -615,6 +619,7 @@ export function createMekaProviderHubPsbClient(
         ...response,
         sharedSources: (response.sharedSources ?? []).map((source) => ({
           ...source,
+          customName: normalizeMekaHubCustomName(source.customName),
           quotaSummary: normalizeMekaHubQuotaSummary(source.quotaSummary),
         })),
       };

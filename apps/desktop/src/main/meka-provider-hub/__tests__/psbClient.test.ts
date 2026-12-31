@@ -589,4 +589,111 @@ describe('createMekaProviderHubPsbClient response envelope unwrapping', () => {
     expect(retryCalls).toBe(5);
     expect(quotaCalls).toBe(2);
   });
+
+  it('normalizes optional source customName in getCatalog and getMySources safely', async () => {
+    const emojiOverflow = `${'a'.repeat(63)}🚀tail`;
+    const fetcher = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes('/my-sources')) {
+        return makeJsonResponse({
+          data: {
+            ok: true,
+            sources: [
+              {
+                sourceId: 'mhs_1',
+                hostDeviceId: 'dev-1',
+                hostDeviceName: 'Oregon',
+                isRemoteUpstream: true,
+                controllerDeviceId: 'dev-1',
+                localProviderId: 'openai',
+                providerName: 'OpenAI',
+                customName: '  OpenAI\n主力  ',
+                providerKind: 'subscription',
+                cindyShareId: 'sh-1',
+                shareEnabled: true,
+                hostOnline: true,
+                remoteControlReady: true,
+                lastSeenAt: 1,
+                revision: 2,
+                models: [],
+                memberCount: 1,
+                syncedMemberCount: 1,
+              },
+              {
+                sourceId: 'mhs_2',
+                hostDeviceId: 'dev-2',
+                hostDeviceName: 'intlubtu',
+                isRemoteUpstream: true,
+                controllerDeviceId: 'dev-2',
+                localProviderId: 'openai',
+                providerName: 'OpenAI',
+                providerKind: 'subscription',
+                cindyShareId: null,
+                shareEnabled: true,
+                hostOnline: true,
+                remoteControlReady: true,
+                lastSeenAt: 1,
+                revision: 1,
+                models: [],
+                memberCount: 0,
+                syncedMemberCount: 0,
+              },
+            ],
+          },
+        }, url);
+      }
+      return makeJsonResponse({
+        data: {
+          ok: true,
+          generatedAt: 1,
+          sharedSources: [
+            {
+              sourceId: 'mhs_1',
+              ownerPersonId: 1,
+              ownerName: 'Alice',
+              hostDeviceId: 'dev-1',
+              hostDeviceName: 'Oregon',
+              localProviderId: 'openai',
+              providerName: 'OpenAI',
+              customName: emojiOverflow,
+              providerKind: 'subscription',
+              cindyShareId: 'sh-1',
+              bindMode: 'share',
+              membershipState: 'synced',
+              hostOnline: true,
+              sourceStatus: 'open',
+              models: [],
+            },
+            {
+              sourceId: 'mhs_2',
+              ownerPersonId: 1,
+              ownerName: 'Alice',
+              hostDeviceId: 'dev-2',
+              hostDeviceName: 'intlubtu',
+              localProviderId: 'openai',
+              providerName: 'OpenAI',
+              customName: '   ',
+              providerKind: 'subscription',
+              cindyShareId: 'sh-2',
+              bindMode: 'share',
+              membershipState: 'synced',
+              hostOnline: true,
+              sourceStatus: 'open',
+              models: [],
+            },
+          ],
+          managedShareIds: ['sh-1', 'sh-2'],
+        },
+      }, url);
+    }) as unknown as typeof fetch;
+
+    const client = createMekaProviderHubPsbClient(makeDeps(fetcher));
+    const mySources = await client.getMySources();
+    expect(mySources.sources[0]?.customName).toBe('OpenAI 主力');
+    expect(mySources.sources[1]?.customName).toBeNull();
+
+    const catalog = await client.getCatalog({ cindyAccountHash: 'h1', authRealm: 'cn' });
+    expect(catalog.sharedSources[0]?.customName).toBe('a'.repeat(63));
+    expect(catalog.sharedSources[1]?.customName).toBeNull();
+  });
 });

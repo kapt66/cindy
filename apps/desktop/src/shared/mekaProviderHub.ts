@@ -307,6 +307,36 @@ export interface MekaProviderHubSharedModel {
   effectiveStatus: MekaHubAccessStatus;
 }
 
+export const MEKA_HUB_SOURCE_CUSTOM_NAME_MAX_LENGTH = 64;
+
+export function normalizeMekaHubCustomName(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  let stripped = '';
+  let prevWasControl = false;
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) {
+      if (!prevWasControl) {
+        stripped += ' ';
+        prevWasControl = true;
+      }
+    } else {
+      stripped += raw[i];
+      prevWasControl = false;
+    }
+  }
+  const cleaned = stripped.trim();
+  if (!cleaned) return null;
+  if (cleaned.length <= MEKA_HUB_SOURCE_CUSTOM_NAME_MAX_LENGTH) return cleaned;
+  let end = MEKA_HUB_SOURCE_CUSTOM_NAME_MAX_LENGTH;
+  const lastCode = cleaned.charCodeAt(end - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    end -= 1;
+  }
+  const truncated = cleaned.slice(0, end).trimEnd();
+  return truncated.length > 0 ? truncated : null;
+}
+
 export interface MekaProviderHubSharedSource {
   sourceId: string;
   ownerPersonId: number;
@@ -315,6 +345,7 @@ export interface MekaProviderHubSharedSource {
   hostDeviceName: string;
   localProviderId: string;
   providerName: string;
+  readonly customName?: string | null;
   providerKind: MekaHubProviderKind;
   cindyShareId: string | null;
   deviceKey: string | null;

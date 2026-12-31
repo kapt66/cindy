@@ -8,6 +8,7 @@ import {
 } from '@/contexts/dataOwnerGeneration';
 import {
   createEmptyMekaProviderHubCatalogSnapshot,
+  normalizeMekaHubCustomName,
   normalizeMekaHubQuotaSummary,
   type MekaHubAccessStatus,
   type MekaHubAgent,
@@ -166,6 +167,7 @@ function sanitizeSharedSource(raw: unknown): MekaProviderHubSharedSource | null 
         .map(sanitizeSharedModel)
         .filter((item): item is MekaProviderHubSharedModel => item !== null)
     : [];
+  const customName = normalizeMekaHubCustomName(candidate.customName);
   const quotaSummary = normalizeMekaHubQuotaSummary(candidate.quotaSummary);
   return {
     sourceId: candidate.sourceId,
@@ -175,6 +177,7 @@ function sanitizeSharedSource(raw: unknown): MekaProviderHubSharedSource | null 
     hostDeviceName: typeof candidate.hostDeviceName === 'string' ? candidate.hostDeviceName : '',
     localProviderId: candidate.localProviderId,
     providerName: candidate.providerName,
+    ...(customName ? { customName } : {}),
     providerKind,
     cindyShareId: typeof candidate.cindyShareId === 'string' ? candidate.cindyShareId : null,
     deviceKey: typeof candidate.deviceKey === 'string' ? candidate.deviceKey : null,

@@ -451,4 +451,53 @@ describe('useMekaProviderHubCatalog', () => {
     expect(window.localStorage.getItem(user2Key!)).toContain('sh-user-2');
     expect(window.localStorage.getItem(user2Key!)).not.toContain('sh-stale-from-user-1');
   });
+
+  it('preserves normalized source customName across IPC snapshots and localStorage cache', async () => {
+    setDataOwnerGeneration('user-custom-name', 1);
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      value: {
+        mekaProviderHub: {
+          getCatalog: vi.fn().mockResolvedValue(
+            makeSnapshot({
+              sharedSources: [
+                makeSource({
+                  sourceId: 'mhs_named',
+                  providerName: 'OpenAI',
+                  customName: '  OpenAI 主力  ',
+                }),
+              ],
+            }),
+          ),
+          refreshCatalog: vi.fn(),
+          onCatalogChanged: vi.fn(() => () => undefined),
+        },
+      },
+    });
+
+    const { result, unmount } = renderHook(() => useMekaProviderHubCatalog());
+    await waitFor(() => {
+      expect(result.current.catalog.sharedSources[0]?.sourceId).toBe('mhs_named');
+    });
+
+    const cacheKey = hubTesting.catalogCacheStorageKey('user-custom-name');
+    expect(cacheKey).toBeTruthy();
+    const cachedRaw = window.localStorage.getItem(cacheKey!);
+    expect(cachedRaw).toContain('"customName":"OpenAI 主力"');
+
+    unmount();
+    hubTesting.reset({ keepStorage: true });
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      value: {
+        mekaProviderHub: {
+          getCatalog: vi.fn(() => new Promise(() => undefined)),
+          refreshCatalog: vi.fn(),
+          onCatalogChanged: vi.fn(() => () => undefined),
+        },
+      },
+    });
+    const rehydrated = renderHook(() => useMekaProviderHubCatalog());
+    expect(rehydrated.result.current.catalog.sharedSources[0]?.customName).toBe('OpenAI 主力');
+  });
 });
