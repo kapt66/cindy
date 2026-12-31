@@ -30,6 +30,7 @@ export interface ModelConfigFlyoutProps {
   config: UnifiedRowConfig | null;
   state: ModelConfigFlyoutState;
   sourceLabel: string;
+  sourceTooltip?: string;
   deviceId?: string;
   price: ModelPricePresentation | null;
   effortLabelOf: (agent: AgentKind, effort: Effort) => string;
@@ -55,6 +56,7 @@ export function ModelConfigFlyout({
   config,
   state,
   sourceLabel,
+  sourceTooltip,
   deviceId,
   price,
   effortLabelOf,
@@ -169,16 +171,20 @@ export function ModelConfigFlyout({
         )}
       </div>
 
-      <div className="truncate border-b border-[var(--model-dropdown-border)] pb-2.5 pt-0.5 text-12 text-[var(--text-tertiary)]">
-        {sourceLabel}
+      <div className="flex items-center gap-1 border-b border-[var(--model-dropdown-border)] pb-2.5 pt-0.5 text-12 text-[var(--text-tertiary)]">
+        <span title={sourceTooltip ?? sourceLabel} className="min-w-0 truncate">
+          {sourceLabel}
+        </span>
         {(codexDefaultContext || contextWindow > 0) && (
           <>
-            {' · '}
-            {t('newChat.modelSelector.meta.context', {
-              value: codexDefaultContext
-                ? codexContext ? formatContextWindow(codexContext.contextWindow) : t('settings.providers.models.advanced.codexContextUnknown')
-                : formatContextWindow(contextWindow),
-            })}
+            <span aria-hidden="true" className="shrink-0">·</span>
+            <span className="shrink-0">
+              {t('newChat.modelSelector.meta.context', {
+                value: codexDefaultContext
+                  ? codexContext ? formatContextWindow(codexContext.contextWindow) : t('settings.providers.models.advanced.codexContextUnknown')
+                  : formatContextWindow(contextWindow),
+              })}
+            </span>
           </>
         )}
       </div>

@@ -1025,4 +1025,71 @@ describe('mergeMekaHubUsageSources', () => {
     expect(parties[0]?.displayName).toBe('成员 1 (OpenAI · Alice Mac)');
     expect(parties[1]?.displayName).toBe('成员 1 (Claude · Bob Studio)');
   });
+
+  it('uses disambiguated source customName in multi-source party labels when configured', () => {
+    const named1 = makeSource({
+      sourceId: 'src-c1',
+      ownerName: 'Alice',
+      hostDeviceName: 'Oregon',
+      providerName: 'OpenAI',
+      customName: 'OpenAI 主力',
+      bindMode: 'share',
+    });
+    const named2 = makeSource({
+      sourceId: 'src-c2',
+      ownerName: 'Alice',
+      hostDeviceName: 'intlubtu',
+      providerName: 'OpenAI',
+      customName: 'OpenAI 备用',
+      bindMode: 'share',
+    });
+    const result = mergeMekaHubUsageSources([
+      {
+        source: named1,
+        status: 'ready',
+        sharedUsage: {
+          todayKey: '2026-10-20',
+          coverageStart: '2026-10-10',
+          parties: [
+            {
+              key: 'member-1',
+              displayName: '成员 1',
+              avatarUrl: null,
+              isYou: false,
+              isOwner: false,
+              isRelay: false,
+              lastUsedAt: 100,
+              days: [],
+            },
+          ],
+        },
+      },
+      {
+        source: named2,
+        status: 'ready',
+        sharedUsage: {
+          todayKey: '2026-10-20',
+          coverageStart: '2026-10-10',
+          parties: [
+            {
+              key: 'member-1',
+              displayName: '成员 1',
+              avatarUrl: null,
+              isYou: false,
+              isOwner: false,
+              isRelay: false,
+              lastUsedAt: 200,
+              days: [],
+            },
+          ],
+        },
+      },
+    ]);
+
+    const parties = result.usage?.parties ?? [];
+    expect(parties.map((p) => p.displayName)).toEqual([
+      '成员 1 (OpenAI 备用)',
+      '成员 1 (OpenAI 主力)',
+    ]);
+  });
 });

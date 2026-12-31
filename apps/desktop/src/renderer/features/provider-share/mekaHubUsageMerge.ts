@@ -1,4 +1,8 @@
-import type { MekaProviderHubSharedSource } from '../../../shared/mekaProviderHub';
+import {
+  normalizeMekaHubCustomName,
+  type MekaProviderHubSharedSource,
+} from '../../../shared/mekaProviderHub';
+import { disambiguateMekaHubSources } from '@/lib/mekaProviderHubModel';
 import type {
   ProviderOwnUsageView,
   ProviderShareMemberView,
@@ -104,7 +108,12 @@ function legacyModelsToDays(
   }));
 }
 
-function sourceDisplayTag(source: MekaProviderHubSharedSource): string {
+function sourceDisplayTag(
+  source: MekaProviderHubSharedSource,
+  disambiguatedCompact?: string,
+): string {
+  const customName = normalizeMekaHubCustomName(source.customName);
+  if (customName) return disambiguatedCompact || customName;
   const provider = source.providerName.trim();
   const device = source.hostDeviceName.trim();
   if (provider && device) return `${provider} · ${device}`;
@@ -116,10 +125,11 @@ function formatPartyLabel(
   source: MekaProviderHubSharedSource,
   multiSource: boolean,
   isRelay: boolean,
+  disambiguatedCompact?: string,
 ): string {
   const trimmed = baseName.trim() || source.ownerName.trim() || source.sourceId;
   if (!multiSource || isRelay) return trimmed;
-  const tag = sourceDisplayTag(source);
+  const tag = sourceDisplayTag(source, disambiguatedCompact);
   return tag ? `${trimmed} (${tag})` : trimmed;
 }
 
@@ -137,6 +147,9 @@ export function mergeMekaHubUsageSources(
 ): MekaHubUsageMergeResult {
   const totalCount = inputs.length;
   const multiSource = totalCount > 1;
+  const disambiguatedSources = multiSource
+    ? disambiguateMekaHubSources(inputs.map((item) => item.source))
+    : null;
   let includedCount = 0;
   let notSharedCount = 0;
   let offlineCount = 0;
@@ -447,7 +460,13 @@ export function mergeMekaHubUsageSources(
         } else {
           upsertParty({
             key: `${source.sourceId}:${party.key}`,
-            displayName: formatPartyLabel(party.displayName, source, multiSource, party.isRelay),
+            displayName: formatPartyLabel(
+              party.displayName,
+              source,
+              multiSource,
+              party.isRelay,
+              disambiguatedSources?.get(source.sourceId)?.compactLabel,
+            ),
             avatarUrl: party.avatarUrl,
             isYou: false,
             isOwner: party.isOwner,

@@ -95,7 +95,9 @@ import { QUOTA_TEXT_COLOR_CLASSES } from '@/components/status/QuotaBar';
 import { Tip } from '@/components/ui/tooltip';
 import {
   collectMekaHubBrandsFromProjectedRows,
+  disambiguateMekaHubSources,
   encodeMekaHubRecentProviderId,
+  formatMekaHubFullSourceLabel,
   isBuiltinMekaHubAgent,
   isManagedByMekaHub,
   isMekaHubProjectedRowSelected,
@@ -118,6 +120,7 @@ import { Spinner } from '@/components/ui/spinner';
 
 import {
   unifiedModelEntries,
+  unifiedModelKeyId,
   isModelSelectableForNewRoute,
   type CatalogModel,
   type ProviderView,
@@ -238,11 +241,13 @@ const noop = (): void => {};
 
 function MekaHubRowSourceDetails({
   label,
+  tooltipLabel,
   quota,
   nowMs,
   narrowLayout,
 }: {
   label: string;
+  tooltipLabel?: string;
   quota: ResolvedMekaHubModelQuota | null;
   nowMs: number;
   narrowLayout: boolean;
@@ -256,7 +261,11 @@ function MekaHubRowSourceDetails({
     quota?.accountCount && quota.accountCount > 1
       ? t('providerGroup.member.accountCount', { count: quota.accountCount })
       : null;
-  const titleParts = [label, ...(accountCountLabel ? [accountCountLabel] : []), ...detailLines];
+  const titleParts = [
+    tooltipLabel ?? label,
+    ...(accountCountLabel ? [accountCountLabel] : []),
+    ...detailLines,
+  ];
   const titleText = titleParts.join(' · ');
   const exhaustedOrLimited = Boolean(quota && (quota.isExhausted || quota.isShortTermLimited));
   const percentColorClass = quota
@@ -331,48 +340,58 @@ function MekaHubGroupQuotaSummary({
       ? 'text-[var(--quota-bar-warn)]'
       : 'text-[var(--text-secondary)]';
 
+  const disambiguatedSources = disambiguateMekaHubSources(
+    rollup.sources.map((entry) => entry.source),
+  );
+
   const details = (
     <div className="space-y-2">
-      {rollup.sources.map((entry) => (
-        <div key={entry.source.sourceId} className="space-y-0.5">
-          <div className="font-medium">
-            {[
-              entry.source.providerName,
-              entry.source.ownerName,
-              entry.accountCount && entry.accountCount > 1
-                ? t('providerGroup.member.accountCount', { count: entry.accountCount })
-                : null,
-            ]
-              .filter(Boolean)
-              .join(' · ')}
-          </div>
-          {entry.windows.map((window, index) => (
-            <div
-              key={index}
-              className={
-                window.isExhausted
-                  ? 'opacity-70'
-                  : window.severity !== 'normal'
-                    ? QUOTA_TEXT_COLOR_CLASSES[window.severity]
-                    : undefined
-              }
-            >
-              {formatMekaHubQuotaWindowLine(window, nowMs, t)}
+      {rollup.sources.map((entry) => {
+        const sourceTitle =
+          disambiguatedSources.get(entry.source.sourceId)?.fullLabel ??
+          formatMekaHubFullSourceLabel(entry.source);
+        return (
+          <div key={entry.source.sourceId} className="space-y-0.5">
+            <div className="font-medium">
+              {[
+                sourceTitle,
+                entry.accountCount && entry.accountCount > 1
+                  ? t('providerGroup.member.accountCount', { count: entry.accountCount })
+                  : null,
+              ]
+                .filter(Boolean)
+                .join(' · ')}
             </div>
-          ))}
-        </div>
-      ))}
+            {entry.windows.map((window, index) => (
+              <div
+                key={index}
+                className={
+                  window.isExhausted
+                    ? 'opacity-70'
+                    : window.severity !== 'normal'
+                      ? QUOTA_TEXT_COLOR_CLASSES[window.severity]
+                      : undefined
+                }
+              >
+                {formatMekaHubQuotaWindowLine(window, nowMs, t)}
+              </div>
+            ))}
+          </div>
+        );
+      })}
     </div>
   );
 
   const ariaLabel = rollup.sources
-    .map((entry) =>
-      entry.primary
-        ? [entry.source.providerName, formatMekaHubQuotaWindowLine(entry.primary, nowMs, t)]
-            .filter(Boolean)
-            .join(' · ')
-        : null,
-    )
+    .map((entry) => {
+      if (!entry.primary) return null;
+      const sourceName =
+        disambiguatedSources.get(entry.source.sourceId)?.compactLabel ??
+        entry.source.providerName;
+      return [sourceName, formatMekaHubQuotaWindowLine(entry.primary, nowMs, t)]
+        .filter(Boolean)
+        .join(' · ');
+    })
     .filter(Boolean)
     .join(' · ');
 
@@ -3857,7 +3876,9 @@ function UnifiedModelPanelContent({
           : NO_PROVIDERS;
     const provider = rowProviders.find((candidate) => candidate.id === row.entry.providerId);
     const label = isManagedHubDeviceFavorite
-      ? 'Cindy Meka'
+      ? (managedHubRow?.sourceDifferentiator
+          ? `Cindy Meka · ${managedHubRow.sourceDifferentiator}`
+          : 'Cindy Meka')
       : (remoteSources?.labelOf(rowDeviceId, row.entry.providerId) ?? row.entry.providerId);
     const config = resolveFavoriteRowConfig({ entry: row.entry, item: favorite, agentFastModeCapable });
     const managedHubQuota =
@@ -3894,6 +3915,7 @@ function UnifiedModelPanelContent({
               renderSourceDetails: (narrowLayout: boolean) => (
                 <MekaHubRowSourceDetails
                   label={label}
+                  {...(managedHubRow ? { tooltipLabel: managedHubRow.fullSourceLabel } : {})}
                   quota={managedHubQuota}
                   nowMs={mekaHubQuotas.nowMs}
                   narrowLayout={narrowLayout}
@@ -4325,7 +4347,13 @@ function UnifiedModelPanelContent({
     const isFavRow = !!row.favorite;
     const selectionUnavailable = !meta.selectable;
     const notice = selectionUnavailable ? t(mekaHubBlockReasonI18nKey(meta.reasonKind)) : undefined;
-    const displaySourceLabel = isFavRow && !mekaCollectionRailSelected ? 'Cindy Meka' : meta.sourceLabel;
+    const inMekaContext =
+      mekaCollectionRailSelected || (listRail.kind === 'all' && !recentRow && !isFavRow);
+    const displaySourceLabel = inMekaContext
+      ? meta.compactSourceLabel
+      : isFavRow
+        ? (meta.sourceDifferentiator ? `Cindy Meka · ${meta.sourceDifferentiator}` : 'Cindy Meka')
+        : meta.sourceLabel;
     const canStar = !measurementOnly && canFavoriteMekaRow(row);
     const starHandler = canStar
       ? () => (isFavRow ? removeMekaFavorite(row) : addMekaFavorite(row))
@@ -4393,6 +4421,7 @@ function UnifiedModelPanelContent({
           renderSourceDetails={(narrowLayout) => (
             <MekaHubRowSourceDetails
               label={displaySourceLabel}
+              tooltipLabel={meta.fullSourceLabel}
               quota={acpQuota}
               nowMs={mekaHubQuotas.nowMs}
               narrowLayout={narrowLayout}
@@ -4456,6 +4485,7 @@ function UnifiedModelPanelContent({
         renderSourceDetails={(narrowLayout) => (
           <MekaHubRowSourceDetails
             label={displaySourceLabel}
+            tooltipLabel={meta.fullSourceLabel}
             quota={builtinQuota}
             nowMs={mekaHubQuotas.nowMs}
             narrowLayout={narrowLayout}
@@ -4492,30 +4522,66 @@ function UnifiedModelPanelContent({
     );
   };
 
+  const resolveManagedHubPluginFavorite = (
+    pluginFav: ResolvedPluginEngineFavorite,
+  ): {
+    isManagedHubPlugin: boolean;
+    managedHubRow: MekaHubProjectedRow | undefined;
+    favoriteSourceLabel: string | undefined;
+    flyoutSourceLabel: string | undefined;
+    tooltipLabel: string | undefined;
+  } => {
+    const isManagedHubPlugin =
+      !!mekaHub?.showCollectionTab &&
+      isManagedByMekaHub(mekaHub.catalog, {
+        deviceId: pluginFav.engine.deviceId,
+        providerId: pluginFav.engine.providerId,
+      });
+    if (!isManagedHubPlugin) {
+      return {
+        isManagedHubPlugin: false,
+        managedHubRow: undefined,
+        favoriteSourceLabel: undefined,
+        flyoutSourceLabel: undefined,
+        tooltipLabel: undefined,
+      };
+    }
+    const targetDeviceId = pluginFav.engine.deviceId ?? null;
+    const targetCanonical = unifiedModelKeyId(pluginFav.row.id);
+    const managedHubRow = mekaProjectedRows.find(
+      (candidate) =>
+        candidate.kind === 'acp' &&
+        candidate.sourceDeviceId === targetDeviceId &&
+        candidate.source.localProviderId === pluginFav.engine.providerId &&
+        (candidate.pluginRow.id === pluginFav.row.id ||
+          unifiedModelKeyId(candidate.pluginRow.id) === targetCanonical),
+    );
+    return {
+      isManagedHubPlugin: true,
+      managedHubRow,
+      favoriteSourceLabel: managedHubRow?.sourceDifferentiator
+        ? `Cindy Meka · ${managedHubRow.sourceDifferentiator}`
+        : 'Cindy Meka',
+      flyoutSourceLabel: managedHubRow?.sourceLabel ?? 'Cindy Meka',
+      tooltipLabel: managedHubRow?.fullSourceLabel,
+    };
+  };
+
   const renderOption = (row: UnifiedListRow, navigation?: RowNavigationProps, grouped = false) => {
     if (row.boundPluginOnly) return renderBoundOption(row, false, navigation, grouped);
     if (row.mekaHub) return renderMekaHubOption(row, false, navigation);
     if (row.pluginEngine) {
-      const isManagedHubPlugin =
-        !!mekaHub?.showCollectionTab &&
-        isManagedByMekaHub(mekaHub.catalog, {
-          deviceId: row.pluginEngine.engine.deviceId,
-          providerId: row.pluginEngine.engine.providerId,
-        });
-      const displayResolved = isManagedHubPlugin
-        ? {
-            ...row.pluginEngine,
-            engine: {
-              ...row.pluginEngine.engine,
-              name: 'Cindy Meka',
-              deviceName: undefined,
-            },
-          }
-        : row.pluginEngine;
+      const managedPlugin = resolveManagedHubPluginFavorite(row.pluginEngine);
       return (
         <PluginEngineFavoriteRow
           key={anchorKey(row.anchor)}
-          resolved={displayResolved}
+          resolved={row.pluginEngine}
+          {...(managedPlugin.favoriteSourceLabel
+            ? { sourceLabelOverride: managedPlugin.favoriteSourceLabel }
+            : {})}
+          {...(managedPlugin.tooltipLabel
+            ? { sourceTooltipOverride: managedPlugin.tooltipLabel }
+            : {})}
           {...navigation}
           anchor={row.anchor}
           active={sameAnchor(flyAnchor, row.anchor)}
@@ -5107,10 +5173,17 @@ function UnifiedModelPanelContent({
                     return renderMekaHubOption(row, true);
                   }
                   if (row.pluginEngine) {
+                    const managedPlugin = resolveManagedHubPluginFavorite(row.pluginEngine);
                     return (
                       <PluginEngineFavoriteRow
                         key={anchorKey(row.anchor)}
                         resolved={row.pluginEngine}
+                        {...(managedPlugin.favoriteSourceLabel
+                          ? { sourceLabelOverride: managedPlugin.favoriteSourceLabel }
+                          : {})}
+                        {...(managedPlugin.tooltipLabel
+                          ? { sourceTooltipOverride: managedPlugin.tooltipLabel }
+                          : {})}
                         anchor={row.anchor}
                         active={false}
                         measurementOnly
@@ -5215,6 +5288,8 @@ function UnifiedModelPanelContent({
                     label={pluginEngineModelLabel(meta.pluginRow)}
                     effort={currentEffort}
                     effortLabel={pluginEngineEffortLabel}
+                    sourceLabelOverride={meta.sourceLabel}
+                    sourceTooltipOverride={meta.fullSourceLabel}
                     state={target.favorite ? 'favorite' : customized ? 'customized' : 'recommended'}
                     canFavorite={!target.favorite && canFav}
                     justFavorited={justFavorited === anchorKey(target.anchor)}
@@ -5257,6 +5332,7 @@ function UnifiedModelPanelContent({
                   config={config}
                   state={state}
                   sourceLabel={meta.sourceLabel}
+                  sourceTooltip={meta.fullSourceLabel}
                   price={
                     meta.sourceDeviceId === null
                       ? priceOf(
@@ -5318,6 +5394,7 @@ function UnifiedModelPanelContent({
             }
             if (target.pluginEngine) {
               const pluginTarget = target.pluginEngine;
+              const managedPlugin = resolveManagedHubPluginFavorite(pluginTarget);
               return (
                 <PluginEngineModelConfig
                   engine={pluginTarget.engine}
@@ -5325,6 +5402,12 @@ function UnifiedModelPanelContent({
                   label={pluginEngineModelLabel(pluginTarget.row)}
                   effort={pluginTarget.effort}
                   effortLabel={pluginEngineEffortLabel}
+                  {...(managedPlugin.flyoutSourceLabel
+                    ? { sourceLabelOverride: managedPlugin.flyoutSourceLabel }
+                    : {})}
+                  {...(managedPlugin.tooltipLabel
+                    ? { sourceTooltipOverride: managedPlugin.tooltipLabel }
+                    : {})}
                   state="favorite"
                   disabled={interactionDisabled || actionPending}
                   onChange={(effort) =>

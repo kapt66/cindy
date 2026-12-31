@@ -217,10 +217,12 @@ import {
   managedMekaHubShareIds,
   resolveMekaHubSourceDeviceId,
   resolveMekaHubTargetContext,
+  resolveMekaHubTriggerDisambiguator,
   resolveSub2ApiPolicyStatus,
   selectEagerRemoteCatalogKeys,
   selectWarmCapabilityKeys,
 } from '@/lib/mekaProviderHubModel';
+import { normalizeMekaHubCustomName } from '../../../shared/mekaProviderHub';
 import { engineOfAgentKind } from './unifiedModelSelection';
 import { requestRemoteDeviceProviderModelsAutoRefresh } from '@/lib/remoteProviderModelAutoRefresh';
 import { isCatalogAuthorizationPending, isTemporaryCatalogFailure } from '@/lib/temporaryCatalogFailure';
@@ -3792,6 +3794,7 @@ function ModelSelectorContentView({
             deviceId: rowDeviceId,
             name:
               remoteAgentDevices?.find((device) => device.deviceId === rowDeviceId)?.name ||
+              normalizeMekaHubCustomName(source.customName) ||
               `${source.ownerName} · ${source.providerName}`,
           }
         : null;
@@ -5846,6 +5849,21 @@ export function ModelSelector({
           },
           mekaHubSelectionOrigin,
         );
+  const triggerMekaDisambiguator = activeTriggerIsMekaHub
+    ? triggerEngine
+      ? resolveMekaHubTriggerDisambiguator(mekaHubCatalog, {
+          deviceId: triggerEngine.deviceId,
+          providerId: triggerEngine.providerId,
+          modelId: triggerEngine.modelId,
+          agent: 'acp',
+        })
+      : resolveMekaHubTriggerDisambiguator(mekaHubCatalog, {
+          deviceId: triggerAgentDeviceId,
+          providerId: triggerBuiltinProviderId,
+          modelId,
+          agent: currentAgentKind,
+        })
+    : null;
   const triggerEngineDisplayName = triggerEngine
     ? (activeTriggerIsMekaHub ? 'Cindy Meka' : triggerEngine.name)
     : null;
@@ -5868,6 +5886,7 @@ export function ModelSelector({
   const mekaHubBuiltinTriggerTitle = activeTriggerIsMekaHub && !triggerEngine
     ? [
         'Cindy Meka',
+        triggerMekaDisambiguator,
         mekaHubTriggerEngineName,
         displayLabel,
         fullEffortLabel,
@@ -5934,6 +5953,7 @@ export function ModelSelector({
         triggerEngine.pending
           ? t('newChat.modelSelector.trigger.agent.pending', { agent: triggerEngineDisplayName ?? triggerEngine.name })
           : (triggerEngineDisplayName ?? triggerEngine.name),
+        activeTriggerIsMekaHub ? triggerMekaDisambiguator : null,
         triggerEngineModelLabel,
         triggerEngineFullEffortLabel,
         !activeTriggerIsMekaHub

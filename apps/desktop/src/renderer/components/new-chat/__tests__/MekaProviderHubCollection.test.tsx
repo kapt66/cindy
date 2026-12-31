@@ -221,6 +221,7 @@ describe('Cindy Meka native UnifiedModelPanel pipeline', () => {
         makeSharedSource({
           sourceId: 'mhs_local',
           ownerName: 'Me',
+          hostDeviceName: 'Local Mac',
           bindMode: 'local_self',
           cindyShareId: null,
           deviceKey: null,
@@ -242,6 +243,7 @@ describe('Cindy Meka native UnifiedModelPanel pipeline', () => {
           sourceId: 'mhs_own',
           ownerName: 'Me',
           hostDeviceId: 'dev-own-1',
+          hostDeviceName: 'Studio Mac',
           bindMode: 'own_device',
           cindyShareId: null,
           deviceKey: 'dev-own-1',
@@ -321,9 +323,18 @@ describe('Cindy Meka native UnifiedModelPanel pipeline', () => {
     );
     const rows = screen.getAllByRole('option');
     expect(rows).toHaveLength(3);
-    expect(within(rows[0]!).getByText('Cindy Meka · Me · Anthropic')).toBeTruthy();
-    expect(within(rows[1]!).getByText('Cindy Meka · Me · Anthropic')).toBeTruthy();
-    expect(within(rows[2]!).getByText('Cindy Meka · Google Gemini')).toBeTruthy();
+    expect(within(rows[0]!).getByText('Local Mac · Anthropic')).toBeTruthy();
+    expect(
+      rows[0]!.querySelector('[data-model-source-details]')?.getAttribute('title'),
+    ).toBe('Cindy Meka · Anthropic · Local Mac');
+    expect(within(rows[1]!).getByText('Studio Mac · Anthropic')).toBeTruthy();
+    expect(
+      rows[1]!.querySelector('[data-model-source-details]')?.getAttribute('title'),
+    ).toBe('Cindy Meka · Anthropic · Studio Mac');
+    expect(within(rows[2]!).getByText('Google Gemini')).toBeTruthy();
+    expect(
+      rows[2]!.querySelector('[data-model-source-details]')?.getAttribute('title'),
+    ).toBe('Cindy Meka · Google Gemini · Bob · Alice Studio');
 
     fireEvent.mouseOver(rows[1]!);
     fireEvent.click(rows[1]!);
@@ -2839,13 +2850,14 @@ describe('Cindy Meka native UnifiedModelPanel pipeline', () => {
     );
 
     const listbox = screen.getByRole('listbox');
-    const openaiDetails = within(listbox).getByText('Cindy Meka · OpenAI').closest('[data-model-source-details]') as HTMLElement;
+    const openaiDetails = within(listbox).getByText('OpenAI').closest('[data-model-source-details]') as HTMLElement;
     expect(openaiDetails).toBeTruthy();
     expect(openaiDetails.textContent).toContain('82%');
     expect(openaiDetails.querySelector('[data-meka-hub-row-quota]')?.className).toContain('shrink-0');
+    expect(openaiDetails.getAttribute('title')).toContain('Cindy Meka · OpenAI');
     expect(openaiDetails.getAttribute('title')).toContain('quotaCard.remainingPercent');
 
-    const agDetails = within(listbox).getByText('Cindy Meka · Google Gemini').closest('[data-model-source-details]') as HTMLElement;
+    const agDetails = within(listbox).getByText('Google Gemini').closest('[data-model-source-details]') as HTMLElement;
     expect(agDetails).toBeTruthy();
     expect(agDetails.textContent).toContain('100%');
     expect(agDetails.querySelector('[data-meka-hub-row-quota]')?.className).toContain('shrink-0');
@@ -3425,5 +3437,541 @@ describe('Cindy Meka native UnifiedModelPanel pipeline', () => {
     } finally {
       Reflect.deleteProperty(window, 'electronAPI');
     }
+  });
+
+  it('disambiguates same-sharer multi-machine OpenAI and ACP sources across picker rows, quotas, rail tooltip, favorites, flyouts, search, and trigger', async () => {
+    resetMekaHubSourceQuotasCacheForTest();
+    const nowMs = Date.now();
+    const macOpenAi = makeSharedSource({
+      sourceId: 'mhs_oai_mac',
+      ownerName: 'Alice',
+      hostDeviceId: 'dev-mac',
+      hostDeviceName: 'Mac-Studio',
+      localProviderId: 'openai',
+      providerName: 'OpenAI',
+      providerKind: 'subscription',
+      cindyShareId: 'sh-oai-mac',
+      deviceKey: 'share:sh-oai-mac',
+      quotaSummary: {
+        state: 'available',
+        updatedAt: nowMs,
+        windows: [
+          {
+            kind: 'week',
+            label: null,
+            remainingPercent: 58,
+            resetsAt: new Date(nowMs + 5 * 24 * 60 * 60 * 1000).toISOString(),
+            windowMinutes: 10080,
+            models: [],
+          },
+        ],
+      },
+      models: [
+        {
+          modelId: 'm_gpt_mac',
+          modelKey: 'gpt-5.4',
+          displayName: 'GPT-5.4',
+          agents: {
+            codex: { wireModelId: 'gpt-5.4', contextWindow: 400_000, efforts: ['medium', 'high'], defaultEffort: 'high' },
+          },
+          effectiveStatus: 'open',
+        },
+      ],
+    });
+    const winOpenAi = makeSharedSource({
+      sourceId: 'mhs_oai_win',
+      ownerName: 'Alice',
+      hostDeviceId: 'dev-win',
+      hostDeviceName: 'Win-PC',
+      localProviderId: 'openai',
+      providerName: 'OpenAI',
+      providerKind: 'subscription',
+      cindyShareId: 'sh-oai-win',
+      deviceKey: 'share:sh-oai-win',
+      quotaSummary: {
+        state: 'available',
+        updatedAt: nowMs,
+        windows: [
+          {
+            kind: 'week',
+            label: null,
+            remainingPercent: 92,
+            resetsAt: new Date(nowMs + 6 * 24 * 60 * 60 * 1000).toISOString(),
+            windowMinutes: 10080,
+            models: [],
+          },
+        ],
+      },
+      models: [
+        {
+          modelId: 'm_gpt_win',
+          modelKey: 'gpt-5.4',
+          displayName: 'GPT-5.4',
+          agents: {
+            codex: { wireModelId: 'gpt-5.4', contextWindow: 400_000, efforts: ['medium', 'high'], defaultEffort: 'high' },
+          },
+          effectiveStatus: 'open',
+        },
+      ],
+    });
+    const macAcp = makeSharedSource({
+      sourceId: 'mhs_acp_mac',
+      ownerName: 'Alice',
+      hostDeviceId: 'dev-mac',
+      hostDeviceName: 'Mac-Studio',
+      localProviderId: 'acp-plugin:antigravity:agy',
+      providerName: 'Google Gemini',
+      providerKind: 'plugin',
+      cindyShareId: 'sh-acp-mac',
+      deviceKey: 'share:sh-acp-mac',
+      models: [
+        {
+          modelId: 'm_acp_mac',
+          modelKey: 'gemini-helium',
+          displayName: 'Gemini Helium',
+          agents: {
+            acp: { wireModelId: 'gemini-helium', efforts: ['low', 'high'], defaultEffort: 'high' },
+          },
+          effectiveStatus: 'open',
+        },
+      ],
+    });
+    const winAcp = makeSharedSource({
+      sourceId: 'mhs_acp_win',
+      ownerName: 'Alice',
+      hostDeviceId: 'dev-win',
+      hostDeviceName: 'Win-PC',
+      localProviderId: 'acp-plugin:antigravity:agy',
+      providerName: 'Google Gemini',
+      providerKind: 'plugin',
+      cindyShareId: 'sh-acp-win',
+      deviceKey: 'share:sh-acp-win',
+      models: [
+        {
+          modelId: 'm_acp_win',
+          modelKey: 'gemini-helium',
+          displayName: 'Gemini Helium',
+          agents: {
+            acp: { wireModelId: 'gemini-helium', efforts: ['low', 'high'], defaultEffort: 'high' },
+          },
+          effectiveStatus: 'open',
+        },
+      ],
+    });
+
+    const catalog = makeCatalog({
+      sharedSources: [macOpenAi, winOpenAi, macAcp, winAcp],
+      managedShareIds: ['sh-oai-mac', 'sh-oai-win', 'sh-acp-mac', 'sh-acp-win'],
+    });
+    hubCatalogTesting.setSnapshot(catalog);
+
+    const { rerender } = render(
+      <UnifiedModelPanel
+        providers={[]}
+        agents={['claude-code', 'codex', 'pi']}
+        scope="draft"
+        isVisible={() => true}
+        sourceVersion="v-same-sharer"
+        query=""
+        selected={{ providerId: null, modelId: '' }}
+        liveAgentKind="codex"
+        agentFastModeCapable={() => false}
+        priceOf={() => null}
+        providerLabel={(id) => (id === 'meka' ? 'Cindy Meka' : id)}
+        effortLabelOf={(_agent, value) => value}
+        onSelect={vi.fn()}
+        panelElement={null}
+        mekaHub={{
+          catalog,
+          showCollectionTab: true,
+          managedShareIds: new Set(['sh-oai-mac', 'sh-oai-win', 'sh-acp-mac', 'sh-acp-win']),
+          isRemoteWorkspace: false,
+          currentAgent: 'codex',
+          activeSelectedViaHub: true,
+          activeSelection: {
+            deviceId: 'share:sh-oai-mac',
+            providerId: 'openai',
+            modelId: 'gpt-5.4',
+            agent: 'codex',
+          },
+          onSelectSharedModel: vi.fn().mockResolvedValue(true),
+          onSelectPluginEngine: vi.fn().mockResolvedValue(true),
+        }}
+      />,
+    );
+
+    const listbox = screen.getByRole('listbox');
+    const macDetails = within(listbox).getByText('Mac-Studio · OpenAI').closest('[data-model-source-details]') as HTMLElement;
+    const winDetails = within(listbox).getByText('Win-PC · OpenAI').closest('[data-model-source-details]') as HTMLElement;
+    expect(macDetails).toBeTruthy();
+    expect(winDetails).toBeTruthy();
+    expect(macDetails.getAttribute('title')).toContain('Cindy Meka · OpenAI · Alice · Mac-Studio');
+    expect(winDetails.getAttribute('title')).toContain('Cindy Meka · OpenAI · Alice · Win-PC');
+    expect(within(listbox).getByText('Mac-Studio · Google Gemini')).toBeTruthy();
+    expect(within(listbox).getByText('Win-PC · Google Gemini')).toBeTruthy();
+
+    const groupHeader = screen.getByTestId('meka-hub-assigned-group-header');
+    const groupQuotaBtn = groupHeader.querySelector('[data-meka-hub-group-quota]') as HTMLButtonElement;
+    expect(groupQuotaBtn.getAttribute('aria-label')).toContain('Mac-Studio · OpenAI');
+    expect(groupQuotaBtn.getAttribute('aria-label')).toContain('Win-PC · OpenAI');
+
+    const mekaRailBtn = document.querySelector('[data-rail-item="provider:meka"]') as HTMLButtonElement;
+    expect(mekaRailBtn.getAttribute('aria-description')).toContain('Mac-Studio · OpenAI');
+    expect(mekaRailBtn.getAttribute('aria-description')).toContain('Win-PC · OpenAI');
+
+    const rows = within(listbox).getAllByRole('option');
+    fireEvent.click(within(rows[0]!).getByLabelText('newChat.modelSelector.unified.customize'));
+    await waitFor(() => {
+      const flyoutGroup = screen.getByRole('group', { name: 'GPT-5.4 newChat.modelSelector.options' });
+      const sourceSpan = within(flyoutGroup).getByText('Cindy Meka · Mac-Studio · OpenAI');
+      expect(sourceSpan.getAttribute('title')).toBe('Cindy Meka · OpenAI · Alice · Mac-Studio');
+      expect(flyoutGroup.textContent).toContain('newChat.modelSelector.meta.context');
+    });
+
+    fireEvent.click(within(rows[2]!).getByLabelText('newChat.modelSelector.unified.customize'));
+    await waitFor(() => {
+      const acpFlyout = screen.getByRole('group', { name: 'Gemini Helium newChat.modelSelector.options' });
+      const sourceSpan = within(acpFlyout).getByText('Cindy Meka · Mac-Studio · Google Gemini');
+      expect(sourceSpan.getAttribute('title')).toBe('Cindy Meka · Google Gemini · Alice · Mac-Studio');
+    });
+
+    rerender(
+      <UnifiedModelPanel
+        providers={[]}
+        agents={['claude-code', 'codex', 'pi']}
+        scope="draft"
+        isVisible={() => true}
+        sourceVersion="v-same-sharer-search"
+        query="Win-PC"
+        selected={{ providerId: null, modelId: '' }}
+        liveAgentKind="codex"
+        agentFastModeCapable={() => false}
+        priceOf={() => null}
+        providerLabel={(id) => (id === 'meka' ? 'Cindy Meka' : id)}
+        effortLabelOf={(_agent, value) => value}
+        onSelect={vi.fn()}
+        panelElement={null}
+        mekaHub={{
+          catalog,
+          showCollectionTab: true,
+          managedShareIds: new Set(['sh-oai-mac', 'sh-oai-win', 'sh-acp-mac', 'sh-acp-win']),
+          isRemoteWorkspace: false,
+          currentAgent: 'codex',
+          activeSelectedViaHub: true,
+          activeSelection: {
+            deviceId: 'share:sh-oai-mac',
+            providerId: 'openai',
+            modelId: 'gpt-5.4',
+            agent: 'codex',
+          },
+          onSelectSharedModel: vi.fn().mockResolvedValue(true),
+          onSelectPluginEngine: vi.fn().mockResolvedValue(true),
+        }}
+      />,
+    );
+    const searchRows = screen.getAllByRole('option');
+    expect(searchRows).toHaveLength(2);
+    expect(within(searchRows[0]!).getByText('Win-PC · OpenAI')).toBeTruthy();
+    expect(within(searchRows[1]!).getByText('Win-PC · Google Gemini')).toBeTruthy();
+
+    cleanup();
+    const sharedAcpEngines = [
+      {
+        key: 'antigravity:agy',
+        ghostId: 'antigravity',
+        harnessId: 'agy',
+        providerId: 'acp-plugin:antigravity:agy',
+        name: 'Google Gemini',
+        deviceId: 'share:sh-acp-mac',
+        deviceName: 'Alice · Mac-Studio',
+        models: [
+          {
+            id: 'gemini-helium',
+            displayName: 'Gemini Helium',
+            efforts: ['low', 'high'] as ('low' | 'high')[],
+            defaultEffort: 'high' as const,
+          },
+        ],
+        defaultModelAllowed: false,
+        permissionModes: [{ id: 'ask' as const, displayName: 'Ask' }],
+        defaultPermissionMode: 'ask' as const,
+        availability: { state: 'available' as const },
+      },
+      {
+        key: 'antigravity:agy',
+        ghostId: 'antigravity',
+        harnessId: 'agy',
+        providerId: 'acp-plugin:antigravity:agy',
+        name: 'Google Gemini',
+        deviceId: 'share:sh-acp-win',
+        deviceName: 'Alice · Win-PC',
+        models: [
+          {
+            id: 'gemini-helium',
+            displayName: 'Gemini Helium',
+            efforts: ['low', 'high'] as ('low' | 'high')[],
+            defaultEffort: 'high' as const,
+          },
+        ],
+        defaultModelAllowed: false,
+        permissionModes: [{ id: 'ask' as const, displayName: 'Ask' }],
+        defaultPermissionMode: 'ask' as const,
+        availability: { state: 'available' as const },
+      },
+    ];
+    addModelFavorite({
+      providerId: providerShareFavoriteSource({
+        shareId: 'sh-acp-mac',
+        memberId: 'mem-acp-mac',
+        providerId: 'acp-plugin:antigravity:agy',
+        owner: { region: 'cn' },
+      }),
+      modelId: 'gemini-helium',
+      agent: PLUGIN_ENGINE_FAVORITE_WIRE_AGENT,
+      effort: 'high',
+    });
+    addModelFavorite({
+      providerId: providerShareFavoriteSource({
+        shareId: 'sh-acp-win',
+        memberId: 'mem-acp-win',
+        providerId: 'acp-plugin:antigravity:agy',
+        owner: { region: 'cn' },
+      }),
+      modelId: 'gemini-helium',
+      agent: PLUGIN_ENGINE_FAVORITE_WIRE_AGENT,
+      effort: 'high',
+    });
+    render(
+      <UnifiedModelPanel
+        providers={[]}
+        agents={['claude-code', 'codex', 'pi']}
+        scope="draft"
+        isVisible={() => true}
+        sourceVersion="v-same-sharer-fav"
+        query=""
+        selected={{ providerId: null, modelId: '' }}
+        liveAgentKind="codex"
+        agentFastModeCapable={() => false}
+        priceOf={() => null}
+        providerLabel={(id) => (id === 'meka' ? 'Cindy Meka' : id)}
+        effortLabelOf={(_agent, value) => value}
+        onSelect={vi.fn()}
+        panelElement={null}
+        pluginEngines={{
+          engines: sharedAcpEngines,
+          active: null,
+          onSelect: vi.fn(),
+        }}
+        mekaHub={{
+          catalog,
+          showCollectionTab: true,
+          managedShareIds: new Set(['sh-oai-mac', 'sh-oai-win', 'sh-acp-mac', 'sh-acp-win']),
+          isRemoteWorkspace: false,
+          currentAgent: 'codex',
+          activeSelectedViaHub: false,
+          activeSelection: { deviceId: null, providerId: null, modelId: '', agent: 'codex' },
+          onSelectSharedModel: vi.fn().mockResolvedValue(true),
+          onSelectPluginEngine: vi.fn().mockResolvedValue(true),
+        }}
+      />,
+    );
+    const favGroup = screen.getByRole('group', { name: 'newChat.modelSelector.unified.favoritesGroup' });
+    expect(within(favGroup).getByText('Cindy Meka · Mac-Studio')).toBeTruthy();
+    expect(within(favGroup).getByText('Cindy Meka · Win-PC')).toBeTruthy();
+    expect(favGroup.textContent).not.toContain('share:sh-acp-mac');
+    expect(favGroup.textContent).not.toContain('share:sh-acp-win');
+    const favDetails = Array.from(favGroup.querySelectorAll('[data-model-source-details]'));
+    expect(favDetails.some((node) => node.getAttribute('title')?.includes('Cindy Meka · Google Gemini · Alice · Mac-Studio'))).toBe(true);
+    expect(favDetails.some((node) => node.getAttribute('title')?.includes('Cindy Meka · Google Gemini · Alice · Win-PC'))).toBe(true);
+    const favRows = within(favGroup).getAllByRole('option');
+    fireEvent.click(within(favRows[0]!).getByLabelText('newChat.modelSelector.unified.customize'));
+    await waitFor(() => {
+      const favFlyout = screen.getByRole('group', { name: 'Gemini Helium newChat.modelSelector.options' });
+      const sourceSpan = within(favFlyout).getByText('Cindy Meka · Mac-Studio · Google Gemini');
+      expect(sourceSpan.getAttribute('title')).toBe('Cindy Meka · Google Gemini · Alice · Mac-Studio');
+    });
+
+    cleanup();
+    markSelectedFromMekaHub(
+      { deviceId: 'share:sh-oai-mac', providerId: 'openai', modelId: 'gpt-5.4' },
+      'draft',
+    );
+    render(
+      <ModelSelector
+        purpose="chat"
+        modelId="gpt-5.4"
+        effort="high"
+        vendorKey="codex"
+        currentProviderId="openai"
+        remoteAgent={{ selectedDeviceId: 'share:sh-oai-mac', devices: [] } as never}
+        onModelChange={vi.fn()}
+        onEffortChange={vi.fn()}
+      />,
+    );
+    const triggerBtn = screen.getByRole('button');
+    expect(triggerBtn.getAttribute('title')).toContain('Cindy Meka · Mac-Studio');
+    expect(triggerBtn.getAttribute('aria-label')).toContain('Cindy Meka · Mac-Studio');
+  });
+
+  it('falls back to deterministic #1/#2 ordinals when identical owner, machine, and provider collide', () => {
+    const dupA = makeSharedSource({
+      sourceId: 'mhs_dup_a',
+      ownerName: 'Me',
+      hostDeviceId: 'dev-a',
+      hostDeviceName: 'MacBook Pro',
+      bindMode: 'own_device',
+      cindyShareId: null,
+      deviceKey: 'dev-a',
+      localProviderId: 'openai',
+      providerName: 'OpenAI',
+      models: [
+        {
+          modelId: 'm_a',
+          modelKey: 'gpt-5.4',
+          displayName: 'GPT-5.4',
+          agents: { codex: { wireModelId: 'gpt-5.4', efforts: ['high'], defaultEffort: 'high' } },
+          effectiveStatus: 'open',
+        },
+      ],
+    });
+    const dupB = makeSharedSource({
+      sourceId: 'mhs_dup_b',
+      ownerName: 'Me',
+      hostDeviceId: 'dev-b',
+      hostDeviceName: 'MacBook Pro',
+      bindMode: 'own_device',
+      cindyShareId: null,
+      deviceKey: 'dev-b',
+      localProviderId: 'openai',
+      providerName: 'OpenAI',
+      models: [
+        {
+          modelId: 'm_b',
+          modelKey: 'gpt-5.4',
+          displayName: 'GPT-5.4',
+          agents: { codex: { wireModelId: 'gpt-5.4', efforts: ['high'], defaultEffort: 'high' } },
+          effectiveStatus: 'open',
+        },
+      ],
+    });
+    const catalog = makeCatalog({ sharedSources: [dupA, dupB], managedShareIds: [] });
+
+    render(
+      <UnifiedModelPanel
+        providers={[]}
+        agents={['claude-code', 'codex', 'pi']}
+        scope="draft"
+        isVisible={() => true}
+        sourceVersion="v-identical-fallback"
+        query=""
+        selected={{ providerId: null, modelId: '' }}
+        liveAgentKind="codex"
+        agentFastModeCapable={() => false}
+        priceOf={() => null}
+        providerLabel={(id) => (id === 'meka' ? 'Cindy Meka' : id)}
+        effortLabelOf={(_agent, value) => value}
+        onSelect={vi.fn()}
+        panelElement={null}
+        mekaHub={{
+          catalog,
+          showCollectionTab: true,
+          managedShareIds: new Set(),
+          isRemoteWorkspace: false,
+          currentAgent: 'codex',
+          activeSelectedViaHub: true,
+          activeSelection: { deviceId: null, providerId: null, modelId: '', agent: 'codex' },
+          onSelectSharedModel: vi.fn().mockResolvedValue(true),
+          onSelectPluginEngine: vi.fn().mockResolvedValue(true),
+        }}
+      />,
+    );
+
+    const rows = screen.getAllByRole('option');
+    expect(rows).toHaveLength(2);
+    expect(within(rows[0]!).getByText('MacBook Pro #1 · OpenAI')).toBeTruthy();
+    expect(within(rows[1]!).getByText('MacBook Pro #2 · OpenAI')).toBeTruthy();
+  });
+
+  it('renders admin customName directly on Cindy Meka rows while keeping raw machine origin in tooltip', () => {
+    const primary = makeSharedSource({
+      sourceId: 'mhs_custom_primary',
+      ownerName: 'Alice',
+      hostDeviceId: 'dev-oregon',
+      hostDeviceName: 'Oregon',
+      bindMode: 'own_device',
+      cindyShareId: null,
+      deviceKey: 'dev-oregon',
+      localProviderId: 'openai',
+      providerName: 'OpenAI',
+      customName: 'OpenAI 主力',
+      models: [
+        {
+          modelId: 'm_primary',
+          modelKey: 'gpt-6.2-sol',
+          displayName: 'GPT-6.2-Sol',
+          agents: { codex: { wireModelId: 'gpt-6.2-sol', efforts: ['high'], defaultEffort: 'high' } },
+          effectiveStatus: 'open',
+        },
+      ],
+    });
+    const backup = makeSharedSource({
+      sourceId: 'mhs_custom_backup',
+      ownerName: 'Alice',
+      hostDeviceId: 'dev-intl',
+      hostDeviceName: 'intlubtu',
+      bindMode: 'own_device',
+      cindyShareId: null,
+      deviceKey: 'dev-intl',
+      localProviderId: 'openai',
+      providerName: 'OpenAI',
+      customName: 'OpenAI 备用',
+      models: [
+        {
+          modelId: 'm_backup',
+          modelKey: 'gpt-6.2-sol',
+          displayName: 'GPT-6.2-Sol',
+          agents: { codex: { wireModelId: 'gpt-6.2-sol', efforts: ['high'], defaultEffort: 'high' } },
+          effectiveStatus: 'open',
+        },
+      ],
+    });
+    const catalog = makeCatalog({ sharedSources: [primary, backup], managedShareIds: [] });
+
+    render(
+      <UnifiedModelPanel
+        providers={[]}
+        agents={['claude-code', 'codex', 'pi']}
+        scope="draft"
+        isVisible={() => true}
+        sourceVersion="v-custom-names"
+        query=""
+        selected={{ providerId: null, modelId: '' }}
+        liveAgentKind="codex"
+        agentFastModeCapable={() => false}
+        priceOf={() => null}
+        providerLabel={(id) => (id === 'meka' ? 'Cindy Meka' : id)}
+        effortLabelOf={(_agent, value) => value}
+        onSelect={vi.fn()}
+        panelElement={null}
+        mekaHub={{
+          catalog,
+          showCollectionTab: true,
+          managedShareIds: new Set(),
+          isRemoteWorkspace: false,
+          currentAgent: 'codex',
+          activeSelectedViaHub: true,
+          activeSelection: { deviceId: null, providerId: null, modelId: '', agent: 'codex' },
+          onSelectSharedModel: vi.fn().mockResolvedValue(true),
+          onSelectPluginEngine: vi.fn().mockResolvedValue(true),
+        }}
+      />,
+    );
+
+    const rows = screen.getAllByRole('option');
+    expect(rows).toHaveLength(2);
+    expect(within(rows[0]!).getByText('OpenAI 主力')).toBeTruthy();
+    expect(within(rows[0]!).queryByText('Oregon · OpenAI')).toBeNull();
+    expect(within(rows[1]!).getByText('OpenAI 备用')).toBeTruthy();
+    expect(within(rows[1]!).queryByText('intlubtu · OpenAI')).toBeNull();
   });
 });

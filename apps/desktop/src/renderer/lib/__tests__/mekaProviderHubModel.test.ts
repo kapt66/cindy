@@ -9,10 +9,12 @@ import {
   buildMekaHubDeviceLinkContext,
   collectHubCatalogAgents,
   collectMekaHubBrandsFromProjectedRows,
+  disambiguateMekaHubSources,
   encodeMekaHubRecentProviderId,
   evaluateMekaHubModelSelectable,
   evaluateMekaHubSharedSourceState,
   findMekaHubCatalogModelDisplayName,
+  formatMekaHubFullSourceLabel,
   hasSelectableMekaHubCatalogModel,
   hasVisibleLocalSelfMekaHubSource,
   isManagedByMekaHub,
@@ -24,6 +26,7 @@ import {
   projectMekaHubRows,
   resolveMekaHubModelBrand,
   resolveMekaHubTargetContext,
+  resolveMekaHubTriggerDisambiguator,
   resolveSub2ApiPolicyStatus,
   selectEagerRemoteCatalogKeys,
   selectEagerRemotePluginEngineCatalogueKeys,
@@ -1573,5 +1576,469 @@ describe('mekaProviderHubModel', () => {
     expect(byKey.get('mhs_own_acp::gemini-3-pro::acp')?.reasonKind).toBe('device_link_stopped');
     expect(byKey.get('mhs_own_self::claude-sonnet-4-5')?.selectable).toBe(true);
     expect(byKey.get('mhs_peer_share::gpt-5.4')?.selectable).toBe(true);
+  });
+
+  it('formats full source labels and progressively disambiguates colliding sources across all levels', () => {
+    const shareStandard = makeSource({
+      sourceId: 's_share_std',
+      ownerName: 'Alice',
+      hostDeviceName: 'Mac-Studio',
+      providerName: 'OpenAI',
+      bindMode: 'share',
+    });
+    const shareOwnerInDevice = makeSource({
+      sourceId: 's_share_in',
+      ownerName: 'Alice',
+      hostDeviceName: 'Alice MacBook',
+      providerName: 'OpenAI',
+      bindMode: 'share',
+    });
+    const ownDevice = makeSource({
+      sourceId: 's_own',
+      ownerName: 'Me',
+      hostDeviceName: 'Office-PC',
+      providerName: 'OpenAI',
+      bindMode: 'own_device',
+    });
+    const emptyFallback = makeSource({
+      sourceId: 's_empty',
+      ownerName: '',
+      hostDeviceName: '',
+      providerName: '',
+      localProviderId: 'openai',
+      bindMode: 'local_self',
+    });
+    expect(formatMekaHubFullSourceLabel(shareStandard)).toBe('OpenAI · Alice · Mac-Studio');
+    expect(formatMekaHubFullSourceLabel(shareOwnerInDevice)).toBe('OpenAI · Alice MacBook');
+    expect(formatMekaHubFullSourceLabel(ownDevice)).toBe('OpenAI · Office-PC');
+    expect(formatMekaHubFullSourceLabel(emptyFallback)).toBe('openai');
+
+    const single = disambiguateMekaHubSources([shareStandard]);
+    expect(single.get('s_share_std')).toEqual({
+      differentiator: null,
+      compactLabel: 'OpenAI',
+      qualifiedLabel: 'Cindy Meka · OpenAI',
+      fullLabel: 'OpenAI · Alice · Mac-Studio',
+      fullTooltipLabel: 'Cindy Meka · OpenAI · Alice · Mac-Studio',
+    });
+
+    const dupSameSourceId = disambiguateMekaHubSources([shareStandard, shareStandard]);
+    expect(dupSameSourceId.get('s_share_std')?.differentiator).toBeNull();
+    expect(dupSameSourceId.get('s_share_std')?.compactLabel).toBe('OpenAI');
+
+    const diffProviders = disambiguateMekaHubSources([
+      makeSource({ sourceId: 'p1', ownerName: 'Alice', hostDeviceName: 'M1', providerName: 'OpenAI' }),
+      makeSource({ sourceId: 'p2', ownerName: 'Alice', hostDeviceName: 'M2', providerName: 'OpenAI API' }),
+    ]);
+    expect(diffProviders.get('p1')?.differentiator).toBeNull();
+    expect(diffProviders.get('p1')?.compactLabel).toBe('OpenAI');
+    expect(diffProviders.get('p2')?.differentiator).toBeNull();
+    expect(diffProviders.get('p2')?.compactLabel).toBe('OpenAI API');
+
+    const diffOwners = disambiguateMekaHubSources([
+      makeSource({ sourceId: 'o1', ownerName: 'Alice', hostDeviceName: 'MacBook Pro', providerName: 'OpenAI' }),
+      makeSource({ sourceId: 'o2', ownerName: 'Bob', hostDeviceName: 'MacBook Pro', providerName: 'OpenAI' }),
+    ]);
+    expect(diffOwners.get('o1')?.compactLabel).toBe('Alice · OpenAI');
+    expect(diffOwners.get('o2')?.compactLabel).toBe('Bob · OpenAI');
+
+    const sameOwnerDiffDevices = disambiguateMekaHubSources([
+      makeSource({ sourceId: 'd1', ownerName: 'Alice', hostDeviceName: 'Mac-Studio', providerName: 'OpenAI' }),
+      makeSource({ sourceId: 'd2', ownerName: 'Alice', hostDeviceName: 'Win-PC', providerName: 'OpenAI' }),
+    ]);
+    expect(sameOwnerDiffDevices.get('d1')?.differentiator).toBe('Mac-Studio');
+    expect(sameOwnerDiffDevices.get('d1')?.compactLabel).toBe('Mac-Studio · OpenAI');
+    expect(sameOwnerDiffDevices.get('d1')?.qualifiedLabel).toBe('Cindy Meka · Mac-Studio · OpenAI');
+    expect(sameOwnerDiffDevices.get('d2')?.differentiator).toBe('Win-PC');
+    expect(sameOwnerDiffDevices.get('d2')?.compactLabel).toBe('Win-PC · OpenAI');
+
+    const crossLevel = disambiguateMekaHubSources([
+      makeSource({ sourceId: 'x1', ownerName: 'Studio', hostDeviceName: 'Machine-A', providerName: 'OpenAI' }),
+      makeSource({ sourceId: 'x2', ownerName: 'Bob', hostDeviceName: 'Studio', providerName: 'OpenAI' }),
+      makeSource({ sourceId: 'x3', ownerName: 'Bob', hostDeviceName: 'Win-PC', providerName: 'OpenAI' }),
+    ]);
+    expect(crossLevel.get('x1')?.compactLabel).toBe('Studio · Machine-A · OpenAI');
+    expect(crossLevel.get('x2')?.compactLabel).toBe('Bob · Studio · OpenAI');
+    expect(crossLevel.get('x3')?.compactLabel).toBe('Win-PC · OpenAI');
+
+    const fourWayDeviceCollision = disambiguateMekaHubSources([
+      makeSource({ sourceId: 'f1', ownerName: 'Al', hostDeviceName: 'Alice Mac', providerName: 'OpenAI' }),
+      makeSource({ sourceId: 'f2', ownerName: 'Al', hostDeviceName: 'Studio', providerName: 'OpenAI' }),
+      makeSource({ sourceId: 'f3', ownerName: 'Alice', hostDeviceName: 'Alice Mac', providerName: 'OpenAI' }),
+      makeSource({ sourceId: 'f4', ownerName: 'Alice', hostDeviceName: 'Mini', providerName: 'OpenAI' }),
+    ]);
+    expect(fourWayDeviceCollision.get('f1')?.compactLabel).toBe('Al · Alice Mac · OpenAI');
+    expect(fourWayDeviceCollision.get('f2')?.compactLabel).toBe('Studio · OpenAI');
+    expect(fourWayDeviceCollision.get('f3')?.compactLabel).toBe('Alice · Alice Mac · OpenAI');
+    expect(fourWayDeviceCollision.get('f4')?.compactLabel).toBe('Mini · OpenAI');
+    expect(fourWayDeviceCollision.get('f1')?.fullLabel).toBe('OpenAI · Al · Alice Mac');
+    expect(fourWayDeviceCollision.get('f3')?.fullLabel).toBe('OpenAI · Alice · Alice Mac');
+
+    const identicalOwnDevices = disambiguateMekaHubSources([
+      makeSource({
+        sourceId: 'i1',
+        ownerName: 'Me',
+        hostDeviceName: 'MacBook Pro',
+        providerName: 'OpenAI',
+        bindMode: 'own_device',
+      }),
+      makeSource({
+        sourceId: 'i2',
+        ownerName: 'Me',
+        hostDeviceName: 'MacBook Pro',
+        providerName: 'OpenAI',
+        bindMode: 'own_device',
+      }),
+    ]);
+    expect(identicalOwnDevices.get('i1')?.compactLabel).toBe('MacBook Pro #1 · OpenAI');
+    expect(identicalOwnDevices.get('i2')?.compactLabel).toBe('MacBook Pro #2 · OpenAI');
+    expect(identicalOwnDevices.get('i1')?.fullLabel).toBe('OpenAI · MacBook Pro #1');
+    expect(identicalOwnDevices.get('i2')?.fullLabel).toBe('OpenAI · MacBook Pro #2');
+  });
+
+  it('resolves trigger disambiguator only on colliding models and matches hostDeviceName in search', () => {
+    const gptModel = makeModel({
+      modelId: 'm_gpt',
+      modelKey: 'gpt-5.4',
+      displayName: 'GPT-5.4',
+      agents: { codex: { wireModelId: 'gpt-5.4', efforts: ['high'], defaultEffort: 'high' } },
+    });
+    const uniqueModel = makeModel({
+      modelId: 'm_gem',
+      modelKey: 'gemini-3-pro',
+      displayName: 'Gemini 3 Pro',
+      agents: { acp: { wireModelId: 'gemini-3-pro', efforts: ['high'], defaultEffort: 'high' } },
+    });
+    const catalog = makeCatalog({
+      sharedSources: [
+        makeSource({
+          sourceId: 'mhs_oai_1',
+          ownerName: 'Alice',
+          hostDeviceId: 'dev-mac',
+          hostDeviceName: 'Mac-Studio',
+          localProviderId: 'openai',
+          providerName: 'OpenAI',
+          cindyShareId: 'sh-oai-1',
+          deviceKey: 'share:sh-oai-1',
+          models: [gptModel],
+        }),
+        makeSource({
+          sourceId: 'mhs_oai_2',
+          ownerName: 'Alice',
+          hostDeviceId: 'dev-win',
+          hostDeviceName: 'Win-Workstation',
+          localProviderId: 'openai',
+          providerName: 'OpenAI',
+          cindyShareId: 'sh-oai-2',
+          deviceKey: 'share:sh-oai-2',
+          models: [gptModel],
+        }),
+        makeSource({
+          sourceId: 'mhs_gem',
+          ownerName: 'Alice',
+          hostDeviceId: 'dev-mac',
+          hostDeviceName: 'Mac-Studio',
+          localProviderId: 'acp-plugin:antigravity:agy',
+          providerName: 'Google Gemini',
+          providerKind: 'plugin',
+          cindyShareId: 'sh-gem',
+          deviceKey: 'share:sh-gem',
+          models: [uniqueModel],
+        }),
+      ],
+      managedShareIds: ['sh-oai-1', 'sh-oai-2', 'sh-gem'],
+    });
+
+    expect(
+      resolveMekaHubTriggerDisambiguator(catalog, {
+        deviceId: 'share:sh-oai-1',
+        providerId: 'openai',
+        modelId: 'gpt-5.4',
+        agent: 'codex',
+      }),
+    ).toBe('Mac-Studio');
+    expect(
+      resolveMekaHubTriggerDisambiguator(catalog, {
+        deviceId: 'share:sh-oai-2',
+        providerId: 'openai',
+        modelId: 'gpt-5.4',
+        agent: 'codex',
+      }),
+    ).toBe('Win-Workstation');
+    expect(
+      resolveMekaHubTriggerDisambiguator(catalog, {
+        deviceId: 'share:sh-gem',
+        providerId: 'acp-plugin:antigravity:agy',
+        modelId: 'gemini-3-pro',
+        agent: 'acp',
+      }),
+    ).toBeNull();
+
+    const rows = projectMekaHubRows({
+      catalog,
+      localProviders: [],
+      scope: 'draft',
+      currentAgent: 'codex',
+      activeDeviceId: null,
+      canSwitchBuiltinAgent: true,
+      canRelocateSharedDevice: true,
+      canSelectPluginEngine: true,
+    });
+    const fakeT = ((key: string) => key) as unknown as import('i18next').TFunction;
+    const winMatches = rows.filter((row) => matchesMekaHubProjectedRowQuery(row, 'Win-Workstation', fakeT));
+    expect(winMatches.map((row) => row.source.sourceId)).toEqual(['mhs_oai_2']);
+  });
+
+  it('uses admin customName directly for compact/qualified/differentiator labels while retaining raw origin in fullLabel and handling collisions', () => {
+    const primary = makeSource({
+      sourceId: 'mhs_primary',
+      ownerName: 'Alice',
+      hostDeviceId: 'dev-oregon',
+      hostDeviceName: 'Oregon',
+      localProviderId: 'openai',
+      providerName: 'OpenAI',
+      customName: 'OpenAI 主力',
+      bindMode: 'own_device',
+      deviceKey: 'dev-oregon',
+    });
+    const backup = makeSource({
+      sourceId: 'mhs_backup',
+      ownerName: 'Alice',
+      hostDeviceId: 'dev-intl',
+      hostDeviceName: 'intlubtu',
+      localProviderId: 'openai',
+      providerName: 'OpenAI',
+      customName: 'OpenAI 备用',
+      bindMode: 'own_device',
+      deviceKey: 'dev-intl',
+    });
+
+    expect(formatMekaHubFullSourceLabel(primary)).toBe('OpenAI 主力 (OpenAI · Oregon)');
+
+    const uniqueMap = disambiguateMekaHubSources([primary, backup]);
+    expect(uniqueMap.get('mhs_primary')).toEqual({
+      differentiator: 'OpenAI 主力',
+      compactLabel: 'OpenAI 主力',
+      qualifiedLabel: 'Cindy Meka · OpenAI 主力',
+      fullLabel: 'OpenAI 主力 (OpenAI · Oregon)',
+      fullTooltipLabel: 'Cindy Meka · OpenAI 主力 (OpenAI · Oregon)',
+    });
+    expect(uniqueMap.get('mhs_backup')).toEqual({
+      differentiator: 'OpenAI 备用',
+      compactLabel: 'OpenAI 备用',
+      qualifiedLabel: 'Cindy Meka · OpenAI 备用',
+      fullLabel: 'OpenAI 备用 (OpenAI · intlubtu)',
+      fullTooltipLabel: 'Cindy Meka · OpenAI 备用 (OpenAI · intlubtu)',
+    });
+
+    const dupCustomA = makeSource({
+      sourceId: 'mhs_dup_a',
+      ownerName: 'Alice',
+      hostDeviceId: 'dev-oregon',
+      hostDeviceName: 'Oregon',
+      localProviderId: 'openai',
+      providerName: 'OpenAI',
+      customName: '主力池',
+      cindyShareId: 'sh-1',
+      deviceKey: 'share:sh-1',
+    });
+    const dupCustomB = makeSource({
+      sourceId: 'mhs_dup_b',
+      ownerName: 'Alice',
+      hostDeviceId: 'dev-intl',
+      hostDeviceName: 'intlubtu',
+      localProviderId: 'openai',
+      providerName: 'OpenAI',
+      customName: '主力池',
+      cindyShareId: 'sh-2',
+      deviceKey: 'share:sh-2',
+    });
+    const dupMap = disambiguateMekaHubSources([dupCustomA, dupCustomB]);
+    expect(dupMap.get('mhs_dup_a')?.compactLabel).toBe('Oregon · 主力池');
+    expect(dupMap.get('mhs_dup_a')?.differentiator).toBe('Oregon · 主力池');
+    expect(dupMap.get('mhs_dup_b')?.compactLabel).toBe('intlubtu · 主力池');
+    expect(dupMap.get('mhs_dup_b')?.differentiator).toBe('intlubtu · 主力池');
+
+    const sameHostDiffProviderA = makeSource({
+      sourceId: 'mhs_same_host_a',
+      ownerName: 'Alice',
+      hostDeviceId: 'dev-oregon',
+      hostDeviceName: 'Oregon',
+      localProviderId: 'openai',
+      providerName: 'OpenAI',
+      customName: '研发池',
+      cindyShareId: 'sh-3',
+      deviceKey: 'share:sh-3',
+    });
+    const sameHostDiffProviderB = makeSource({
+      sourceId: 'mhs_same_host_b',
+      ownerName: 'Alice',
+      hostDeviceId: 'dev-oregon',
+      hostDeviceName: 'Oregon',
+      localProviderId: 'anthropic',
+      providerName: 'Anthropic',
+      customName: '研发池',
+      cindyShareId: 'sh-4',
+      deviceKey: 'share:sh-4',
+    });
+    const diffProviderMap = disambiguateMekaHubSources([
+      sameHostDiffProviderA,
+      sameHostDiffProviderB,
+    ]);
+    expect(diffProviderMap.get('mhs_same_host_a')?.compactLabel).toBe('OpenAI · 研发池');
+    expect(diffProviderMap.get('mhs_same_host_b')?.compactLabel).toBe('Anthropic · 研发池');
+
+    const identicalCustomA = makeSource({
+      sourceId: 'mhs_id_a',
+      ownerName: 'Alice',
+      hostDeviceId: 'dev-1',
+      hostDeviceName: 'Oregon',
+      localProviderId: 'openai-1',
+      providerName: 'OpenAI',
+      customName: '同池',
+      cindyShareId: 'sh-5',
+      deviceKey: 'share:sh-5',
+    });
+    const identicalCustomB = makeSource({
+      sourceId: 'mhs_id_b',
+      ownerName: 'Alice',
+      hostDeviceId: 'dev-2',
+      hostDeviceName: 'Oregon',
+      localProviderId: 'openai-2',
+      providerName: 'OpenAI',
+      customName: '同池',
+      cindyShareId: 'sh-6',
+      deviceKey: 'share:sh-6',
+    });
+    const identicalMap = disambiguateMekaHubSources([identicalCustomA, identicalCustomB]);
+    expect(identicalMap.get('mhs_id_a')?.compactLabel).toBe('Alice · Oregon #1 · 同池');
+    expect(identicalMap.get('mhs_id_a')?.differentiator).toBe('Alice · Oregon #1 · 同池');
+    expect(identicalMap.get('mhs_id_b')?.compactLabel).toBe('Alice · Oregon #2 · 同池');
+    expect(identicalMap.get('mhs_id_b')?.differentiator).toBe('Alice · Oregon #2 · 同池');
+
+    const ownerPrefixCollisionA = makeSource({
+      sourceId: 'mhs_full_a',
+      ownerName: 'Al',
+      hostDeviceId: 'dev-mac-1',
+      hostDeviceName: 'Alice Mac',
+      localProviderId: 'openai',
+      providerName: 'OpenAI',
+      customName: '团队主力',
+      cindyShareId: 'sh-7',
+      deviceKey: 'share:sh-7',
+    });
+    const ownerPrefixCollisionB = makeSource({
+      sourceId: 'mhs_full_b',
+      ownerName: 'Alice',
+      hostDeviceId: 'dev-mac-2',
+      hostDeviceName: 'Alice Mac',
+      localProviderId: 'openai',
+      providerName: 'OpenAI',
+      customName: '团队主力',
+      cindyShareId: 'sh-8',
+      deviceKey: 'share:sh-8',
+    });
+    const fullCollisionMap = disambiguateMekaHubSources([
+      ownerPrefixCollisionA,
+      ownerPrefixCollisionB,
+    ]);
+    expect(fullCollisionMap.get('mhs_full_a')?.fullLabel).toBe('团队主力 (OpenAI · Al · Alice Mac)');
+    expect(fullCollisionMap.get('mhs_full_b')?.fullLabel).toBe('团队主力 (OpenAI · Alice · Alice Mac)');
+  });
+
+  it('resolves trigger disambiguator and search matching with customName including mixed custom and default sources', () => {
+    const gptModel = {
+      modelId: 'mhm_gpt',
+      modelKey: 'gpt-6.2-sol',
+      displayName: 'GPT-6.2-Sol',
+      agents: { codex: { wireModelId: 'gpt-6.2-sol' } },
+      effectiveStatus: 'open' as const,
+    };
+    const soloModel = {
+      modelId: 'mhm_solo',
+      modelKey: 'claude-opus-4-6',
+      displayName: 'Claude Opus 4.6',
+      agents: { 'claude-code': { wireModelId: 'claude-opus-4-6' } },
+      effectiveStatus: 'open' as const,
+    };
+    const catalog = makeCatalog({
+      sharedSources: [
+        makeSource({
+          sourceId: 'mhs_named',
+          ownerName: 'Alice',
+          hostDeviceId: 'dev-oregon',
+          hostDeviceName: 'Oregon',
+          localProviderId: 'openai',
+          providerName: 'OpenAI',
+          customName: 'OpenAI 主力',
+          cindyShareId: 'sh-named',
+          deviceKey: 'share:sh-named',
+          models: [gptModel],
+        }),
+        makeSource({
+          sourceId: 'mhs_unnamed',
+          ownerName: 'Alice',
+          hostDeviceId: 'dev-intl',
+          hostDeviceName: 'intlubtu',
+          localProviderId: 'openai',
+          providerName: 'OpenAI',
+          cindyShareId: 'sh-unnamed',
+          deviceKey: 'share:sh-unnamed',
+          models: [gptModel],
+        }),
+        makeSource({
+          sourceId: 'mhs_solo',
+          ownerName: 'Bob',
+          hostDeviceId: 'dev-bob',
+          hostDeviceName: 'Bob-PC',
+          localProviderId: 'anthropic',
+          providerName: 'Anthropic',
+          customName: 'Claude 研发池',
+          cindyShareId: 'sh-solo',
+          deviceKey: 'share:sh-solo',
+          models: [soloModel],
+        }),
+      ],
+      managedShareIds: ['sh-named', 'sh-unnamed', 'sh-solo'],
+    });
+
+    expect(
+      resolveMekaHubTriggerDisambiguator(catalog, {
+        deviceId: 'share:sh-named',
+        providerId: 'openai',
+        modelId: 'gpt-6.2-sol',
+        agent: 'codex',
+      }),
+    ).toBe('OpenAI 主力');
+    expect(
+      resolveMekaHubTriggerDisambiguator(catalog, {
+        deviceId: 'share:sh-unnamed',
+        providerId: 'openai',
+        modelId: 'gpt-6.2-sol',
+        agent: 'codex',
+      }),
+    ).toBe('OpenAI');
+    expect(
+      resolveMekaHubTriggerDisambiguator(catalog, {
+        deviceId: 'share:sh-solo',
+        providerId: 'anthropic',
+        modelId: 'claude-opus-4-6',
+        agent: 'claude-code',
+      }),
+    ).toBe('Claude 研发池');
+
+    const rows = projectMekaHubRows({
+      catalog,
+      localProviders: [],
+      scope: 'draft',
+      currentAgent: 'codex',
+      activeDeviceId: null,
+      canSwitchBuiltinAgent: true,
+      canRelocateSharedDevice: true,
+      canSelectPluginEngine: true,
+    });
+    const fakeT = ((key: string) => key) as unknown as import('i18next').TFunction;
+    const byCustom = rows.filter((row) => matchesMekaHubProjectedRowQuery(row, '主力', fakeT));
+    expect(byCustom.map((row) => row.source.sourceId)).toEqual(['mhs_named']);
   });
 });

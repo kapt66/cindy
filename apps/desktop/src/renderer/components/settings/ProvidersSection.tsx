@@ -5,6 +5,7 @@ import { useMekaProviderHubCatalog } from '@/hooks/useMekaProviderHubCatalog';
 import {
   buildMekaHubDeviceLinkContext,
   evaluateMekaHubSharedSourceState,
+  formatMekaHubFullSourceLabel,
   isManagedByMekaHub,
   managedMekaHubShareIds,
 } from '@/lib/mekaProviderHubModel';
@@ -4244,23 +4245,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
       });
       keys.add(key);
       if (!groups.has(key)) {
-        const providerName = source.providerName?.trim() || '';
-        const deviceName = source.hostDeviceName?.trim() || '';
-        const ownerName = source.ownerName?.trim() || '';
-        const label =
-          source.bindMode === 'own_device' || source.bindMode === 'local_self'
-            ? [providerName, deviceName].filter(Boolean).join(' · ')
-            : [
-                providerName,
-                Boolean(ownerName) &&
-                (!deviceName || !deviceName.toLowerCase().includes(ownerName.toLowerCase()))
-                  ? ownerName
-                  : null,
-                deviceName,
-              ]
-                .filter(Boolean)
-                .join(' · ');
-        groups.set(key, label || source.providerName || source.localProviderId);
+        groups.set(key, formatMekaHubFullSourceLabel(source));
       }
     }
     const legacyKey = modelGroupSourceKey({ providerId: MEKA_MANAGED_MODEL_PROVIDER_ID });

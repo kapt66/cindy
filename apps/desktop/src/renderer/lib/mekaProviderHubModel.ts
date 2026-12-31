@@ -27,6 +27,7 @@ import {
 } from '@/components/new-chat/unifiedModelSelection';
 import {
   mekaProviderHubDeviceKey,
+  normalizeMekaHubCustomName,
   type MekaHubAccessStatus,
   type MekaHubAgent,
   type MekaProviderHubCatalogSnapshot,
@@ -520,7 +521,239 @@ export function hasVisibleLocalSelfMekaHubSource(
   return false;
 }
 
-export function findMekaHubCatalogModelDisplayName(
+function normalizeMekaLabelKey(value: string): string {
+  return value.trim().toLowerCase();
+}
+
+function formatMekaHubRawFullSourceLabel(source: MekaProviderHubSharedSource): string {
+  const providerName = source.providerName?.trim() || '';
+  const deviceName = source.hostDeviceName?.trim() || '';
+  const ownerName = source.ownerName?.trim() || '';
+  if (source.bindMode === 'own_device' || source.bindMode === 'local_self') {
+    return [providerName, deviceName].filter(Boolean).join(' · ') || source.localProviderId;
+  }
+  const includeOwner =
+    Boolean(ownerName) &&
+    (!deviceName || !deviceName.toLowerCase().includes(ownerName.toLowerCase()));
+  return (
+    [providerName, includeOwner ? ownerName : null, deviceName].filter(Boolean).join(' · ') ||
+    source.localProviderId
+  );
+}
+
+function wrapMekaHubCustomNameWithRaw(customName: string, rawFull: string): string {
+  if (!customName) return rawFull;
+  if (!rawFull || normalizeMekaLabelKey(customName) === normalizeMekaLabelKey(rawFull)) {
+    return customName;
+  }
+  return `${customName} (${rawFull})`;
+}
+
+export function formatMekaHubFullSourceLabel(source: MekaProviderHubSharedSource): string {
+  const customName = normalizeMekaHubCustomName(source.customName) ?? '';
+  return wrapMekaHubCustomNameWithRaw(customName, formatMekaHubRawFullSourceLabel(source));
+}
+
+export interface MekaHubSourceDisambiguation {
+  differentiator: string | null;
+  compactLabel: string;
+  qualifiedLabel: string;
+  fullLabel: string;
+  fullTooltipLabel: string;
+}
+
+export function disambiguateMekaHubSources(
+  sources: readonly MekaProviderHubSharedSource[],
+): Map<string, MekaHubSourceDisambiguation> {
+  interface WorkingRecord {
+    source: MekaProviderHubSharedSource;
+    customName: string;
+    hasCustomName: boolean;
+    baseLabel: string;
+    normBase: string;
+    provider: string;
+    owner: string;
+    device: string;
+    normProvider: string;
+    normOwner: string;
+    normDevice: string;
+    prefix: string | null;
+    compactLabel: string;
+    fullLabel: string;
+  }
+
+  const seenSourceIds = new Set<string>();
+  const records: WorkingRecord[] = [];
+  for (const source of sources) {
+    if (seenSourceIds.has(source.sourceId)) continue;
+    seenSourceIds.add(source.sourceId);
+    const provider = source.providerName?.trim() || source.localProviderId;
+    const customName = normalizeMekaHubCustomName(source.customName) ?? '';
+    const hasCustomName = customName.length > 0;
+    const baseLabel = hasCustomName ? customName : provider;
+    const owner = source.ownerName?.trim() || '';
+    const device = source.hostDeviceName?.trim() || '';
+    records.push({
+      source,
+      customName,
+      hasCustomName,
+      baseLabel,
+      normBase: normalizeMekaLabelKey(baseLabel),
+      provider,
+      owner,
+      device,
+      normProvider: normalizeMekaLabelKey(provider),
+      normOwner: normalizeMekaLabelKey(owner),
+      normDevice: normalizeMekaLabelKey(device),
+      prefix: null,
+      compactLabel: baseLabel,
+      fullLabel: formatMekaHubFullSourceLabel(source),
+    });
+  }
+
+  const byBase = new Map<string, WorkingRecord[]>();
+  for (const rec of records) {
+    const list = byBase.get(rec.normBase);
+    if (list) list.push(rec);
+    else byBase.set(rec.normBase, [rec]);
+  }
+
+  for (const rec of records) {
+    const sameBase = byBase.get(rec.normBase)!;
+    if (sameBase.length <= 1) {
+      rec.prefix = null;
+    } else if (
+      rec.owner &&
+      sameBase.filter((item) => item.normOwner === rec.normOwner).length === 1
+    ) {
+      rec.prefix = rec.owner;
+    } else if (
+      rec.device &&
+      sameBase.filter((item) => item.normDevice === rec.normDevice).length === 1
+    ) {
+      rec.prefix = rec.device;
+    } else if (
+      rec.owner &&
+      rec.device &&
+      sameBase.filter(
+        (item) => item.normOwner === rec.normOwner && item.normDevice === rec.normDevice,
+      ).length === 1
+    ) {
+      rec.prefix = `${rec.owner} · ${rec.device}`;
+    } else if (
+      rec.hasCustomName &&
+      rec.provider &&
+      sameBase.filter((item) => item.normProvider === rec.normProvider).length === 1
+    ) {
+      rec.prefix = rec.provider;
+    } else {
+      rec.prefix =
+        rec.source.bindMode === 'share'
+          ? ([rec.owner, rec.device].filter(Boolean).join(' · ') || null)
+          : (rec.device || rec.owner || null);
+    }
+    rec.compactLabel = rec.prefix ? `${rec.prefix} · ${rec.baseLabel}` : rec.baseLabel;
+  }
+
+  const groupByKey = (keyOf: (rec: WorkingRecord) => string): Map<string, WorkingRecord[]> => {
+    const grouped = new Map<string, WorkingRecord[]>();
+    for (const rec of records) {
+      const key = normalizeMekaLabelKey(keyOf(rec));
+      const list = grouped.get(key);
+      if (list) list.push(rec);
+      else grouped.set(key, [rec]);
+    }
+    return grouped;
+  };
+
+  for (const bucket of groupByKey((rec) => rec.compactLabel).values()) {
+    if (bucket.length < 2) continue;
+    const distinctPairs = new Set(bucket.map((item) => `${item.normOwner}\0${item.normDevice}`));
+    if (distinctPairs.size < 2) continue;
+    for (const item of bucket) {
+      if (!item.owner || !item.device) continue;
+      const escalated = `${item.owner} · ${item.device}`;
+      if (item.prefix !== escalated) {
+        item.prefix = escalated;
+        item.compactLabel = `${item.prefix} · ${item.baseLabel}`;
+      }
+    }
+  }
+
+  const compactBuckets = groupByKey((rec) => rec.compactLabel);
+  const usedCompactKeys = new Set<string>();
+  for (const [key, bucket] of compactBuckets) {
+    if (bucket.length === 1) usedCompactKeys.add(key);
+  }
+  for (const bucket of compactBuckets.values()) {
+    if (bucket.length < 2) continue;
+    let ordinal = 1;
+    for (const item of bucket) {
+      for (;;) {
+        const candidatePrefix = item.prefix
+          ? `${item.prefix} #${ordinal}`
+          : `#${ordinal}`;
+        const candidateCompact = `${candidatePrefix} · ${item.baseLabel}`;
+        const candidateKey = normalizeMekaLabelKey(candidateCompact);
+        ordinal += 1;
+        if (!usedCompactKeys.has(candidateKey)) {
+          item.prefix = candidatePrefix;
+          item.compactLabel = candidateCompact;
+          usedCompactKeys.add(candidateKey);
+          break;
+        }
+      }
+    }
+  }
+
+  for (const bucket of groupByKey((rec) => rec.fullLabel).values()) {
+    if (bucket.length < 2) continue;
+    const distinctPairs = new Set(bucket.map((item) => `${item.normOwner}\0${item.normDevice}`));
+    if (distinctPairs.size < 2) continue;
+    for (const item of bucket) {
+      const rawEscalated =
+        [item.provider, item.owner, item.device].filter(Boolean).join(' · ') ||
+        item.source.localProviderId;
+      item.fullLabel = wrapMekaHubCustomNameWithRaw(item.customName, rawEscalated);
+    }
+  }
+
+  const fullBuckets = groupByKey((rec) => rec.fullLabel);
+  const usedFullKeys = new Set<string>();
+  for (const [key, bucket] of fullBuckets) {
+    if (bucket.length === 1) usedFullKeys.add(key);
+  }
+  for (const bucket of fullBuckets.values()) {
+    if (bucket.length < 2) continue;
+    let ordinal = 1;
+    for (const item of bucket) {
+      for (;;) {
+        const candidateFull = item.fullLabel ? `${item.fullLabel} #${ordinal}` : `#${ordinal}`;
+        const candidateKey = normalizeMekaLabelKey(candidateFull);
+        ordinal += 1;
+        if (!usedFullKeys.has(candidateKey)) {
+          item.fullLabel = candidateFull;
+          usedFullKeys.add(candidateKey);
+          break;
+        }
+      }
+    }
+  }
+
+  const result = new Map<string, MekaHubSourceDisambiguation>();
+  for (const rec of records) {
+    result.set(rec.source.sourceId, {
+      differentiator: rec.hasCustomName ? rec.compactLabel : rec.prefix,
+      compactLabel: rec.compactLabel,
+      qualifiedLabel: `Cindy Meka · ${rec.compactLabel}`,
+      fullLabel: rec.fullLabel,
+      fullTooltipLabel: rec.fullLabel ? `Cindy Meka · ${rec.fullLabel}` : 'Cindy Meka',
+    });
+  }
+  return result;
+}
+
+function findMekaHubCatalogModelMatch(
   catalog: MekaProviderHubCatalogSnapshot,
   target: {
     deviceId: string | null | undefined;
@@ -528,7 +761,7 @@ export function findMekaHubCatalogModelDisplayName(
     modelId: string | null | undefined;
     agent?: MekaHubAgent | null | undefined;
   },
-): string | null {
+): { source: MekaProviderHubSharedSource; model: MekaProviderHubSharedModel } | null {
   if (!target.modelId) return null;
   const targetDeviceId = target.deviceId ?? null;
   const canonicalTarget = unifiedModelKeyId(target.modelId);
@@ -543,7 +776,7 @@ export function findMekaHubCatalogModelDisplayName(
         model.modelId === target.modelId ||
         unifiedModelKeyId(model.modelKey) === canonicalTarget
       ) {
-        return model.displayName;
+        return { source, model };
       }
       const agentsToCheck = target.agent ? [target.agent] : ALL_MEKA_HUB_AGENTS;
       for (const agent of agentsToCheck) {
@@ -553,12 +786,56 @@ export function findMekaHubCatalogModelDisplayName(
           info.wireModelId === target.modelId ||
           unifiedModelKeyId(info.wireModelId) === canonicalTarget
         ) {
-          return model.displayName;
+          return { source, model };
         }
       }
     }
   }
   return null;
+}
+
+export function findMekaHubCatalogModelDisplayName(
+  catalog: MekaProviderHubCatalogSnapshot,
+  target: {
+    deviceId: string | null | undefined;
+    providerId: string | null | undefined;
+    modelId: string | null | undefined;
+    agent?: MekaHubAgent | null | undefined;
+  },
+): string | null {
+  return findMekaHubCatalogModelMatch(catalog, target)?.model.displayName ?? null;
+}
+
+export function resolveMekaHubTriggerDisambiguator(
+  catalog: MekaProviderHubCatalogSnapshot,
+  target: {
+    deviceId: string | null | undefined;
+    providerId: string | null | undefined;
+    modelId: string | null | undefined;
+    agent?: MekaHubAgent | null | undefined;
+  },
+): string | null {
+  const matched = findMekaHubCatalogModelMatch(catalog, target);
+  if (!matched) return null;
+  const normalizedTargetName = normalizeMekaLabelKey(matched.model.displayName);
+  const matchingSources: MekaProviderHubSharedSource[] = [];
+  for (const source of catalog.sharedSources) {
+    if (source.sourceStatus === 'closed') continue;
+    if (
+      source.models.some(
+        (candidate) =>
+          candidate.effectiveStatus !== 'closed' &&
+          normalizeMekaLabelKey(candidate.displayName) === normalizedTargetName,
+      )
+    ) {
+      matchingSources.push(source);
+    }
+  }
+  if (matchingSources.length <= 1) {
+    return normalizeMekaHubCustomName(matched.source.customName);
+  }
+  const entry = disambiguateMekaHubSources(matchingSources).get(matched.source.sourceId);
+  return entry ? (entry.differentiator ?? entry.compactLabel) : null;
 }
 
 export function isMekaHubPluginEngineSource(source: MekaProviderHubSharedSource): boolean {
@@ -1055,7 +1332,10 @@ export interface MekaHubProjectedRowBase {
   selectable: boolean;
   reasonKind: MekaHubFlatRowBlockReason;
   showSourceAttribution: boolean;
+  sourceDifferentiator: string | null;
+  compactSourceLabel: string;
   sourceLabel: string;
+  fullSourceLabel: string;
   brand: ModelBrand | undefined;
   entry: UnifiedModelEntry;
   anchor: UnifiedAnchor;
@@ -1337,7 +1617,7 @@ export function projectMekaHubRows(args: {
   }
 
   const candidates: CandidateItem[] = [];
-  const nameCounts = new Map<string, number>();
+  const sourcesByModelName = new Map<string, MekaProviderHubSharedSource[]>();
   const groupStatus = args.catalog.assignedGroup?.status ?? null;
 
   for (const source of args.catalog.sharedSources) {
@@ -1466,8 +1746,10 @@ export function projectMekaHubRows(args: {
         });
       }
 
-      const normalizedName = model.displayName.trim().toLowerCase();
-      nameCounts.set(normalizedName, (nameCounts.get(normalizedName) ?? 0) + 1);
+      const normalizedName = normalizeMekaLabelKey(model.displayName);
+      const groupSources = sourcesByModelName.get(normalizedName);
+      if (groupSources) groupSources.push(source);
+      else sourcesByModelName.set(normalizedName, [source]);
       candidates.push({
         kind: isAcpRow ? 'acp' : 'builtin',
         source,
@@ -1484,13 +1766,26 @@ export function projectMekaHubRows(args: {
     }
   }
 
+  const disambiguationByModelName = new Map<string, Map<string, MekaHubSourceDisambiguation>>();
+  for (const [normalizedName, groupSources] of sourcesByModelName) {
+    disambiguationByModelName.set(normalizedName, disambiguateMekaHubSources(groupSources));
+  }
+
   const rows: MekaHubProjectedRow[] = [];
   for (const item of candidates) {
-    const normalizedName = item.model.displayName.trim().toLowerCase();
-    const showSourceAttribution = (nameCounts.get(normalizedName) ?? 0) > 1;
-    const sourceLabel = showSourceAttribution
-      ? `Cindy Meka · ${item.source.ownerName} · ${item.source.providerName}`
-      : `Cindy Meka · ${item.source.providerName}`;
+    const normalizedName = normalizeMekaLabelKey(item.model.displayName);
+    const disambiguation = disambiguationByModelName.get(normalizedName)?.get(item.source.sourceId);
+    const sourceDifferentiator = disambiguation?.differentiator ?? null;
+    const showSourceAttribution = sourceDifferentiator !== null;
+    const fallbackCompact =
+      normalizeMekaHubCustomName(item.source.customName) ||
+      item.source.providerName?.trim() ||
+      item.source.localProviderId;
+    const compactSourceLabel = disambiguation?.compactLabel ?? fallbackCompact;
+    const sourceLabel = disambiguation?.qualifiedLabel ?? `Cindy Meka · ${fallbackCompact}`;
+    const fullSourceLabel =
+      disambiguation?.fullTooltipLabel ??
+      `Cindy Meka · ${formatMekaHubFullSourceLabel(item.source)}`;
     const baseEval = evaluateMekaHubModelSelectable(item.source, item.model, {
       targetContext: target,
       groupStatus,
@@ -1594,7 +1889,10 @@ export function projectMekaHubRows(args: {
         selectable,
         reasonKind,
         showSourceAttribution,
+        sourceDifferentiator,
+        compactSourceLabel,
         sourceLabel,
+        fullSourceLabel,
         brand,
         provider,
         engine,
@@ -1758,7 +2056,10 @@ export function projectMekaHubRows(args: {
       selectable,
       reasonKind,
       showSourceAttribution,
+      sourceDifferentiator,
+      compactSourceLabel,
       sourceLabel,
+      fullSourceLabel,
       brand,
       provider,
       entry,
@@ -1806,8 +2107,12 @@ export function matchesMekaHubProjectedRowQuery(
     row.model.modelKey,
     row.model.displayName,
     row.source.ownerName,
+    row.source.hostDeviceName,
     row.source.providerName,
+    normalizeMekaHubCustomName(row.source.customName),
+    row.compactSourceLabel,
     row.sourceLabel,
+    row.fullSourceLabel,
     row.brand?.label,
     'cindy meka',
     ...Object.values(row.model.agents).map((info) => info?.wireModelId),

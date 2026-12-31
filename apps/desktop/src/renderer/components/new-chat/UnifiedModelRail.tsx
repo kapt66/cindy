@@ -49,7 +49,7 @@ import { MekaProviderMark } from '@/components/icons/MekaProviderMark';
 import { RemoteSourceMark } from '@/components/icons/RemoteSourceMark';
 import { MEKA_MANAGED_MODEL_PROVIDER_ID } from '../../../shared/meka-model-supply-action';
 import type { MekaProviderHubCatalogSnapshot } from '../../../shared/mekaProviderHub';
-import { isManagedByMekaHub } from '@/lib/mekaProviderHubModel';
+import { disambiguateMekaHubSources, isManagedByMekaHub } from '@/lib/mekaProviderHubModel';
 import {
   formatMekaHubQuotaWindowLine,
   type MekaHubQuotasRollup,
@@ -235,17 +235,25 @@ export function UnifiedModelRail({
               : undefined
           : undefined;
         const mekaHubQuotaLines = isMekaHubCollectionTab && mekaHubQuotaRollup?.hasAnyQuota
-          ? mekaHubQuotaRollup.sources
-              .map((entry) => {
-                if (!entry.primary) return null;
-                const line = formatMekaHubQuotaWindowLine(
-                  entry.primary,
-                  mekaHubQuotaNowMs ?? Date.now(),
-                  t,
-                );
-                return [entry.source.providerName, line].filter(Boolean).join(' · ');
-              })
-              .filter((line): line is string => Boolean(line))
+          ? (() => {
+              const disambiguated = disambiguateMekaHubSources(
+                mekaHubQuotaRollup.sources.map((entry) => entry.source),
+              );
+              return mekaHubQuotaRollup.sources
+                .map((entry) => {
+                  if (!entry.primary) return null;
+                  const line = formatMekaHubQuotaWindowLine(
+                    entry.primary,
+                    mekaHubQuotaNowMs ?? Date.now(),
+                    t,
+                  );
+                  const sourceName =
+                    disambiguated.get(entry.source.sourceId)?.compactLabel ??
+                    entry.source.providerName;
+                  return [sourceName, line].filter(Boolean).join(' · ');
+                })
+                .filter((line): line is string => Boolean(line));
+            })()
           : undefined;
         const mekaHubQuotaAlert: 'exhausted' | 'low' | null =
           isMekaHubCollectionTab && mekaHubQuotaRollup

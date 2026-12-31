@@ -672,6 +672,7 @@ function PluginEngineFocusedPoolQuota({
 
 function PluginEngineModelSourceDetails({
   engineLabel,
+  tooltipLabel,
   usage,
   modelId,
   modelName,
@@ -680,6 +681,7 @@ function PluginEngineModelSourceDetails({
   className,
 }: {
   engineLabel: string;
+  tooltipLabel?: string;
   usage: GhostHarnessUsage | null;
   modelId: string;
   modelName?: string;
@@ -737,7 +739,7 @@ function PluginEngineModelSourceDetails({
   return (
     <div
       data-model-source-details
-      title={[engineLabel, ...parts.map((part) => part.title)].join(' · ')}
+      title={[tooltipLabel ?? engineLabel, ...parts.map((part) => part.title)].join(' · ')}
       className={cn(
         'flex w-0 min-w-full items-center gap-1 whitespace-nowrap pl-[26px] pt-px text-12 font-normal leading-[1.4] text-[var(--text-secondary)]',
         className,
@@ -1156,6 +1158,8 @@ export function PluginEngineModelConfig({
   canFavorite = false,
   justFavorited = false,
   disabled = false,
+  sourceLabelOverride,
+  sourceTooltipOverride,
   onAddFavorite,
   onRemoveFavorite,
   onResetToRecommended,
@@ -1170,12 +1174,15 @@ export function PluginEngineModelConfig({
   canFavorite?: boolean;
   justFavorited?: boolean;
   disabled?: boolean;
+  sourceLabelOverride?: string;
+  sourceTooltipOverride?: string;
   onAddFavorite?: () => void;
   onRemoveFavorite?: () => void;
   onResetToRecommended?: () => void;
 }) {
   const { t } = useTranslation();
   const engineLabel = usePluginEngineChoiceLabel()(engine);
+  const effectiveEngineLabel = sourceLabelOverride ?? engineLabel;
   const harnessName = pluginEngineHarnessName(engine);
   const harnessIconDataUrl = pluginEngineHarnessIconDataUrl(engine);
   const showHarness = harnessName !== engine.name;
@@ -1216,7 +1223,9 @@ export function PluginEngineModelConfig({
         )}
       </div>
       <div className="flex items-center gap-1.5 border-b border-[var(--model-dropdown-border)] pb-2.5 pt-1 text-12 text-[var(--text-tertiary)]">
-        <span className="min-w-0 truncate">{engineLabel}</span>
+        <span title={sourceTooltipOverride ?? effectiveEngineLabel} className="min-w-0 truncate">
+          {effectiveEngineLabel}
+        </span>
         {showHarness && (
           <>
             <span aria-hidden="true">·</span>
@@ -1288,6 +1297,8 @@ export function PluginEngineFavoriteRow({
   interactionDisabled = false,
   measurementOnly = false,
   usageScope,
+  sourceLabelOverride,
+  sourceTooltipOverride,
   tabIndex = 0,
   position,
   onSelect,
@@ -1305,6 +1316,8 @@ export function PluginEngineFavoriteRow({
   interactionDisabled?: boolean;
   measurementOnly?: boolean;
   usageScope?: ProviderUsageScope | null;
+  sourceLabelOverride?: string;
+  sourceTooltipOverride?: string;
   tabIndex?: number | undefined;
   position?: { index: number; total: number } | undefined;
   onSelect(): void;
@@ -1324,6 +1337,7 @@ export function PluginEngineFavoriteRow({
   const labelOf = usePluginEngineModelLabel();
   const effortLabel = usePluginEngineEffortLabel();
   const engineLabel = usePluginEngineChoiceLabel()(resolved.engine);
+  const effectiveEngineLabel = sourceLabelOverride ?? engineLabel;
   const selfDeviceId = useOptionalAuthDeviceId();
   const scopedDevice = resolved.engine.deviceId ?? usageScope?.deviceId ?? null;
   const targetDevice = scopedDevice === selfDeviceId ? null : scopedDevice;
@@ -1497,14 +1511,15 @@ export function PluginEngineFavoriteRow({
       </div>
       {measurementOnly ? (
         <span
-          title={engineLabel}
+          title={sourceTooltipOverride ?? effectiveEngineLabel}
           className="min-w-0 max-w-[36ch] truncate pl-[26px] pt-px text-12 font-normal leading-[1.4] text-[var(--text-secondary)]"
         >
-          {engineLabel}
+          {effectiveEngineLabel}
         </span>
       ) : (
         <PluginEngineModelSourceDetails
-          engineLabel={engineLabel}
+          engineLabel={effectiveEngineLabel}
+          {...(sourceTooltipOverride ? { tooltipLabel: sourceTooltipOverride } : {})}
           usage={usage}
           modelId={resolved.row.id}
           modelName={resolved.row.name}

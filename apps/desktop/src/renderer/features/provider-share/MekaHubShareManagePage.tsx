@@ -26,12 +26,14 @@ import { useProviders } from '@/hooks/useProviders';
 import { useCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
 import {
   buildMekaHubDeviceLinkContext,
+  disambiguateMekaHubSources,
   evaluateMekaHubSharedSourceState,
   type MekaHubSharedSourceEvaluation,
 } from '@/lib/mekaProviderHubModel';
-import type {
-  MekaProviderHubCatalogSnapshot,
-  MekaProviderHubSharedSource,
+import {
+  normalizeMekaHubCustomName,
+  type MekaProviderHubCatalogSnapshot,
+  type MekaProviderHubSharedSource,
 } from '../../../shared/mekaProviderHub';
 import { pluginEngineKeyFromProviderId } from '../../../shared/pluginEngines';
 import type {
@@ -68,7 +70,12 @@ function isOwnDeviceOfflineEvaluation(kind: MekaHubSharedSourceEvaluation['kind'
   );
 }
 
-function sourceTabLabel(source: MekaProviderHubSharedSource): string {
+function sourceTabLabel(
+  source: MekaProviderHubSharedSource,
+  disambiguatedCompact?: string,
+): string {
+  const customName = normalizeMekaHubCustomName(source.customName);
+  if (customName) return disambiguatedCompact || customName;
   const provider = source.providerName.trim();
   const device = source.hostDeviceName.trim();
   if (provider && device) return `${provider} · ${device}`;
@@ -186,11 +193,12 @@ export function MekaHubShareManagePage({
 
   const tabOptions = useMemo<SegmentedOption<string>[]>(() => {
     if (activeSources.length <= 1) return [];
+    const disambiguated = disambiguateMekaHubSources(activeSources);
     return [
       { value: ALL_TAB_ID, label: t('settings.providers.mekaHub.usageManage.allTab') },
       ...activeSources.map((source) => ({
         value: source.sourceId,
-        label: sourceTabLabel(source),
+        label: sourceTabLabel(source, disambiguated.get(source.sourceId)?.compactLabel),
       })),
     ];
   }, [activeSources, t]);
@@ -562,7 +570,7 @@ export function MekaHubShareManagePage({
           key={`${targetDeviceId ?? 'local'}:${source.localProviderId}`}
           embedded
           providerId={source.localProviderId}
-          providerName={source.providerName}
+          providerName={normalizeMekaHubCustomName(source.customName) ?? source.providerName}
           providerIcon={<MekaProviderMark size={18} />}
           gate={gate}
           deviceId={targetDeviceId}

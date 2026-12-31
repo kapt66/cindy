@@ -42,6 +42,7 @@ import {
   buildMekaHubDeviceLinkContext,
   evaluateMekaHubModelSelectable,
   evaluateMekaHubSharedSourceState,
+  formatMekaHubFullSourceLabel,
   resolveMekaHubModelBrand,
   type MekaHubModelBlockReason,
   type MekaHubSourceStatusKind,
@@ -112,19 +113,6 @@ function settingsRowStatusI18nKey(reason: MekaHubModelBlockReason): string {
   if (reason === 'model_closed') return 'newChat.modelSelector.mekaHub.statusClosed';
   if (reason === 'ready') return 'settings.providers.mekaHub.modelOpen';
   return SOURCE_STATUS_I18N_KEY[reason];
-}
-
-function formatMekaHubSourceLabel(source: MekaProviderHubSharedSource): string {
-  const providerName = source.providerName?.trim() || '';
-  const deviceName = source.hostDeviceName?.trim() || '';
-  const ownerName = source.ownerName?.trim() || '';
-  if (source.bindMode === 'own_device' || source.bindMode === 'local_self') {
-    return [providerName, deviceName].filter(Boolean).join(' · ');
-  }
-  const includeOwner =
-    Boolean(ownerName) &&
-    (!deviceName || !deviceName.toLowerCase().includes(ownerName.toLowerCase()));
-  return [providerName, includeOwner ? ownerName : null, deviceName].filter(Boolean).join(' · ');
 }
 
 function collectModelWireIds(
@@ -333,6 +321,7 @@ export function MekaProviderHubDetailSection({
         item.brand?.label,
         item.localizedBrand,
         item.source.providerName,
+        item.source.customName,
         item.source.ownerName,
         item.source.hostDeviceName,
       ]
@@ -350,7 +339,7 @@ export function MekaProviderHubDetailSection({
           const subtitleParts = [
             primaryWireId,
             contextWindow !== null ? formatContextWindow(contextWindow) : null,
-            formatMekaHubSourceLabel(source),
+            formatMekaHubFullSourceLabel(source),
           ].filter((part): part is string => Boolean(part));
 
           let trailing: React.ReactNode = null;
@@ -535,7 +524,7 @@ export function MekaProviderHubDetailSection({
                     className="min-w-0 truncate text-13 font-medium"
                     style={{ color: 'var(--settings-section-title)' }}
                   >
-                    {formatMekaHubSourceLabel(source)}
+                    {formatMekaHubFullSourceLabel(source)}
                   </span>
                   {displayAccountCount !== null ? (
                     canExpandAccounts ? (
@@ -701,7 +690,7 @@ export function MekaProviderHubDetailSection({
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="min-w-0 truncate font-medium text-[var(--text-primary)]">
-                    {formatMekaHubSourceLabel(source)}
+                    {formatMekaHubFullSourceLabel(source)}
                   </span>
                   <span
                     data-testid="meka-provider-hub-source-diagnostic-status"

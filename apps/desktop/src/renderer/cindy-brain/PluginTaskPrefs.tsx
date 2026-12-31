@@ -34,6 +34,7 @@ import type { GhostErrandPermissionMode } from '../../shared/ghost.js';
 import { isPluginTaskPermissionMode, PLUGIN_TASK_PERMISSION_MODES } from '../../shared/pluginTasks.js';
 import { isMekaAutoReviewModelPrefsId, MEKA_AUTO_REVIEW_MODEL_PREFS_ID } from '../../shared/meka-automation-readiness.js';
 import { redactSubmitErrorText } from '../../shared/meka-submit-error';
+import { normalizeMekaHubCustomName } from '../../shared/mekaProviderHub';
 import {
   evaluatePsbAutoReviewCandidate,
   evaluatePsbAutoReviewProviderShareAvailability,
@@ -403,7 +404,8 @@ export function PluginTaskPrefs({
   const agentDeviceName = builtinAgentDeviceId
     ? (routeDevices.devices?.find((device) => device.deviceId === builtinAgentDeviceId)?.name ??
         (hubSourceForAgentDevice
-          ? `${hubSourceForAgentDevice.ownerName} · ${hubSourceForAgentDevice.providerName}`
+          ? (normalizeMekaHubCustomName(hubSourceForAgentDevice.customName) ??
+              `${hubSourceForAgentDevice.ownerName} · ${hubSourceForAgentDevice.providerName}`)
           : null))
     : null;
   const hasMekaHubRemoteSources =
