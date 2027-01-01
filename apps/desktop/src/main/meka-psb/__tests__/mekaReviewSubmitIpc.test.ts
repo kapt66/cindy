@@ -2267,3 +2267,545 @@ it('refreshes listP4Workspaces once when the cached candidate list is empty', as
   expect(second).toEqual(expected);
   expect(resolveRefreshFlags).toEqual([false, true]);
 });
+
+it('disambiguates nested PSB remote_workspace Git repos with rootCheckout=true and shared targetKey across exec, pick, and publish', async () => {
+  const sessionId = 'psb-nested-saga2';
+  const remoteHostId = 'psb:psb-saga2';
+  const originScope = { kind: 'remote_workspace', workspaceId: 'ws-saga2', psbSessionId: 'psb-saga2' };
+  const serverCandidate = {
+    sessionId, targetType: 'psb_remote_git', targetKey: 'psb:ws-saga2', repoKey: 'gitlab:ttdbl3/server/ttdbl3_server',
+    sourceKind: 'main_session', workspaceId: 'ws-saga2', repositoryId: 'git:saga2_server',
+    rootCheckout: true, displayName: 'saga2_server', vcsState: 'ready', branch: 'saga-117/place-limit-by-space', targetBranch: 'main',
+    changedFiles: [{ path: 'game/furniture.go', action: 'edit' }],
+  };
+  const protoCandidate = {
+    sessionId, targetType: 'psb_remote_git', targetKey: 'psb:ws-saga2', repoKey: 'gitlab:ttdbl3/protocol',
+    sourceKind: 'main_session', workspaceId: 'ws-saga2', repositoryId: 'git:saga2_server/protocol',
+    rootCheckout: false, displayName: 'protocol', vcsState: 'ready', branch: 'saga-117/place-limit-by-space', targetBranch: 'main',
+    changedFiles: [{ path: 'furniture.proto', action: 'edit' }],
+  };
+  const reviewer = { id: 'xiedi', name: '谢迪', email: 'xiedi@example.invalid', disciplines: ['program'] };
+  const publishBodies: Array<Record<string, unknown>> = [];
+  mocks.auth.mockReturnValue({ isAuthenticated: true, dataOwnerId: 'owner', user: { id: 'member', membershipKind: 'org', orgSlug: 'test-org' } });
+  mocks.readOrigin.mockResolvedValue({ status: 'active', remoteHostId, workingDir: '/psb/ws', originScope });
+  mocks.workspaces.mockResolvedValue({
+    originSessionId: sessionId, originScope, localCandidates: [],
+    linkedRemoteWorkspaces: [{ sessionId, sourceSessionIds: [sessionId], sourceKind: 'main_session', workspaceId: 'ws-saga2', psbSessionId: 'psb-saga2' }],
+  });
+  vi.stubGlobal('fetch', vi.fn(async (input: URL | string, init?: RequestInit) => {
+    const url = new URL(input);
+    if (url.pathname === '/api/submissions/jira/issues') {
+      return Response.json({ data: { projectKey: 'SAGA', source: 'live', items: [{ key: 'SAGA-117', summary: 'Place limit', status: 'Open' }] } });
+    }
+    if (url.pathname === '/api/people') return Response.json({ data: { items: [reviewer] } });
+    if (url.pathname === '/api/auto-review/candidates/resolve') {
+      const body = init?.body ? JSON.parse(String(init.body)) as { jiraKey?: string } : {};
+      return Response.json({ data: { projectKey: 'SAGA', jiraKey: body.jiraKey ?? null, batchId: 'b-saga2', candidates: [serverCandidate, protoCandidate] } });
+    }
+    if (url.pathname === '/api/auto-review/psb-git/publish') {
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      publishBodies.push(body);
+      return Response.json({ data: {
+        repoKey: body.repoKey, mergeRequestIid: 100 + publishBodies.length,
+        mergeRequestUrl: `https://git.example.test/ttdbl3/repo/-/merge_requests/${100 + publishBodies.length}`,
+        sourceBranch: 'saga-117/place-limit-by-space', targetBranch: 'main', commitSha: 'a'.repeat(40),
+      } });
+    }
+    if (url.pathname === '/api/auto-review/runs/batch') {
+      const body = JSON.parse(String(init?.body)) as { batchId: string; items: Array<{ repoKey: string; targetKey: string }> };
+      return Response.json({ data: {
+        batchId: body.batchId,
+        runs: body.items.map((item, idx) => ({
+          attached: false, run: { id: 'run-saga2-' + idx, repoKey: item.repoKey, targetKey: item.targetKey, pipelineStage: 'collecting' },
+        })),
+      } });
+    }
+    return Response.json({ data: {} });
+  }));
+
+  const ports = await mocks.setNativePorts.mock.lastCall![0]!.open({ sessionId, remoteHostId, workingDir: '/psb/ws' }, new AbortController().signal);
+  const instances = await ports.listGitInstances();
+  expect(instances).toEqual([
+    { instanceId: 'psb:ws-saga2::git:saga2_server', name: 'saga2_server', repoKey: 'gitlab:ttdbl3/server/ttdbl3_server', submodulePath: 'saga2_server', source: 'psb' },
+    { instanceId: 'psb:ws-saga2::git:saga2_server/protocol', name: 'protocol', repoKey: 'gitlab:ttdbl3/protocol', submodulePath: 'saga2_server/protocol', source: 'psb' },
+  ]);
+  await expect(ports.resolveGitInstance('saga2_server')).resolves.toEqual({ instanceId: 'psb:ws-saga2::git:saga2_server' });
+  await expect(ports.resolveGitInstance('saga2_server/protocol')).resolves.toEqual({ instanceId: 'psb:ws-saga2::git:saga2_server/protocol' });
+  await expect(ports.resolveGitExecInstance?.()).rejects.toMatchObject({
+    code: 'MEKA_REVIEW_INVALID_INPUT',
+    message: expect.stringContaining('saga2_server, saga2_server/protocol'),
+  });
+  await expect(ports.resolveGitExecInstance?.('psb:ws-saga2::git:saga2_server')).resolves.toEqual({
+    instanceId: remoteHostId, submodulePath: 'saga2_server',
+  });
+  await expect(ports.resolveGitExecInstance?.('psb:ws-saga2::git:saga2_server', 'protocol')).resolves.toEqual({
+    instanceId: remoteHostId, submodulePath: 'saga2_server/protocol',
+  });
+
+  const preparedServer = await ports.prepareReviewTarget({ vcsKind: 'gitlab_mr', scope: { instanceId: 'psb:ws-saga2', submodulePath: 'saga2_server' } });
+  expect(preparedServer).toEqual({
+    vcsKind: 'gitlab_mr',
+    scope: { instanceId: 'psb:ws-saga2::git:saga2_server', instanceName: 'saga2_server', submodulePath: 'saga2_server' },
+  });
+  const preparedProto = await ports.prepareReviewTarget({ vcsKind: 'gitlab_mr', scope: { instanceId: 'psb:ws-saga2::git:saga2_server', submodulePath: 'protocol' } });
+  expect(preparedProto).toEqual({
+    vcsKind: 'gitlab_mr',
+    scope: { instanceId: 'psb:ws-saga2::git:saga2_server/protocol', instanceName: 'protocol', submodulePath: 'saga2_server/protocol' },
+  });
+
+  const identity = { jiraKey: 'SAGA-117', jiraTitle: 'Place limit', reviewers: [reviewer] };
+  const serverReceipt = await ports.gitReview(
+    { instanceId: 'psb:ws-saga2::git:saga2_server', submodulePath: 'saga2_server', jiraKey: 'SAGA-117', summary: 'Limit by space', description: 'Server limit', reviewers: [reviewer.email] },
+    identity,
+    vi.fn(),
+  );
+  const protoReceipt = await ports.gitReview(
+    { instanceId: 'psb:ws-saga2::git:saga2_server/protocol', submodulePath: 'saga2_server/protocol', jiraKey: 'SAGA-117', summary: 'Limit proto', description: 'Proto update', reviewers: [reviewer.email] },
+    identity,
+    vi.fn(),
+  );
+  expect(serverReceipt.publishStatus).toBe('created');
+  expect(protoReceipt.publishStatus).toBe('created');
+  expect(publishBodies.map(body => ({ workspaceId: body.workspaceId, repositoryId: body.repositoryId, selectedPaths: body.selectedPaths }))).toEqual([
+    { workspaceId: 'psb:ws-saga2', repositoryId: 'git:saga2_server', selectedPaths: ['game/furniture.go'] },
+    { workspaceId: 'psb:ws-saga2', repositoryId: 'git:saga2_server/protocol', selectedPaths: ['furniture.proto'] },
+  ]);
+});
+
+it('diagnoses already-committed clean PSB Git repos before modal and during publish, refreshes empty Git cache, and supports per-repo isolated fetch/pull', async () => {
+  const sessionId = 'psb-committed-git';
+  const remoteHostId = 'psb:psb-committed';
+  const originScope = { kind: 'remote_workspace', workspaceId: 'ws-committed', psbSessionId: 'psb-committed' };
+  const cleanCommittedCandidate = {
+    sessionId, targetType: 'psb_remote_git', targetKey: 'psb:ws-committed::git:saga2_server',
+    repoKey: 'gitlab:ttdbl3/server/ttdbl3_server', sourceKind: 'main_session',
+    workspaceId: 'ws-committed', repositoryId: 'git:saga2_server', rootCheckout: true,
+    displayName: 'saga2_server', vcsState: 'ready', branch: 'saga-117/place-limit-by-space', targetBranch: 'main',
+    changedFiles: [],
+  };
+  const reviewer = { id: 'xiedi', name: '谢迪', email: 'xiedi@example.invalid', disciplines: ['program'] };
+  const resolveRefreshFlags: Array<boolean | undefined> = [];
+  const mekaWorkspaceVcs = vi.fn(async (req: { action: string; repositoryId?: string }) => {
+    if (req.action === 'readCatalogue') {
+      return {
+        kind: 'catalogue' as const,
+        repositories: [{ id: 'git:saga2_server', kind: 'git' as const, relPath: 'saga2_server', label: 'saga2_server', rootCheckout: true, available: true }],
+        singleRepositorySnapshot: true,
+        filesSupported: true,
+        verifiedGitRevert: true,
+        repositorySyncActions: ['fetch', 'pull'] as const,
+      };
+    }
+    return { kind: 'accepted' as const, operationId: 'op-sync-1', resultZh: `${req.action} saga2_server 完成` };
+  });
+  mocks.auth.mockReturnValue({ isAuthenticated: true, dataOwnerId: 'owner', user: { id: 'member', membershipKind: 'org', orgSlug: 'test-org' } });
+  mocks.readOrigin.mockResolvedValue({ status: 'active', remoteHostId, workingDir: '/psb/ws', originScope });
+  mocks.workspaces.mockResolvedValue({
+    originSessionId: sessionId, originScope, localCandidates: [],
+    linkedRemoteWorkspaces: [{ sessionId, sourceSessionIds: [sessionId], sourceKind: 'main_session', workspaceId: 'ws-committed', psbSessionId: 'psb-committed' }],
+  });
+  mocks.remoteService.mockReturnValue({
+    resolvePsbWorkspaceContext: vi.fn().mockResolvedValue({ workspaceId: 'ws-committed', isolationMode: 'isolated', ephemeral: false }),
+    mekaWorkspaceVcs,
+    mekaWorkspaceSync: vi.fn(),
+  });
+  const diffRanges: string[] = [];
+  mocks.tunnelExec.mockClear();
+  mocks.tunnelExec.mockImplementation(async (_host, request: { cmd: string; args?: readonly string[] }) => {
+    if (request.cmd === 'pwd') return { exitCode: 0, signal: null, stdout: '/psb/ws\n', stderr: '' };
+    const args = request.args ?? [];
+    if (args.includes('--show-prefix')) return { exitCode: 0, signal: null, stdout: '', stderr: '' };
+    if (args.includes('rev-list')) {
+      const range = args[args.length - 1] ?? '';
+      if (range === '@{upstream}..HEAD') return { exitCode: 1, signal: null, stdout: '', stderr: 'no upstream' };
+      return { exitCode: 0, signal: null, stdout: '2\n', stderr: '' };
+    }
+    if (args.includes('merge-base')) return { exitCode: 0, signal: null, stdout: 'a1b2c3d4e5f67890abcdef1234567890abcdef12\n', stderr: '' };
+    if (args.includes('--name-only')) {
+      diffRanges.push(args[args.length - 1] ?? '');
+      return { exitCode: 0, signal: null, stdout: 'game/furniture.go\nprotocol\n', stderr: '' };
+    }
+    if (args.includes('commit')) return { exitCode: 0, signal: null, stdout: '[saga-117 abc1234] msg\n', stderr: '' };
+    return { exitCode: 0, signal: null, stdout: '', stderr: '' };
+  });
+  let returnCandidateOnRefresh = true;
+  vi.stubGlobal('fetch', vi.fn(async (input: URL | string, init?: RequestInit) => {
+    const url = new URL(input);
+    if (url.pathname === '/api/submissions/jira/issues') {
+      return Response.json({ data: { projectKey: 'SAGA', source: 'live', items: [{ key: 'SAGA-117', summary: 'Place limit', status: 'Open' }] } });
+    }
+    if (url.pathname === '/api/people') return Response.json({ data: { items: [reviewer] } });
+    if (url.pathname === '/api/auto-review/candidates/resolve') {
+      const body = init?.body ? JSON.parse(String(init.body)) as { refreshRemoteVcs?: boolean; jiraKey?: string } : {};
+      resolveRefreshFlags.push(body.refreshRemoteVcs);
+      return Response.json({
+        data: {
+          projectKey: 'SAGA',
+          jiraKey: body.jiraKey ?? null,
+          batchId: 'b-commit',
+          candidates: body.refreshRemoteVcs && returnCandidateOnRefresh ? [cleanCommittedCandidate] : [],
+        },
+      });
+    }
+    return Response.json({ data: {} });
+  }));
+
+  const ports = await mocks.setNativePorts.mock.lastCall![0]!.open({ sessionId, remoteHostId, workingDir: '/psb/ws' }, new AbortController().signal);
+  const instances = await ports.listGitInstances();
+  expect(instances).toEqual([
+    { instanceId: 'psb:ws-committed::git:saga2_server', name: 'saga2_server', repoKey: 'gitlab:ttdbl3/server/ttdbl3_server', submodulePath: 'saga2_server', source: 'psb' },
+  ]);
+  expect(resolveRefreshFlags).toEqual([false, true]);
+
+  await expect(ports.prepareReviewTarget({
+    vcsKind: 'gitlab_mr',
+    scope: { instanceId: 'psb:ws-committed::git:saga2_server', submodulePath: 'saga2_server' },
+  })).rejects.toMatchObject({
+    details: {
+      code: 'PSB_GIT_CHANGES_ALREADY_COMMITTED',
+      summary: expect.stringContaining('已有 2 个本地提交'),
+      suggestedActions: expect.arrayContaining([expect.stringContaining('reset", args: ["--soft", "a1b2c3d4e5f6"]')]),
+    },
+  });
+  expect(diffRanges).toEqual(['origin/main...HEAD']);
+
+  await expect(ports.gitReview(
+    {
+      instanceId: 'psb:ws-committed::git:saga2_server',
+      submodulePath: 'saga2_server',
+      paths: ['game/furniture.go'],
+      jiraKey: 'SAGA-117',
+      summary: 'Limit',
+      description: 'Details',
+      reviewers: [reviewer.email],
+    },
+    { jiraKey: 'SAGA-117', jiraTitle: 'Place limit', reviewers: [reviewer] },
+    vi.fn(),
+  )).rejects.toMatchObject({
+    details: { code: 'PSB_GIT_CHANGES_ALREADY_COMMITTED' },
+  });
+
+  await expect(ports.gitExec({ instanceId: remoteHostId, action: 'fetch', submodulePath: 'saga2_server' })).resolves.toMatchObject({
+    executed: true, ok: true, operationId: 'op-sync-1', stdout: 'fetch saga2_server 完成',
+  });
+  await expect(ports.gitExec({ instanceId: remoteHostId, action: 'pull', submodulePath: 'saga2_server' })).resolves.toMatchObject({
+    executed: true, ok: true, operationId: 'op-sync-1', stdout: 'pull saga2_server 完成',
+  });
+  expect(mekaWorkspaceVcs).toHaveBeenCalledWith({ action: 'fetch', workspaceId: 'ws-committed', repositoryId: 'git:saga2_server' });
+  expect(mekaWorkspaceVcs).toHaveBeenCalledWith({ action: 'pull', workspaceId: 'ws-committed', repositoryId: 'git:saga2_server' });
+
+  await expect(ports.gitExec({
+    instanceId: remoteHostId, action: 'write', subcommand: 'commit', args: ['-m', 'test'], submodulePath: 'saga2_server',
+  })).resolves.toMatchObject({
+    executed: true, ok: true, reviewNote: expect.stringContaining('reset --soft'),
+  });
+
+  returnCandidateOnRefresh = false;
+  const freshPorts = await mocks.setNativePorts.mock.lastCall![0]!.open({ sessionId, remoteHostId, workingDir: '/psb/ws' }, new AbortController().signal);
+  await expect(freshPorts.resolveGitExecInstance?.()).resolves.toEqual({
+    instanceId: remoteHostId, submodulePath: 'saga2_server',
+  });
+});
+
+it('refreshes PSB Git instances once when cached candidates contain an unresolved submodule repoKey', async () => {
+  const sessionId = 'session-psb-unresolved-sub';
+  const remoteHostId = 'psb:psb-session-unresolved-sub';
+  const originScope = { kind: 'remote_workspace', workspaceId: 'ws-unresolved', psbSessionId: 'psb-session-unresolved-sub' };
+  mocks.auth.mockReturnValue({ isAuthenticated: true, dataOwnerId: 'owner', user: { id: 'member', membershipKind: 'org', orgSlug: 'test-org' } });
+  mocks.readOrigin.mockResolvedValue({ status: 'active', remoteHostId, workingDir: '/psb/ws', originScope });
+  mocks.workspaces.mockResolvedValue({
+    originSessionId: sessionId, originScope, localCandidates: [],
+    linkedRemoteWorkspaces: [{ sessionId, sourceSessionIds: [sessionId], sourceKind: 'main_session', workspaceId: 'ws-unresolved', psbSessionId: 'psb-session-unresolved-sub' }],
+  });
+  const resolveRefreshFlags: Array<boolean | undefined> = [];
+  vi.stubGlobal('fetch', vi.fn(async (input: URL | string, init?: RequestInit) => {
+    const url = new URL(input);
+    if (url.pathname === '/api/submissions/jira/issues') {
+      return Response.json({ data: { projectKey: 'SAGA', source: 'live', items: [] } });
+    }
+    if (url.pathname === '/api/auto-review/candidates/resolve') {
+      const body = init?.body ? JSON.parse(String(init.body)) as { refreshRemoteVcs?: boolean } : {};
+      const refresh = Boolean(body.refreshRemoteVcs);
+      resolveRefreshFlags.push(body.refreshRemoteVcs);
+      return Response.json({
+        data: {
+          projectKey: 'SAGA',
+          batchId: 'b-unresolved',
+          candidates: [
+            {
+              targetType: 'psb_remote_git',
+              repoKey: 'gitlab:ttdbl3/server/ttdbl3_server',
+              targetKey: 'psb:ws-unresolved',
+              workspaceId: 'ws-unresolved',
+              repositoryId: 'git:saga2_server',
+              rootCheckout: true,
+              displayName: 'saga2_server',
+              sourceKind: 'main_session',
+              sessionId,
+              vcsState: 'ready',
+              changedFiles: [],
+            },
+            {
+              targetType: 'psb_remote_git',
+              repoKey: refresh ? 'gitlab:ttdbl3/ttdbl3_proto' : 'gitlab:ttdbl3/server/ttdbl3_server/unresolved-ce7349474acfc1bb',
+              targetKey: 'psb:ws-unresolved::git:saga2_server/proto/game',
+              workspaceId: 'ws-unresolved',
+              repositoryId: 'git:saga2_server/proto/game',
+              rootCheckout: false,
+              displayName: 'saga2_server/proto/game',
+              sourceKind: 'main_session',
+              sessionId,
+              vcsState: 'ready',
+              changedFiles: [],
+            },
+          ],
+        },
+      });
+    }
+    return Response.json({ data: {} });
+  }));
+  const ports = await mocks.setNativePorts.mock.lastCall![0]!.open({ sessionId, remoteHostId, workingDir: '/psb/ws' }, new AbortController().signal);
+  const instances = await ports.listGitInstances?.();
+  expect(resolveRefreshFlags).toEqual([false, true]);
+  expect(instances).toEqual([
+    { instanceId: 'psb:ws-unresolved::git:saga2_server', name: 'saga2_server', repoKey: 'gitlab:ttdbl3/server/ttdbl3_server', submodulePath: 'saga2_server', source: 'psb' },
+    { instanceId: 'psb:ws-unresolved::git:saga2_server/proto/game', name: 'saga2_server/proto/game', repoKey: 'gitlab:ttdbl3/ttdbl3_proto', submodulePath: 'saga2_server/proto/game', source: 'psb' },
+  ]);
+  const cachedInstances = await ports.listGitInstances?.();
+  expect(cachedInstances).toEqual(instances);
+  expect(resolveRefreshFlags).toEqual([false, true]);
+});
+
+it('refreshes and does not cache scanning PSB Git candidates when remoteScanPending is true', async () => {
+  const sessionId = 'session-psb-scanning';
+  const remoteHostId = 'psb:psb-session-scanning';
+  const originScope = { kind: 'remote_workspace', workspaceId: 'ws-scanning', psbSessionId: 'psb-session-scanning' };
+  mocks.auth.mockReturnValue({ isAuthenticated: true, dataOwnerId: 'owner', user: { id: 'member', membershipKind: 'org', orgSlug: 'test-org' } });
+  mocks.readOrigin.mockResolvedValue({ status: 'active', remoteHostId, workingDir: '/psb/ws', originScope });
+  mocks.workspaces.mockResolvedValue({
+    originSessionId: sessionId, originScope, localCandidates: [],
+    linkedRemoteWorkspaces: [{ sessionId, sourceSessionIds: [sessionId], sourceKind: 'main_session', workspaceId: 'ws-scanning', psbSessionId: 'psb-session-scanning' }],
+  });
+  const resolveRefreshFlags: Array<boolean | undefined> = [];
+  vi.stubGlobal('fetch', vi.fn(async (input: URL | string, init?: RequestInit) => {
+    const url = new URL(input);
+    if (url.pathname === '/api/submissions/jira/issues') {
+      return Response.json({ data: { projectKey: 'SAGA', source: 'live', items: [] } });
+    }
+    if (url.pathname === '/api/auto-review/candidates/resolve') {
+      const body = init?.body ? JSON.parse(String(init.body)) as { refreshRemoteVcs?: boolean } : {};
+      const refresh = Boolean(body.refreshRemoteVcs);
+      resolveRefreshFlags.push(body.refreshRemoteVcs);
+      return Response.json({
+        data: {
+          projectKey: 'SAGA',
+          batchId: 'b-scanning',
+          remoteScanPending: !refresh,
+          candidates: refresh
+            ? [
+                {
+                  targetType: 'psb_remote_git',
+                  repoKey: 'gitlab:ttdbl3/server/ttdbl3_server',
+                  targetKey: 'psb:ws-scanning',
+                  workspaceId: 'ws-scanning',
+                  repositoryId: 'git:saga2_server',
+                  rootCheckout: true,
+                  displayName: 'saga2_server',
+                  sourceKind: 'main_session',
+                  sessionId,
+                  vcsState: 'ready',
+                  changedFiles: [{ path: 'a.go', action: 'edit' }],
+                },
+                {
+                  targetType: 'psb_remote_git',
+                  repoKey: 'gitlab:ttdbl3/ttdbl3_proto',
+                  targetKey: 'psb:ws-scanning::git:saga2_server/proto/game',
+                  workspaceId: 'ws-scanning',
+                  repositoryId: 'git:saga2_server/proto/game',
+                  rootCheckout: false,
+                  displayName: 'saga2_server/proto/game',
+                  sourceKind: 'main_session',
+                  sessionId,
+                  vcsState: 'ready',
+                  changedFiles: [],
+                },
+              ]
+            : [
+                {
+                  targetType: 'psb_remote_git',
+                  repoKey: 'gitlab:ttdbl3/server/ttdbl3_server',
+                  targetKey: 'psb:ws-scanning',
+                  workspaceId: 'ws-scanning',
+                  repositoryId: 'git:saga2_server',
+                  rootCheckout: true,
+                  displayName: 'saga2_server',
+                  sourceKind: 'main_session',
+                  sessionId,
+                  vcsState: 'scanning',
+                  changedFiles: [],
+                },
+              ],
+        },
+      });
+    }
+    return Response.json({ data: {} });
+  }));
+  const ports = await mocks.setNativePorts.mock.lastCall![0]!.open({ sessionId, remoteHostId, workingDir: '/psb/ws' }, new AbortController().signal);
+  const instances = await ports.listGitInstances?.();
+  expect(resolveRefreshFlags).toEqual([false, true]);
+  expect(instances).toEqual([
+    { instanceId: 'psb:ws-scanning::git:saga2_server', name: 'saga2_server', repoKey: 'gitlab:ttdbl3/server/ttdbl3_server', submodulePath: 'saga2_server', source: 'psb' },
+    { instanceId: 'psb:ws-scanning::git:saga2_server/proto/game', name: 'saga2_server/proto/game', repoKey: 'gitlab:ttdbl3/ttdbl3_proto', submodulePath: 'saga2_server/proto/game', source: 'psb' },
+  ]);
+});
+
+it('falls back to whole-workspace sync for a sole nested Git repo on isolated workspaces when per-repo sync is unsupported', async () => {
+  const sessionId = 'session-psb-sole-nested-sync';
+  const remoteHostId = 'psb:psb-sole-nested-sync';
+  const originScope = { kind: 'remote_workspace', workspaceId: 'ws-sole', psbSessionId: 'psb-sole-nested-sync' };
+  const mekaWorkspaceVcs = vi.fn(async (req: { action: string }) => {
+    if (req.action === 'readCatalogue') {
+      return {
+        kind: 'catalogue' as const,
+        repositories: [{ id: 'git:saga2_server', kind: 'git' as const, relPath: 'saga2_server', label: 'saga2_server', rootCheckout: true, available: true }],
+        singleRepositorySnapshot: false,
+        filesSupported: true,
+        verifiedGitRevert: true,
+      };
+    }
+    return { kind: 'rejected' as const };
+  });
+  const mekaWorkspaceSync = vi.fn(async () => ({
+    ok: true, inProgress: false, operationId: 'op-ws-fallback', syncState: 'synced', summaryZh: '整仓同步完成',
+  }));
+  mocks.auth.mockReturnValue({ isAuthenticated: true, dataOwnerId: 'owner', user: { id: 'member', membershipKind: 'org', orgSlug: 'test-org' } });
+  mocks.readOrigin.mockResolvedValue({ status: 'active', remoteHostId, workingDir: '/psb/ws', originScope });
+  mocks.workspaces.mockResolvedValue({
+    originSessionId: sessionId, originScope, localCandidates: [],
+    linkedRemoteWorkspaces: [{ sessionId, sourceSessionIds: [sessionId], sourceKind: 'main_session', workspaceId: 'ws-sole', psbSessionId: 'psb-sole-nested-sync' }],
+  });
+  mocks.remoteService.mockReturnValue({
+    resolvePsbWorkspaceContext: vi.fn().mockResolvedValue({ workspaceId: 'ws-sole', isolationMode: 'isolated', ephemeral: false }),
+    mekaWorkspaceVcs,
+    mekaWorkspaceSync,
+  });
+
+  const ports = await mocks.setNativePorts.mock.lastCall![0]!.open({ sessionId, remoteHostId, workingDir: '/psb/ws' }, new AbortController().signal);
+  await expect(ports.gitExec({ instanceId: remoteHostId, action: 'fetch', submodulePath: 'saga2_server' })).resolves.toMatchObject({
+    ok: true,
+    operationId: 'op-ws-fallback',
+  });
+  expect(mekaWorkspaceVcs).toHaveBeenCalledTimes(1);
+  expect(mekaWorkspaceSync).toHaveBeenCalledWith(
+    'ws-sole',
+    { scope: 'git', gitMode: 'fetch', callerAgentSessionId: 'psb-sole-nested-sync' },
+    expect.any(AbortSignal),
+  );
+});
+
+it('probes upstream before targetBranch, blocks reset past pushed commits, refreshes stale cache in prepareReviewTarget, and coalesces persistent unresolved refreshes', async () => {
+  const sessionId = 'session-psb-upstream-and-stale';
+  const remoteHostId = 'psb:psb-upstream-and-stale';
+  const originScope = { kind: 'remote_workspace', workspaceId: 'ws-up', psbSessionId: 'psb-upstream-and-stale' };
+  mocks.auth.mockReturnValue({ isAuthenticated: true, dataOwnerId: 'owner', user: { id: 'member', membershipKind: 'org', orgSlug: 'test-org' } });
+  mocks.readOrigin.mockResolvedValue({ status: 'active', remoteHostId, workingDir: '/psb/ws', originScope });
+  mocks.workspaces.mockResolvedValue({
+    originSessionId: sessionId, originScope, localCandidates: [],
+    linkedRemoteWorkspaces: [{ sessionId, sourceSessionIds: [sessionId], sourceKind: 'main_session', workspaceId: 'ws-up', psbSessionId: 'psb-upstream-and-stale' }],
+  });
+  const resolveRefreshFlags: Array<boolean | undefined> = [];
+  vi.stubGlobal('fetch', vi.fn(async (input: URL | string, init?: RequestInit) => {
+    const url = new URL(input);
+    if (url.pathname === '/api/submissions/jira/issues') {
+      return Response.json({ data: { projectKey: 'SAGA', source: 'live', items: [] } });
+    }
+    if (url.pathname === '/api/auto-review/candidates/resolve') {
+      const body = init?.body ? JSON.parse(String(init.body)) as { refreshRemoteVcs?: boolean } : {};
+      const refresh = Boolean(body.refreshRemoteVcs);
+      resolveRefreshFlags.push(body.refreshRemoteVcs);
+      return Response.json({
+        data: {
+          projectKey: 'SAGA',
+          batchId: 'b-up',
+          candidates: [
+            {
+              targetType: 'psb_remote_git',
+              repoKey: 'gitlab:ttdbl3/server/ttdbl3_server',
+              targetKey: 'psb:ws-up',
+              workspaceId: 'ws-up',
+              repositoryId: 'git:saga2_server',
+              rootCheckout: true,
+              displayName: 'saga2_server',
+              sourceKind: 'main_session',
+              sessionId,
+              vcsState: 'ready',
+              branch: 'feat/pushed',
+              targetBranch: 'develop',
+              changedFiles: refresh ? [] : [{ path: 'stale.go', action: 'edit' }],
+            },
+            {
+              targetType: 'psb_remote_git',
+              repoKey: 'gitlab:ttdbl3/server/ttdbl3_server/unresolved-deadbeef',
+              targetKey: 'psb:ws-up::git:saga2_server/proto/game',
+              workspaceId: 'ws-up',
+              repositoryId: 'git:saga2_server/proto/game',
+              rootCheckout: false,
+              displayName: 'saga2_server/proto/game',
+              sourceKind: 'main_session',
+              sessionId,
+              vcsState: 'ready',
+              changedFiles: [],
+            },
+          ],
+        },
+      });
+    }
+    return Response.json({ data: {} });
+  }));
+
+  let upstreamAhead = '0\n';
+  mocks.tunnelExec.mockClear();
+  mocks.tunnelExec.mockImplementation(async (_host, request: { cmd: string; args?: readonly string[] }) => {
+    if (request.cmd === 'pwd') return { exitCode: 0, signal: null, stdout: '/psb/ws\n', stderr: '' };
+    const args = request.args ?? [];
+    if (args.includes('--show-prefix')) return { exitCode: 0, signal: null, stdout: '', stderr: '' };
+    if (args.includes('rev-list')) {
+      const range = args[args.length - 1] ?? '';
+      if (range === '@{upstream}..HEAD') return { exitCode: 0, signal: null, stdout: upstreamAhead, stderr: '' };
+      if (range === 'origin/release..HEAD') return { exitCode: 0, signal: null, stdout: '3\n', stderr: '' };
+      return { exitCode: 0, signal: null, stdout: '0\n', stderr: '' };
+    }
+    if (args.includes('merge-base')) return { exitCode: 0, signal: null, stdout: 'deadbeef1234567890abcdef1234567890abcdef\n', stderr: '' };
+    if (args.includes('--name-only')) return { exitCode: 0, signal: null, stdout: 'server.go\n', stderr: '' };
+    return { exitCode: 0, signal: null, stdout: '', stderr: '' };
+  });
+
+  const ports = await mocks.setNativePorts.mock.lastCall![0]!.open({ sessionId, remoteHostId, workingDir: '/psb/ws' }, new AbortController().signal);
+  await ports.listGitInstances();
+  await ports.listGitInstances();
+  expect(resolveRefreshFlags).toEqual([false, true]);
+
+  await expect(ports.prepareReviewTarget({
+    vcsKind: 'gitlab_mr',
+    scope: { instanceId: 'psb:ws-up::git:saga2_server', targetBranch: 'release' },
+  })).rejects.toMatchObject({
+    details: {
+      code: 'PSB_GIT_CHANGES_ALREADY_COMMITTED',
+      summary: expect.stringContaining('已推送至跟踪分支'),
+      suggestedActions: [expect.stringContaining('切勿对其执行 git reset --soft')],
+    },
+  });
+
+  upstreamAhead = '1\n';
+  const freshPorts = await mocks.setNativePorts.mock.lastCall![0]!.open({ sessionId, remoteHostId, workingDir: '/psb/ws' }, new AbortController().signal);
+  await expect(freshPorts.prepareReviewTarget({
+    vcsKind: 'gitlab_mr',
+    scope: { instanceId: 'psb:ws-up::git:saga2_server', targetBranch: 'release' },
+  })).rejects.toMatchObject({
+    details: {
+      code: 'PSB_GIT_CHANGES_ALREADY_COMMITTED',
+      summary: expect.stringContaining('相对 @{upstream} 已有 1 个本地提交'),
+      suggestedActions: expect.arrayContaining([expect.stringContaining('reset", args: ["--soft", "deadbeef1234"]')]),
+    },
+  });
+});

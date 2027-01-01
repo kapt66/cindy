@@ -92,7 +92,7 @@ import {
   formatRemoteGitSyncResult,
   isAllowedGitPullArgs,
 } from './mekaRemoteVcsExec.js';
-import { execFailure, executeMekaCommand, requireWritableReviewWorkspace, type WorkspaceExec } from './mekaExecRuntimePort.js';
+import { execFailure, executeMekaCommand, redactToolOutput, requireWritableReviewWorkspace, type WorkspaceExec } from './mekaExecRuntimePort.js';
 import { executeMekaUnity, type UnityInstallation } from './mekaUnityRuntimePort.js';
 
 function readReviewPluginModel(): MekaReviewScopeModelChoice {
@@ -492,7 +492,7 @@ export function createReviewService(sharedCurrent?: () => boolean, assertCanSubm
           const { repositories } = reader.require(repositoryCatalogue, catalogue);
           const rows = reader.items(repositories, 'repositories', (row, field) => reader.value(workspaceRepository, row, field))
             .filter(row => row.kind === expectedKind);
-          return (expectedKind === 'p4' ? rows.find(row => row.rootCheckout) ?? (rows.length === 1 ? rows[0] : undefined) : rows.find(row => row.rootCheckout))?.id;
+          return (rows.find(row => row.rootCheckout) ?? (rows.length === 1 ? rows[0] : undefined))?.id;
         });
       }
       if (!repositoryId) throwReviewError('MEKA_REVIEW_UNAVAILABLE');
@@ -688,42 +688,255 @@ function createNativeVcsRuntime() {
         repoKey: string;
         displayName: string;
         rootCheckout?: boolean;
+        branch?: string;
+        targetBranch?: string;
+        changedFilesCount: number;
+        needsRefresh?: boolean;
         source: 'psb';
       };
+      const normalizeRelPath = (raw?: string): string | undefined => {
+        if (!raw) return undefined;
+        const normalized = raw.replaceAll('\\', '/').replace(/^(?:\.\/)+/u, '').replace(/\/+$/u, '');
+        return normalized && normalized !== '.' ? normalized : undefined;
+      };
       const psbSubmodulePath = (candidate: Pick<MekaReviewCandidateRepo, 'rootCheckout' | 'repositoryId'>) =>
-        !candidate.rootCheckout && candidate.repositoryId?.startsWith('git:') && candidate.repositoryId !== 'git:.'
-          ? candidate.repositoryId.slice(4) : undefined;
+        candidate.repositoryId?.startsWith('git:')
+          ? normalizeRelPath(candidate.repositoryId.slice(4))
+          : undefined;
       const psbCanonicalId = (
         candidate: Pick<MekaReviewCandidateRepo, 'targetKey' | 'repositoryId' | 'rootCheckout'>,
-        originKind: string,
-      ) => originKind === 'remote_project' && !candidate.rootCheckout && candidate.repositoryId
+      ) => !candidate.targetKey.includes('::') && candidate.repositoryId && candidate.repositoryId !== 'git:.'
         ? candidate.targetKey + '::' + candidate.repositoryId
         : candidate.targetKey;
       let psbGitCache: Promise<PsbGitEntry[]> | undefined;
-      const psbGitCandidates = () => {
+      let psbGitRefreshed = false;
+      const psbGitCandidates = (refreshRemoteVcs = false) => {
         if (automation || !psb) return Promise.resolve<PsbGitEntry[]>([]);
-        return psbGitCache ??= (async () => {
+        const load = async () => {
           const group = await workspaces('remote');
           beforeDispatch();
           if (group?.originScope.kind !== 'remote_workspace' && group?.originScope.kind !== 'remote_project') return [];
-          const { candidates } = await review.listCandidates({ sessionId, scope: 'remote', refreshRemoteVcs: false });
+          const { candidates, remoteScanPending } = await review.listCandidates({ sessionId, scope: 'remote', refreshRemoteVcs });
           beforeDispatch();
           return candidates
             .filter(candidate => candidate.targetType === 'psb_remote_git')
             .map(candidate => ({
-              canonicalId: psbCanonicalId(candidate, group.originScope.kind),
+              canonicalId: psbCanonicalId(candidate),
               targetKey: candidate.targetKey,
               ...(candidate.repositoryId ? { repositoryId: candidate.repositoryId } : {}),
               submodulePath: psbSubmodulePath(candidate),
               repoKey: candidate.repoKey,
               displayName: redactSubmitCredentials(candidate.displayName || candidate.repoKey),
               rootCheckout: candidate.rootCheckout,
+              ...(candidate.branch ? { branch: candidate.branch } : {}),
+              ...(candidate.targetBranch ? { targetBranch: candidate.targetBranch } : {}),
+              changedFilesCount: candidate.changedFiles.length,
+              needsRefresh: Boolean(
+                remoteScanPending
+                || candidate.vcsState === 'scanning'
+                || candidate.vcsState === 'stale'
+                || candidate.vcsState === 'never_checked'
+                || candidate.repoKey.includes('/unresolved-'),
+              ),
               source: 'psb' as const,
             }));
-        })().catch(error => {
+        };
+        if (refreshRemoteVcs) {
+          return load().then(entries => {
+            psbGitRefreshed = true;
+            psbGitCache = Promise.resolve(entries);
+            return entries;
+          });
+        }
+        return psbGitCache ??= load().then(entries => {
+          if (entries.length === 0 || entries.some(row => row.needsRefresh)) {
+            psbGitCache = undefined;
+          }
+          return entries;
+        }).catch(error => {
           psbGitCache = undefined;
           throw error;
         });
+      };
+      const loadPsbGitCandidates = async (): Promise<PsbGitEntry[]> => {
+        const entries = await psbGitCandidates(false);
+        if (psbGitRefreshed || (entries.length > 0 && !entries.some(row => row.needsRefresh))) return entries;
+        return psbGitCandidates(true);
+      };
+      const psbGitExecCandidates = async (): Promise<PsbGitEntry[]> => {
+        const entries = await loadPsbGitCandidates();
+        if (entries.length > 0 || automation || origin?.originScope?.kind !== 'remote_workspace') return entries;
+        const workspaceId = origin.originScope.workspaceId;
+        let catalogue: Awaited<ReturnType<ReturnType<typeof getPsbRemoteService>['mekaWorkspaceVcs']>>;
+        try {
+          catalogue = await getPsbRemoteService().mekaWorkspaceVcs({ action: 'readCatalogue', workspaceId });
+        } catch (error) {
+          if (executionSignal.aborted) throw error;
+          return entries;
+        }
+        beforeDispatch();
+        if (catalogue.kind !== 'catalogue') return entries;
+        return catalogue.repositories
+          .filter(repo => repo.kind === 'git' && repo.available)
+          .map(repo => {
+            const sub = normalizeRelPath(repo.relPath);
+            const targetKey = sub ? `psb:${workspaceId}::${repo.id}` : `psb:${workspaceId}`;
+            return {
+              canonicalId: targetKey,
+              targetKey,
+              repositoryId: repo.id,
+              submodulePath: sub,
+              repoKey: repo.id,
+              displayName: redactSubmitCredentials(repo.label || sub || repo.id),
+              rootCheckout: repo.rootCheckout,
+              changedFilesCount: 0,
+              source: 'psb' as const,
+            };
+          });
+      };
+      const formatPsbGitChoices = (entries: readonly PsbGitEntry[]) =>
+        entries.map(row => row.submodulePath ? `${row.displayName} (${row.canonicalId}, submodulePath=${row.submodulePath})` : `${row.displayName} (${row.canonicalId})`).join('；');
+      const matchPsbGitEntry = (
+        entries: readonly PsbGitEntry[],
+        rawId?: string,
+        rawSub?: string,
+      ): { ok: true; entry: PsbGitEntry } | { ok: false; code: 'MEKA_REVIEW_INVALID_INPUT' | 'MEKA_REVIEW_SELECTION_CHANGED'; message: string } => {
+        const sub = normalizeRelPath(rawSub);
+        if (!rawId) {
+          if (sub !== undefined) {
+            const bySub = entries.filter(row => row.submodulePath === sub);
+            if (bySub.length === 1) return { ok: true, entry: bySub[0] };
+          }
+          return { ok: false, code: 'MEKA_REVIEW_SELECTION_CHANGED', message: '当前 PSB 远程工作区未检测到可提审的 Git 仓库。' };
+        }
+        const byId = entries.find(row => row.canonicalId === rawId)
+          ?? (sub === undefined ? (() => {
+            const normalizedId = normalizeRelPath(rawId);
+            const fallback = entries.filter(row =>
+              row.targetKey === rawId || row.repositoryId === rawId
+              || (normalizedId !== undefined && row.submodulePath === normalizedId));
+            return fallback.length === 1 ? fallback[0] : undefined;
+          })() : undefined);
+        if (byId) {
+          if (sub === undefined || sub === byId.submodulePath) return { ok: true, entry: byId };
+          if (byId.submodulePath === undefined) {
+            const child = entries.find(row => row.submodulePath === sub);
+            return child
+              ? { ok: true, entry: child }
+              : { ok: false, code: 'MEKA_REVIEW_INVALID_INPUT', message: '指定的 instanceId 与 submodulePath 不匹配。' };
+          }
+          const nestedChild = entries.find(row => row.submodulePath === `${byId.submodulePath}/${sub}`);
+          if (nestedChild) return { ok: true, entry: nestedChild };
+          return { ok: false, code: 'MEKA_REVIEW_INVALID_INPUT', message: '指定的 instanceId 与 submodulePath 不一致。' };
+        }
+        if (sub !== undefined && (rawId === directGitId || entries.some(row => row.targetKey === rawId || row.targetKey.startsWith(rawId + '::')))) {
+          const bySub = entries.find(row => row.submodulePath === sub);
+          if (bySub) return { ok: true, entry: bySub };
+        }
+        const available = formatPsbGitChoices(entries);
+        const safeTarget = redactSubmitCredentials(`${rawId}${sub ? `, submodulePath=${sub}` : ''}`);
+        return {
+          ok: false,
+          code: 'MEKA_REVIEW_SELECTION_CHANGED',
+          message: available
+            ? `The PSB Git repository is outside the active task (${safeTarget}). 当前可用仓库：${available}`
+            : 'The PSB Git repository is outside the active task.',
+        };
+      };
+      const diagnoseEmptyPsbGitChanges = async (target: {
+        displayName?: string;
+        repoKey: string;
+        submodulePath?: string;
+        branch?: string | null;
+        targetBranch?: string | null;
+      }): Promise<void> => {
+        if (!remote) return;
+        const safeTargetBranch = target.targetBranch && /^(?![-\s])\S+$/u.test(target.targetBranch.trim())
+          ? target.targetBranch.trim()
+          : undefined;
+        const targetBaseRefs = Array.from(new Set([
+          ...(safeTargetBranch ? [`origin/${safeTargetBranch}`, safeTargetBranch] : []),
+          'origin/HEAD',
+        ]));
+        const runProbe = (subcommand: 'rev-list' | 'diff' | 'rev-parse' | 'merge-base', args: string[]) =>
+          executeWorkspaceGit(
+            {
+              action: 'read',
+              subcommand,
+              args,
+              timeoutMs: 5_000,
+              ...(target.submodulePath !== undefined ? { submodulePath: target.submodulePath } : {}),
+            },
+            { workspacePath: boundPath(), signal: executionSignal, assertCurrent: beforeDispatch, remote, headless: Boolean(automation) },
+          ).catch(() => null);
+        const probeAhead = async (baseRef: string): Promise<number | null> => {
+          const countRes = await runProbe('rev-list', ['--count', `${baseRef}..HEAD`]);
+          if (!countRes?.ok) return null;
+          const parsedCount = Number(countRes.stdout.trim());
+          return Number.isSafeInteger(parsedCount) && parsedCount >= 0 ? parsedCount : null;
+        };
+        let matchedBaseRef: string | undefined;
+        let aheadCount = 0;
+        let alreadyPushedToUpstream = false;
+        const upstreamAhead = await probeAhead('@{upstream}');
+        if (upstreamAhead !== null && upstreamAhead > 0) {
+          matchedBaseRef = '@{upstream}';
+          aheadCount = upstreamAhead;
+        } else {
+          for (const baseRef of targetBaseRefs) {
+            const count = await probeAhead(baseRef);
+            if (count === null) continue;
+            if (count > 0) {
+              matchedBaseRef = baseRef;
+              aheadCount = count;
+              alreadyPushedToUpstream = upstreamAhead === 0;
+            }
+            break;
+          }
+        }
+        if (!matchedBaseRef || aheadCount <= 0) return;
+        const [mergeBaseRes, branchRes, filesRes] = await Promise.all([
+          alreadyPushedToUpstream ? Promise.resolve(null) : runProbe('merge-base', [matchedBaseRef, 'HEAD']),
+          target.branch ? Promise.resolve(null) : runProbe('rev-parse', ['--abbrev-ref', 'HEAD']),
+          runProbe('diff', ['--name-only', `${matchedBaseRef}...HEAD`]),
+        ]);
+        beforeDispatch();
+        const rawMergeBase = mergeBaseRes?.ok ? mergeBaseRes.stdout.trim() : '';
+        const mergeBaseSha = !alreadyPushedToUpstream && /^[0-9a-f]{7,40}$/iu.test(rawMergeBase)
+          ? rawMergeBase.slice(0, 12)
+          : undefined;
+        const rawBranchName = target.branch || branchRes?.stdout.trim() || undefined;
+        const branchName = rawBranchName ? redactSubmitCredentials(rawBranchName) : undefined;
+        const safeBaseRef = redactSubmitCredentials(matchedBaseRef);
+        const committedFiles = filesRes?.ok
+          ? filesRes.stdout.split(/\r?\n/u).map(line => redactSubmitCredentials(line.trim())).filter(Boolean)
+          : [];
+        const label = redactSubmitCredentials(target.displayName || target.repoKey)
+          + (target.submodulePath ? ` (${redactSubmitCredentials(target.submodulePath)})` : '');
+        const subArg = target.submodulePath ? `, submodulePath: ${JSON.stringify(target.submodulePath)}` : '';
+        const resetAction = alreadyPushedToUpstream
+          ? '这些提交已推送至远端跟踪分支（@{upstream}），切勿对其执行 git reset --soft 改写已推送历史。请直接核对对应远端分支/MR，或升级 PSB 服务端以支持直接基于已提交分支发布 MR。'
+          : mergeBaseSha
+            ? `如需通过 meka_git_request_mr 提审这些未推送改动，请先保留全部代码并将本地提交软回退到分叉点：meka_git_exec(action: "write", subcommand: "reset", args: ["--soft", "${mergeBaseSha}"]${subArg})，再重新调用 meka_pick_review_info 与 meka_git_request_mr。`
+            : '如需通过 meka_git_request_mr 提审这些改动，请先用 meka_git_exec 查明分叉点并执行 git reset --soft <分叉点SHA>（勿直接 reset 到远端目标分支以免覆盖他人新提交），将改动保留在工作区未提交状态后再重新提审。';
+        const commitStateDesc = alreadyPushedToUpstream
+          ? `相对 ${safeBaseRef} 已有 ${aheadCount} 个已提交且已推送至跟踪分支的提交`
+          : `相对 ${safeBaseRef} 已有 ${aheadCount} 个本地提交`;
+        throw new SubmitError(toStructuredSubmitError(undefined, {
+          code: 'PSB_GIT_CHANGES_ALREADY_COMMITTED',
+          layer: 'scope_policy',
+          stage: 'preflight',
+          recoveryStrategy: 'user_action',
+          summary: `Git 仓库「${label}」工作区是干净的，但分支${branchName ? ` ${branchName}` : ''} ${commitStateDesc}${committedFiles.length ? `（涉及 ${committedFiles.length} 个文件：${committedFiles.slice(0, 5).join(', ')}${committedFiles.length > 5 ? ' 等' : ''}）` : ''}。当前 PSB Git 提审器仅将工作区未提交改动纳入审查。`,
+          cause: {
+            command: `git rev-list --count ${safeBaseRef}..HEAD`,
+            ...(committedFiles.length ? { conflictingPaths: committedFiles.slice(0, 20) } : {}),
+          },
+          suggestedActions: [
+            resetAction,
+            ...(!alreadyPushedToUpstream ? ['若需直接基于已提交分支发起 MR，请升级 PSB 服务端以支持已提交分支发布。'] : []),
+          ],
+        }));
       };
       const toPsbInstances = (entries: readonly PsbGitEntry[]): MekaGitInstance[] =>
         entries.map(entry => ({
@@ -864,8 +1077,19 @@ function createNativeVcsRuntime() {
               const ws = await resolveRemoteWorkspaceCtx();
               assertIsolatedP4NoNumberedCl(Boolean(ws?.isIsolated), target.scope.changelist);
               const entries = await psbP4Candidates(true);
-              const entry = matchPsbP4Candidate(entries, target.scope.workspaceId ?? target.scope.workspacePath);
-              if (!entry) throwReviewError('MEKA_REVIEW_SELECTION_CHANGED', '当前 PSB 远程工作区未检测到可提审的 P4 仓库。');
+              const selector = target.scope.workspaceId ?? target.scope.workspacePath;
+              const entry = matchPsbP4Candidate(entries, selector);
+              if (!entry) {
+                if (entries.length > 1 && !selector) {
+                  const choices = entries.map(row => `${redactSubmitCredentials(row.displayName || row.repoKey)} (${row.targetKey})`).join('；');
+                  throwReviewError('MEKA_REVIEW_INVALID_INPUT', `当前 PSB 远程工作区绑定了多个 P4 仓库（${choices}），请先调用 meka_review_lookup(mode: "instances") 并通过 workspacePath 指定目标仓库。`);
+                }
+                if (entries.length > 0 && selector) {
+                  const choices = entries.map(row => `${redactSubmitCredentials(row.displayName || row.repoKey)} (${row.targetKey})`).join('；');
+                  throwReviewError('MEKA_REVIEW_SELECTION_CHANGED', `未在当前 PSB 远程工作区找到匹配的 P4 仓库（${redactSubmitCredentials(selector)}）。当前可用仓库：${choices}`);
+                }
+                throwReviewError('MEKA_REVIEW_SELECTION_CHANGED', '当前 PSB 远程工作区未检测到可提审的 P4 仓库。');
+              }
               beforeDispatch();
               return {
                 ...target,
@@ -883,29 +1107,18 @@ function createNativeVcsRuntime() {
             return { ...target, scope: { ...target.scope, workspacePath: root, files } };
           }
           if (psb) {
-            const entries = await psbGitCandidates();
+            let entries = psbGitRefreshed ? await psbGitCandidates(false) : await psbGitCandidates(true);
             const id = target.scope.instanceId;
             const sub = target.scope.submodulePath;
-            if (!id) throwReviewError('MEKA_REVIEW_SELECTION_CHANGED', '当前 PSB 远程工作区未检测到可提审的 Git 仓库。');
-            const byId = entries.find(row => row.canonicalId === id);
-            let entry: PsbGitEntry | undefined;
-            if (byId) {
-              if (byId.submodulePath !== undefined) {
-                if (sub !== undefined && sub !== byId.submodulePath) {
-                  throwReviewError('MEKA_REVIEW_INVALID_INPUT', '指定的 instanceId 与 submodulePath 不一致。');
-                }
-                entry = byId;
-              } else if (sub !== undefined) {
-                entry = entries.find(row => row.submodulePath === sub);
-                if (!entry) throwReviewError('MEKA_REVIEW_INVALID_INPUT', '指定的 instanceId 与 submodulePath 不匹配。');
-              } else {
-                entry = byId;
-              }
-            } else if (id === directGitId && sub !== undefined) {
-              entry = entries.find(row => row.submodulePath === sub);
-              if (!entry) throwReviewError('MEKA_REVIEW_SELECTION_CHANGED', 'The PSB Git repository is outside the active task.');
-            } else {
-              throwReviewError('MEKA_REVIEW_SELECTION_CHANGED', 'The PSB Git repository is outside the active task.');
+            if (!id && !sub) throwReviewError('MEKA_REVIEW_SELECTION_CHANGED', '当前 PSB 远程工作区未检测到可提审的 Git 仓库。');
+            const matched = matchPsbGitEntry(entries, id, sub);
+            if (!matched.ok) throwReviewError(matched.code, matched.message);
+            const { entry } = matched;
+            if (entry.changedFilesCount === 0) {
+              await diagnoseEmptyPsbGitChanges({
+                ...entry,
+                targetBranch: target.scope.targetBranch ?? entry.targetBranch,
+              });
             }
             const { submodulePath: _ignored, ...restScope } = target.scope;
             return {
@@ -1028,9 +1241,14 @@ function createNativeVcsRuntime() {
           if (!authorized()) throwReviewError('MEKA_REVIEW_AUTH_REQUIRED', 'The desktop review account is unavailable.');
           return pickDesktopMekaReviewInfo(sessionId, input, authorized, signal);
         },
-        async resolveGitInstance() {
+        async resolveGitInstance(submodulePath) {
           if (psb) {
-            const entries = await psbGitCandidates();
+            const entries = await loadPsbGitCandidates();
+            const normalizedSub = normalizeRelPath(submodulePath);
+            if (normalizedSub !== undefined) {
+              const bySub = entries.filter(row => row.submodulePath === normalizedSub);
+              if (bySub.length === 1) return { instanceId: bySub[0].canonicalId };
+            }
             if (entries.length === 1) return { instanceId: entries[0].canonicalId };
             return { instances: toPsbInstances(entries), source: 'psb' as const };
           }
@@ -1040,9 +1258,10 @@ function createNativeVcsRuntime() {
         },
         async resolveGitExecInstance(explicit, submodulePath) {
           if (psb) {
-            if (explicit === undefined && submodulePath === undefined) {
-              const entries = await psbGitCandidates();
-              if (entries.some(row => row.rootCheckout)) return { instanceId: directGitId! };
+            const normalizedSub = normalizeRelPath(submodulePath);
+            if (explicit === undefined && normalizedSub === undefined) {
+              const entries = await psbGitExecCandidates();
+              if (entries.some(row => row.submodulePath === undefined)) return { instanceId: directGitId! };
               if (entries.length === 1) {
                 const sub = entries[0].submodulePath;
                 return { instanceId: directGitId!, ...(sub !== undefined ? { submodulePath: sub } : {}) };
@@ -1057,14 +1276,19 @@ function createNativeVcsRuntime() {
               return { instanceId: directGitId! };
             }
             if (explicit === undefined || explicit === directGitId) {
-              return { instanceId: directGitId!, ...(submodulePath !== undefined ? { submodulePath } : {}) };
+              return { instanceId: directGitId!, ...(normalizedSub !== undefined ? { submodulePath: normalizedSub } : {}) };
             }
-            const entry = (await psbGitCandidates()).find(row => row.canonicalId === explicit);
-            if (!entry) throwReviewError('MEKA_REVIEW_SELECTION_CHANGED', 'Git 操作必须在当前 PSB 会话的工作区内执行。');
-            if (submodulePath !== undefined && entry.submodulePath !== undefined && submodulePath !== entry.submodulePath) {
-              throwReviewError('MEKA_REVIEW_INVALID_INPUT', '指定的 instanceId 与 submodulePath 不一致。');
+            const entries = await psbGitExecCandidates();
+            const matched = matchPsbGitEntry(entries, explicit, normalizedSub);
+            if (!matched.ok) {
+              throwReviewError(
+                matched.code,
+                matched.code === 'MEKA_REVIEW_SELECTION_CHANGED'
+                  ? 'Git 操作必须在当前 PSB 会话的工作区内执行。'
+                  : matched.message,
+              );
             }
-            const resolvedSubmodule = entry.submodulePath ?? submodulePath;
+            const resolvedSubmodule = matched.entry.submodulePath ?? normalizedSub;
             return { instanceId: directGitId!, ...(resolvedSubmodule !== undefined ? { submodulePath: resolvedSubmodule } : {}) };
           }
           if (explicit !== undefined) return { instanceId: explicit, ...(submodulePath !== undefined ? { submodulePath } : {}) };
@@ -1078,7 +1302,7 @@ function createNativeVcsRuntime() {
           return (await gitBindings()).size ? undefined : { instanceId: directGitId!, ...(submodulePath !== undefined ? { submodulePath } : {}) };
         },
         async listGitInstances() {
-          if (psb) return toPsbInstances(await psbGitCandidates());
+          if (psb) return toPsbInstances(await loadPsbGitCandidates());
           return namedGitInstances(await gitBindings());
         },
         async listP4Workspaces() {
@@ -1106,17 +1330,76 @@ function createNativeVcsRuntime() {
               }
               const ws = await resolveRemoteWorkspaceCtx();
               if (ws?.isIsolated) {
-                if (input.submodulePath) {
-                  execFailure(
-                    'MEKA_VCS_INVALID_INPUT',
-                    '隔离远程工作区的 Git fetch/pull 由控制面整仓同步，暂不支持指定 submodulePath。',
-                  );
-                }
                 if (isGitFetch && input.action === 'write' && input.args && input.args.length > 0) {
                   execFailure(
                     'MEKA_VCS_INVALID_INPUT',
                     '隔离远程工作区的 Git fetch 由控制面托管，暂不支持自定义 args 参数。',
                   );
+                }
+                if (input.submodulePath) {
+                  const normalizedSub = normalizeRelPath(input.submodulePath);
+                  const syncAction = isGitFetch ? 'fetch' : 'pull';
+                  const catalogue = typeof ws.service.mekaWorkspaceVcs === 'function'
+                    ? await ws.service.mekaWorkspaceVcs({ action: 'readCatalogue', workspaceId: ws.workspaceId })
+                    : { kind: 'unavailable' as const };
+                  beforeDispatch();
+                  let fallbackToWorkspaceSync = false;
+                  if (catalogue.kind === 'catalogue' && normalizedSub) {
+                    const gitRepos = catalogue.repositories.filter(row => row.kind === 'git' && row.available);
+                    const repo = gitRepos.find(row =>
+                      normalizeRelPath(row.relPath) === normalizedSub || row.id === 'git:' + normalizedSub);
+                    const soleMatchingGitRepo = Boolean(repo && gitRepos.length === 1);
+                    const canPerRepoSync = Boolean(
+                      repo
+                      && catalogue.singleRepositorySnapshot === true
+                      && Array.isArray(catalogue.repositorySyncActions)
+                      && catalogue.repositorySyncActions.includes(syncAction),
+                    );
+                    if (canPerRepoSync && repo) {
+                      const syncOutcome = await ws.service.mekaWorkspaceVcs({
+                        action: syncAction,
+                        workspaceId: ws.workspaceId,
+                        repositoryId: repo.id,
+                      });
+                      beforeDispatch();
+                      if (syncOutcome.kind === 'accepted') {
+                        const summary = redactToolOutput(syncOutcome.resultZh || (isGitFetch ? 'Git fetch 完成' : 'Git pull 完成'));
+                        return {
+                          executed: true,
+                          ok: true,
+                          exitCode: 0,
+                          operationId: syncOutcome.operationId,
+                          stdout: summary,
+                          stderr: '',
+                        };
+                      }
+                      if (syncOutcome.kind === 'rejected') {
+                        const message = redactToolOutput(syncOutcome.errorZh || syncOutcome.resultZh || '远程 Git 同步被拒绝');
+                        return { executed: true, ok: false, exitCode: 1, stdout: '', stderr: message };
+                      }
+                      if (syncOutcome.kind !== 'mekaReadUnsupported') {
+                        return { executed: true, ok: false, exitCode: 1, stdout: '', stderr: `远程 Git 同步状态未知（${syncOutcome.kind}）` };
+                      }
+                      fallbackToWorkspaceSync = soleMatchingGitRepo;
+                    } else {
+                      fallbackToWorkspaceSync = soleMatchingGitRepo;
+                    }
+                  } else if (normalizedSub) {
+                    let known: PsbGitEntry[] = [];
+                    try {
+                      known = await loadPsbGitCandidates();
+                    } catch (error) {
+                      if (executionSignal.aborted) throw error;
+                    }
+                    beforeDispatch();
+                    fallbackToWorkspaceSync = known.length === 1 && known[0].submodulePath === normalizedSub;
+                  }
+                  if (!fallbackToWorkspaceSync) {
+                    execFailure(
+                      'MEKA_VCS_INVALID_INPUT',
+                      '隔离远程工作区的 Git fetch/pull 由控制面整仓同步，暂不支持指定 submodulePath。',
+                    );
+                  }
                 }
                 const syncResult = await ws.service.mekaWorkspaceSync(
                   ws.workspaceId,
@@ -1129,8 +1412,15 @@ function createNativeVcsRuntime() {
                 return formatRemoteGitSyncResult(syncResult);
               }
             }
-            return executeWorkspaceGit(input, { workspacePath: boundPath(), signal: executionSignal,
+            const execResult = await executeWorkspaceGit(input, { workspacePath: boundPath(), signal: executionSignal,
               assertCurrent: beforeDispatch, remote, headless: Boolean(automation) });
+            if (psb && execResult.ok && input.action === 'write' && input.subcommand === 'commit') {
+              return {
+                ...execResult,
+                reviewNote: '注意：PSB Git 提审器仅将工作区未提交改动纳入审查。如需发起 MR 提审，请勿先 commit，或在提审前使用 reset --soft 回到未提交状态。',
+              };
+            }
+            return execResult;
           }
           await authorizeGit(input.instanceId);
           const target = { instanceId: input.instanceId, submodulePath: input.submodulePath };
@@ -1154,19 +1444,42 @@ function createNativeVcsRuntime() {
         async gitReview(input, identity, beginPublication) {
           if (psb || input.instanceId.startsWith('psb:') || input.instanceId.startsWith('psb-proj:')) {
             if (!psb) throwReviewError('MEKA_REVIEW_SELECTION_CHANGED', 'The PSB Git repository is outside the active task.');
-            const entry = (await psbGitCandidates()).find(row => row.canonicalId === input.instanceId);
-            if (!entry) throwReviewError('MEKA_REVIEW_SELECTION_CHANGED', 'The PSB Git repository is outside the active task.');
-            if (input.submodulePath !== undefined && input.submodulePath !== entry.submodulePath) {
-              throwReviewError('MEKA_REVIEW_INVALID_INPUT', '指定的 instanceId 与 submodulePath 不一致。');
+            let entries = await loadPsbGitCandidates();
+            let resolved = matchPsbGitEntry(entries, input.instanceId, input.submodulePath);
+            if (!resolved.ok && !psbGitRefreshed) {
+              entries = await psbGitCandidates(true);
+              resolved = matchPsbGitEntry(entries, input.instanceId, input.submodulePath);
             }
+            if (!resolved.ok) throwReviewError(resolved.code, resolved.message);
+            const { entry } = resolved;
             const { candidates } = await review.listCandidates({ sessionId, jiraKey: identity.jiraKey, scope: 'remote', refreshRemoteVcs: true });
-            const matched = candidates.filter(row => row.targetType === 'psb_remote_git'
-              && row.targetKey === entry.targetKey
-              && (row.repositoryId ?? undefined) === entry.repositoryId);
+            const psbCandidates = candidates.filter(row => row.targetType === 'psb_remote_git');
+            let matched = psbCandidates.filter(row =>
+              row.targetKey === entry.targetKey && (row.repositoryId ?? undefined) === entry.repositoryId);
+            if (matched.length === 0) {
+              matched = psbCandidates.filter(row => psbCanonicalId(row) === entry.canonicalId);
+            }
+            if (matched.length === 0 && entry.submodulePath !== undefined) {
+              matched = psbCandidates.filter(row =>
+                psbSubmodulePath(row) === entry.submodulePath && row.repoKey === entry.repoKey);
+            }
             if (matched.length !== 1) {
+              const available = psbCandidates.map(row =>
+                `${redactSubmitCredentials(row.displayName || row.repoKey)} (${psbCanonicalId(row)})`).join('；');
               throwReviewError('MEKA_REVIEW_SELECTION_CHANGED', matched.length > 1
-                ? '检测到多个匹配的 PSB Git 仓库，请重新发现后重试。'
-                : '未在当前 PSB 会话中找到对应的可提审 Git 仓库，请重新扫描后重试。');
+                ? `检测到多个匹配的 PSB Git 仓库（${available}），请重新发现后重试。`
+                : available
+                  ? `未在当前 PSB 会话中找到对应的可提审 Git 仓库（目标 ${redactSubmitCredentials(entry.canonicalId)}）。当前可用仓库：${available}`
+                  : '未在当前 PSB 会话中找到对应的可提审 Git 仓库，请重新扫描后重试。');
+            }
+            if (matched[0].changedFiles.length === 0) {
+              await diagnoseEmptyPsbGitChanges({
+                displayName: matched[0].displayName,
+                repoKey: matched[0].repoKey,
+                submodulePath: psbSubmodulePath(matched[0]) ?? entry.submodulePath,
+                branch: matched[0].branch,
+                targetBranch: input.targetBranch ?? matched[0].targetBranch,
+              });
             }
             return publish(matched[0], input.paths, input, identity, { targetBranch: input.targetBranch, beginPublication });
           }
