@@ -43,9 +43,11 @@ function expectUnifiedGuidance(prompt: string): void {
   expect(prompt).toContain(MEKA_PSB_WORKSPACE_VCS_MARKER);
   expect(prompt).toContain('meka_p4_exec');
   expect(prompt).toContain('meka_git_exec');
+  expect(prompt).toContain('meka_review_lookup');
   expect(prompt).toContain('meka_pick_review_info');
   expect(prompt).toContain('meka_p4_request_review');
   expect(prompt).toContain('meka_git_request_mr');
+  expect(prompt).toContain('git commit');
   expect(prompt).toContain('p4 edit');
   expect(prompt).toContain('p4 add');
   expect(prompt).toContain('p4 protect');

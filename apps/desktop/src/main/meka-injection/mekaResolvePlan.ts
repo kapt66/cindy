@@ -164,7 +164,8 @@ function mekaPsbWorkspaceVcsPrompt(): string {
     '当前为 PSB 隔离远程工作区（零凭据，免 `p4 edit` / `p4 add`）。',
     '- 所有 Perforce 操作统一使用 `meka_p4_exec`（严禁在 Shell 直接执行 `p4`）。',
     '- Git 远端同步与操作统一使用 `meka_git_exec`（严禁在 Shell 直接执行 `git push` / `git fetch` / `git pull`）。',
-    '- 提审统一使用 `meka_pick_review_info` + `meka_p4_request_review` / `meka_git_request_mr`。',
+    '- 提审统一使用 `meka_pick_review_info` + `meka_p4_request_review` / `meka_git_request_mr`；Git 提审前不要先执行 `git commit`，保持改动在工作区未提交状态。',
+    '- 若工作区包含子目录 Git 仓或子模块，先用 `meka_review_lookup(mode: "instances")` 获取各仓库的 `instanceId` 与 `submodulePath`，逐仓独立确认并提审。',
     '- 严禁要求用户配置 P4 账号、SSH 私钥或 `p4 protect`。',
     '[/MEKA_PSB_WORKSPACE_VCS]',
   ].join('\n');

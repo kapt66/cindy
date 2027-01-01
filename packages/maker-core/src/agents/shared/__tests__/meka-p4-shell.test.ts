@@ -62,6 +62,7 @@ describe('Meka Git review shell guidance', () => {
     expect(reason).toContain('meka_git_exec');
     expect(reason).toContain('meka_pick_review_info');
     expect(reason).toContain('meka_git_request_mr');
+    expect(reason).toContain('do not run git commit before requesting review');
     expect(reason).toContain('Jira key and reviewers');
     expect(mekaReviewShellGuidance(tool, { command }, false, mekaGitReviewRequired(undefined))).toBeUndefined();
   });

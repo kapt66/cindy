@@ -48,7 +48,7 @@ export function mekaReviewShellGuidance(
         return;
       } else if (!arg.startsWith('-')) {
         if (gitGuard && /^(?:commit|push)$/u.test(arg) && !/^['"]?--?h(?:elp)?['"]?$/u.test(args[index + 1] ?? '')) {
-          return '[MEKA_GIT_REVIEW_REQUIRED] Inspect or sync changes with meka_git_exec, and publish with meka_pick_review_info + meka_git_request_mr. Confirm the Jira key and reviewers with the user before requesting review.';
+          return '[MEKA_GIT_REVIEW_REQUIRED] Inspect or sync changes with meka_git_exec, and publish uncommitted working-tree changes directly with meka_pick_review_info + meka_git_request_mr (do not run git commit before requesting review). Confirm the Jira key and reviewers with the user before requesting review.';
         }
         if (remoteGitSyncGuard && /^(?:fetch|pull)$/u.test(arg) && !/^['"]?--?h(?:elp)?['"]?$/u.test(args[index + 1] ?? '')) {
           return '[MEKA_GIT_REVIEW_REQUIRED] Sync remote Git changes with meka_git_exec instead of running git fetch or git pull directly in the shell.';
