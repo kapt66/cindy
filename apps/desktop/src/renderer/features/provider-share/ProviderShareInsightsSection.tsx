@@ -1,11 +1,12 @@
 import { ChevronRight } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { SettingsCard } from '@/components/ui/settings-rows';
 import { cn } from '@/lib/utils';
 import { Collapse } from '@/components/ui/collapse';
 import { QuotaHoverCard } from '@/components/status/QuotaHoverCard';
 import { CreditPoolRowView } from '@/features/billing/CreditPoolRowView';
 import { formatBillingAmount } from '@/features/billing/money';
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ProviderShareReceived } from '@cindy/device-link';
 import { useOptionalAuthUser } from '@/contexts/AuthContext';
@@ -20,12 +21,13 @@ import type {
   ProviderShareUsageDetails,
 } from '../../../shared/providerShareInsights';
 import { quotaWindowLabel } from '@/components/status/usageCardModel';
+import { normalizeMekaHubSingleShareUsage } from './mekaHubUsageMerge';
 import { ProviderUsageSection } from './ProviderUsageSection';
 import { formatShareTokens } from './providerShareFormat';
 import { useShareTimeFormat } from './useShareTimeFormat';
 import { useProviderShareSource } from './providerShareSource';
 
-type InsightsVariant = 'page' | 'groupMember';
+type InsightsVariant = 'page' | 'groupMember' | 'usageSubpage';
 
 export function ProviderShareInsightsSection({
   share,
@@ -82,11 +84,12 @@ function InsightsView({
     view: ProviderShareInsights | null;
     error: string | null;
   } | null>(null);
-  const [expanded, setExpanded] = useState(Boolean(defaultUsageExpanded));
+  const alwaysIncludeUsage = variant === 'usageSubpage';
+  const [expanded, setExpanded] = useState(alwaysIncludeUsage || Boolean(defaultUsageExpanded));
   const [usageFailed, setUsageFailed] = useState(false);
   const available = share.status === 'active' && share.hostCapable;
   const valid = useRef(available);
-  const expandedRef = useRef(Boolean(defaultUsageExpanded));
+  const expandedRef = useRef(alwaysIncludeUsage || Boolean(defaultUsageExpanded));
   const generation = useRef(0);
   const source = useProviderShareSource();
   const command = useRef(source?.command ?? window.electronAPI.providerShare.command);
@@ -96,9 +99,11 @@ function InsightsView({
     let reading = false;
     const clear = (error: string | null) => {
       setResult({ identity, owner, view: null, error });
-      expandedRef.current = false;
       setUsageFailed(false);
-      setExpanded(false);
+      if (!alwaysIncludeUsage) {
+        expandedRef.current = false;
+        setExpanded(false);
+      }
     };
     const load = async () => {
       if (
@@ -111,18 +116,19 @@ function InsightsView({
         return;
       reading = true;
       const current = ++generation.current;
+      const wantUsage = alwaysIncludeUsage || (expanded && expandedRef.current);
       try {
         const view = await command.current({
           action: 'insights',
           shareId: share.shareId,
-          includeUsage: expanded && expandedRef.current,
+          includeUsage: wantUsage,
         });
         if (alive && current === generation.current && isDataOwnerGenerationCurrent(owner)) {
           setResult({ identity, owner, view, error: null });
           if (!view.capabilities.usage) setUsageFailed(false);
-          else if (expanded && expandedRef.current)
+          else if (wantUsage)
             setUsageFailed(view.status.usage === 'unavailable');
-          if (!view.capabilities.usage || view.status.usage === 'unavailable') {
+          if (!alwaysIncludeUsage && (!view.capabilities.usage || view.status.usage === 'unavailable')) {
             expandedRef.current = false;
             setExpanded(false);
           }
@@ -180,7 +186,7 @@ function InsightsView({
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', visibility);
     };
-  }, [available, expanded, identity, owner, share.shareId]);
+  }, [alwaysIncludeUsage, available, expanded, identity, owner, share.shareId]);
   const current =
     result?.identity === identity && isDataOwnerGenerationCurrent(result.owner) ? result : null;
   const view = available ? current?.view : null;
@@ -225,6 +231,15 @@ function InsightsView({
           </div>
         )}
       </div>
+    );
+  }
+  if (variant === 'usageSubpage') {
+    return (
+      <UsageSubpageInsightsView
+        share={share}
+        view={view}
+        error={error ?? null}
+      />
     );
   }
   return (
@@ -345,6 +360,172 @@ function InsightsView({
         </>
       ) : null}
     </section>
+  );
+}
+
+function UsageSubpageInsightsView({
+  share,
+  view,
+  error,
+}: {
+  share: ProviderShareReceived;
+  view: ProviderShareInsights | null | undefined;
+  error: string | null;
+}) {
+  const { t } = useTranslation();
+  const time = useShareTimeFormat();
+  const normalizedUsage = useMemo(
+    () =>
+      view?.status.usage === 'ready' && view.usage
+        ? normalizeMekaHubSingleShareUsage(view.usage)
+        : null,
+    [view],
+  );
+  const hasTokenLimit = Boolean(
+    view?.memberTokenLimit?.enabled && view.memberTokenLimit.limitTokens !== null,
+  );
+  const hasBudget = Boolean(view?.memberBudget?.enabled);
+
+  return (
+    <div data-testid="provider-share-usage-subpage">
+      {(hasTokenLimit || hasBudget) && (
+        <SettingsCard
+          className="mt-4 space-y-4 px-5 py-4"
+          data-testid="provider-share-usage-subpage-limits"
+        >
+          {hasTokenLimit && view?.memberTokenLimit && (
+            <div className="space-y-1.5">
+              <h3 className="text-13 font-medium text-[var(--text-primary)]">
+                {t('providerShare.memberTokenLimit.yourLimit')}
+              </h3>
+              <div className="text-12 tabular-nums text-[var(--text-secondary)]">
+                {view.memberTokenLimit.usedTokens === null
+                  ? t('providerShare.memberTokenLimit.progressUnavailable', {
+                      limit: formatShareTokens(view.memberTokenLimit.limitTokens!),
+                    })
+                  : t('providerShare.memberTokenLimit.progress', {
+                      used: formatShareTokens(view.memberTokenLimit.usedTokens),
+                      limit: formatShareTokens(view.memberTokenLimit.limitTokens!),
+                    })}
+              </div>
+              {view.memberTokenLimit.blocked && (
+                <div className="text-12 text-[var(--text-secondary)]">
+                  {t('providerShare.memberTokenLimit.paused')}
+                </div>
+              )}
+              <p className="text-12 text-[var(--text-tertiary)]">
+                {t('providerShare.memberTokenLimit.window', {
+                  start: view.memberTokenLimit.windowStart,
+                  end: view.memberTokenLimit.windowEnd,
+                })}
+              </p>
+            </div>
+          )}
+          {hasBudget && view?.memberBudget && (
+            <div className="space-y-3">
+              <h3 className="text-13 font-medium text-[var(--text-primary)]">
+                {t('providerShare.memberBudget.yourBudget')}
+              </h3>
+              {view.memberBudget.rules.map((rule) => (
+                <div key={rule.id} className="space-y-1">
+                  <div className="break-words text-13 text-[var(--text-primary)]">
+                    {rule.models.join(' + ')}
+                  </div>
+                  <div className="text-12 text-[var(--text-secondary)]">
+                    {rule.usedPercent === null
+                      ? t(`providerShare.memberBudget.${view.memberBudget!.state}`)
+                      : t('providerShare.memberBudget.progress', {
+                          used: rule.usedPercent.toFixed(1),
+                          limit: rule.limitPercent,
+                        })}
+                  </div>
+                  {rule.blocked && (
+                    <div className="text-12 text-[var(--text-secondary)]">
+                      {t('providerShare.memberBudget.paused')}
+                    </div>
+                  )}
+                </div>
+              ))}
+              {view.memberBudget.recommendedModel && (
+                <p className="break-words text-12 text-[var(--text-secondary)]">
+                  {t('providerShare.memberBudget.recommendation', {
+                    model: view.memberBudget.recommendedModel,
+                  })}
+                </p>
+              )}
+              <p className="text-12 text-[var(--text-tertiary)]">
+                {t('providerShare.memberBudget.window', {
+                  start: view.memberBudget.windowStart,
+                  end: view.memberBudget.windowEnd,
+                })}
+              </p>
+            </div>
+          )}
+        </SettingsCard>
+      )}
+      {error ? (
+        <SettingsCard
+          className="mt-4 px-5 py-4"
+          data-testid="provider-share-usage-subpage-status"
+        >
+          <p role="status" className="text-13 text-[var(--text-secondary)]">
+            {t(`providerShare.insights.${error}`)}
+          </p>
+        </SettingsCard>
+      ) : !view ? (
+        <ProviderUsageSection
+          providerId={share.providerId}
+          sharedUsage={null}
+          history={null}
+          status="loading"
+          legacyOwn={null}
+          members={[]}
+          selfDeviceName={null}
+          groupConfig={null}
+          time={time}
+        />
+      ) : !view.capabilities.usage ? (
+        <SettingsCard
+          className="mt-4 px-5 py-4"
+          data-testid="provider-share-usage-subpage-status"
+        >
+          <p role="status" className="text-13 text-[var(--text-secondary)]">
+            {t('providerShare.insights.usageNotShared')}
+          </p>
+        </SettingsCard>
+      ) : !normalizedUsage ? (
+        <SettingsCard
+          className="mt-4 px-5 py-4"
+          data-testid="provider-share-usage-subpage-status"
+        >
+          <p role="status" className="text-13 text-[var(--text-secondary)]">
+            {t('providerShare.insights.usageUnavailable')}
+          </p>
+        </SettingsCard>
+      ) : (
+        <>
+          <p className="mt-4 text-12 leading-[1.5] text-[var(--text-secondary)]">
+            {t('providerShare.insights.usageNote')}
+          </p>
+          {normalizedUsage.parties.some((party) => party.isRelay) && (
+            <p className="mt-1 text-12 leading-[1.5] text-[var(--text-secondary)]">
+              {t('providerShare.insights.relayNote')}
+            </p>
+          )}
+          <ProviderUsageSection
+            providerId={share.providerId}
+            sharedUsage={normalizedUsage}
+            history={null}
+            status="ready"
+            legacyOwn={null}
+            members={[]}
+            selfDeviceName={null}
+            groupConfig={null}
+            time={time}
+          />
+        </>
+      )}
+    </div>
   );
 }
 

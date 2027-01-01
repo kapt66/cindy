@@ -5,19 +5,22 @@ import { Button } from '@/components/ui/button';
 import { Tip } from '@/components/ui/tooltip';
 
 export function ProviderShareEntryButton({
+  label,
   groupSize,
   pendingCount,
   onOpen,
 }: {
+  label?: string;
   groupSize: number | null;
   pendingCount: number;
   onOpen: () => void;
 }) {
   const { t } = useTranslation();
-  const label =
-    groupSize === null
+  const resolvedLabel =
+    label ??
+    (groupSize === null
       ? t('providerShare.entry.label')
-      : t('settings.providers.remote.groupBadge', { count: groupSize });
+      : t('settings.providers.remote.groupBadge', { count: groupSize }));
   const pending = pendingCount > 0 ? t('providerShare.entry.pending', { count: pendingCount }) : null;
   return (
     <Tip text={pending}>
@@ -26,11 +29,11 @@ export function ProviderShareEntryButton({
         size="sm"
         compact
         data-testid="provider-share-entry"
-        aria-label={pending ? `${label} · ${pending}` : undefined}
+        aria-label={pending ? `${resolvedLabel} · ${pending}` : undefined}
         onClick={onOpen}
         className="max-w-[240px] pr-2"
       >
-        <span className="min-w-0 truncate">{label}</span>
+        <span className="min-w-0 truncate">{resolvedLabel}</span>
         <ChevronRight size={14} aria-hidden className="shrink-0 text-[var(--text-tertiary)]" />
         {pending && (
           <span

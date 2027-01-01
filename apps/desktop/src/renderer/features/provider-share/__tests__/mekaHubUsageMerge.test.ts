@@ -8,8 +8,11 @@ import type {
 } from '../../../../shared/providerShare';
 import type { ProviderShareUsageDetails } from '../../../../shared/providerShareInsights';
 import {
+  hasPartyActivity,
+  MEKA_HUB_RELAY_PARTY_KEY,
   MEKA_HUB_SELF_PARTY_KEY,
   mergeMekaHubUsageSources,
+  normalizeMekaHubSingleShareUsage,
   type MekaHubUsageSourceInput,
 } from '../mekaHubUsageMerge';
 import { summarizeUsageRows } from '../providerUsageStats';
@@ -142,7 +145,7 @@ describe('mergeMekaHubUsageSources', () => {
     expect(selfParty?.days).toHaveLength(2);
   });
 
-  it('namespaces non-self parties by sourceId so identical bare memberId or displayName never collide across sources', () => {
+  it('merges same person and relays across own_device and share sources without source suffixes while preserving owner notes', () => {
     const sourceA = makeSource({
       sourceId: 'src-a',
       bindMode: 'own_device',
@@ -230,9 +233,9 @@ describe('mergeMekaHubUsageSources', () => {
         {
           key: 'member:shared-id',
           displayName: 'Alice',
-          avatarUrl: null,
+          avatarUrl: 'https://cdn.example.com/alice.png',
           isYou: false,
-          isOwner: false,
+          isOwner: true,
           isRelay: false,
           lastUsedAt: 200,
           days: [
@@ -279,22 +282,21 @@ describe('mergeMekaHubUsageSources', () => {
       { source: sourceB, status: 'ready', sharedUsage: sharedUsageB },
     ]);
 
-    const keys = result.usage?.parties.map((p) => p.key) ?? [];
-    expect(keys).toHaveLength(4);
-    expect(new Set(keys).size).toBe(4);
-    expect(keys).toContain('person:global:alice');
-    expect(keys).toContain('relay:relay-1');
-    expect(keys).toContain('src-b:member:shared-id');
-    expect(keys).toContain('src-b:relay:relay-1');
+    const parties = result.usage?.parties ?? [];
+    expect(parties.map((p) => p.key)).toEqual(['person:alice', MEKA_HUB_RELAY_PARTY_KEY]);
 
-    const aliceA = result.usage?.parties.find((p) => p.key === 'person:global:alice');
-    const aliceB = result.usage?.parties.find((p) => p.key === 'src-b:member:shared-id');
-    expect(aliceA?.displayName).toBe('Design');
-    expect(aliceB?.displayName).toBe('Alice (Claude B · Box B)');
-    const relayA = result.usage?.parties.find((p) => p.key === 'relay:relay-1');
-    const relayB = result.usage?.parties.find((p) => p.key === 'src-b:relay:relay-1');
-    expect(relayA?.isRelay).toBe(true);
-    expect(relayB?.isRelay).toBe(true);
+    const alice = parties[0]!;
+    expect(alice.displayName).toBe('Design');
+    expect(alice.avatarUrl).toBe('https://cdn.example.com/alice.png');
+    expect(alice.isOwner).toBe(true);
+    expect(alice.lastUsedAt).toBe(200);
+    expect(alice.days).toHaveLength(2);
+
+    const relay = parties[1]!;
+    expect(relay.isRelay).toBe(true);
+    expect(relay.displayName).toBe('');
+    expect(relay.lastUsedAt).toBe(150);
+    expect(relay.days).toHaveLength(2);
   });
 
   it('preserves raw mixed-currency days so upstream summarizeUsageRows mixedCurrency guard activates', () => {
@@ -516,7 +518,7 @@ describe('mergeMekaHubUsageSources', () => {
     const filtered = mergeMekaHubUsageSources([
       { source, status: 'ready', history, members: activeMembers },
     ]);
-    expect(filtered.usage?.parties.map((p) => p.key)).toEqual(['person:global:bob']);
+    expect(filtered.usage?.parties.map((p) => p.key)).toEqual(['person:bob']);
     expect(filtered.usage?.parties[0]?.displayName).toBe('Bob');
 
     const fallback = mergeMekaHubUsageSources([
@@ -690,7 +692,7 @@ describe('mergeMekaHubUsageSources', () => {
 
     expect(result.usage?.parties).toHaveLength(1);
     const merged = result.usage!.parties[0]!;
-    expect(merged.key).toBe('person:cn:xiajingjing');
+    expect(merged.key).toBe('person:xiajingjing');
     expect(merged.displayName).toBe('夏静静');
     expect(merged.displayName).not.toContain('(');
     expect(merged.avatarUrl).toBe('https://cdn.example.com/xjj.png');
@@ -796,9 +798,9 @@ describe('mergeMekaHubUsageSources', () => {
     const parties = result.usage?.parties ?? [];
     expect(parties).toHaveLength(3);
     expect(parties.map((p) => p.key)).toEqual([
-      'person:cn:alex',
-      'person:cn:alex#1',
-      'person:global:alex',
+      'person:alex',
+      'person:alex#1',
+      'person:alex#2',
     ]);
     for (const party of parties) {
       expect(party.displayName).not.toContain('(');
@@ -925,30 +927,32 @@ describe('mergeMekaHubUsageSources', () => {
 
     const parties = result.usage?.parties ?? [];
     expect(parties.map((p) => p.key)).toEqual([
-      'relay:relay-shared-dev',
+      MEKA_HUB_RELAY_PARTY_KEY,
       'src-r2:member:same-raw-id',
       'src-r1:member:same-raw-id',
     ]);
     const relay = parties[0]!;
     expect(relay.isRelay).toBe(true);
-    expect(relay.displayName).toBe('Office Mac');
+    expect(relay.displayName).toBe('');
     expect(relay.lastUsedAt).toBe(900);
     expect(relay.days).toHaveLength(2);
   });
 
-  it('keeps non-self consumer share anonymized parties isolated with multi-source suffixes', () => {
+  it('merges non-self consumer share parties per person across sources without source suffixes and filters unused members', () => {
     const share1 = makeSource({
       sourceId: 'src-s1',
       bindMode: 'share',
       providerName: 'OpenAI',
-      hostDeviceName: 'Alice Mac',
+      hostDeviceName: 'Oregon',
+      customName: '美国云主机',
       cindyShareId: 'sh-1',
     });
     const share2 = makeSource({
       sourceId: 'src-s2',
       bindMode: 'share',
       providerName: 'Claude',
-      hostDeviceName: 'Bob Studio',
+      hostDeviceName: 'Intranet',
+      customName: '内网主机',
       cindyShareId: 'sh-2',
     });
 
@@ -961,8 +965,30 @@ describe('mergeMekaHubUsageSources', () => {
           coverageStart: '2026-10-10',
           parties: [
             {
-              key: 'member-1',
-              displayName: '成员 1',
+              key: 'owner',
+              displayName: 'zhouwenkang',
+              avatarUrl: 'https://cdn.example.com/zwk.png',
+              isYou: false,
+              isOwner: true,
+              isRelay: false,
+              lastUsedAt: 300,
+              days: [
+                {
+                  day: '2026-10-20',
+                  kind: 'codex',
+                  model: 'gpt-5-codex',
+                  turns: 1,
+                  inputTokens: 500,
+                  outputTokens: 0,
+                  cacheReadTokens: 0,
+                  cacheCreateTokens: 0,
+                  amount: null,
+                },
+              ],
+            },
+            {
+              key: 'hash-fls-1',
+              displayName: 'fanlesheng',
               avatarUrl: null,
               isYou: false,
               isOwner: false,
@@ -982,6 +1008,16 @@ describe('mergeMekaHubUsageSources', () => {
                 },
               ],
             },
+            {
+              key: 'hash-unused-1',
+              displayName: 'xuyun',
+              avatarUrl: null,
+              isYou: false,
+              isOwner: false,
+              isRelay: false,
+              lastUsedAt: null,
+              days: [],
+            },
           ],
         },
       },
@@ -993,8 +1029,30 @@ describe('mergeMekaHubUsageSources', () => {
           coverageStart: '2026-10-10',
           parties: [
             {
-              key: 'member-1',
-              displayName: '成员 1',
+              key: 'owner',
+              displayName: 'zhouwenkang',
+              avatarUrl: 'https://cdn.example.com/zwk.png',
+              isYou: false,
+              isOwner: true,
+              isRelay: false,
+              lastUsedAt: 400,
+              days: [
+                {
+                  day: '2026-10-20',
+                  kind: 'anthropic',
+                  model: 'claude-sonnet-4-5',
+                  turns: 1,
+                  inputTokens: 400,
+                  outputTokens: 0,
+                  cacheReadTokens: 0,
+                  cacheCreateTokens: 0,
+                  amount: null,
+                },
+              ],
+            },
+            {
+              key: 'hash-fls-2',
+              displayName: 'fanlesheng',
               avatarUrl: null,
               isYou: false,
               isOwner: false,
@@ -1014,6 +1072,16 @@ describe('mergeMekaHubUsageSources', () => {
                 },
               ],
             },
+            {
+              key: 'hash-unused-2',
+              displayName: 'xuyun',
+              avatarUrl: null,
+              isYou: false,
+              isOwner: false,
+              isRelay: false,
+              lastUsedAt: null,
+              days: [],
+            },
           ],
         },
       },
@@ -1021,39 +1089,289 @@ describe('mergeMekaHubUsageSources', () => {
 
     const parties = result.usage?.parties ?? [];
     expect(parties).toHaveLength(2);
-    expect(parties.map((p) => p.key)).toEqual(['src-s1:member-1', 'src-s2:member-1']);
-    expect(parties[0]?.displayName).toBe('成员 1 (OpenAI · Alice Mac)');
-    expect(parties[1]?.displayName).toBe('成员 1 (Claude · Bob Studio)');
+    expect(parties.map((p) => p.key)).toEqual(['person:zhouwenkang', 'person:fanlesheng']);
+    expect(parties[0]?.displayName).toBe('zhouwenkang');
+    expect(parties[0]?.isOwner).toBe(true);
+    expect(parties[0]?.lastUsedAt).toBe(400);
+    expect(parties[0]?.days).toHaveLength(2);
+    expect(parties[1]?.displayName).toBe('fanlesheng');
+    expect(parties[1]?.lastUsedAt).toBe(200);
+    expect(parties[1]?.days).toHaveLength(2);
+    for (const party of parties) {
+      expect(party.displayName).not.toContain('(');
+    }
   });
 
-  it('uses disambiguated source customName in multi-source party labels when configured', () => {
-    const named1 = makeSource({
-      sourceId: 'src-c1',
-      ownerName: 'Alice',
-      hostDeviceName: 'Oregon',
-      providerName: 'OpenAI',
-      customName: 'OpenAI 主力',
-      bindMode: 'share',
-    });
-    const named2 = makeSource({
-      sourceId: 'src-c2',
-      ownerName: 'Alice',
-      hostDeviceName: 'intlubtu',
-      providerName: 'OpenAI',
-      customName: 'OpenAI 备用',
-      bindMode: 'share',
-    });
-    const result = mergeMekaHubUsageSources([
+  it('never collapses distinct parties with the same displayName inside the same source and isolates cross-region avatar ambiguity', () => {
+    const share1 = makeSource({ sourceId: 'src-same', bindMode: 'share', cindyShareId: 'sh-1' });
+    const ownCn = makeSource({ sourceId: 'src-cn', bindMode: 'own_device' });
+    const ownGlobal = makeSource({ sourceId: 'src-global', bindMode: 'own_device' });
+    const shareAmb = makeSource({ sourceId: 'src-amb', bindMode: 'share', cindyShareId: 'sh-2' });
+
+    const sameSourceResult = mergeMekaHubUsageSources([
       {
-        source: named1,
+        source: share1,
         status: 'ready',
         sharedUsage: {
           todayKey: '2026-10-20',
           coverageStart: '2026-10-10',
           parties: [
             {
-              key: 'member-1',
-              displayName: '成员 1',
+              key: 'owner',
+              displayName: 'DupName',
+              avatarUrl: null,
+              isYou: false,
+              isOwner: true,
+              isRelay: false,
+              lastUsedAt: 300,
+              days: [
+                {
+                  day: '2026-10-20',
+                  kind: 'codex',
+                  model: 'gpt-5-codex',
+                  turns: 1,
+                  inputTokens: 300,
+                  outputTokens: 0,
+                  cacheReadTokens: 0,
+                  cacheCreateTokens: 0,
+                  amount: null,
+                },
+              ],
+            },
+            {
+              key: 'member-dup',
+              displayName: 'DupName',
+              avatarUrl: null,
+              isYou: false,
+              isOwner: false,
+              isRelay: false,
+              lastUsedAt: 200,
+              days: [
+                {
+                  day: '2026-10-20',
+                  kind: 'codex',
+                  model: 'gpt-5-codex',
+                  turns: 1,
+                  inputTokens: 100,
+                  outputTokens: 0,
+                  cacheReadTokens: 0,
+                  cacheCreateTokens: 0,
+                  amount: null,
+                },
+              ],
+            },
+          ],
+        },
+      },
+    ]);
+
+    expect(sameSourceResult.usage?.parties).toHaveLength(2);
+    expect(sameSourceResult.usage?.parties.map((p) => p.isOwner)).toEqual([true, false]);
+
+    const makeOwnHistory = (memberId: string, tokens: number): ProviderUsageHistoryView => ({
+      providerId: 'openai',
+      todayKey: '2026-10-20',
+      coverageStart: '2026-10-10',
+      self: { lastUsedAt: null, days: [] },
+      members: [
+        {
+          shareId: 'sh-own',
+          memberId,
+          lastUsedAt: tokens,
+          days: [
+            {
+              providerId: 'openai',
+              memberKey: null,
+              day: '2026-10-20',
+              kind: 'codex',
+              model: 'gpt-5-codex',
+              turns: 1,
+              inputTokens: tokens,
+              outputTokens: 0,
+              cacheReadTokens: 0,
+              cacheCreateTokens: 0,
+              amount: null,
+            },
+          ],
+        },
+      ],
+      relays: [],
+    });
+
+    const ambiguityResult = mergeMekaHubUsageSources([
+      {
+        source: ownCn,
+        status: 'ready',
+        members: [
+          {
+            memberId: 'm-cn',
+            displayName: 'Sam',
+            note: null,
+            avatarUrl: 'https://cdn.example.com/same.png',
+            status: 'active',
+            joinedAt: '2026-10-01T00:00:00Z',
+            lastUsedAt: 300,
+            runningTasks: 0,
+            region: 'cn',
+            models: [],
+          },
+        ],
+        history: makeOwnHistory('m-cn', 300),
+      },
+      {
+        source: ownGlobal,
+        status: 'ready',
+        members: [
+          {
+            memberId: 'm-gl',
+            displayName: 'Sam',
+            note: null,
+            avatarUrl: 'https://cdn.example.com/same.png',
+            status: 'active',
+            joinedAt: '2026-10-01T00:00:00Z',
+            lastUsedAt: 200,
+            runningTasks: 0,
+            region: 'global',
+            models: [],
+          },
+        ],
+        history: makeOwnHistory('m-gl', 200),
+      },
+      {
+        source: shareAmb,
+        status: 'ready',
+        sharedUsage: {
+          todayKey: '2026-10-20',
+          coverageStart: '2026-10-10',
+          parties: [
+            {
+              key: 'hash-sam',
+              displayName: 'Sam',
+              avatarUrl: 'https://cdn.example.com/same.png',
+              isYou: false,
+              isOwner: false,
+              isRelay: false,
+              lastUsedAt: 100,
+              days: [
+                {
+                  day: '2026-10-20',
+                  kind: 'codex',
+                  model: 'gpt-5-codex',
+                  turns: 1,
+                  inputTokens: 100,
+                  outputTokens: 0,
+                  cacheReadTokens: 0,
+                  cacheCreateTokens: 0,
+                  amount: null,
+                },
+              ],
+            },
+          ],
+        },
+      },
+    ]);
+
+    expect(ambiguityResult.usage?.parties).toHaveLength(3);
+  });
+
+  it('returns hasAnyData true with empty parties when ready sources have zero active usage and normalizes single share usage consistently', () => {
+    const share = makeSource({ sourceId: 'src-empty', bindMode: 'share', cindyShareId: 'sh-e' });
+    const mergedEmpty = mergeMekaHubUsageSources([
+      {
+        source: share,
+        status: 'ready',
+        sharedUsage: {
+          todayKey: '2026-10-20',
+          coverageStart: '2026-10-10',
+          parties: [
+            {
+              key: 'owner',
+              displayName: 'Owner',
+              avatarUrl: null,
+              isYou: false,
+              isOwner: true,
+              isRelay: false,
+              lastUsedAt: null,
+              days: [],
+            },
+          ],
+        },
+      },
+    ]);
+
+    expect(mergedEmpty.hasAnyData).toBe(true);
+    expect(mergedEmpty.includedCount).toBe(1);
+    expect(mergedEmpty.usage?.parties).toEqual([]);
+
+    expect(hasPartyActivity([], null)).toBe(false);
+    expect(hasPartyActivity([], 0)).toBe(false);
+    expect(hasPartyActivity([], 1_700_000_000_000)).toBe(true);
+    expect(
+      hasPartyActivity(
+        [
+          {
+            day: '2026-10-20',
+            kind: 'codex',
+            model: 'gpt-5-codex',
+            turns: 0,
+            inputTokens: 0,
+            outputTokens: 0,
+            cacheReadTokens: 0,
+            cacheCreateTokens: 0,
+            amount: null,
+          },
+        ],
+        null,
+      ),
+    ).toBe(false);
+    expect(
+      hasPartyActivity(
+        [
+          {
+            day: '2026-10-20',
+            kind: 'codex',
+            model: 'gpt-5-codex',
+            turns: 1,
+            inputTokens: 0,
+            outputTokens: 0,
+            cacheReadTokens: 0,
+            cacheCreateTokens: 0,
+            amount: null,
+          },
+        ],
+        null,
+      ),
+    ).toBe(true);
+    expect(
+      hasPartyActivity(
+        [
+          {
+            day: '2026-10-20',
+            kind: 'codex',
+            model: 'gpt-5-codex',
+            turns: 0,
+            inputTokens: 0,
+            outputTokens: 0,
+            cacheReadTokens: 0,
+            cacheCreateTokens: 0,
+            amount: { amount: 0.01, currency: 'USD' },
+          },
+        ],
+        null,
+      ),
+    ).toBe(true);
+
+    const reverseOrderMerge = mergeMekaHubUsageSources([
+      {
+        source: makeSource({ sourceId: 'src-share-first', bindMode: 'share', cindyShareId: 'sh-r' }),
+        status: 'ready',
+        sharedUsage: {
+          todayKey: '2026-10-20',
+          coverageStart: '2026-10-10',
+          parties: [
+            {
+              key: 'hash-alice',
+              displayName: 'alice',
               avatarUrl: null,
               isYou: false,
               isOwner: false,
@@ -1065,31 +1383,114 @@ describe('mergeMekaHubUsageSources', () => {
         },
       },
       {
-        source: named2,
+        source: makeSource({ sourceId: 'src-own-second', bindMode: 'own_device' }),
         status: 'ready',
-        sharedUsage: {
+        members: [
+          {
+            memberId: 'm-alice',
+            displayName: 'alice',
+            note: '爱丽丝',
+            avatarUrl: 'https://cdn.example.com/alice.png',
+            status: 'active',
+            joinedAt: '2026-10-01T00:00:00Z',
+            lastUsedAt: 200,
+            runningTasks: 0,
+            region: 'cn',
+            models: [],
+          },
+        ],
+        history: {
+          providerId: 'anthropic-1',
           todayKey: '2026-10-20',
           coverageStart: '2026-10-10',
-          parties: [
+          self: { lastUsedAt: null, days: [] },
+          members: [
             {
-              key: 'member-1',
-              displayName: '成员 1',
-              avatarUrl: null,
-              isYou: false,
-              isOwner: false,
-              isRelay: false,
+              shareId: 'sh-own',
+              memberId: 'm-alice',
               lastUsedAt: 200,
               days: [],
             },
           ],
+          relays: [],
         },
       },
     ]);
+    expect(reverseOrderMerge.usage?.parties).toHaveLength(1);
+    expect(reverseOrderMerge.usage?.parties[0]?.displayName).toBe('爱丽丝');
+    expect(reverseOrderMerge.usage?.parties[0]?.avatarUrl).toBe('https://cdn.example.com/alice.png');
 
-    const parties = result.usage?.parties ?? [];
-    expect(parties.map((p) => p.displayName)).toEqual([
-      '成员 1 (OpenAI 备用)',
-      '成员 1 (OpenAI 主力)',
-    ]);
+    const normalized = normalizeMekaHubSingleShareUsage({
+      todayKey: '2026-10-20',
+      coverageStart: '2026-10-01',
+      parties: [
+        {
+          key: 'owner',
+          displayName: 'Owner',
+          avatarUrl: null,
+          isYou: false,
+          isOwner: true,
+          isRelay: false,
+          lastUsedAt: 500,
+          days: [
+            {
+              day: '2026-10-20',
+              kind: 'codex',
+              model: 'gpt-5-codex',
+              turns: 1,
+              inputTokens: 900,
+              outputTokens: 0,
+              cacheReadTokens: 0,
+              cacheCreateTokens: 0,
+              amount: null,
+            },
+          ],
+        },
+        {
+          key: 'unused',
+          displayName: 'Unused',
+          avatarUrl: null,
+          isYou: false,
+          isOwner: false,
+          isRelay: false,
+          lastUsedAt: null,
+          days: [],
+        },
+        {
+          key: 'you',
+          displayName: 'Viewer',
+          avatarUrl: null,
+          isYou: true,
+          isOwner: false,
+          isRelay: false,
+          lastUsedAt: 100,
+          days: [
+            {
+              day: '2026-10-20',
+              kind: 'codex',
+              model: 'gpt-5-codex',
+              turns: 1,
+              inputTokens: 100,
+              outputTokens: 0,
+              cacheReadTokens: 0,
+              cacheCreateTokens: 0,
+              amount: null,
+            },
+          ],
+        },
+        {
+          key: 'relay',
+          displayName: '',
+          avatarUrl: null,
+          isYou: false,
+          isOwner: false,
+          isRelay: true,
+          lastUsedAt: null,
+          days: [],
+        },
+      ],
+    });
+
+    expect(normalized.parties.map((p) => p.key)).toEqual(['you', 'owner']);
   });
 });

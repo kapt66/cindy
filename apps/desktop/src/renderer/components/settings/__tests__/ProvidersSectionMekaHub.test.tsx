@@ -1065,7 +1065,63 @@ describe('ProvidersSection Meka Provider Hub integration', () => {
     fireEvent.click(screen.getByRole('button', { name: 'settings.providers.tasksInUse.close' }));
 
     const shareEntryBtn = screen.getByTestId('provider-share-entry');
+    expect(shareEntryBtn.textContent).toBe('settings.providers.mekaHub.usageManage.title');
     expect(screen.getByTestId('provider-share-entry-dot')).toBeTruthy();
     expect(shareEntryBtn.getAttribute('aria-label')).toContain('providerShare.entry.pending:{"count":4}');
+  });
+
+  it('labels the Meka Hub entry button as usage details without pending dot for pure share recipients', () => {
+    const catalog: MekaProviderHubCatalogSnapshot = {
+      ...createEmptyMekaProviderHubCatalogSnapshot(),
+      status: 'ready',
+      fetchedAt: 7000,
+      assignedGroup: { groupId: 'g-guest', name: 'Guest Pool', status: 'open' },
+      sharedSources: [
+        {
+          sourceId: 'mhs_guest_1',
+          ownerPersonId: 9,
+          ownerName: 'Owner',
+          hostDeviceId: 'dev-host',
+          hostDeviceName: 'Host Box',
+          localProviderId: 'openai',
+          providerName: 'OpenAI',
+          providerKind: 'subscription',
+          cindyShareId: 'share-guest-1',
+          deviceKey: 'share:share-guest-1',
+          bindMode: 'share',
+          membershipState: 'synced',
+          hostOnline: true,
+          sourceStatus: 'open',
+          models: [],
+        },
+      ],
+    };
+    mekaHubTesting.setSnapshot(catalog);
+
+    renderProvidersSection({
+      providers: [makeProvider('openai', 'OpenAI')],
+      pendingShareRequests: [
+        {
+          request: {
+            requestId: 'req-unrelated',
+            pairingCode: 'code-1',
+            createdAt: '2026-12-28T10:00:00Z',
+            expiresAt: '2026-12-29T10:00:00Z',
+            displayName: 'Bob',
+            avatarUrl: null,
+            region: 'cn',
+          },
+          share: { shareId: 'sh-other', providerId: 'anthropic', providerLabel: 'Anthropic' },
+        },
+      ],
+    });
+
+    const railEntry = screen.getByTestId('meka-provider-hub-rail-entry');
+    fireEvent.click(within(railEntry).getByRole('button'));
+
+    const entryBtn = screen.getByTestId('provider-share-entry');
+    expect(entryBtn.textContent).toBe('providerShare.insights.usageTitle');
+    expect(entryBtn.getAttribute('aria-label')).toBeNull();
+    expect(screen.queryByTestId('provider-share-entry-dot')).toBeNull();
   });
 });

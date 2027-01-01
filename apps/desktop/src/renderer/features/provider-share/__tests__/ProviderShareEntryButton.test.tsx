@@ -36,4 +36,20 @@ describe('ProviderShareEntryButton', () => {
     );
     expect(screen.getByTestId('provider-share-entry-dot')).toBeTruthy();
   });
+
+  it('uses an explicit label override for both visible text and pending aria-label', () => {
+    render(
+      <ProviderShareEntryButton
+        label="providerShare.insights.usageTitle"
+        groupSize={null}
+        pendingCount={1}
+        onOpen={vi.fn()}
+      />,
+    );
+    const button = screen.getByTestId('provider-share-entry');
+    expect(button.textContent).toBe('providerShare.insights.usageTitle');
+    expect(button.getAttribute('aria-label')).toBe(
+      'providerShare.insights.usageTitle · providerShare.entry.pending:1',
+    );
+  });
 });

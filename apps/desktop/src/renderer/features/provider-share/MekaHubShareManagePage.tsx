@@ -61,6 +61,7 @@ export interface MekaHubShareManagePageProps {
 }
 
 const ALL_TAB_ID = '__all__';
+const SUMMARY_REFRESH_INTERVAL_MS = 60_000;
 
 function isOwnDeviceOfflineEvaluation(kind: MekaHubSharedSourceEvaluation['kind']): boolean {
   return (
@@ -203,6 +204,11 @@ export function MekaHubShareManagePage({
     ];
   }, [activeSources, t]);
 
+  const hasOwnedActiveSource = useMemo(
+    () => activeSources.some((source) => source.bindMode !== 'share'),
+    [activeSources],
+  );
+
   const hasLocalPluginEngine = useMemo(
     () =>
       activeSources.some(
@@ -229,6 +235,7 @@ export function MekaHubShareManagePage({
             matchedShare ? matchedShare.shareId : '',
             matchedShare ? matchedShare.status : '',
             matchedShare ? (matchedShare.hostCapable ? '1' : '0') : '0',
+            matchedShare ? (matchedShare.hostOnline ? '1' : '0') : '0',
           ].join(':');
         }
         const localHost = isLocalOwnedSource(source, selfDeviceId);
@@ -266,7 +273,6 @@ export function MekaHubShareManagePage({
     selfAvatarUrl,
   };
 
-  const [summaryRefreshTick, setSummaryRefreshTick] = useState(0);
   const [summaryState, setSummaryState] = useState<{
     ownerKey: string;
     loading: boolean;
@@ -279,171 +285,211 @@ export function MekaHubShareManagePage({
     result: null,
   });
   const fetchSeqRef = useRef(0);
+  const inFlightRef = useRef(false);
+  const summaryLoaderRef = useRef<((mode: 'foreground' | 'silent') => Promise<void>) | null>(null);
 
   const owner = getDataOwnerGeneration();
   const ownerKey = `${owner.dataOwnerId ?? ''}:${owner.generation}`;
 
   const handleRefreshSummary = useCallback(() => {
-    setSummaryRefreshTick((value) => value + 1);
+    void summaryLoaderRef.current?.('foreground');
   }, []);
 
   useEffect(() => {
     if (effectiveTab !== ALL_TAB_ID || !summaryFetchKey) return;
-    const {
-      activeSources: sourcesSnapshot,
-      evaluationBySourceId: evalSnapshot,
-      receivedByShareId: receivedSnapshot,
-      selfDeviceId: selfDeviceSnapshot,
-      selfDisplayName: selfNameSnapshot,
-      selfAvatarUrl: selfAvatarSnapshot,
-    } = summaryInputsRef.current;
-    if (sourcesSnapshot.length === 0) return;
 
     let alive = true;
     const capturedOwner = getDataOwnerGeneration();
     const capturedOwnerKey = `${capturedOwner.dataOwnerId ?? ''}:${capturedOwner.generation}`;
-    const seq = ++fetchSeqRef.current;
-    const isCurrent = () =>
-      alive && seq === fetchSeqRef.current && isDataOwnerGenerationCurrent(capturedOwner);
 
-    setSummaryState((previous) => ({
-      ownerKey: capturedOwnerKey,
-      loading: true,
-      fetchableCount: previous.ownerKey === capturedOwnerKey ? previous.fetchableCount : 0,
-      result: previous.ownerKey === capturedOwnerKey ? previous.result : null,
-    }));
+    const runLoad = async (mode: 'foreground' | 'silent') => {
+      const {
+        activeSources: sourcesSnapshot,
+        evaluationBySourceId: evalSnapshot,
+        receivedByShareId: receivedSnapshot,
+        selfDeviceId: selfDeviceSnapshot,
+        selfDisplayName: selfNameSnapshot,
+        selfAvatarUrl: selfAvatarSnapshot,
+      } = summaryInputsRef.current;
+      if (!alive || sourcesSnapshot.length === 0) return;
+      if (mode === 'silent' && inFlightRef.current) return;
 
-    const loadAll = async () => {
-      let fetchableCount = 0;
-      const ownedPromiseByHost = new Map<
-        string,
-        Promise<{ shares?: readonly { providerId: string; members: readonly ProviderShareMemberView[] }[] } | null>
-      >();
-      const getOwnedForHost = (targetDeviceId: string | undefined) => {
-        const hostKey = targetDeviceId ?? '__local__';
-        let promise = ownedPromiseByHost.get(hostKey);
-        if (!promise) {
-          promise = providerShareManagementCommand(
-            { action: 'owned', range: 'all' },
-            targetDeviceId,
-          ).catch(() => null);
-          ownedPromiseByHost.set(hostKey, promise);
-        }
-        return promise;
-      };
+      const seq = ++fetchSeqRef.current;
+      inFlightRef.current = true;
+      const isCurrent = () =>
+        alive && seq === fetchSeqRef.current && isDataOwnerGenerationCurrent(capturedOwner);
 
-      const tasks = sourcesSnapshot.map(async (source): Promise<MekaHubUsageSourceInput> => {
-        const evalState = evalSnapshot.get(source.sourceId);
+      if (mode === 'foreground') {
+        setSummaryState((previous) => ({
+          ownerKey: capturedOwnerKey,
+          loading: true,
+          fetchableCount: previous.ownerKey === capturedOwnerKey ? previous.fetchableCount : 0,
+          result: previous.ownerKey === capturedOwnerKey ? previous.result : null,
+        }));
+      }
 
-        if (source.bindMode === 'share') {
-          const matchedShare = source.cindyShareId
-            ? receivedSnapshot.get(source.cindyShareId) ?? null
-            : null;
-          if (!matchedShare || matchedShare.status !== 'active' || !matchedShare.hostCapable) {
-            return {
-              source,
-              status: matchedShare && !matchedShare.hostCapable ? 'unavailable' : 'offline',
-            };
+      try {
+        let fetchableCount = 0;
+        const ownedPromiseByHost = new Map<
+          string,
+          Promise<{ shares?: readonly { providerId: string; members: readonly ProviderShareMemberView[] }[] } | null>
+        >();
+        const getOwnedForHost = (targetDeviceId: string | undefined) => {
+          const hostKey = targetDeviceId ?? '__local__';
+          let promise = ownedPromiseByHost.get(hostKey);
+          if (!promise) {
+            promise = providerShareManagementCommand(
+              { action: 'owned', range: 'all' },
+              targetDeviceId,
+            ).catch(() => null);
+            ownedPromiseByHost.set(hostKey, promise);
+          }
+          return promise;
+        };
+
+        const tasks = sourcesSnapshot.map(async (source): Promise<MekaHubUsageSourceInput> => {
+          const evalState = evalSnapshot.get(source.sourceId);
+
+          if (source.bindMode === 'share') {
+            const matchedShare = source.cindyShareId
+              ? receivedSnapshot.get(source.cindyShareId) ?? null
+              : null;
+            if (!matchedShare || matchedShare.status !== 'active' || !matchedShare.hostCapable) {
+              return {
+                source,
+                status: matchedShare && !matchedShare.hostCapable ? 'unavailable' : 'offline',
+              };
+            }
+            fetchableCount++;
+            try {
+              const view = (await window.electronAPI.providerShare.command({
+                action: 'insights',
+                shareId: matchedShare.shareId,
+                includeUsage: true,
+              })) as ProviderShareInsights | null;
+              if (!view) {
+                return { source, status: 'unavailable' };
+              }
+              if (!view.capabilities.usage) {
+                return { source, status: 'usage-not-shared' };
+              }
+              if (view.status.usage !== 'ready' || !view.usage) {
+                return { source, status: 'unavailable' };
+              }
+              return {
+                source,
+                status: 'ready',
+                sharedUsage: view.usage,
+                selfDisplayName: selfNameSnapshot,
+                selfAvatarUrl: selfAvatarSnapshot,
+              };
+            } catch {
+              return { source, status: 'failed' };
+            }
+          }
+
+          const localHost = isLocalOwnedSource(source, selfDeviceSnapshot);
+          if (!localHost && evalState && isOwnDeviceOfflineEvaluation(evalState.kind)) {
+            return { source, status: 'offline' };
           }
           fetchableCount++;
+          const targetDeviceId = localHost ? undefined : source.hostDeviceId;
           try {
-            const view = (await window.electronAPI.providerShare.command({
-              action: 'insights',
-              shareId: matchedShare.shareId,
-              includeUsage: true,
-            })) as ProviderShareInsights | null;
-            if (!view) {
-              return { source, status: 'unavailable' };
+            const ownedPromise = getOwnedForHost(targetDeviceId);
+            let history: ProviderUsageHistoryView | null = null;
+            let legacyOwn: ProviderOwnUsageView | null = null;
+            try {
+              history = await providerShareManagementCommand(
+                { action: 'usage-history', providerId: source.localProviderId },
+                targetDeviceId,
+              );
+            } catch (error) {
+              if (targetDeviceId && isProviderManagementOutdated(error)) {
+                legacyOwn = await providerShareManagementCommand(
+                  { action: 'own-usage', providerId: source.localProviderId, range: 'all' },
+                  targetDeviceId,
+                ).catch(() => null);
+              } else {
+                throw error;
+              }
             }
-            if (!view.capabilities.usage) {
-              return { source, status: 'usage-not-shared' };
-            }
-            if (view.status.usage !== 'ready' || !view.usage) {
-              return { source, status: 'unavailable' };
+            const owned = await ownedPromise;
+            const members = membersFromOwned(owned, source.localProviderId);
+            if (!history && !legacyOwn) {
+              return { source, status: 'failed' };
             }
             return {
               source,
               status: 'ready',
-              sharedUsage: view.usage,
+              history,
+              legacyOwn,
+              members,
               selfDisplayName: selfNameSnapshot,
               selfAvatarUrl: selfAvatarSnapshot,
             };
           } catch {
             return { source, status: 'failed' };
           }
+        });
+
+        const settled = await Promise.allSettled(tasks);
+        if (!isCurrent()) return;
+
+        const inputs: MekaHubUsageSourceInput[] = settled.map((entry, index) =>
+          entry.status === 'fulfilled'
+            ? entry.value
+            : { source: sourcesSnapshot[index]!, status: 'failed' },
+        );
+
+        const merged = mergeMekaHubUsageSources(inputs, {
+          defaultSelfName: selfNameSnapshot,
+        });
+
+        setSummaryState({
+          ownerKey: capturedOwnerKey,
+          loading: false,
+          fetchableCount,
+          result: merged,
+        });
+      } finally {
+        if (seq === fetchSeqRef.current) {
+          inFlightRef.current = false;
         }
-
-        const localHost = isLocalOwnedSource(source, selfDeviceSnapshot);
-        if (!localHost && evalState && isOwnDeviceOfflineEvaluation(evalState.kind)) {
-          return { source, status: 'offline' };
-        }
-        fetchableCount++;
-        const targetDeviceId = localHost ? undefined : source.hostDeviceId;
-        try {
-          const ownedPromise = getOwnedForHost(targetDeviceId);
-          let history: ProviderUsageHistoryView | null = null;
-          let legacyOwn: ProviderOwnUsageView | null = null;
-          try {
-            history = await providerShareManagementCommand(
-              { action: 'usage-history', providerId: source.localProviderId },
-              targetDeviceId,
-            );
-          } catch (error) {
-            if (targetDeviceId && isProviderManagementOutdated(error)) {
-              legacyOwn = await providerShareManagementCommand(
-                { action: 'own-usage', providerId: source.localProviderId, range: 'all' },
-                targetDeviceId,
-              ).catch(() => null);
-            } else {
-              throw error;
-            }
-          }
-          const owned = await ownedPromise;
-          const members = membersFromOwned(owned, source.localProviderId);
-          if (!history && !legacyOwn) {
-            return { source, status: 'failed' };
-          }
-          return {
-            source,
-            status: 'ready',
-            history,
-            legacyOwn,
-            members,
-            selfDisplayName: selfNameSnapshot,
-            selfAvatarUrl: selfAvatarSnapshot,
-          };
-        } catch {
-          return { source, status: 'failed' };
-        }
-      });
-
-      const settled = await Promise.allSettled(tasks);
-      if (!isCurrent()) return;
-
-      const inputs: MekaHubUsageSourceInput[] = settled.map((entry, index) =>
-        entry.status === 'fulfilled'
-          ? entry.value
-          : { source: sourcesSnapshot[index]!, status: 'failed' },
-      );
-
-      const merged = mergeMekaHubUsageSources(inputs, {
-        defaultSelfName: selfNameSnapshot,
-      });
-
-      setSummaryState({
-        ownerKey: capturedOwnerKey,
-        loading: false,
-        fetchableCount,
-        result: merged,
-      });
+      }
     };
 
-    void loadAll();
+    summaryLoaderRef.current = runLoad;
+    void runLoad('foreground');
+
+    const offOwned = hasOwnedActiveSource
+      ? window.electronAPI?.providerShare?.onOwnedChanged?.(() => {
+          void runLoad('silent');
+        })
+      : undefined;
+    const handleVisibilityChange = () => {
+      if (document.visibilityState !== 'hidden') {
+        void runLoad('silent');
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    const timer = window.setInterval(() => {
+      if (document.visibilityState !== 'hidden') {
+        void runLoad('silent');
+      }
+    }, SUMMARY_REFRESH_INTERVAL_MS);
 
     return () => {
       alive = false;
+      if (summaryLoaderRef.current === runLoad) {
+        summaryLoaderRef.current = null;
+      }
+      fetchSeqRef.current += 1;
+      inFlightRef.current = false;
+      offOwned?.();
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.clearInterval(timer);
     };
-  }, [effectiveTab, ownerKey, summaryFetchKey, summaryRefreshTick]);
+  }, [effectiveTab, hasOwnedActiveSource, ownerKey, summaryFetchKey]);
 
   const currentSummary = summaryState.ownerKey === ownerKey ? summaryState : null;
   const mergeResult = currentSummary?.result ?? null;
@@ -520,13 +566,11 @@ export function MekaHubShareManagePage({
         );
       }
       return (
-        <div className="mt-4">
-          <ProviderShareInsightsSection
-            key={matchedShare.shareId}
-            share={matchedShare}
-            defaultUsageExpanded
-          />
-        </div>
+        <ProviderShareInsightsSection
+          key={matchedShare.shareId}
+          share={matchedShare}
+          variant="usageSubpage"
+        />
       );
     }
 
@@ -581,6 +625,11 @@ export function MekaHubShareManagePage({
     );
   };
 
+  const pageTitle =
+    activeSources.length > 0 && !hasOwnedActiveSource
+      ? t('providerShare.insights.usageTitle')
+      : t('settings.providers.mekaHub.usageManage.title');
+
   return (
     <div
       className="scrollbar-hide flex h-full min-h-0 flex-col overflow-y-auto overflow-x-hidden pb-8"
@@ -603,7 +652,7 @@ export function MekaHubShareManagePage({
           <MekaProviderMark size={18} />
         </div>
         <h2 className={`min-w-0 flex-1 ${SETTINGS_PAGE_TITLE_CLASS}`}>
-          {t('settings.providers.mekaHub.usageManage.title')}
+          {pageTitle}
         </h2>
         {effectiveTab === ALL_TAB_ID && activeSources.length > 0 && (
           <Button
@@ -665,7 +714,7 @@ export function MekaHubShareManagePage({
           ) : (
             <ProviderUsageSection
               providerId="meka"
-              sharedUsage={mergeResult?.usage ?? undefined}
+              sharedUsage={mergeResult?.usage ?? null}
               history={null}
               status={usageStatus}
               legacyOwn={null}

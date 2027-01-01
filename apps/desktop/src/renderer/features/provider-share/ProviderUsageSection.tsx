@@ -103,7 +103,7 @@ export function ProviderUsageSection({
   time,
 }: {
   providerId: string;
-  sharedUsage?: ProviderShareUsageDetails;
+  sharedUsage?: ProviderShareUsageDetails | null;
   history: ProviderUsageHistoryView | null;
   status: ProviderUsageStatus;
   legacyOwn: ProviderOwnUsageView | null;
@@ -145,6 +145,7 @@ export function ProviderUsageSection({
 
   const rows = useMemo<ProviderUsageRow[]>(() => {
     if (sharedUsage) return sharedUsage.parties.flatMap((party) => party.days.map((day) => ({ ...day, providerId: null, memberKey: null, computer: null, party: party.key })));
+    if (sharedUsage === null) return [];
     if (history) {
       const activeMemberIds = new Set(members.map((member) => member.memberId));
       return rowsFromHistory({
@@ -157,7 +158,7 @@ export function ProviderUsageSection({
   }, [aliases, history, legacy, legacyOwn, members, sharedUsage]);
 
   const parties = useMemo<UsageParty[]>(() => {
-    if (sharedUsage) return sharedUsage.parties.map((party) => ({
+    if (sharedUsage !== undefined) return (sharedUsage?.parties ?? []).map((party) => ({
       key: party.key,
       name: party.isRelay ? t('providerShare.insights.relay') : party.displayName,
       tag: party.isYou ? t('providerShare.insights.you') : party.isOwner ? t('providerShare.insights.owner') : '',
@@ -385,7 +386,7 @@ export function ProviderUsageSection({
           <Spinner icon={RefreshCw} size={11} className="opacity-70" />
           {t('providerShare.manage.loading')}
         </p>
-      ) : status === 'failed' && !history ? (
+      ) : status === 'failed' && !history && !sharedUsage ? (
         <ErrorNotice role="alert" className="-mt-1 mb-3" message={t('providerGroup.usage.loadFailed')} />
       ) : legacy ? (
         <p role="status" className="-mt-1 mb-3 text-12 text-[var(--text-tertiary)]">
@@ -430,67 +431,71 @@ export function ProviderUsageSection({
         </UsageCard>
       )}
 
-      <UsageCard
-        title={(
-          <SegmentedControl
-            role="tablist"
-            value={breakdown}
-            onValueChange={setBreakdown}
-            aria-label={t('providerGroup.usage.title')}
-            options={stackOptions.map((option) => ({
-              ...option,
-              id: `${breakdownId}-${option.value}`,
-              'aria-controls': `${breakdownId}-panel`,
-            }))}
-            density="sm"
-          />
-        )}
-        subtitle={breakdownSubtitle}
-      >
-        <div
-          id={`${breakdownId}-panel`}
-          role="tabpanel"
-          aria-labelledby={`${breakdownId}-${breakdown}`}
-          tabIndex={0}
-          className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
-        >
-          {breakdown === 'party' ? (
-            <PartyTable
-              parties={parties}
-              rows={rows}
-              filter={filter}
-              rangeLabel={rangeLabel}
-              showToday={showToday}
-              showComputers={Boolean(group)}
-              colorOf={partyColor}
-              selected={party}
-              onToggle={toggleParty}
-              memberActions={memberActions}
-              ownerActions={ownerActions}
-              time={time}
+      {(Boolean(history) || sharedUsage !== null) && (
+        <UsageCard
+          title={(
+            <SegmentedControl
+              role="tablist"
+              value={breakdown}
+              onValueChange={setBreakdown}
+              aria-label={t('providerGroup.usage.title')}
+              options={stackOptions.map((option) => ({
+                ...option,
+                id: `${breakdownId}-${option.value}`,
+                'aria-controls': `${breakdownId}-panel`,
+              }))}
+              density="sm"
             />
-          ) : breakdown === 'computer' ? (
-            <ComputerTable
-              groupKeys={memberKeys}
-              rows={rows}
-              filter={filter}
-              rangeLabel={rangeLabel}
-              showToday={showToday}
-              labelOf={computerLabel}
-              colorOf={computerColor}
-              selected={computer}
-              onToggle={toggleComputer}
-            />
-          ) : (
-            <>
-              <ModelTable rows={inRange} order={modelOrder} colorOf={modelColor} rangeLabel={rangeLabel} />
-              <p className="mt-2 text-12 text-[var(--text-tertiary)]">{t('providerShare.manage.members.estimateNote')}</p>
-            </>
           )}
-        </div>
-      </UsageCard>
+          subtitle={breakdownSubtitle}
+        >
+          <div
+            id={`${breakdownId}-panel`}
+            role="tabpanel"
+            aria-labelledby={`${breakdownId}-${breakdown}`}
+            tabIndex={0}
+            className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+          >
+            {breakdown === 'party' ? (
+              <PartyTable
+                parties={parties}
+                rows={rows}
+                filter={filter}
+                status={status}
+                hasLoadedData={Boolean(history || sharedUsage)}
+                rangeLabel={rangeLabel}
+                showToday={showToday}
+                showComputers={Boolean(group)}
+                colorOf={partyColor}
+                selected={party}
+                onToggle={toggleParty}
+                memberActions={memberActions}
+                ownerActions={ownerActions}
+                time={time}
+              />
+            ) : breakdown === 'computer' ? (
+              <ComputerTable
+                groupKeys={memberKeys}
+                rows={rows}
+                filter={filter}
+                rangeLabel={rangeLabel}
+                showToday={showToday}
+                labelOf={computerLabel}
+                colorOf={computerColor}
+                selected={computer}
+                onToggle={toggleComputer}
+              />
+            ) : (
+              <>
+                <ModelTable rows={inRange} order={modelOrder} colorOf={modelColor} rangeLabel={rangeLabel} />
+                <p className="mt-2 text-12 text-[var(--text-tertiary)]">{t('providerShare.manage.members.estimateNote')}</p>
+              </>
+            )}
+          </div>
+        </UsageCard>
+      )}
 
-      {(history || sharedUsage) && rows.length === 0 && (
+      {(history || sharedUsage) && status === 'ready' && rows.length === 0 && !(breakdown === 'party' && parties.length === 0) && (
         <p className="mb-3.5 text-center text-13 text-[var(--text-tertiary)]">{t('usageHistory.empty')}</p>
       )}
 
@@ -576,6 +581,8 @@ function PartyTable({
   parties,
   rows,
   filter,
+  status,
+  hasLoadedData,
   rangeLabel,
   showToday,
   showComputers,
@@ -589,6 +596,8 @@ function PartyTable({
   parties: readonly UsageParty[];
   rows: readonly ProviderUsageRow[];
   filter: ProviderUsageFilter;
+  status: ProviderUsageStatus;
+  hasLoadedData: boolean;
   rangeLabel: string;
   showToday: boolean;
   showComputers: boolean;
@@ -613,6 +622,14 @@ function PartyTable({
       color: colorOf(party.key),
     };
   });
+  if (items.length === 0) {
+    if (status !== 'ready' && !hasLoadedData) return null;
+    return (
+      <p className="py-5 text-center text-13 text-[var(--text-tertiary)]">
+        {rows.length === 0 ? t('usageHistory.empty') : t('providerGroup.usage.emptyRange')}
+      </p>
+    );
+  }
   const total = items.reduce((sum, item) => sum + item.totals.tokens, 0);
   const actionColumn = parties.some((party) => party.member) || Boolean(ownerActions && parties.some((party) => party.key === SELF_PARTY));
   const columns = 6 + (showToday ? 1 : 0) + (showComputers ? 1 : 0) + (actionColumn ? 1 : 0);

@@ -61,11 +61,17 @@ vi.mock('@/contexts/AuthContext', () => ({
   useOptionalAuthUser: () => mockState.authUser,
 }));
 
+const cachedOwners = new Map<number, { dataOwnerId: string; generation: number }>();
+
 vi.mock('@/contexts/dataOwnerGeneration', () => ({
-  getDataOwnerGeneration: () => ({
-    dataOwnerId: 'owner-1',
-    generation: mockState.ownerGeneration,
-  }),
+  getDataOwnerGeneration: () => {
+    let owner = cachedOwners.get(mockState.ownerGeneration);
+    if (!owner) {
+      owner = { dataOwnerId: 'owner-1', generation: mockState.ownerGeneration };
+      cachedOwners.set(mockState.ownerGeneration, owner);
+    }
+    return owner;
+  },
   isDataOwnerGenerationCurrent: (owner: { dataOwnerId: string | null; generation: number }) =>
     owner.dataOwnerId === 'owner-1' && owner.generation === mockState.ownerGeneration,
 }));
@@ -718,5 +724,561 @@ describe('MekaHubShareManagePage', () => {
     expect(screen.getByTestId('mock-provider-share-manage-page').getAttribute('data-gate')).toBe(
       'on',
     );
+  });
+
+  it('uses usageTitle for pure share recipients and usageManage.title when owned sources exist', async () => {
+    const share1 = makeSource({ sourceId: 'src-s1', bindMode: 'share', cindyShareId: 's1' });
+    const share2 = makeSource({ sourceId: 'src-s2', bindMode: 'share', cindyShareId: 's2' });
+    const own1 = makeSource({ sourceId: 'src-o1', bindMode: 'local_self', hostDeviceId: 'self-dev' });
+
+    const { rerender } = render(
+      <MekaHubShareManagePage
+        catalog={makeCatalog([share1, share2])}
+        receivedShares={[makeReceivedShare({ shareId: 's1' }), makeReceivedShare({ shareId: 's2' })]}
+        onBack={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole('heading', { level: 2 }).textContent).toBe(
+      'providerShare.insights.usageTitle',
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('mock-provider-usage-section').getAttribute('data-status')).toBe(
+        'ready',
+      );
+    });
+
+    rerender(
+      <MekaHubShareManagePage
+        catalog={makeCatalog([share1, own1])}
+        receivedShares={[makeReceivedShare({ shareId: 's1' })]}
+        onBack={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole('heading', { level: 2 }).textContent).toBe(
+      'settings.providers.mekaHub.usageManage.title',
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('mock-provider-usage-section').getAttribute('data-status')).toBe(
+        'ready',
+      );
+    });
+  });
+
+  it('renders single share source with usageSubpage variant without duplicate quota, filters unused parties, keeps limits when usage disabled, and auto-recovers after transient unavailable', async () => {
+    const shareSource = makeSource({
+      sourceId: 'src-share-single',
+      bindMode: 'share',
+      cindyShareId: 'share-single',
+    });
+    const received = makeReceivedShare({ shareId: 'share-single' });
+
+    const insightsWithUnused: ProviderShareInsights = {
+      version: 1,
+      memberTokenLimit: {
+        state: 'recorded',
+        enabled: true,
+        windowStart: '2026-10-01',
+        windowEnd: '2026-10-30',
+        nextWindowAt: 1_800_000_000_000,
+        usedTokens: 1200,
+        limitTokens: 5000,
+        wouldBlock: false,
+        blocked: false,
+      },
+      capabilities: { quota: true, usage: true },
+      status: { quota: 'ready', usage: 'ready' },
+      quota: {
+        group: false,
+        partial: false,
+        accounts: [
+          {
+            state: 'ready',
+            updatedAt: 1_700_000_000_000,
+            windows: [],
+            balance: null,
+          },
+        ],
+      },
+      usage: {
+        todayKey: '2026-10-20',
+        coverageStart: '2026-10-10',
+        parties: [
+          {
+            key: 'owner',
+            displayName: 'Owner',
+            avatarUrl: null,
+            isYou: false,
+            isOwner: true,
+            isRelay: false,
+            lastUsedAt: 3000,
+            days: [
+              {
+                day: '2026-10-20',
+                kind: 'codex',
+                model: 'gpt-5-codex',
+                turns: 2,
+                inputTokens: 500,
+                outputTokens: 100,
+                cacheReadTokens: 0,
+                cacheCreateTokens: 0,
+                amount: null,
+              },
+            ],
+          },
+          {
+            key: 'unused-guest',
+            displayName: 'Unused',
+            avatarUrl: null,
+            isYou: false,
+            isOwner: false,
+            isRelay: false,
+            lastUsedAt: null,
+            days: [],
+          },
+          {
+            key: 'you',
+            displayName: 'Viewer',
+            avatarUrl: null,
+            isYou: true,
+            isOwner: false,
+            isRelay: false,
+            lastUsedAt: 1000,
+            days: [
+              {
+                day: '2026-10-20',
+                kind: 'codex',
+                model: 'gpt-5-codex',
+                turns: 1,
+                inputTokens: 200,
+                outputTokens: 50,
+                cacheReadTokens: 0,
+                cacheCreateTokens: 0,
+                amount: null,
+              },
+            ],
+          },
+          {
+            key: 'relay',
+            displayName: '',
+            avatarUrl: null,
+            isYou: false,
+            isOwner: false,
+            isRelay: true,
+            lastUsedAt: null,
+            days: [],
+          },
+        ],
+      },
+    };
+
+    mockState.providerShareCommand.mockResolvedValueOnce(insightsWithUnused);
+
+    render(
+      <MekaHubShareManagePage
+        catalog={makeCatalog([shareSource])}
+        receivedShares={[received]}
+        onBack={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      const usage = screen.getByTestId('mock-provider-usage-section');
+      expect(usage.getAttribute('data-status')).toBe('ready');
+      expect(usage.getAttribute('data-party-count')).toBe('2');
+    });
+
+    expect(screen.getByTestId('provider-share-usage-subpage')).toBeTruthy();
+    expect(screen.getByTestId('provider-share-usage-subpage-limits')).toBeTruthy();
+    expect(screen.queryByText('providerShare.insights.quotaTitle')).toBeNull();
+    expect(screen.queryByText('providerShare.insights.relayNote')).toBeNull();
+
+    const lastUsage = mockState.usageSectionProps[mockState.usageSectionProps.length - 1]?.sharedUsage as
+      | { parties: Array<{ key: string }> }
+      | undefined;
+    expect(lastUsage?.parties.map((p) => p.key)).toEqual(['you', 'owner']);
+
+    cleanup();
+    vi.useFakeTimers();
+    try {
+      mockState.providerShareCommand
+        .mockResolvedValueOnce({
+          ...insightsWithUnused,
+          capabilities: { quota: true, usage: false },
+          status: { quota: 'ready', usage: 'disabled' },
+          usage: null,
+        })
+        .mockResolvedValueOnce({
+          ...insightsWithUnused,
+          status: { quota: 'ready', usage: 'unavailable' },
+          usage: null,
+        })
+        .mockResolvedValueOnce(insightsWithUnused);
+
+      render(
+        <MekaHubShareManagePage
+          catalog={makeCatalog([shareSource])}
+          receivedShares={[received]}
+          onBack={vi.fn()}
+        />,
+      );
+
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      expect(screen.getByTestId('provider-share-usage-subpage-limits')).toBeTruthy();
+      expect(screen.getByTestId('provider-share-usage-subpage-status').textContent).toContain(
+        'providerShare.insights.usageNotShared',
+      );
+
+      await act(async () => {
+        vi.advanceTimersByTime(15_000);
+        await Promise.resolve();
+      });
+
+      expect(screen.getByTestId('provider-share-usage-subpage-status').textContent).toContain(
+        'providerShare.insights.usageUnavailable',
+      );
+
+      await act(async () => {
+        vi.advanceTimersByTime(15_000);
+        await Promise.resolve();
+      });
+
+      expect(screen.getByTestId('mock-provider-usage-section').getAttribute('data-status')).toBe(
+        'ready',
+      );
+      expect(mockState.providerShareCommand).toHaveBeenLastCalledWith({
+        action: 'insights',
+        shareId: 'share-single',
+        includeUsage: true,
+      });
+
+      const originalVisibility = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+      try {
+        const insightsWithActiveRelay: ProviderShareInsights = {
+          ...insightsWithUnused,
+          usage: {
+            ...insightsWithUnused.usage!,
+            parties: [
+              ...insightsWithUnused.usage!.parties.filter((party) => !party.isRelay),
+              {
+                key: 'relay',
+                displayName: '',
+                avatarUrl: null,
+                isYou: false,
+                isOwner: false,
+                isRelay: true,
+                lastUsedAt: 4000,
+                days: [
+                  {
+                    day: '2026-10-20',
+                    kind: 'codex',
+                    model: 'gpt-5-codex',
+                    turns: 1,
+                    inputTokens: 100,
+                    outputTokens: 20,
+                    cacheReadTokens: 0,
+                    cacheCreateTokens: 0,
+                    amount: null,
+                  },
+                ],
+              },
+            ],
+          },
+        };
+        mockState.providerShareCommand.mockResolvedValueOnce(insightsWithActiveRelay);
+        Object.defineProperty(document, 'visibilityState', {
+          configurable: true,
+          value: 'hidden',
+        });
+        await act(async () => {
+          document.dispatchEvent(new Event('visibilitychange'));
+          await Promise.resolve();
+        });
+        Object.defineProperty(document, 'visibilityState', {
+          configurable: true,
+          value: 'visible',
+        });
+        await act(async () => {
+          document.dispatchEvent(new Event('visibilitychange'));
+          await Promise.resolve();
+        });
+        expect(screen.getByText('providerShare.insights.relayNote')).toBeTruthy();
+        expect(mockState.providerShareCommand).toHaveBeenLastCalledWith({
+          action: 'insights',
+          shareId: 'share-single',
+          includeUsage: true,
+        });
+      } finally {
+        if (originalVisibility) {
+          Object.defineProperty(document, 'visibilityState', originalVisibility);
+        } else {
+          Reflect.deleteProperty(document, 'visibilityState');
+        }
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('runs 60s silent refresh without flickering empty summary or spinning refresh button, releases inFlightRef, and only subscribes onOwnedChanged when owned sources exist', async () => {
+    vi.useFakeTimers();
+    try {
+      let ownedListener: (() => void) | null = null;
+      const onOwnedChanged = vi.fn((cb: () => void) => {
+        ownedListener = cb;
+        return () => {
+          ownedListener = null;
+        };
+      });
+      Object.defineProperty(window, 'electronAPI', {
+        configurable: true,
+        value: {
+          providerShare: {
+            command: (...args: unknown[]) => mockState.providerShareCommand(...args),
+            onOwnedChanged,
+            onReceivedChanged: () => () => {},
+          },
+        },
+      });
+
+      const share1 = makeSource({ sourceId: 'src-s1', bindMode: 'share', cindyShareId: 's1' });
+      const share2 = makeSource({ sourceId: 'src-s2', bindMode: 'share', cindyShareId: 's2' });
+      mockState.providerShareCommand.mockResolvedValue(makeInsights(false));
+
+      const { unmount } = render(
+        <MekaHubShareManagePage
+          catalog={makeCatalog([share1, share2])}
+          receivedShares={[makeReceivedShare({ shareId: 's1' }), makeReceivedShare({ shareId: 's2' })]}
+          onBack={vi.fn()}
+        />,
+      );
+
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(screen.getByTestId('meka-hub-summary-empty')).toBeTruthy();
+      expect(onOwnedChanged).not.toHaveBeenCalled();
+
+      const silentResolvers: Array<(value: ProviderShareInsights) => void> = [];
+      mockState.providerShareCommand.mockImplementation(
+        () =>
+          new Promise<ProviderShareInsights>((resolve) => {
+            silentResolvers.push(resolve);
+          }),
+      );
+
+      const refreshBtn = screen.getByRole('button', {
+        name: 'settings.providers.mekaHub.usageManage.refresh',
+      }) as HTMLButtonElement;
+
+      await act(async () => {
+        vi.advanceTimersByTime(60_000);
+        await Promise.resolve();
+      });
+
+      expect(silentResolvers).toHaveLength(2);
+      expect(refreshBtn.disabled).toBe(false);
+      expect(screen.getByTestId('meka-hub-summary-empty')).toBeTruthy();
+
+      const callsDuringInFlight = mockState.providerShareCommand.mock.calls.length;
+      await act(async () => {
+        vi.advanceTimersByTime(60_000);
+        await Promise.resolve();
+      });
+      expect(mockState.providerShareCommand.mock.calls.length).toBe(callsDuringInFlight);
+
+      await act(async () => {
+        for (const resolve of silentResolvers.splice(0)) {
+          resolve(makeInsights(true));
+        }
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(screen.queryByTestId('meka-hub-summary-empty')).toBeNull();
+      expect(screen.getByTestId('mock-provider-usage-section').getAttribute('data-status')).toBe(
+        'ready',
+      );
+
+      const callsAfterRelease = mockState.providerShareCommand.mock.calls.length;
+      await act(async () => {
+        vi.advanceTimersByTime(60_000);
+        await Promise.resolve();
+      });
+      expect(mockState.providerShareCommand.mock.calls.length).toBe(callsAfterRelease + 2);
+      await act(async () => {
+        for (const resolve of silentResolvers.splice(0)) {
+          resolve(makeInsights(true));
+        }
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      unmount();
+
+      const own1 = makeSource({ sourceId: 'src-o1', bindMode: 'local_self', hostDeviceId: 'self-dev' });
+      const own2 = makeSource({
+        sourceId: 'src-o2',
+        bindMode: 'own_device',
+        hostDeviceId: 'dev-remote',
+        localProviderId: 'openai-1',
+      });
+
+      render(
+        <MekaHubShareManagePage
+          catalog={makeCatalog([own1, own2])}
+          receivedShares={[]}
+          onBack={vi.fn()}
+        />,
+      );
+
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(onOwnedChanged).toHaveBeenCalledTimes(1);
+      const callsBeforeOwnedEvent = mockState.providerShareManagementCommand.mock.calls.length;
+      await act(async () => {
+        ownedListener?.();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(mockState.providerShareManagementCommand.mock.calls.length).toBeGreaterThan(
+        callsBeforeOwnedEvent,
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('refetches summary when hostOnline toggles, respects visibilitychange, and protects inFlightRef when foreground preempts silent', async () => {
+    vi.useFakeTimers();
+    const originalVisibility = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+    try {
+      const share1 = makeSource({ sourceId: 'src-h1', bindMode: 'share', cindyShareId: 's1' });
+      const share2 = makeSource({ sourceId: 'src-h2', bindMode: 'share', cindyShareId: 's2' });
+      mockState.providerShareCommand.mockResolvedValue(makeInsights(true));
+
+      const { rerender } = render(
+        <MekaHubShareManagePage
+          catalog={makeCatalog([share1, share2])}
+          receivedShares={[
+            makeReceivedShare({ shareId: 's1', hostOnline: false }),
+            makeReceivedShare({ shareId: 's2', hostOnline: true }),
+          ]}
+          onBack={vi.fn()}
+        />,
+      );
+
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      const callsAfterInitial = mockState.providerShareCommand.mock.calls.length;
+
+      rerender(
+        <MekaHubShareManagePage
+          catalog={makeCatalog([share1, share2])}
+          receivedShares={[
+            makeReceivedShare({ shareId: 's1', hostOnline: true }),
+            makeReceivedShare({ shareId: 's2', hostOnline: true }),
+          ]}
+          onBack={vi.fn()}
+        />,
+      );
+
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(mockState.providerShareCommand.mock.calls.length).toBe(callsAfterInitial + 2);
+
+      const callsBeforeHidden = mockState.providerShareCommand.mock.calls.length;
+      Object.defineProperty(document, 'visibilityState', {
+        configurable: true,
+        value: 'hidden',
+      });
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'));
+        await Promise.resolve();
+      });
+      expect(mockState.providerShareCommand.mock.calls.length).toBe(callsBeforeHidden);
+
+      const silentBatch: Array<(value: ProviderShareInsights) => void> = [];
+      const foregroundBatch: Array<(value: ProviderShareInsights) => void> = [];
+      let captureTarget: Array<(value: ProviderShareInsights) => void> = silentBatch;
+      mockState.providerShareCommand.mockImplementation(
+        () =>
+          new Promise<ProviderShareInsights>((resolve) => {
+            captureTarget.push(resolve);
+          }),
+      );
+
+      Object.defineProperty(document, 'visibilityState', {
+        configurable: true,
+        value: 'visible',
+      });
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'));
+        await Promise.resolve();
+      });
+      expect(silentBatch).toHaveLength(2);
+
+      captureTarget = foregroundBatch;
+      const refreshBtn = screen.getByRole('button', {
+        name: 'settings.providers.mekaHub.usageManage.refresh',
+      }) as HTMLButtonElement;
+      await act(async () => {
+        fireEvent.click(refreshBtn);
+        await Promise.resolve();
+      });
+      expect(foregroundBatch).toHaveLength(2);
+      expect(refreshBtn.disabled).toBe(true);
+
+      await act(async () => {
+        for (const resolve of silentBatch.splice(0)) {
+          resolve(makeInsights(false));
+        }
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(screen.queryByTestId('meka-hub-summary-empty')).toBeNull();
+      expect(refreshBtn.disabled).toBe(true);
+
+      const callsWhileForegroundInFlight = mockState.providerShareCommand.mock.calls.length;
+      await act(async () => {
+        vi.advanceTimersByTime(60_000);
+        await Promise.resolve();
+      });
+      expect(mockState.providerShareCommand.mock.calls.length).toBe(callsWhileForegroundInFlight);
+
+      await act(async () => {
+        for (const resolve of foregroundBatch.splice(0)) {
+          resolve(makeInsights(true));
+        }
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(refreshBtn.disabled).toBe(false);
+      expect(screen.getByTestId('mock-provider-usage-section').getAttribute('data-status')).toBe(
+        'ready',
+      );
+    } finally {
+      if (originalVisibility) {
+        Object.defineProperty(document, 'visibilityState', originalVisibility);
+      } else {
+        Reflect.deleteProperty(document, 'visibilityState');
+      }
+      vi.useRealTimers();
+    }
   });
 });

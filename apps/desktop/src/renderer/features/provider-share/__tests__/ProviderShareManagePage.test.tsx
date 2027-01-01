@@ -1184,6 +1184,25 @@ describe('ProviderShareManagePage', () => {
     expect(screen.queryByTestId('provider-share-unused-link-row')).toBeNull();
     expect(screen.queryByText('providerShare.manage.unusedLinks.title')).toBeNull();
   });
+
+  it('renders a compact h3 source bar instead of a duplicate h2 page heading when embedded', async () => {
+    render(
+      <ProviderShareManagePage
+        embedded
+        providerId="xd"
+        providerName="Cindy AI"
+        providerIcon={<span data-testid="embedded-icon" />}
+        gate="on"
+        onBack={vi.fn()}
+      />,
+    );
+
+    await findMemberRow();
+    expect(screen.queryByRole('heading', { level: 2 })).toBeNull();
+    expect(screen.queryByTestId('embedded-icon')).toBeNull();
+    expect(screen.getByRole('heading', { level: 3, name: 'Cindy AI' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'providerShare.manage.createLink' })).toBeTruthy();
+  });
 });
 
 describe('share visibility switches', () => {

@@ -1,8 +1,4 @@
-import {
-  normalizeMekaHubCustomName,
-  type MekaProviderHubSharedSource,
-} from '../../../shared/mekaProviderHub';
-import { disambiguateMekaHubSources } from '@/lib/mekaProviderHubModel';
+import type { MekaProviderHubSharedSource } from '../../../shared/mekaProviderHub';
 import type {
   ProviderOwnUsageView,
   ProviderShareMemberView,
@@ -20,6 +16,7 @@ import {
 } from '../../../shared/providerShareMemberNote';
 
 export const MEKA_HUB_SELF_PARTY_KEY = 'meka:self';
+export const MEKA_HUB_RELAY_PARTY_KEY = 'meka:relay';
 
 export type MekaHubUsageSourceStatus =
   | 'ready'
@@ -56,6 +53,12 @@ export interface MekaHubUsageMergeResult {
 }
 
 type MergedParty = ProviderShareUsageDetails['parties'][number];
+
+interface PersonSlotMeta {
+  region: string | null;
+  avatarUrl: string | null;
+  sourceIds: Set<string>;
+}
 
 const ISO_DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -108,32 +111,7 @@ function legacyModelsToDays(
   }));
 }
 
-function sourceDisplayTag(
-  source: MekaProviderHubSharedSource,
-  disambiguatedCompact?: string,
-): string {
-  const customName = normalizeMekaHubCustomName(source.customName);
-  if (customName) return disambiguatedCompact || customName;
-  const provider = source.providerName.trim();
-  const device = source.hostDeviceName.trim();
-  if (provider && device) return `${provider} · ${device}`;
-  return provider || device || source.sourceId;
-}
-
-function formatPartyLabel(
-  baseName: string,
-  source: MekaProviderHubSharedSource,
-  multiSource: boolean,
-  isRelay: boolean,
-  disambiguatedCompact?: string,
-): string {
-  const trimmed = baseName.trim() || source.ownerName.trim() || source.sourceId;
-  if (!multiSource || isRelay) return trimmed;
-  const tag = sourceDisplayTag(source, disambiguatedCompact);
-  return tag ? `${trimmed} (${tag})` : trimmed;
-}
-
-function totalTokensForParty(party: MergedParty): number {
+function totalTokensForParty(party: Pick<MergedParty, 'days'>): number {
   let sum = 0;
   for (const day of party.days) {
     sum += day.inputTokens + day.outputTokens + day.cacheReadTokens + day.cacheCreateTokens;
@@ -141,15 +119,57 @@ function totalTokensForParty(party: MergedParty): number {
   return sum;
 }
 
+export function hasPartyActivity(
+  days: readonly ProviderShareUsageDay[],
+  lastUsedAt: number | null,
+): boolean {
+  if (typeof lastUsedAt === 'number' && Number.isFinite(lastUsedAt) && lastUsedAt > 0) {
+    return true;
+  }
+  for (const day of days) {
+    if (
+      day.inputTokens > 0 ||
+      day.outputTokens > 0 ||
+      day.cacheReadTokens > 0 ||
+      day.cacheCreateTokens > 0 ||
+      day.turns > 0 ||
+      day.amount !== null
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function sortMekaHubUsageParties<T extends MergedParty>(parties: readonly T[]): T[] {
+  return [...parties].sort((a, b) => {
+    if (a.isYou !== b.isYou) return a.isYou ? -1 : 1;
+    const tokenDiff = totalTokensForParty(b) - totalTokensForParty(a);
+    if (tokenDiff !== 0) return tokenDiff;
+    const lastDiff = (b.lastUsedAt ?? 0) - (a.lastUsedAt ?? 0);
+    if (lastDiff !== 0) return lastDiff;
+    return a.key.localeCompare(b.key);
+  });
+}
+
+export function normalizeMekaHubSingleShareUsage(
+  usage: ProviderShareUsageDetails,
+): ProviderShareUsageDetails {
+  const activeParties = usage.parties.filter((party) =>
+    hasPartyActivity(party.days, party.lastUsedAt),
+  );
+  return {
+    todayKey: usage.todayKey,
+    coverageStart: usage.coverageStart,
+    parties: sortMekaHubUsageParties(activeParties),
+  };
+}
+
 export function mergeMekaHubUsageSources(
   inputs: readonly MekaHubUsageSourceInput[],
   options: MekaHubUsageMergeOptions = {},
 ): MekaHubUsageMergeResult {
   const totalCount = inputs.length;
-  const multiSource = totalCount > 1;
-  const disambiguatedSources = multiSource
-    ? disambiguateMekaHubSources(inputs.map((item) => item.source))
-    : null;
   let includedCount = 0;
   let notSharedCount = 0;
   let offlineCount = 0;
@@ -159,7 +179,10 @@ export function mergeMekaHubUsageSources(
   let maxTodayKey: string | null = null;
   let minCoverageStart: string | null = null;
 
-  const updateDateBounds = (todayKey: string | null | undefined, coverageStart: string | null | undefined) => {
+  const updateDateBounds = (
+    todayKey: string | null | undefined,
+    coverageStart: string | null | undefined,
+  ) => {
     if (isIsoDay(todayKey) && (maxTodayKey === null || todayKey > maxTodayKey)) {
       maxTodayKey = todayKey;
     }
@@ -179,10 +202,12 @@ export function mergeMekaHubUsageSources(
   }
 
   const effectiveTodayKey =
-    maxTodayKey ?? (isIsoDay(options.fallbackTodayKey) ? options.fallbackTodayKey : localTodayIsoDate());
+    maxTodayKey ??
+    (isIsoDay(options.fallbackTodayKey) ? options.fallbackTodayKey : localTodayIsoDate());
 
   const partiesByKey = new Map<string, MergedParty>();
   const personSlotKeysByBucket = new Map<string, string[]>();
+  const slotMetaByKey = new Map<string, PersonSlotMeta>();
   const partyHasNoteByKey = new Map<string, boolean>();
 
   const upsertParty = (next: {
@@ -234,6 +259,111 @@ export function mergeMekaHubUsageSources(
     });
   };
 
+  const upsertPerson = (next: {
+    sourceId: string;
+    fallbackKey: string;
+    rawLogin: string;
+    displayName: string;
+    region: string | null;
+    avatarUrl: string | null;
+    isOwner: boolean;
+    hasNote: boolean;
+    lastUsedAt: number | null;
+    days: readonly ProviderShareUsageDay[];
+  }) => {
+    const normalizedLogin = normalizeProviderShareMemberNote(next.rawLogin).toLowerCase();
+    const normalizedAvatar = next.avatarUrl?.trim() || null;
+    const normalizedRegion = next.region?.trim() || null;
+
+    if (!normalizedLogin) {
+      upsertParty({
+        key: next.fallbackKey,
+        displayName: next.displayName,
+        avatarUrl: normalizedAvatar,
+        isYou: false,
+        isOwner: next.isOwner,
+        isRelay: false,
+        lastUsedAt: next.lastUsedAt,
+        days: next.days,
+        hasNote: next.hasNote,
+      });
+      return;
+    }
+
+    const bucketKey = `person:${normalizedLogin}`;
+    let slotKeys = personSlotKeysByBucket.get(bucketKey);
+    if (!slotKeys) {
+      slotKeys = [];
+      personSlotKeysByBucket.set(bucketKey, slotKeys);
+    }
+
+    const compatibleSlots = slotKeys.filter((candidateKey) => {
+      const meta = slotMetaByKey.get(candidateKey);
+      if (!meta) return false;
+      if (meta.sourceIds.has(next.sourceId)) return false;
+      if (meta.region !== null && normalizedRegion !== null && meta.region !== normalizedRegion) {
+        return false;
+      }
+      if (
+        meta.avatarUrl !== null &&
+        normalizedAvatar !== null &&
+        meta.avatarUrl !== normalizedAvatar
+      ) {
+        return false;
+      }
+      return true;
+    });
+
+    let targetKey: string | null = null;
+    let exactAvatarAmbiguous = false;
+
+    if (normalizedAvatar !== null) {
+      const exactAvatarMatches = compatibleSlots.filter(
+        (candidateKey) => slotMetaByKey.get(candidateKey)?.avatarUrl === normalizedAvatar,
+      );
+      if (exactAvatarMatches.length === 1) {
+        targetKey = exactAvatarMatches[0]!;
+      } else if (exactAvatarMatches.length > 1) {
+        exactAvatarAmbiguous = true;
+      }
+    }
+
+    if (!targetKey && !exactAvatarAmbiguous && compatibleSlots.length === 1) {
+      targetKey = compatibleSlots[0]!;
+    }
+
+    if (!targetKey) {
+      targetKey = slotKeys.length === 0 ? bucketKey : `${bucketKey}#${slotKeys.length}`;
+      slotKeys.push(targetKey);
+      slotMetaByKey.set(targetKey, {
+        region: normalizedRegion,
+        avatarUrl: normalizedAvatar,
+        sourceIds: new Set([next.sourceId]),
+      });
+    } else {
+      const meta = slotMetaByKey.get(targetKey)!;
+      meta.sourceIds.add(next.sourceId);
+      if (meta.region === null && normalizedRegion !== null) {
+        meta.region = normalizedRegion;
+      }
+      if (meta.avatarUrl === null && normalizedAvatar !== null) {
+        meta.avatarUrl = normalizedAvatar;
+      }
+    }
+
+    upsertParty({
+      key: targetKey,
+      displayName: next.displayName,
+      avatarUrl: normalizedAvatar,
+      isYou: false,
+      isOwner: next.isOwner,
+      isRelay: false,
+      lastUsedAt: next.lastUsedAt,
+      days: next.days,
+      hasNote: next.hasNote,
+    });
+  };
+
   const upsertOwnedMember = (
     source: MekaProviderHubSharedSource,
     memberId: string,
@@ -241,90 +371,50 @@ export function mergeMekaHubUsageSources(
     lastUsedAt: number | null,
     days: readonly ProviderShareUsageDay[],
   ) => {
-    const normalizedLogin = meta
-      ? normalizeProviderShareMemberNote(meta.displayName).toLowerCase()
-      : '';
-    if (meta && normalizedLogin) {
-      const normalizedAvatar = meta.avatarUrl?.trim() || null;
-      const bucketKey = `person:${meta.region}:${normalizedLogin}`;
-      let slotKeys = personSlotKeysByBucket.get(bucketKey);
-      if (!slotKeys) {
-        slotKeys = [];
-        personSlotKeysByBucket.set(bucketKey, slotKeys);
-      }
-      let targetKey: string | null = null;
-      if (normalizedAvatar) {
-        for (const candidateKey of slotKeys) {
-          const existing = partiesByKey.get(candidateKey);
-          if (existing?.avatarUrl === normalizedAvatar) {
-            targetKey = candidateKey;
-            break;
-          }
-        }
-      }
-      if (!targetKey) {
-        for (const candidateKey of slotKeys) {
-          const existing = partiesByKey.get(candidateKey);
-          if (
-            existing &&
-            (!existing.avatarUrl || !normalizedAvatar || existing.avatarUrl === normalizedAvatar)
-          ) {
-            targetKey = candidateKey;
-            break;
-          }
-        }
-      }
-      if (!targetKey) {
-        targetKey = slotKeys.length === 0 ? bucketKey : `${bucketKey}#${slotKeys.length}`;
-        slotKeys.push(targetKey);
-      }
+    if (!hasPartyActivity(days, lastUsedAt)) return;
+    if (meta) {
       const resolvedName =
         providerShareMemberName(meta).trim() || meta.displayName.trim() || memberId;
       const normalizedResolved = normalizeProviderShareMemberNote(resolvedName);
       const normalizedRawDisplay = normalizeProviderShareMemberNote(meta.displayName);
       const hasNote = Boolean(normalizedResolved) && normalizedResolved !== normalizedRawDisplay;
-      upsertParty({
-        key: targetKey,
+      upsertPerson({
+        sourceId: source.sourceId,
+        fallbackKey: `${source.sourceId}:member:${memberId}`,
+        rawLogin: meta.displayName,
         displayName: resolvedName,
-        avatarUrl: normalizedAvatar,
-        isYou: false,
+        region: meta.region,
+        avatarUrl: meta.avatarUrl ?? null,
         isOwner: false,
-        isRelay: false,
+        hasNote,
         lastUsedAt,
         days,
-        hasNote,
       });
       return;
     }
 
-    const fallbackName = meta ? providerShareMemberName(meta).trim() || memberId : memberId;
-    upsertParty({
-      key: `${source.sourceId}:member:${memberId}`,
-      displayName: fallbackName,
-      avatarUrl: meta?.avatarUrl?.trim() || null,
-      isYou: false,
+    upsertPerson({
+      sourceId: source.sourceId,
+      fallbackKey: `${source.sourceId}:member:${memberId}`,
+      rawLogin: '',
+      displayName: memberId,
+      region: null,
+      avatarUrl: null,
       isOwner: false,
-      isRelay: false,
+      hasNote: false,
       lastUsedAt,
       days,
     });
   };
 
-  const upsertOwnedRelay = (
-    deviceId: string,
-    deviceName: string | null | undefined,
+  const upsertRelay = (
     lastUsedAt: number | null,
     days: readonly ProviderShareUsageDay[],
   ) => {
-    const trimmedName = deviceName?.trim() || '';
-    const key = `relay:${deviceId}`;
-    const existing = partiesByKey.get(key);
-    if (existing && existing.displayName === deviceId && trimmedName) {
-      existing.displayName = trimmedName;
-    }
+    if (!hasPartyActivity(days, lastUsedAt)) return;
     upsertParty({
-      key,
-      displayName: trimmedName || deviceId,
+      key: MEKA_HUB_RELAY_PARTY_KEY,
+      displayName: '',
       avatarUrl: null,
       isYou: false,
       isOwner: false,
@@ -364,8 +454,12 @@ export function mergeMekaHubUsageSources(
     if (history) {
       includedCount++;
       const selfName =
-        input.selfDisplayName?.trim() || options.defaultSelfName?.trim() || source.ownerName.trim() || 'You';
-      if (history.self.days.length > 0 || history.self.lastUsedAt !== null) {
+        input.selfDisplayName?.trim() ||
+        options.defaultSelfName?.trim() ||
+        source.ownerName.trim() ||
+        'You';
+      const selfDays = history.self.days.map(stripUsageDay);
+      if (hasPartyActivity(selfDays, history.self.lastUsedAt)) {
         upsertParty({
           key: MEKA_HUB_SELF_PARTY_KEY,
           displayName: selfName,
@@ -374,7 +468,7 @@ export function mergeMekaHubUsageSources(
           isOwner: true,
           isRelay: false,
           lastUsedAt: history.self.lastUsedAt,
-          days: history.self.days.map(stripUsageDay),
+          days: selfDays,
         });
       }
       for (const member of history.members) {
@@ -389,12 +483,7 @@ export function mergeMekaHubUsageSources(
         );
       }
       for (const relay of history.relays) {
-        upsertOwnedRelay(
-          relay.deviceId,
-          relay.deviceName,
-          relay.lastUsedAt,
-          relay.days.map(stripUsageDay),
-        );
+        upsertRelay(relay.lastUsedAt, relay.days.map(stripUsageDay));
       }
       continue;
     }
@@ -402,7 +491,10 @@ export function mergeMekaHubUsageSources(
     if (legacyOwn) {
       includedCount++;
       const selfName =
-        input.selfDisplayName?.trim() || options.defaultSelfName?.trim() || source.ownerName.trim() || 'You';
+        input.selfDisplayName?.trim() ||
+        options.defaultSelfName?.trim() ||
+        source.ownerName.trim() ||
+        'You';
       const selfParts = [legacyOwn.local, ...(legacyOwn.devices ?? [])].filter(
         (part): part is NonNullable<typeof part> => Boolean(part),
       );
@@ -412,7 +504,7 @@ export function mergeMekaHubUsageSources(
         selfLastUsedAt = maxTimestamp(selfLastUsedAt, part.lastUsedAt);
         selfDays.push(...legacyModelsToDays(part.models, effectiveTodayKey));
       }
-      if (selfDays.length > 0 || selfLastUsedAt !== null) {
+      if (hasPartyActivity(selfDays, selfLastUsedAt)) {
         upsertParty({
           key: MEKA_HUB_SELF_PARTY_KEY,
           displayName: selfName,
@@ -426,14 +518,12 @@ export function mergeMekaHubUsageSources(
       }
       for (const member of input.members ?? []) {
         const days = legacyModelsToDays(member.models, effectiveTodayKey);
-        if (days.length === 0 && member.lastUsedAt === null) continue;
         upsertOwnedMember(source, member.memberId, member, member.lastUsedAt, days);
       }
       for (const relay of legacyOwn.relays ?? []) {
         if (!relay.deviceId) continue;
         const days = legacyModelsToDays(relay.models, effectiveTodayKey);
-        if (days.length === 0 && relay.lastUsedAt === null) continue;
-        upsertOwnedRelay(relay.deviceId, relay.deviceName, relay.lastUsedAt, days);
+        upsertRelay(relay.lastUsedAt, days);
       }
       continue;
     }
@@ -442,6 +532,7 @@ export function mergeMekaHubUsageSources(
       includedCount++;
       for (const party of sharedUsage.parties) {
         const cleanedDays = party.days.map(stripUsageDay);
+        if (!hasPartyActivity(cleanedDays, party.lastUsedAt)) continue;
         if (party.isYou) {
           upsertParty({
             key: MEKA_HUB_SELF_PARTY_KEY,
@@ -457,20 +548,21 @@ export function mergeMekaHubUsageSources(
             lastUsedAt: party.lastUsedAt,
             days: cleanedDays,
           });
+        } else if (party.isRelay) {
+          upsertRelay(party.lastUsedAt, cleanedDays);
         } else {
-          upsertParty({
-            key: `${source.sourceId}:${party.key}`,
-            displayName: formatPartyLabel(
-              party.displayName,
-              source,
-              multiSource,
-              party.isRelay,
-              disambiguatedSources?.get(source.sourceId)?.compactLabel,
-            ),
-            avatarUrl: party.avatarUrl,
-            isYou: false,
+          const trimmedName = party.displayName.trim();
+          const fallbackDisplay =
+            trimmedName || (party.isOwner ? source.ownerName.trim() : '') || party.key;
+          upsertPerson({
+            sourceId: source.sourceId,
+            fallbackKey: `${source.sourceId}:${party.key}`,
+            rawLogin: trimmedName,
+            displayName: fallbackDisplay,
+            region: null,
+            avatarUrl: party.avatarUrl ?? null,
             isOwner: party.isOwner,
-            isRelay: party.isRelay,
+            hasNote: false,
             lastUsedAt: party.lastUsedAt,
             days: cleanedDays,
           });
@@ -495,14 +587,7 @@ export function mergeMekaHubUsageSources(
     };
   }
 
-  const parties = [...partiesByKey.values()].sort((a, b) => {
-    if (a.isYou !== b.isYou) return a.isYou ? -1 : 1;
-    const tokenDiff = totalTokensForParty(b) - totalTokensForParty(a);
-    if (tokenDiff !== 0) return tokenDiff;
-    const lastDiff = (b.lastUsedAt ?? 0) - (a.lastUsedAt ?? 0);
-    if (lastDiff !== 0) return lastDiff;
-    return a.key.localeCompare(b.key);
-  });
+  const parties = sortMekaHubUsageParties([...partiesByKey.values()]);
 
   return {
     usage: {

@@ -401,15 +401,23 @@ export function ProviderShareManagePage({
       )}
 
       <div className="flex shrink-0 flex-wrap items-center gap-3">
-        <div
-          aria-hidden="true"
-          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[var(--settings-integration-avatar-border)] bg-[var(--settings-integration-avatar-bg)] text-[var(--settings-integration-avatar-icon)]"
-        >
-          {providerIcon}
-        </div>
-        <h2 className={`min-w-0 flex-1 ${SETTINGS_PAGE_TITLE_CLASS}`}>
-          {t('providerGroup.page.title', { provider: providerName })}
-        </h2>
+        {embedded ? (
+          <h3 className="min-w-0 flex-1 truncate text-14 font-medium text-[var(--text-primary)]">
+            {providerName}
+          </h3>
+        ) : (
+          <>
+            <div
+              aria-hidden="true"
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[var(--settings-integration-avatar-border)] bg-[var(--settings-integration-avatar-bg)] text-[var(--settings-integration-avatar-icon)]"
+            >
+              {providerIcon}
+            </div>
+            <h2 className={`min-w-0 flex-1 ${SETTINGS_PAGE_TITLE_CLASS}`}>
+              {t('providerGroup.page.title', { provider: providerName })}
+            </h2>
+          </>
+        )}
         {!deviceId && rosterRead && !rosterRead.deviceId && members.length > 0 && (
           <Button variant="secondary" size="md" disabled={!ready || loadFailed || busy.has('export-roster')}
             onClick={() => void withBusy('export-roster', async () => {

@@ -1151,10 +1151,15 @@ function MekaHubDetailHeader({
     sourceGroups,
     routeTotal: false,
   });
+  const activeSources = catalog.sharedSources.filter((source) => source.sourceStatus !== 'closed');
+  const hasOwnedActiveSource = activeSources.some((source) => source.bindMode !== 'share');
   const showShareEntry =
     !provider?.suspended &&
     Boolean(onOpenShareManage) &&
-    catalog.sharedSources.some((source) => source.sourceStatus !== 'closed');
+    activeSources.length > 0;
+  const shareEntryLabel = hasOwnedActiveSource
+    ? t('settings.providers.mekaHub.usageManage.title')
+    : t('providerShare.insights.usageTitle');
 
   return (
     <div ref={taskHeader.rootRef} className="flex min-h-0 flex-1 flex-col">
@@ -1182,8 +1187,9 @@ function MekaHubDetailHeader({
             ) : null}
             {showShareEntry && onOpenShareManage ? (
               <ProviderShareEntryButton
+                label={shareEntryLabel}
                 groupSize={null}
-                pendingCount={pendingShareRequests}
+                pendingCount={hasOwnedActiveSource ? pendingShareRequests : 0}
                 onOpen={onOpenShareManage}
               />
             ) : null}
