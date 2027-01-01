@@ -58,7 +58,7 @@ const p4Exec = z.strictObject({
     if (!relativePath.safeParse(file).success) ctx.addIssue({ code: 'custom', path: ['files', index], message: 'Invalid workspace-relative file' });
   });
 });
-const p4Scope = { workspacePath: workspacePath.optional(), files: z.array(relativePath).min(1).max(4096).optional(),
+const p4Scope = { workspacePath: workspacePath.optional().describe('Local Perforce workspace directory, or for PSB remote workspaces a workspaceId, repositoryId, relative path, or name from meka_review_lookup(mode: "instances").'), files: z.array(relativePath).min(1).max(4096).optional(),
   changelist: changelistId
     .transform(value => value.toLowerCase() === 'default' ? undefined : value).optional()
     .describe('Omit or use default to create a new pending changelist. Use a number to select an existing changelist.'),
@@ -180,7 +180,7 @@ export interface MekaVcsSessionPorts {
   psbReviewUrl(jiraKey: string): string;
   p4Exec(input: MekaP4ExecInput): Promise<unknown>;
   p4Review(input: MekaP4ReviewInput, identity: MekaReviewIdentity, beginPublication: () => void): Promise<MekaReviewSubmitBatchRunReceipt>;
-  resolveGitInstance(): Promise<{ instanceId: string } | { instances: MekaGitInstance[]; source?: 'mcpr' | 'psb' }>;
+  resolveGitInstance(submodulePath?: string): Promise<{ instanceId: string } | { instances: MekaGitInstance[]; source?: 'mcpr' | 'psb' }>;
   resolveGitExecInstance?(explicit?: string, submodulePath?: string): Promise<{ instanceId: string; submodulePath?: string } | undefined>;
   listGitInstances(): Promise<MekaGitInstance[]>;
   listP4Workspaces?(): Promise<MekaP4Workspace[]>;
@@ -225,19 +225,19 @@ class GitInstanceSelectionError extends SubmitError {
         : (instances.length ? 'MCPR_INSTANCE_AMBIGUOUS' : 'MCPR_INSTANCE_REQUIRED'),
       source === 'psb'
         ? (instances.length
-          ? '当前 PSB 远程工作区绑定了多个可提审的 Git 仓库，请指定 instanceId。'
-          : '当前 PSB 远程工作区未检测到可提审的 Git 仓库（若为 Perforce 远程工作区，当前暂不支持经 Agent 直接发起 P4 提审）。')
+          ? '当前 PSB 远程工作区绑定了多个可提审的 Git 仓库，请指定 instanceId 或 submodulePath。'
+          : '当前 PSB 远程工作区未检测到可提审的 Git 仓库。若需提审 Perforce 改动，请使用 meka_pick_review_info(vcsKind: "p4_review") 与 meka_p4_request_review。')
         : (instances.length ? 'This task has multiple bound MCPRouter instances.' : 'This task has no bound MCPRouter instance.'),
       source === 'psb'
-        ? [instances.length ? '从 instances 中选择目标仓库对应的 instanceId 后重试。' : '确认工作区包含 Git 仓库且已同步至 PSB 后重试，或使用 P4 提审面板。']
+        ? [instances.length ? '从 instances 中选择目标仓库对应的 instanceId 或 submodulePath 后重试。' : '确认工作区包含 Git 仓库且已同步至 PSB 后重试；如需提审 P4 改动请改用 meka_p4_request_review。']
         : [instances.length ? 'Choose an instanceId from instances and retry.' : 'Open an MCPRouter session or link a remote worker to this task.'],
     ).details);
   }
 }
 
-async function resolveGitInstance(ports: MekaVcsSessionPorts, explicit?: string): Promise<string> {
+async function resolveGitInstance(ports: MekaVcsSessionPorts, explicit?: string, submodulePath?: string): Promise<string> {
   if (explicit !== undefined) return explicit;
-  const selection = await ports.resolveGitInstance();
+  const selection = await ports.resolveGitInstance(submodulePath);
   if ('instanceId' in selection) return selection.instanceId;
   throw new GitInstanceSelectionError(selection.instances, selection.source);
 }
@@ -373,7 +373,7 @@ function p4ReviewTarget(input: z.output<typeof p4Review> | z.output<typeof pickR
 
 async function gitReviewTarget(input: MekaGitReviewInput | z.output<typeof pickReviewInfo>, ports: MekaVcsSessionPorts): Promise<MekaReviewTarget> {
   const { submodulePath, targetBranch, paths } = input;
-  return { vcsKind: 'gitlab_mr', scope: { instanceId: await resolveGitInstance(ports, input.instanceId), submodulePath, targetBranch, paths } };
+  return { vcsKind: 'gitlab_mr', scope: { instanceId: await resolveGitInstance(ports, input.instanceId, submodulePath), submodulePath, targetBranch, paths } };
 }
 
 const vcsTools = {
@@ -393,10 +393,10 @@ const vcsTools = {
         shelfRevision: result.shelfRevision, reverted: result.localRevert?.status === 'reverted',
         localRevert: result.localRevert, ...receiptFields(result, identity, input.summary, ports) };
     } },
-  meka_git_exec: { schema: gitExec, description: 'Inspect or work on a Git repository bound to this task (MCPRouter or PSB remote workspace/project). For read or write, provide subcommand and optionally args and timeoutMs. Compare accepts targetBranch. Diff accepts baseRef, headRef, mode, and paths. Fetch, pull (fast-forward only; write pull allows only empty args or ["--ff-only"]), preview, and status take only the repository target. Push is disabled; use meka_pick_review_info and meka_git_request_mr to publish a review.',
+  meka_git_exec: { schema: gitExec, description: 'Inspect or work on a Git repository bound to this task (MCPRouter or PSB remote workspace/project). For read or write, provide subcommand and optionally args and timeoutMs. Compare accepts targetBranch. Diff accepts baseRef, headRef, mode, and paths. Fetch, pull (fast-forward only; write pull allows only empty args or ["--ff-only"]), preview, and status take only the repository target. For workspaces with nested Git repos or submodules, call meka_review_lookup(mode: "instances") to discover instanceId and submodulePath. Push is disabled; do not run git commit before requesting review because meka_git_request_mr commits and pushes uncommitted working-tree changes.',
     async run(input: MekaGitExecInput, ports: MekaVcsSessionPorts) {
       const resolve = async () => await ports.resolveGitExecInstance?.(input.instanceId, input.submodulePath)
-        ?? { instanceId: await resolveGitInstance(ports, input.instanceId), submodulePath: input.submodulePath };
+        ?? { instanceId: await resolveGitInstance(ports, input.instanceId, input.submodulePath), submodulePath: input.submodulePath };
       const { submodulePath: _inputSubmodulePath, ...rest } = input;
       if (!('subcommand' in input)) {
         const resolved = await resolve();
@@ -532,8 +532,8 @@ export function createMekaVcsMcpServer(context: McpProviderContext, getPorts: ()
       const isPsb = Boolean(active.remoteHostId && isPsbSessionHeaderTransport(active.remoteHostId));
       const sessionPorts = isPsb ? {
         ...ports,
-        async resolveGitInstance() {
-          const selection = await ports.resolveGitInstance();
+        async resolveGitInstance(submodulePath?: string) {
+          const selection = await ports.resolveGitInstance(submodulePath);
           return 'instanceId' in selection || selection.source ? selection : { ...selection, source: 'psb' as const };
         },
       } : ports;

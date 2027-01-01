@@ -547,9 +547,21 @@ describe('Meka native VCS server', () => {
       instances: [],
       error: {
         code: 'PSB_GIT_REPO_REQUIRED',
-        summary: '当前 PSB 远程工作区未检测到可提审的 Git 仓库（若为 Perforce 远程工作区，当前暂不支持经 Agent 直接发起 P4 提审）。',
+        summary: '当前 PSB 远程工作区未检测到可提审的 Git 仓库。若需提审 Perforce 改动，请使用 meka_pick_review_info(vcsKind: "p4_review") 与 meka_p4_request_review。',
       },
     });
+    ports.resolveGitInstance.mockResolvedValueOnce({ instanceId: 'psb:ws-1::git:saga2_server' });
+    ports.prepareReviewTarget.mockResolvedValueOnce({
+      vcsKind: 'gitlab_mr',
+      scope: { instanceId: 'psb:ws-1::git:saga2_server', submodulePath: 'saga2_server', instanceName: 'Server' },
+    });
+    ports.pickReviewInfo.mockResolvedValueOnce({ cancelled: true });
+    await expect(call(client, 'meka_pick_review_info', {
+      vcsKind: 'gitlab_mr',
+      submodulePath: 'saga2_server',
+      summary: 'Test nested server',
+    })).resolves.toEqual({ ok: true, cancelled: true });
+    expect(ports.resolveGitInstance).toHaveBeenLastCalledWith('saga2_server');
   }, { ...context, remoteHostId: 'psb:ws-1' }));
 
   it('normalizes PSB instanceId and submodulePath across pick, exec confirmation, and MR publication', () => withClient(async ({ client, ports }) => {
