@@ -470,8 +470,9 @@ const aborted = (): MekaReviewScopeAnalyzeResult => ({ ok: false, cancelled: tru
 const repoIdentity = (row: RepoIdentity) =>
   JSON.stringify([row.targetType, row.repoKey, row.targetKey, row.repositoryId ?? null]);
 function psbSubmodulePath(candidate: Pick<MekaReviewCandidateRepo, 'rootCheckout' | 'repositoryId'>): string | undefined {
-  return !candidate.rootCheckout && candidate.repositoryId?.startsWith('git:') && candidate.repositoryId !== 'git:.'
-    ? candidate.repositoryId.slice(4) : undefined;
+  if (!candidate.repositoryId?.startsWith('git:')) return undefined;
+  const rel = candidate.repositoryId.slice(4).replaceAll('\\', '/').replace(/^(?:\.\/)+/u, '').replace(/\/+$/u, '');
+  return rel && rel !== '.' ? rel : undefined;
 }
 const psbGitPublishReceiptSchema = z.object({
   repoKey: responseId.max(512),
@@ -1611,7 +1612,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
             }
           }
           const { projectKey, batchId: candidateBatchId, candidates, deviceId, wireCandidates, originScope } = await resolveCandidates({ sessionId: params.originSessionId, jiraKey,
-            extraRemoteProjectIds: params.extraRemoteProjectIds, refreshRemoteVcs: exclusive || (Boolean(native) && params.items.some(item => item.targetType === 'psb_remote_p4')) }, ctx, 'submit', params.items,
+            extraRemoteProjectIds: params.extraRemoteProjectIds, refreshRemoteVcs: exclusive || (Boolean(native) && params.items.some(item => item.targetType === 'psb_remote_p4' || item.targetType === 'psb_remote_git')) }, ctx, 'submit', params.items,
             undefined, previouslyScanned, undefined, reusableScans);
           if (!projectKey) throw createIpcError('MEKA_REVIEW_UNAVAILABLE', '当前任务没有可用的 Jira 项目。');
           const batchId = candidateBatchId ?? randomUUID();

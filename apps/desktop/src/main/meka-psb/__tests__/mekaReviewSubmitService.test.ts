@@ -2154,4 +2154,67 @@ describe('Meka review submission', () => {
     expect(String(capturedBatch?.submitTitle)).toHaveLength(1000);
     expect(String(capturedBatch?.submitSummary)).toHaveLength(1000);
   });
+
+  it('orders nested rootCheckout PSB Git repos after deeper submodules and refreshes remote VCS during native submit', async () => {
+    const { service, deps } = fixture(false, workspaceScope);
+    const serverRepo = {
+      ...remote,
+      targetKey: 'psb:work-1',
+      repoKey: 'gitlab:ttdbl3/server/ttdbl3_server',
+      repositoryId: 'git:saga2_server',
+      rootCheckout: true,
+      displayName: 'saga2_server',
+      changedFiles: [{ path: 'src/furniture.go', action: 'edit' as const }],
+    };
+    const protoRepo = {
+      ...remote,
+      targetKey: 'psb:work-1',
+      repoKey: 'gitlab:ttdbl3/protocol',
+      repositoryId: 'git:saga2_server/protocol',
+      rootCheckout: false,
+      displayName: 'protocol',
+      changedFiles: [{ path: 'proto/furniture.proto', action: 'edit' as const }],
+    };
+    const publishOrder: string[] = [];
+    const resolveRefreshFlags: Array<boolean | undefined> = [];
+    const baseRequest = deps.request.getMockImplementation()!;
+    deps.request.mockImplementation(async (route, ctx, body) => {
+      if (route.startsWith('/api/submissions/jira/issues')) {
+        return { projectKey: 'SAGA', source: 'live', items: [{ key: jiraKey, summary: 'Furniture limit', status: 'Open' }] };
+      }
+      if (route === '/api/auto-review/candidates/resolve') {
+        resolveRefreshFlags.push((body as { refreshRemoteVcs?: boolean }).refreshRemoteVcs);
+        return { projectKey: 'SAGA', jiraKey, batchId: 'b-nested', candidates: [serverRepo, protoRepo] };
+      }
+      if (route === '/api/auto-review/psb-git/publish') {
+        const req = body as Record<string, unknown>;
+        publishOrder.push(String(req.repositoryId));
+        return {
+          repoKey: String(req.repoKey),
+          mergeRequestIid: publishOrder.length,
+          mergeRequestUrl: `https://gitlab.test/ttdbl3/repo/-/merge_requests/${publishOrder.length}`,
+          sourceBranch: 'saga-117/place-limit-by-space',
+          targetBranch: 'main',
+          commitSha: 'e'.repeat(40),
+        };
+      }
+      return baseRequest(route, ctx, body);
+    });
+    const receipt = await service.submitBatch({
+      originSessionId, jiraKey, reviewers,
+      items: [serverRepo, protoRepo].map(candidate => ({
+        targetType: candidate.targetType,
+        targetKey: candidate.targetKey,
+        repoKey: candidate.repoKey,
+        sourceKind: 'main_session' as const,
+        sessionId: candidate.sessionId,
+        workspaceId: candidate.workspaceId,
+        repositoryId: candidate.repositoryId,
+        selectedPaths: candidate.changedFiles.map(file => file.path),
+      })),
+    }, { signal: new AbortController().signal, beginPublication: vi.fn() });
+    expect(receipt.runs.map(run => run.publishStatus)).toEqual(['created', 'created']);
+    expect(publishOrder).toEqual(['git:saga2_server/protocol', 'git:saga2_server']);
+    expect(resolveRefreshFlags).toEqual([true]);
+  });
 });
